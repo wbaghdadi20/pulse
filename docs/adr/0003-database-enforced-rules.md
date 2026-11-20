@@ -1,6 +1,7 @@
 # 3. Rules that can race are enforced by Postgres constraints
 
-- Status: accepted, amended 2026-11-22 (a rule over two fields of a row)
+- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2) and 2026-11-22 (a rule
+  over two fields of a row)
 - Date: 2026-11-04 (D3), recorded 2026-11-10
 
 ## Context
@@ -44,6 +45,19 @@ constraints.
   (the shell, a data migration). `Check.objects.create(**result)` relies on
   `probe` producing valid values.
 
+## Amended 2026-11-20 (ticket 1, subtask 1.2)
+
+Monitor names are unique per organization: `uq_monitor_name` on `name` in each
+organization's schema replaces `uq_monitor_owner_name` (ROLE-3,
+[ADR 0026](0026-schema-per-tenant.md)). Two more named constraints decide races
+the same way: `uq_organization_slug` (a slug taken at signup is a 409) and
+`uq_membership_user_organization`. A new organization's schema is cloned, and the
+clone renames UNIQUE constraints, so `orgs.services.restore_constraint_names`
+gives them back the names this ADR relies on.
+`organization_domains.domain` is unique too, under a name Postgres chose: the field
+is django-tenants', and its row is written once at signup, right after the
+organization's, so `uq_organization_slug` has already decided.
+
 ## Amendment, 2026-11-22: a rule over two fields of a row
 
 The decision says that rules about a single row cannot race. A rule over two fields
@@ -58,8 +72,8 @@ input is wrong, nothing clashes. The ranges of single fields stay in validators.
 
 Some stored monitors broke the rule. They could not stay: Postgres checks every
 UPDATE of a row, also under `NOT VALID`, and the claim is one UPDATE over all due
-monitors, so one bad row stops every check. The migration sets their `interval_s` to
-`timeout_s + 1`.
+monitors of an organization, so one bad row stops every check of its organization.
+The migration sets their `interval_s` to `timeout_s + 1`.
 
 - Raising always works. Lowering `timeout_s` instead would make a slow target that
   passes today fail, and alert.
