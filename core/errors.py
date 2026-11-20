@@ -28,3 +28,7 @@ class InvalidInputError(DomainError):
     def __init__(self, message: str, field: str) -> None:
         super().__init__(message)
         self.field = field
+
+
+class UnavailableError(DomainError):
+    """It cannot be done now, and may succeed if tried again shortly."""

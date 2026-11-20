@@ -1,0 +1,19 @@
+"""Domain errors become HTTP answers in one place: core/exception_handler.py."""
+
+from core.errors import InvalidInputError, UnavailableError
+from core.exception_handler import exception_handler
+
+
+def test_invalid_input_is_a_400_on_its_field():
+    response = exception_handler(InvalidInputError("Too short.", field="slug"), {})
+
+    assert response is not None
+    assert (response.status_code, response.data) == (400, {"slug": ["Too short."]})
+
+
+def test_unavailable_is_a_503():
+    response = exception_handler(UnavailableError("Try again shortly."), {})
+
+    assert response is not None
+    assert response.status_code == 503
+    assert response.data == {"detail": "Try again shortly."}
