@@ -9,7 +9,13 @@ from django.db.migrations.loader import MigrationLoader
 from django.urls import reverse
 
 from monitors.models import Monitor
-from tests.conftest import MONITOR_PAYLOAD, client_for, create_monitor
+from orgs.models import Membership
+from tests.conftest import (
+    MONITOR_PAYLOAD,
+    client_for,
+    create_monitor,
+    default_owner,
+)
 
 MIGRATION = "0013_monitor_timeout_below_interval"
 
@@ -133,7 +139,6 @@ def wait_until_someone_waits_for_us() -> None:
     raise AssertionError("nothing waited")
 
 
-@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("first", "second", "after"),
     [
@@ -142,30 +147,36 @@ def wait_until_someone_waits_for_us() -> None:
     ],
 )
 def test_the_second_of_two_patches_is_judged_by_what_the_first_stored(
-    user, monitor, first, second, after
+    committed, first, second, after
 ):
     """Each is fine next to the stored 5 and 30; together they are 20 and 15."""
-    one, other = client_for(user), client_for(user)
-    url = reverse("monitor-detail", args=[monitor.pk])
-    answers = []
+    user = default_owner()  # and its membership in acme, both removed below
+    try:
+        monitor = create_monitor()
+        one, other = client_for(user), client_for(user)
+        url = reverse("monitor-detail", args=[monitor.pk])
+        answers = []
 
-    def patch_on_another_connection() -> None:
-        try:
-            answers.append(other.patch(url, second, format="json"))
-        finally:
-            connection.close()
+        def patch_on_another_connection() -> None:
+            try:
+                answers.append(other.patch(url, second, format="json"))
+            finally:
+                connection.close()
 
-    thread = threading.Thread(target=patch_on_another_connection)
-    with transaction.atomic():
-        assert one.patch(url, first, format="json").status_code == 200
-        thread.start()
-        wait_until_someone_waits_for_us()  # it has read the monitor: at its UPDATE
-    thread.join(timeout=5)
+        thread = threading.Thread(target=patch_on_another_connection)
+        with transaction.atomic():
+            assert one.patch(url, first, format="json").status_code == 200
+            thread.start()
+            wait_until_someone_waits_for_us()  # it has read the monitor: at its UPDATE
+        thread.join(timeout=5)
 
-    (answer,) = answers
-    assert answer.status_code == 400
-    assert answer.json() == refusal(15)
-    assert stored_pair(monitor) == after
+        (answer,) = answers
+        assert answer.status_code == 400
+        assert answer.json() == refusal(15)
+        assert stored_pair(monitor) == after
+    finally:
+        Membership.objects.filter(user=user).delete()
+        user.delete()
 
 
 # --- the monitors that were there before ---------------------------------------
