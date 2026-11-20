@@ -33,6 +33,12 @@ define require_loadtest_api
 	|| { echo "api is not running as it is load-tested. First: make loadtest-up"; exit 1; }
 endef
 
+# The load test's seed and users predate organizations; subtask 1.3 adapts them
+# and removes this.
+define until_organizations
+@echo "The load test does not know organizations yet: subtask 1.3 adapts it (LOADTEST.md)"; exit 1
+endef
+
 .DEFAULT_GOAL := help
 .PHONY: help up down migrate test logs psql explain status rollup \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
@@ -44,7 +50,7 @@ help: ## List the targets
 up: ## Start Pulse and shop for development (also the way back from a load test)
 	@test -f .env || { echo "No .env yet: README, Quick start, steps 2 and 3"; exit 1; }
 	docker network inspect pulse-targets > /dev/null 2>&1 || docker network create pulse-targets
-	$(DEV) run --rm api python manage.py migrate
+	$(DEV) run --rm api python manage.py migrate_all
 	$(DEV) up -d --build --wait
 	$(SHOP) up -d --build --wait
 
@@ -52,8 +58,8 @@ down: ## Stop Pulse and shop (database data is kept)
 	$(SHOP) down
 	$(DEV) down
 
-migrate: ## Apply database migrations
-	$(DEV) exec api python manage.py migrate
+migrate: ## Apply migrations to public, the template schema and every organization
+	$(DEV) exec api python manage.py migrate_all
 
 test: ## Run the tests. One file: make test ARGS=tests/monitors/test_retention.py
 	$(DEV) exec api pytest -q -n auto $(ARGS)
@@ -104,9 +110,10 @@ loadtest-up: ## Run api as it is load-tested: make loadtest-up WORKERS=8. Undo: 
 	WEB_CONCURRENCY=$(WORKERS) $(LOADTEST) up -d --build --wait api
 
 loadtest-seed: ## Create the load-test database, its tables and its data (needed once)
+	$(until_organizations)
 	$(require_loadtest_api)
 	$(DEV) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -lqt | cut -d "|" -f 1 | grep -qw pulse_loadtest || createdb -U "$$POSTGRES_USER" pulse_loadtest'
-	$(LOADTEST) exec api python manage.py migrate
+	$(LOADTEST) exec api python manage.py migrate_all
 	$(LOADTEST) exec -T api python manage.py shell < loadtest/seed.py
 
 # A file target: Locust is installed the first time, and again when its pins change.
@@ -115,6 +122,7 @@ $(LOCUST): loadtest/requirements.txt
 	loadtest/.venv/bin/pip install --quiet -r loadtest/requirements.txt
 
 loadtest: $(LOCUST) ## Run the load test: make loadtest USERS=50 RATE=5 DURATION=2m
+	$(until_organizations)
 	$(require_loadtest_api)
 	$(LOCUST) -f loadtest/locustfile.py --headless -u $(USERS) -r $(RATE) -t $(DURATION) --host http://localhost:8100
 
