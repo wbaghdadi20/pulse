@@ -1,7 +1,8 @@
 """HTTP layer only: parse and validate input, call a service, shape the response.
 
-Domain errors raised by services (MonitorNotFound, MonitorNameTaken) become
-404 / 409 in core/exception_handler.py, so there is no try/except here.
+Domain errors raised by services (MonitorNotFound, MonitorNameTaken,
+TimeoutNotBelowInterval) become 404 / 409 / 400 in core/exception_handler.py, so
+there is no try/except here.
 """
 
 import secrets

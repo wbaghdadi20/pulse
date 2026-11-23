@@ -33,7 +33,12 @@ from core.db import violated_constraint
 
 from . import alerting, incidents, status_page, uptime
 from .checks import CheckResult, probe
-from .errors import IncidentAlreadyOpen, MonitorNameTaken, MonitorNotFound
+from .errors import (
+    IncidentAlreadyOpen,
+    MonitorNameTaken,
+    MonitorNotFound,
+    TimeoutNotBelowInterval,
+)
 from .models import Alert, Check, Incident, Monitor
 
 
@@ -228,8 +233,8 @@ def resolve_incident(incident: Incident, now: datetime | None = None) -> Inciden
     return incident
 
 
-def _save(monitor: Monitor, **save_kwargs: Any) -> None:
-    """Save, turning a duplicate name into MonitorNameTaken.
+def _save(monitor: Monitor, update_fields: list[str] | None = None) -> None:
+    """Save, turning a violated constraint into its domain error.
 
     There is no "is the name free?" query first: two requests could both see "free".
     The unique constraint decides. atomic() wraps the INSERT/UPDATE in a savepoint,
@@ -237,8 +242,17 @@ def _save(monitor: Monitor, **save_kwargs: Any) -> None:
     """
     try:
         with transaction.atomic():
-            monitor.save(**save_kwargs)
+            monitor.save(update_fields=update_fields)
     except IntegrityError as exc:
-        if violated_constraint(exc) == "uq_monitor_owner_name":
+        constraint = violated_constraint(exc)
+        if constraint == "uq_monitor_owner_name":
             raise MonitorNameTaken(monitor.name) from exc
+        if constraint == "ck_monitor_timeout_below_interval":
+            if update_fields is not None and "interval_s" not in update_fields:
+                # Another request may have stored a new one after this one read it.
+                try:
+                    monitor.refresh_from_db(fields=["interval_s"])
+                except Monitor.DoesNotExist:
+                    raise MonitorNotFound(monitor.pk) from None
+            raise TimeoutNotBelowInterval(monitor.interval_s) from exc
         raise
