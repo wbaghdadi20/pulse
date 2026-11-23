@@ -28,7 +28,8 @@ do not copy it.
 - `tasks.py`: load the row by id, call the same service.
 - `services.py`: the rules. No `Request`, no `Response`, no status codes. It
   raises domain errors (`core/errors.py`).
-- `core/exception_handler.py`: the single place a domain error becomes 404 or 409.
+- `core/exception_handler.py`: the single place a domain error becomes 400, 401,
+  404 or 409.
 - `incidents.py`, `checks.py`, `alerting.py`: one concern each, called by services.
 
 ## Consequences

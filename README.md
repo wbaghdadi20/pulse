@@ -224,6 +224,10 @@ Conventions:
   never from the body, and names are unique per owner.
   [ADR 0014](docs/adr/0014-ownership.md).
 - **`is_public`** (default `false`) puts a monitor on `/status`.
+- **`timeout_s` must be less than `interval_s`.** A PATCH of one is compared with
+  the stored other. Otherwise the answer is a 400, under `timeout_s` whichever was
+  sent: `{"timeout_s": ["Must be less than interval_s (10 s)."]}`.
+  [ADR 0008](docs/adr/0008-one-check-per-interval.md).
 - **Monitor URLs must be on a public address.** A host that resolves to a private,
   loopback, link-local or otherwise internal address is refused with a 400 when
   the monitor is created or edited, and a check of one that turns internal later
@@ -429,14 +433,15 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | Rule                          | Constraint                                                                               | Violation → API |
 | ----------------------------- | ---------------------------------------------------------------------------------------- | --------------- |
 | Monitor names are unique per owner | `uq_monitor_owner_name` (unique on `(owner_id, name)`)                              | 409             |
+| A monitor's `timeout_s` is less than its `interval_s` | `ck_monitor_timeout_below_interval` (check)                      | 400             |
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
 
 The code never asks "is the name free?" or "is an incident already open?" before
 inserting. Two requests at the same moment could both get "yes" and both insert.
-It inserts and lets Postgres decide. The `IntegrityError` is mapped to a 409 by
-the constraint's name, inside `transaction.atomic()` (a savepoint) so the failure
-doesn't break a surrounding transaction.
+It inserts and lets Postgres decide. The `IntegrityError` is mapped to a 409, or a
+400 for the timeout rule, by the constraint's name, inside `transaction.atomic()` (a
+savepoint) so the failure doesn't break a surrounding transaction.
 
 Two `psql` sessions, B starting while A's transaction is still open:
 
@@ -592,13 +597,15 @@ and the trade-offs: [ADR 0008](docs/adr/0008-one-check-per-interval.md).
 ```bash
 docker compose up -d --scale worker=3
 curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode": "slow", "slow_seconds": 14}'
-curl -X PATCH localhost:8100/monitors/<id>/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"interval_s": 10, "timeout_s": 15}'
+curl -X PATCH localhost:8100/monitors/<id>/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"interval_s": 16, "timeout_s": 15}'
 ```
 
-A check now takes 14 s and is due every 10 s. Two queries show the damage. The
-first finds checks that *finished* within 5 s of each other; the second finds
-checks that were *in flight together*: a check's start is `checked_at` minus its
-`latency_ms`.
+A check now takes 14 s and, because the scheduler looks every 10 s, some slots come
+10 s after the last. (The figures below were measured with `interval_s` 10, which is
+now refused with a `timeout_s` of 15, ADR 0008; with 16, today's code checks the
+monitor 20 or 30 s apart.) Two queries show the damage. The first finds checks
+that *finished* within 5 s of each other; the second finds checks that were *in
+flight together*: a check's start is `checked_at` minus its `latency_ms`.
 
 ```sql
 -- finished close together
@@ -663,7 +670,8 @@ Two mechanisms, each for one problem:
 Both are kept because they stop different things. The claim cannot prevent a
 check that outlasts its interval from overlapping the next; the lock cannot
 prevent the duplicate message from being queued in the first place. Together, the
-slow monitor above is checked every 20 s, one check at a time.
+slow monitor above was checked every 20 s at `interval_s` 10, one check at a time;
+at 16 it is checked 20 or 30 s apart.
 
 ```bash
 docker compose exec redis redis-cli -n 1 keys 'lock:*'       # held locks
@@ -905,8 +913,13 @@ the request id, and not in the response: `/ready` is public.
 ```bash
 curl -X POST localhost:8100/monitors/ -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"name": "pulse-ready", "url": "http://api:8000/ready", "interval_s": 10, "timeout_s": 10}'
+  -d '{"name": "pulse-ready", "url": "http://api:8000/ready", "interval_s": 30, "timeout_s": 10}'
 ```
+
+`/ready` can need a `timeout_s` of 10, so `interval_s` must be above it. The times
+below were measured with `interval_s` 10, which is now refused with a `timeout_s` of
+10 (ADR 0008). With 30, the third failed check comes 60 to 90 s after the stop, so
+keep the API stopped for two minutes.
 
 **Stopping the API** (`docker compose stop api`, 57 s) is noticed:
 
@@ -1176,6 +1189,10 @@ variable's name. `tests/config/` covers them with Hypothesis.
   `column "owner_id" ... contains null values`): the user model changed and
   monitors now need an owner, so a database from before D8 cannot be migrated.
   Reset it with `docker compose down -v`, start the stack and run `migrate` again.
+- **A monitor's `interval_s` is higher after `migrate`**: its `timeout_s` was not
+  below it, so `monitors.0013` set it to `timeout_s + 1`. The old value is only in
+  that command's output, one line per monitor: save it. A PATCH of both fields sets
+  a lower one.
 - **A monitor on `http://api:8000/ready` reports `wrong_status` with 400**: `api`
   is missing from `DJANGO_ALLOWED_HOSTS`. `blocked` means it is missing from
   `PULSE_ALLOWED_PRIVATE_HOSTS`.
@@ -1248,6 +1265,18 @@ docker compose -f compose.yaml -f compose.release.yaml images api   # which vers
 To roll back, set `PULSE_VERSION` to the previous tag and run `up -d` again. That
 changes the code, not the database: migrations the newer version applied stay
 applied.
+
+Going back to a version without `monitors.0013` (the rule that `timeout_s` is below
+`interval_s`) needs one step first, while the newer version still runs:
+
+```bash
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate monitors 0012
+```
+
+It drops the constraint; the raised intervals stay. Without it the older code
+answers 500 to such a pair, and that error's log line carries Postgres's "Failing
+row contains" detail: the monitor's name, URL and assertions, which the logs
+otherwise never hold (SECURITY.md).
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
