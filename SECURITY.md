@@ -141,6 +141,8 @@ How it decides:
    second DNS answer cannot differ from the first (DNS rebinding). The name still
    goes in the `Host` header and the TLS handshake.
 5. Redirects are not followed.
+6. Cookies are never stored or sent. Checks connect to an address (4). A cookie kept
+   from one site could go to any other site on that address.
 
 The gap in the five properties, measured on Python 3.14:
 
@@ -164,7 +166,8 @@ https://example.com/ -> {"ok":true,"status_code":200,"latency_ms":79,"error_type
 targets are created and checked, a host that turns internal after creation is not
 called, the connection goes to the judged address after exactly one lookup, and a
 302 to `127.0.0.1` is not followed. Every other test runs with a fake resolver, so
-none depends on real DNS.
+none depends on real DNS. `tests/monitors/test_clients.py`: of two sites on one
+address, the second is not sent the first one's cookie.
 
 ## 4. Guessing passwords
 
