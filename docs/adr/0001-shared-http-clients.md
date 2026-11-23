@@ -58,3 +58,6 @@ injection point, and tests pass a client built on `httpx.MockTransport`.
   by this decision; addressed in [0010](0010-check-deadline.md).
 - `tests/monitors/test_clients.py` pins both behaviours by counting connections
   on a loopback server: 3 checks open 3 connections, 3 webhooks open 1.
+- 2026-11-22: `probe_client()` never stores or sends cookies. A check connects to an
+  address ([0015](0015-ssrf-guard.md)), so the shared client's jar could send one
+  site's cookie to any other on it.
