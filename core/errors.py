@@ -20,3 +20,11 @@ class ConflictError(DomainError):
 
 class AuthenticationError(DomainError):
     """The caller did not prove who they are."""
+
+
+class InvalidInputError(DomainError):
+    """The input breaks a rule. `field` names the input it is about."""
+
+    def __init__(self, message: str, field: str) -> None:
+        super().__init__(message)
+        self.field = field
