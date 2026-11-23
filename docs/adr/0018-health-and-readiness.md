@@ -55,7 +55,7 @@ send it traffic, and whether someone should be told. Pulse had one endpoint,
 - Measured: 0.01 s with both up; 2 s for a paused dependency (the timeout); 4 s
   for a stopped container, because the name lookup is slow to fail and
   `getaddrinfo` has no timeout. Both stopped is about 8 s, so a monitor on
-  `/ready` needs `timeout_s` of 10 or more.
+  `/ready` needs `timeout_s` of 10 or more, and so `interval_s` above it.
 - `/ready` costs a database connection and a Redis connection per call, from
   anyone. Cheap, and a proxy in front is where to limit it.
 - **Pulse cannot alert about its own Postgres.** With a monitor on

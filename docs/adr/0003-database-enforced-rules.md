@@ -1,6 +1,6 @@
 # 3. Rules that can race are enforced by Postgres constraints
 
-- Status: accepted
+- Status: accepted, amended 2026-11-22 (a rule over two fields of a row)
 - Date: 2026-11-04 (D3), recorded 2026-11-10
 
 ## Context
@@ -43,3 +43,38 @@ constraints.
 - Single-row rules are not protected against writers that skip the serializer
   (the shell, a data migration). `Check.objects.create(**result)` relies on
   `probe` producing valid values.
+
+## Amendment, 2026-11-22: a rule over two fields of a row
+
+The decision says that rules about a single row cannot race. A rule over two fields
+can: two PATCHes at once, each sending one field, are both fine next to the other
+field as it was, and break the rule together. "`timeout_s` is less than
+`interval_s`" ([0008](0008-one-check-per-interval.md)) is therefore a constraint,
+`ck_monitor_timeout_below_interval`, and nowhere else. The second PATCH waits for
+the first. A PATCH writes only the fields it was sent, so Postgres checks the
+second's field next to what the first stored; writing every field would put the old
+value back. The violation is answered as a 400 on `timeout_s`, not as a 409: the
+input is wrong, nothing clashes. The ranges of single fields stay in validators.
+
+Some stored monitors broke the rule. They could not stay: Postgres checks every
+UPDATE of a row, also under `NOT VALID`, and the claim is one UPDATE over all due
+monitors, so one bad row stops every check. The migration sets their `interval_s` to
+`timeout_s + 1`.
+
+- Raising always works. Lowering `timeout_s` instead would make a slow target that
+  passes today fail, and alert.
+- The migration prints one line per changed monitor to stdout, whatever
+  `PULSE_LOG_LEVEL` is, and nothing else keeps the old values: save its output.
+  `migrate monitors 0012` drops the constraint and does not restore them. The owner
+  is not told; a PATCH of both fields sets a lower `interval_s` again.
+- It takes `LOCK TABLE` first. Without it the migration and a check that is storing
+  its result can deadlock, and a bad row can arrive between the two steps. With it
+  the check waits and succeeds.
+- Code from before the rule, on the migrated database, answers 500 to a pair it used
+  to accept, and logs Postgres's "Failing row contains" detail with it: the monitor's
+  name, URL and assertions. Its claims and checks go on. To go back to such code,
+  run `migrate monitors 0012` first, while this code still runs (README, Releases).
+- Each refused request also makes Postgres write the whole failing row, URL and
+  assertions included, to its own log, and a refused create uses up an id.
+- Rejected: refusing to migrate (a user's rows would block a deploy), and a condition
+  that exempts old rows.
