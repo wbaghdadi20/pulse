@@ -1,4 +1,4 @@
-from core.errors import ConflictError, NotFoundError
+from core.errors import ConflictError, InvalidInputError, NotFoundError
 
 
 class MonitorNotFound(NotFoundError):
@@ -11,6 +11,13 @@ class MonitorNameTaken(ConflictError):
     def __init__(self, name: str) -> None:
         super().__init__(f'A monitor named "{name}" already exists.')
         self.name = name
+
+
+class TimeoutNotBelowInterval(InvalidInputError):
+    def __init__(self, interval_s: int) -> None:
+        super().__init__(
+            f"Must be less than interval_s ({interval_s} s).", field="timeout_s"
+        )
 
 
 class IncidentAlreadyOpen(ConflictError):

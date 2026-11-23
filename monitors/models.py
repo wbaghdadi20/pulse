@@ -3,7 +3,7 @@ from datetime import datetime
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from .validators import validate_http_url
@@ -56,6 +56,12 @@ class Monitor(models.Model):
             # names another user has taken.
             models.UniqueConstraint(
                 fields=["owner", "name"], name="uq_monitor_owner_name"
+            ),
+            # Here and not in the serializer: of two PATCHes at once, each can send
+            # one field.
+            models.CheckConstraint(
+                condition=Q(timeout_s__lt=F("interval_s")),
+                name="ck_monitor_timeout_below_interval",
             ),
         ]
 
