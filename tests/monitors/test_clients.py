@@ -2,7 +2,8 @@
 
 What matters here is how many TCP connections each client opens, and a mocked
 transport has no connections to count. `server` is a throwaway HTTP/1.1 server in
-a thread that counts every connection it accepts.
+a thread that counts every connection it accepts, sets a cookie on every response
+and keeps the Cookie header of every request.
 """
 
 import threading
@@ -16,6 +17,7 @@ from monitors import clients
 
 class CountingServer(ThreadingHTTPServer):
     connections = 0
+    cookies: list[str | None]  # one per request; None if it carried no cookie
 
     @property
     def url(self) -> str:
@@ -23,14 +25,17 @@ class CountingServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    server: CountingServer
     protocol_version = "HTTP/1.1"  # keeps the connection open if the client wants to
 
     def setup(self) -> None:
-        self.server.connections += 1  # type: ignore[attr-defined]
+        self.server.connections += 1
         super().setup()
 
     def do_GET(self) -> None:
+        self.server.cookies.append(self.headers["Cookie"])
         self.send_response(200)
+        self.send_header("Set-Cookie", "session=secret")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -41,6 +46,7 @@ class Handler(BaseHTTPRequestHandler):
 @pytest.fixture
 def server() -> Iterator[CountingServer]:
     with CountingServer(("127.0.0.1", 0), Handler) as httpd:
+        httpd.cookies = []
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         yield httpd
@@ -59,6 +65,20 @@ def test_the_probe_client_opens_a_new_connection_for_every_check(server):
         clients.probe_client().get(server.url)
 
     assert server.connections == 3
+
+
+def test_the_probe_client_never_stores_or_sends_a_cookie(server):
+    """Checks connect by IP: to a cookie jar, two sites on one address are one site."""
+    clients.probe_client.cache_clear()
+    try:
+        client = clients.probe_client()
+        for site in ("acme.example", "globex.example"):
+            client.get(server.url, headers={"Host": site})
+    finally:
+        clients.probe_client.cache_clear()
+
+    assert server.cookies == [None, None]
+    assert list(client.cookies.jar) == []
 
 
 def test_the_webhook_client_reuses_its_connection(server):
