@@ -1,6 +1,7 @@
 # 8. One check per interval: claim in Postgres, lock in Redis
 
-- Status: accepted. Supersedes the due-detection part of [0005](0005-scheduling.md)
+- Status: accepted, amended 2026-11-22 (`timeout_s` below `interval_s`). Supersedes
+  the due-detection part of [0005](0005-scheduling.md)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -122,3 +123,27 @@ Two independent faults, two fixes:
 - The lock is hand-written, about twenty lines, because the mechanism is the
   point of the exercise. `redis.lock.Lock` in redis-py is the same script plus
   blocking and extension, and is what to reach for otherwise.
+
+## Amendment, 2026-11-22: `timeout_s` must be less than `interval_s`
+
+Option 4 is built, and equality is refused too. The rule is a database constraint
+([0003](0003-database-enforced-rules.md)), because two PATCHes can each send one of
+the fields. Checking it under a row lock was rejected: the lock would be held while
+`validate_url` looks the host up.
+
+Monitors that broke the rule got `interval_s = timeout_s + 1`. The timeout was not
+lowered: a check that passes goes on passing, less often.
+
+It is not enough alone, so **the lock stays**. A check can still be running when its
+monitor is queued again:
+
+- A slot waits for the next 10 s tick, so two slots in a row can be queued up to 10 s
+  closer together than `interval_s`: a 15 s monitor is queued 20 s and 10 s apart in
+  turn. A multiple of 10 s keeps its distance, except while its slots fall within
+  milliseconds of a tick, as after downtime. A check that takes longer than the
+  distance makes the next slot be skipped. A `timeout_s` more than 10 s below
+  `interval_s` leaves room for it.
+- The tick and the check are tasks: when every worker process is busy they start
+  late, and two slots can come closer still.
+- A check can run past `timeout_s` ([0010](0010-check-deadline.md)): a connect and a
+  first read can add up to twice it, and trickled headers run to the 75 s kill.

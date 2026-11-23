@@ -226,7 +226,7 @@ flowchart TB
         accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView]<br/>POST /signup, POST /login"]
         views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller<br/>as owner, shape the response"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
-        handler["<b>core/exception_handler.py</b><br/>Domain errors to 401, 404 and 409"]
+        handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 404 and 409"]
         tasks["<b>monitors/tasks.py</b><br/>[Celery tasks]<br/>enqueue_due_checks, run_check, send_alert"]
     end
 
@@ -340,7 +340,7 @@ erDiagram
         boolean is_public "default false"
         varchar method "GET or HEAD"
         smallint expected_status "default 200"
-        smallint timeout_s "1 to 30"
+        smallint timeout_s "1 to 30, less than interval_s"
         int interval_s "at least 10"
         jsonb assertions "nullable"
         timestamptz created_at
@@ -389,6 +389,7 @@ erDiagram
 | `users`     | `uq_user_email` unique `(email)`                                             | signing up twice is a 409, decided by Postgres |
 | `users`     | `ck_user_email_lowercase` check `email = lower(email)`                       | one account per address whatever its case      |
 | `monitors`  | `uq_monitor_owner_name` unique `(owner_id, name)`                            | duplicate name is a 409 for that owner only; also the index behind "my monitors" |
+| `monitors`  | `ck_monitor_timeout_below_interval` check `timeout_s < interval_s`           | `timeout_s` is below `interval_s`, also when two PATCHes each send one of them |
 | `monitors`  | index on `(next_check_at)`                                                   | "which monitors are due" every 10 s            |
 | `checks`    | `checks_monitor_checked_cover` on `(monitor_id, checked_at)`, carrying `ok` and `latency_ms` | the uptime query (answered from the index alone), "last N checks", the status page |
 | `check_hours` | `uq_check_hour_monitor_hour` unique `(monitor_id, hour)`                   | summing an hour up twice replaces its row; also the index behind a monitor's hours |
@@ -744,8 +745,9 @@ table after them lists every record.
 - **Alternatives considered.** The lock alone: duplicates are still queued and
   delivered, only then dropped, and it is correct only while the TTL outlasts
   every check. The claim alone: it cannot stop a check that outlasts its own
-  interval from overlapping the next. Refusing `timeout_s` above `interval_s`,
-  as Prometheus does: a sensible addition, not built.
+  interval from overlapping the next. Refusing a `timeout_s` at or above
+  `interval_s`, as Prometheus does above it: built since, not enough alone, see the
+  record.
 - **Consequences.** Better: measured with three workers for ten minutes, no
   duplicate and no overlap, and a 10 s monitor is checked every 10.0 s. Worse:
   checks are at most once per interval, so a crash between claiming and queueing
@@ -788,8 +790,8 @@ table after them lists every record.
 
 | Limit | Effect | Where it is addressed |
 | ----- | ------ | --------------------- |
-| A check slower than its interval makes the lock skip the next slot | such a monitor is checked every second or third interval | not scheduled: reject `timeout_s` above `interval_s` |
-| The check deadline is only looked at between reads | a target that trickles its response headers runs to the 75 s kill, which records no check | not scheduled: an async client under one deadline |
+| A slot waits for the next 10 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (15 s: 20 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 10 s, or a `timeout_s` more than 10 s below `interval_s` |
+| The check deadline is only looked at between reads | a connect and a first read can add up to twice `timeout_s`, and trickled headers run to the 75 s kill, which records no check; either can skip slots (ADR 0010) | not scheduled: an async client under one deadline |
 | A worker that crashes mid-check leaves its lock for up to 90 s | that monitor is not checked until the lock expires | accepted: the price of a TTL that never expires under a live check |
 | A crash between claiming a monitor and queueing its check | that interval's check is lost, the next one runs | accepted: at most once per interval |
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
