@@ -102,7 +102,7 @@ How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
    is valid for an hour. The examples below assume `$TOKEN` is set and use the
    organization `my-team`.
 
-   Or, instead of this step and the next, `make seed` creates two demo
+   Or, instead of this step and the next, `make seed` creates two development
    organizations with their owners, `acme` (with the `shop` monitors) and `globex`,
    and prints how to log in as each (_Shortcuts_).
 
@@ -219,7 +219,7 @@ response carries an `X-Request-ID` header (see _Logs_).
 | `GET /ready`                                | readiness: Postgres and Redis answer too          | 200     | 503           |
 | `GET /t/<slug>/status`                      | the organization's public status page: state, 90-day uptime, p95, latest incidents of its public monitors | 200 | 404 |
 | `GET /t/<slug>/status/live`                 | the status page as HTML, for a browser: updates by itself | 200 | 404       |
-| `POST /signup`                              | create an account and its organization: `email`, `password`, `organization_name`, `slug`. Answers the account and `organization` (`slug`, `name`, `role`) | 201 | 400, 409, 429 |
+| `POST /signup`                              | create an account and its organization: `email`, `password`, `organization_name`, `slug`. Answers the account and `organization` (`slug`, `name`, `role`) | 201 | 400, 409, 429, 503 |
 | `POST /login`                               | exchange `email` and `password` for a token       | 200     | 400, 401, 429 |
 | `POST /t/<slug>/monitors/`                  | create a monitor                                  | 201     | 400, 409      |
 | `GET /t/<slug>/monitors/?limit&offset` or `?after` | list monitors (paginated)                         | 200     | 400           |
@@ -357,6 +357,8 @@ Dynatrace baselining) learn *metric* baselines and need weeks of history. Source
 
 Idempotent means calling it twice leaves the system in the same state as calling it once.
 
+Monitor paths are under `/t/<slug>/`.
+
 | Endpoint                     | Idempotent? | Why                                                                                                                                                                        |
 | ---------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET` (all)                  | yes         | reads only, changes nothing                                                                                                                                                |
@@ -369,8 +371,8 @@ Idempotent means calling it twice leaves the system in the same state as calling
 
 Postgres, through the Django ORM, with one schema per organization
 ([ADR 0026](docs/adr/0026-schema-per-tenant.md)). `public` holds what is shared:
-`users`, `organizations`, `organization_domains` (each slug, for django-tenants)
-and `memberships` (who is in which organization, with which role). Each
+`users`, `organizations` and `memberships` (who is in which organization, with
+which role). Each
 organization's schema, `org_` and its slug with `_` for `-` (`org_my_team`), holds
 its `monitors`, `checks` (one row per check result), `check_hours`, `incidents`
 (one row per outage; `resolved_at` is empty while it's open) and `alerts`. A new
@@ -395,7 +397,7 @@ Open a SQL shell: `docker compose exec postgres psql -U <user> <db>`.
 
 ### Uptime query and its index
 
-`GET /monitors/<id>/uptime/` runs a single aggregate query; no check rows are
+`GET /t/<slug>/monitors/<id>/uptime/` runs a single aggregate query; no check rows are
 loaded into Python. This is the SQL the ORM generates (`<since>` = now − days):
 
 ```sql
@@ -512,7 +514,8 @@ is moved to where it happened; psql prints errors on a separate stream. Postgres
 answers B's `COMMIT` with `ROLLBACK`, because the transaction had already failed.)
 
 B's insert waits until A commits, then fails. Through the API, 20 concurrent
-`POST /monitors/5/incidents/` requests returned one 201 and nineteen 409s, and no 500s.
+`POST /monitors/5/incidents/` requests (measured before organizations; today's path
+is `/t/<slug>/monitors/5/incidents/`) returned one 201 and nineteen 409s, and no 500s.
 
 ## Scheduled checks and alerts
 
@@ -590,7 +593,7 @@ Payload, for example:
 
 ### Maintenance windows
 
-A planned deploy is not an outage. `PATCH /monitors/<id>/` with
+A planned deploy is not an outage. `PATCH /t/<slug>/monitors/<id>/` with
 `{"maintenance_until": "<ISO datetime in the future>"}` puts a monitor in
 maintenance until then; `null` ends it now. While it lasts, checks still run and are
 saved (uptime stays honest), but the state machine is skipped: no incident opens or
@@ -788,7 +791,7 @@ http://localhost:8100/t/my-team/status/live is the same page for a browser. It a
 `/t/my-team/status` every 5 seconds and redraws when something changed, so an incident
 shows up, and clears, with nobody refreshing.
 
-Most of those requests cost almost nothing. `/status` sends an `ETag`, the page
+Most of those requests cost almost nothing. `/t/<slug>/status` sends an `ETag`, the page
 sends it back as `If-None-Match`, and while nothing has changed the answer is
 `304 Not Modified` with no body:
 
@@ -832,7 +835,7 @@ all missed and all built the page.
 A check is kept as its own row for a week. Before it goes, its hour is summed up
 into one row of `check_hours` per monitor: how many checks, how many failed, and
 their latencies counted in buckets. The hourly rows are kept for 91 days, one
-more than the longest window `/status` and the uptime endpoint read, so neither
+more than the longest window the status page and the uptime endpoint read, so neither
 table grows with time.
 
 Beat queues the job at ten past every hour (`monitors.tasks.roll_up_checks`), and
@@ -1236,16 +1239,18 @@ variable's name. `tests/config/` covers them with Hypothesis.
   `column "owner_id" ... contains null values`): the user model changed and
   monitors now need an owner, so a database from before D8 cannot be migrated.
   Reset it with `docker compose down -v`, start the stack and run `migrate_all`.
-- **A monitor's `interval_s` is higher after `migrate`**: its `timeout_s` was not
+- **A monitor's `interval_s` is higher after `make migrate`**: its `timeout_s` was not
   below it, so `monitors.0013` set it to `timeout_s + 1`. The old value is only in
   that command's output, one line per monitor: save it. A PATCH of both fields sets
   a lower one.
 - **After pulling ticket 1 (organizations)**, a database from before cannot be
   migrated: its monitors are in `public`. Recreate it, which deletes its data:
   `docker compose down -v`, then `docker compose run --rm api python manage.py migrate_all`
-  (Quick start, step 4). `make up` runs the second command too.
-- **Signup answers 503**: with `Retry-After: 5`, other signups were being created
-  and this one waited longer than `PULSE_SIGNUP_LOCK_TIMEOUT_MS`; try again. With
+  (Quick start, step 4). `make up` runs the second command too. A kept test
+  database is from before too: run the tests once with `--create-db`.
+- **Signup answers 503**: with `Retry-After: 5`, other signups were being created,
+  or another with the same email had not finished, and this one waited longer than
+  `PULSE_SIGNUP_LOCK_TIMEOUT_MS`; try again. With
   `Retry-After: 30`, the template schema is missing, or behind or ahead of the
   code that is running (the log says which, under `organization not created`):
   `make migrate` with the deployed code, or finish the deploy.
@@ -1332,7 +1337,9 @@ docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py
 It drops the constraint; the raised intervals stay. Without it the older code
 answers 500 to such a pair, and that error's log line carries Postgres's "Failing
 row contains" detail: the monitor's name, URL and assertions, which the logs
-otherwise never hold (SECURITY.md).
+otherwise never hold (SECURITY.md). Once organizations are released, no version
+without `monitors.0013` can run on the database at all: it is from before them, and
+looks for monitors in `public`.
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
@@ -1427,7 +1434,7 @@ always an environment variable or a host name.
 ### Tests
 
 ```bash
-docker compose exec api pytest            # run everything (~8 s)
+docker compose exec api pytest            # run everything
 docker compose exec api pytest -n auto    # the same on every core, one test database per worker
 docker compose exec api pytest --cov      # with a coverage report
 docker compose exec api pytest --create-db  # after a new migration (tests reuse the DB otherwise)

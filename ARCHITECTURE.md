@@ -251,7 +251,7 @@ flowchart TB
 
     subgraph infra ["Infrastructure"]
         accmodels["<b>accounts/models.py</b><br/>[Django ORM, argon2]<br/>User: email and password hash"]
-        orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization, Domain, Membership,<br/>in public"]
+        orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization, Membership,<br/>in public"]
         models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its assignee, Check,<br/>Incident, Alert, in each organization's schema"]
         clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>probe_client, webhook_client,<br/>redis_client"]
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
@@ -336,7 +336,7 @@ settings, the public and the tenant URLs, the Celery app, typed environment read
 
 ## Data model
 
-`users`, `organizations`, `organization_domains` and `memberships` are in
+`users`, `organizations` and `memberships` are in
 `public`. Every other table is in each organization's schema, and in the template
 schema new organizations are cloned from. A tenant table may point at a shared
 one; a shared one never points into a tenant.
@@ -345,7 +345,6 @@ one; a shared one never points into a tenant.
 erDiagram
     USER |o--o{ MEMBERSHIP : "has"
     ORGANIZATION ||--o{ MEMBERSHIP : "has"
-    ORGANIZATION ||--o{ DOMAIN : "is found by"
     MEMBERSHIP |o--o{ MONITOR : "is assigned, across schemas"
     MONITOR ||--o{ CHECK : "is checked by"
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
@@ -364,12 +363,6 @@ erDiagram
         varchar slug UK "in every URL, never changes"
         varchar schema_name UK "org_ and the slug"
         timestamptz created_at
-    }
-    DOMAIN {
-        bigint id PK
-        varchar domain UK "the slug, for django-tenants"
-        bigint tenant_id FK
-        boolean is_primary
     }
     MEMBERSHIP {
         bigint id PK
@@ -448,10 +441,11 @@ erDiagram
 
 Nothing in `public` reaches into a tenant schema: deleting a user would keep their
 memberships, with `user_id` set to null, and their monitors, still assigned to
-those memberships. So accounts are not deleted (Known limits). Deleting a monitor cascades to its checks, hourly sums, incidents
-and alerts. A check is kept for a week and its
-hour's sums for 91 days, so `checks` and `check_hours` depend on the number of
-monitors and not on how long Pulse has run ([ADR 0024](docs/adr/0024-check-retention.md)).
+those memberships. No API call deletes an account (Known limits). Deleting a
+monitor cascades to its checks, hourly sums, incidents and alerts. A check is kept
+for a week and its hour's sums for 91 days, so `checks` and `check_hours` depend on
+the number of monitors and not on how long Pulse has run
+([ADR 0024](docs/adr/0024-check-retention.md)).
 
 ## Flows
 
@@ -489,14 +483,14 @@ sequenceDiagram
 
     Operator->>M: GET /t/acme/monitors/, Authorization: Bearer token
     alt acme not yet known to this process
-        M->>DB: SELECT the schema of domain acme, in public
+        M->>DB: SELECT the schema of organization acme, in public
         Note over M: unknown slug: 404. Known ones are kept, slug to schema only: it never changes
     end
     M->>A: the connection is in org_acme
     A->>J: verify: signature, algorithm, exp, sub
     A->>DB: SET search_path org_acme, public, then SELECT membership JOIN user JOIN organization WHERE user = sub AND schema_name = org_acme
     Note over A: bad or expired token, or no such user: 401 with WWW-Authenticate. A user who is not a member: 404 (IsMember)
-    A->>T: request.user, request.auth the membership, request.tenant its organization (for later code)
+    A->>T: request.user, request.auth the membership
     T->>C: add rl:api:address:minute, INCR
     T->>V: get
     V->>DB: monitors WHERE assignee_id = the membership, in org_acme only
@@ -728,7 +722,7 @@ table after them lists every record.
   fails instead of reading the wrong one. Worse: one `SET search_path` more per
   request; migrations run once per schema, the template first; every task must
   carry its schema; the assignee is kept valid by code, not by Postgres; signups
-  serialize on the clone function.
+  queue on Pulse's clone lock.
 - Full record: [0026](docs/adr/0026-schema-per-tenant.md).
 
 ### Scheduling: Celery workers and one beat tick
@@ -904,4 +898,8 @@ table after them lists every record.
 | Beat's tick visits every organization in turn | about 1.2 ms per idle organization: the 10 s tick's 1 s budget is reached near 850 | not scheduled: one claim task per organization, ADR 0026 |
 | The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; ticket 3 adds the lifecycle check |
 | An unknown slug is Django's HTML 404 | no JSON body for `/t/<unknown>/...` | subtask 1.3 |
-| Accounts cannot be deleted or deactivated yet | deleting one in `public` would leave its monitors assigned to a membership with no account | ticket 3: deletion, moving a leaver's monitors first |
+| No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | ticket 3: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: not scheduled |
+| A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | ticket 3: roles |
+| No `GET /me/organizations` | a client learns its slugs from signup, not from the API | subtask 1.3 |
+| No CORS for the status API | a browser page on another origin cannot read `/t/<slug>/status` | subtask 1.5 |
+| `migrate_all` and the hourly roll-up have no `lock_timeout` | a lock held on one organization's table makes them wait; the tick gives up after 1 s instead (ADR 0026) | ticket 7 |
