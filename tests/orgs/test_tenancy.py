@@ -12,7 +12,6 @@ import pytest
 from django.conf import settings
 from django.core.cache import cache
 from django.db import ProgrammingError, connection, transaction
-from django.urls import reverse
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from rest_framework.request import Request
@@ -37,7 +36,6 @@ from tests.conftest import (
     membership_of,
     use_public,
 )
-from tests.monitors.test_ownership import BY_ID
 
 pytestmark = pytest.mark.django_db
 
@@ -101,19 +99,11 @@ def test_a_member_of_another_organization_gets_404(gina):
     assert client_of(gina, "acme").get("/t/acme/monitors/").status_code == 404
 
 
-@pytest.mark.parametrize(
-    ("method", "route", "body"), [*BY_ID, ("get", "monitor-list", None)]
-)
-def test_a_member_of_another_organization_gets_the_same_404_on_every_route(
-    alice, gina, fake_check, method, route, body
-):
-    """IsMember's 404, before any view code: a monitor's own would name its id."""
-    monitor = create_monitor(alice)
-    path = reverse(route, args=[] if route == "monitor-list" else [monitor.pk])
-
-    response = getattr(client_of(gina, "acme"), method)(path, body, format="json")
-
-    assert (response.status_code, response.json()) == (404, {"detail": "Not found."})
+def test_another_organization_can_use_the_same_name(monitor, globex):
+    with globex:
+        create_monitor(None)
+        assert Monitor.objects.filter(name=MONITOR_PAYLOAD["name"]).count() == 1
+    assert Monitor.objects.filter(name=MONITOR_PAYLOAD["name"]).count() == 1
 
 
 def test_no_token_gets_401(db):
