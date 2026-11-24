@@ -12,6 +12,7 @@ import pytest
 from django.conf import settings
 from django.core.cache import cache
 from django.db import ProgrammingError, connection, transaction
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from rest_framework.request import Request
@@ -36,6 +37,7 @@ from tests.conftest import (
     membership_of,
     use_public,
 )
+from tests.monitors.test_ownership import BY_ID
 
 pytestmark = pytest.mark.django_db
 
@@ -97,6 +99,21 @@ def test_the_same_id_in_two_organizations_is_two_monitors(alice, globex, gina):
 
 def test_a_member_of_another_organization_gets_404(gina):
     assert client_of(gina, "acme").get("/t/acme/monitors/").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("method", "route", "body"), [*BY_ID, ("get", "monitor-list", None)]
+)
+def test_a_member_of_another_organization_gets_the_same_404_on_every_route(
+    alice, gina, fake_check, method, route, body
+):
+    """IsMember's 404, before any view code: a monitor's own would name its id."""
+    monitor = create_monitor(alice)
+    path = reverse(route, args=[] if route == "monitor-list" else [monitor.pk])
+
+    response = getattr(client_of(gina, "acme"), method)(path, body, format="json")
+
+    assert (response.status_code, response.json()) == (404, {"detail": "Not found."})
 
 
 def test_no_token_gets_401(db):
@@ -401,24 +418,30 @@ def test_a_tick_that_beat_could_not_send_on_time_is_dropped_and_one_has_a_limit(
     assert tasks.enqueue_due_checks.time_limit == tasks.TICK_TIME_LIMIT_S == 60
 
 
-def test_the_roll_up_sums_hours_in_every_organization(acme, globex):
-    two_hours_ago = timezone.now() - timedelta(hours=2)
+def test_the_roll_up_sums_and_prunes_in_every_organization(acme, globex, settings):
+    now = timezone.now()
+    two_hours_ago = now - timedelta(hours=2)
+    kept_long_enough = now - timedelta(days=settings.PULSE_RAW_CHECK_DAYS + 1)
     for org in (acme, globex):
         with org:
             monitor = create_monitor(None)
-            Check.objects.create(
-                monitor=monitor,
-                checked_at=two_hours_ago,
-                ok=True,
-                status_code=200,
-                latency_ms=10,
-            )
+            for checked_at in (two_hours_ago, kept_long_enough):
+                Check.objects.create(
+                    monitor=monitor,
+                    checked_at=checked_at,
+                    ok=True,
+                    status_code=200,
+                    latency_ms=10,
+                )
 
     tasks.roll_up_checks()
 
-    assert CheckHour.objects.count() == 1
-    with globex:
-        assert CheckHour.objects.count() == 1
+    for org in (acme, globex):
+        with org:
+            assert CheckHour.objects.filter(hour__gt=kept_long_enough).count() == 1
+            assert list(Check.objects.values_list("checked_at", flat=True)) == [
+                two_hours_ago
+            ], f"the old check is pruned in {org.slug}"
 
 
 def test_one_organization_failing_does_not_stop_the_roll_up_for_the_others(
