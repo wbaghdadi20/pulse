@@ -50,6 +50,6 @@ changes it with no redeploy. Tasks take ids and load the row fresh.
 Monitors live in one schema per organization ([ADR 0026](0026-schema-per-tenant.md)).
 Beat still queues one `enqueue_due_checks` every 10 s; the task enters each
 organization's schema in turn and claims its due monitors there, and each
-`run_check` message carries the schema it was queued from. A tick expires after
-10 s, its period, so one beat could not send on time is dropped rather than run
-right before the next; the task's hard time limit is 60 s.
+`run_check` message carries the schema it was queued from. A tick no worker has
+started within 10 s of being queued expires, since the next one is already queued;
+the task's hard time limit is 60 s.

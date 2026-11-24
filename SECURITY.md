@@ -208,7 +208,7 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
 - `X-Forwarded-For` is ignored unless `PULSE_NUM_PROXIES` says a proxy is in front.
   DRF's default believes the header, which lets a client claim a new address on
   every request.
-- `/health` and `/status` are not limited.
+- `/health`, `/ready` and `/t/<slug>/status` are not limited.
 
 After:
 
@@ -318,10 +318,10 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 
 | Limit | Effect |
 | ----- | ------ |
-| A token cannot be revoked | a stolen token works until it expires (one hour by default). No API call deletes or deactivates an account either: ticket 3 brings deactivation; deleting an account is not scheduled |
+| A token cannot be revoked | a stolen token works until it expires (one hour by default). No API call deletes or deactivates an account either: ticket 3 brings deactivation; deleting an account comes later |
 | Signup answers 409 for a registered email | it reveals who has an account. Hiding that needs email verification |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
-| Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 850 idle organizations. Limits are ticket 5's |
+| Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are ticket 5's |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; revisited in subtask 1.3 |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
