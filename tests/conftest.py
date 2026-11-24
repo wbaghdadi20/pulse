@@ -295,8 +295,17 @@ def default_owner() -> User:
     existing = User.objects.filter(email=OWNER_EMAIL).first()
     user = existing or User.objects.create_user(OWNER_EMAIL)
     if in_organization():
+        assert_in_acme("the default account")
         membership_of(user)
     return user
+
+
+def assert_in_acme(what: str) -> None:
+    """Defaults grant access in acme only: elsewhere a test that expects a 404 could
+    pass because the fixture made the caller a member."""
+    assert current_schema() == "org_acme", (
+        f"{what} is acme's; in {current_schema()} the test names its own member"
+    )
 
 
 def membership_of(user: User, org: Organization | None = None) -> Membership:
@@ -318,6 +327,7 @@ def create_monitor(
     test says otherwise it is assigned to the default owner's membership, created
     if needed (None: to nobody). It skips the services' assignee check."""
     if assignee == "default":
+        assert_in_acme("the default assignee")
         assignee = membership_of(default_owner())
     return Monitor.objects.create(assignee=assignee, **{**MONITOR_PAYLOAD, **fields})
 
@@ -350,7 +360,7 @@ def client_for(user: User, slug: str = "acme") -> APIClient:
 
 @pytest.fixture
 def user(db) -> User:
-    """The account that owns what the other fixtures create."""
+    """The account the other fixtures assign monitors to."""
     return default_owner()
 
 
