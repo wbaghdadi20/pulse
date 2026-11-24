@@ -30,7 +30,8 @@ credentials at all.
   `PULSE_JWT_TTL_SECONDS`). `accounts.authentication.JWTAuthentication` reads it
   from `Authorization: Bearer <token>`.
 - `IsAuthenticated` is the default for every view. A view is public only by
-  subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9), `/status`, `/signup`, `/login`.
+  subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
+  `/t/<slug>/status`, `/signup`, `/login`.
 - A missing, malformed, expired or forged token, or one whose account was deleted,
   answers 401 with `WWW-Authenticate: Bearer`.
 - An unknown email and a wrong password get the same 401 and the same body, and
@@ -72,8 +73,8 @@ filter by owner in the query itself (`WHERE id = %s AND owner_id = %s`), and eve
 view reaches a monitor through them. The owner is a required argument, so a call
 that leaves it out does not type-check. Someone else's monitor answers 404 with
 the same body as an id that was never used; 403 would confirm the id exists.
-Monitor names are unique per owner, not across everyone: a 409 for a name another
-user has would leak it.
+Monitor names were unique per owner, not across everyone: a 409 for a name another
+user has would leak it. Since ticket 1 they are unique per organization (below).
 
 After:
 
@@ -94,7 +95,8 @@ alice GET -> 200
 to reach a monitor by id (read, edit, delete, check, uptime, open an incident),
 the body matches that of an unused id, and nothing changed afterwards. One test
 compares that list with the URL configuration, so a new `/monitors/<id>/...` route
-fails until it is covered. With the owner filter removed, 15 of the 19 tests fail.
+fails until it is covered. With the assignee filter removed, 15 of its 21 tests
+fail.
 
 The public status page is the deliberate exception: it shows the monitors of every
 member of the organization, but only those with `is_public` set (default off), and nothing about the
@@ -316,7 +318,7 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 
 | Limit | Effect |
 | ----- | ------ |
-| A token cannot be revoked | a stolen token works until it expires (one hour by default). Accounts cannot be deleted or deactivated yet either (ticket 3) |
+| A token cannot be revoked | a stolen token works until it expires (one hour by default). No API call deletes or deactivates an account either: ticket 3 brings deactivation; deleting an account is not scheduled |
 | Signup answers 409 for a registered email | it reveals who has an account. Hiding that needs email verification |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 850 idle organizations. Limits are ticket 5's |
