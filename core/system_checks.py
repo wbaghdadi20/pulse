@@ -130,7 +130,7 @@ def check_bounded_settings(
         MIN_SIGNUP_LOCK_TIMEOUT_MS,
         MAX_SIGNUP_LOCK_TIMEOUT_MS,
         id="pulse.E012",
-        hint="Set it in .env. A signup waiting longer for its turn answers 503.",
+        hint="Set it in .env. A signup waiting longer for a lock answers 503.",
     )
     return errors
 
