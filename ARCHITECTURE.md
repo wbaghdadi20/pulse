@@ -484,7 +484,7 @@ sequenceDiagram
     Operator->>M: GET /t/acme/monitors/, Authorization: Bearer token
     alt acme not yet known to this process
         M->>DB: SELECT the schema of organization acme, in public
-        Note over M: unknown slug: 404. Known ones are kept, slug to schema only: it never changes
+        Note over M: unknown slug: JSON 404, the same as a non-member's. Known ones are kept, slug to schema only: it never changes
     end
     M->>A: the connection is in org_acme
     A->>J: verify: signature, algorithm, exp, sub
@@ -500,6 +500,25 @@ sequenceDiagram
 DRF runs authentication, then permissions, then throttles, then the view. `/login`
 has no authentication step, so its throttle is the first thing that runs. A
 request makes one statement more than before tenants, the `SET search_path`.
+
+Every `/t/<slug>/` URL answers in one order: an unknown slug 404 (the middleware,
+before DRF); the status API 200 (no authentication at all); no token or an invalid
+one 401 (`JWTAuthentication`, `IsAuthenticated`); a valid token that is not an
+active member 404 (`IsMember`). The two 404s are the same body and headers: DRF's
+`Allow` header is left off every 404 (`core/exception_handler.py`), and the
+middleware sits inside `CommonMiddleware`, so both get its `Content-Length`. What
+Django answers outside DRF's views (an unknown path, an unhandled error, a refused
+host or CSRF token) comes from `core/views.py`'s handlers, in JSON; with `DEBUG`
+on, the 400, 404 and 500 among them are Django's debug pages instead (README,
+Conventions). Every answer passes `RequestIDMiddleware` on the way out, so each
+has its `X-Request-ID` and its `request finished` line. `tests/orgs/test_every_route.py`
+calls every route and method, as three callers, from the URL configuration, and
+checks that each tenant view, once DRF's checks have run, has the connection in
+the request's schema.
+
+`GET /me/organizations` is outside `/t/`: the token's user (the statement every
+authenticated request makes), then the user's active memberships with their
+organizations, by name, in one query.
 
 ### Check now: `POST /t/<slug>/monitors/<id>/check/`
 
@@ -893,14 +912,12 @@ table after them lists every record.
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |
 | Anyone can sign up, and each signup creates a schema that stays | only 5 signups a minute per address bound it; every organization adds to the catalog, to `migrate_all`, and about 1.35 ms to beat's tick (1 s budget: about 750 idle organizations) | ticket 5 (P2-5): limits |
-| A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request | subtask 1.3 |
+| A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request: unknown slugs are not remembered, so made-up ones cannot fill memory | later: a rate limit on unknown slugs |
 | The catcher deduplicates by `alert_id` alone | alert ids repeat across organizations, so Globex's alert 1 is dropped as a repeat of Acme's | subtask 1.4: by organization and `alert_id` |
 | Log lines carry the request id, not the organization | a line cannot be tied to its organization without the request | subtask 1.4 |
 | Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
 | The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; ticket 3 adds the lifecycle check |
-| An unknown slug is Django's HTML 404 | no JSON body for `/t/<unknown>/...` | subtask 1.3 |
 | No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | ticket 3: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: later |
 | A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | ticket 3: roles |
-| No `GET /me/organizations` | a client learns its slugs from signup, not from the API | subtask 1.3 |
 | No CORS for the status API | a browser page on another origin cannot read `/t/<slug>/status` | subtask 1.5 |
 | `migrate_all`, the hourly roll-up, `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's own claim gives up after 1 s, but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | ticket 7: a lock timeout on the worker's connections, or the tick on its own queue |

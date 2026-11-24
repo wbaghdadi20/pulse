@@ -1,6 +1,6 @@
 # 2. Thin views and tasks over a service layer, the ORM as the repository
 
-- Status: accepted
+- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.3)
 - Date: 2026-11-03 (D2), recorded 2026-11-10
 
 ## Context
@@ -42,3 +42,33 @@ do not copy it.
 - `PATCH` validates with a serializer that has no instance, then the service sets
   the fields. Validation that needs the old and new value together would have to
   move into the service.
+
+## Amended 2026-11-24 (ticket 1, subtask 1.3)
+
+Some answers never reach `core/exception_handler.py`: an unknown slug (the tenant
+middleware), an unknown path, an unhandled error, a host not allowed, a refused
+CSRF token, a method the live status page refuses. Django answered those with HTML
+pages, or with an empty body labelled HTML.
+
+- `core/views.py` has Django's error handlers (`handler400`, `handler403`,
+  `handler404`, `handler500` in both URLconfs, and `CSRF_FAILURE_VIEW`). Each
+  answers `{"detail": ...}`, rendered as DRF renders, so a 404 there and DRF's
+  `NotFound` are the same bytes. The tenant middleware returns the same 404 for an
+  unknown slug instead of raising `Http404`, and the live status page refuses
+  other methods than GET with `core.views.get_only`, a 405 like DRF's.
+- JSON is the only renderer, and `core.negotiation.AlwaysJSON` ignores `Accept`.
+  The browsable API is gone: it answered browsers in HTML, errors included, and it
+  cannot send a Bearer token. With JSON only and DRF's negotiation, `Accept:
+  text/html` would be a 406 before any 401 or 404.
+- No 404 carries `Allow`: DRF adds one from the view's methods, so a non-member's
+  404 differed from an unknown slug's. A second renderer would bring back DRF's
+  `Vary: Accept` on DRF's answers only, and the two would differ again.
+- `CsrfViewMiddleware` stays, although nothing it protects exists today (no
+  cookies, no sessions; DRF's views are exempt): it would matter again if cookie
+  authentication came back. Its refusal is a JSON 403.
+- Options left: a middleware that rewrites every HTML error into JSON (it would
+  also have to undo Django's debug pages); answering with JSON even with `DEBUG`
+  on. Chosen: Django's own handlers. With `DEBUG` on, Django's debug pages stay
+  for an unknown path (404), a refused request such as a host not allowed (400)
+  and an unhandled error (500), as a development aid; the unknown slug's 404 and
+  the CSRF 403 are JSON either way. Tests and CI run with `DEBUG` off.

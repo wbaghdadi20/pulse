@@ -207,11 +207,29 @@ the commands it runs, and they are the ones in the table above and in
 
 Built with Django REST framework. The first six endpoints are public. Every
 other one needs `Authorization: Bearer <token>`: without a valid token it answers
-401. Endpoints about the person or the process are at the root; everything about
-monitors is an organization's, under `/t/<slug>/`, and runs in that organization's
-schema. There, an unknown slug answers 404, a valid token that is not a member of
-the organization 404 too, and a monitor assigned to someone else 404. Every
-response carries an `X-Request-ID` header (see _Logs_).
+401. Endpoints about the person or the process are at the root (`/signup`,
+`/login`, `/me/...`); everything about monitors is an organization's, under
+`/t/<slug>/`, and runs in that organization's schema. Every response carries an
+`X-Request-ID` header (see _Logs_), and every answer is JSON except the live status
+page.
+
+**The response contract.** Every `/t/<slug>/` URL answers in this order:
+
+1. A slug that does not exist: 404 for everyone, with a token or without.
+2. The status API of an existing organization (`/t/<slug>/status`,
+   `/t/<slug>/status/live`): 200, no token needed.
+3. Any other endpoint with no token or an invalid one: 401.
+4. A valid token that is not an active member of the organization: 404.
+5. A member whose role does not allow the action: 403 (comes with roles, ticket 3).
+
+The 404s of rows 1 and 4 are the same answer, `{"detail": "Not found."}`, with the
+same headers: a non-member cannot tell an organization they are not in from one
+that does not exist. Slugs are not secret, though: every organization's status
+page is public. Inside the organization, a monitor assigned to someone else is a
+404 too, the same as an id never used. `tests/orgs/test_every_route.py` calls
+every route with every method it allows as a member, as a member of another
+organization and as a person in no organization; a new endpoint fails it until it
+has a case there.
 
 | Method + URL                                | Does                                              | Success | Errors        |
 | ------------------------------------------- | ------------------------------------------------- | ------- | ------------- |
@@ -221,6 +239,7 @@ response carries an `X-Request-ID` header (see _Logs_).
 | `GET /t/<slug>/status/live`                 | the status page as HTML, for a browser: updates by itself | 200 | 404       |
 | `POST /signup`                              | create an account and its organization: `email`, `password`, `organization_name`, `slug`. Answers the account and `organization` (`slug`, `name`, `role`) | 201 | 400, 409, 429, 503 |
 | `POST /login`                               | exchange `email` and `password` for a token       | 200     | 400, 401, 429 |
+| `GET /me/organizations`                     | the organizations you are a member of, by name: `[{"slug", "name", "role"}]`, `[]` for none. Not paginated | 200 | 401 |
 | `POST /t/<slug>/monitors/`                  | create a monitor                                  | 201     | 400, 409      |
 | `GET /t/<slug>/monitors/?limit&offset` or `?after` | list monitors (paginated)                         | 200     | 400           |
 | `GET /t/<slug>/monitors/<id>/`              | get one monitor                                   | 200     | 404           |
@@ -272,6 +291,17 @@ Conventions:
 
 - **Invalid input returns 400** with one message per field. That is DRF's
   convention (FastAPI uses 422).
+- **Errors are JSON**, whatever the `Accept` header asks for: `{"detail": ...}`,
+  or one message per field for a 400. That includes what Django answers before
+  or after DRF: an unknown path (404 `{"detail": "Not found."}`), an unhandled
+  error (500 `{"detail": "Server error."}`, its traceback only in the log), a host
+  not in `DJANGO_ALLOWED_HOSTS` (400), a refused CSRF token (403). There is no
+  browsable API: it answered browsers in HTML and cannot send a Bearer token.
+  With `DJANGO_DEBUG=true` (development), three answers are Django's HTML debug
+  pages instead: an unknown path (404, with the URL list), a refused request such
+  as a host not allowed (400) and an unhandled error (500), both with the
+  traceback. An unknown slug's 404 and a refused CSRF token's 403 are JSON either
+  way. [ADR 0002](docs/adr/0002-layering.md).
 - **URLs end with a slash** (`/t/<slug>/monitors/`), the Django convention. A `POST` without
   the slash fails, because Django can't redirect a `POST` and keep its body.
 - **Pagination** uses `?limit=` (default 20, max 100) and `?offset=`. The response is
