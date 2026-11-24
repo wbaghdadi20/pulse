@@ -33,10 +33,10 @@ define require_loadtest_api
 	|| { echo "api is not running as it is load-tested. First: make loadtest-up"; exit 1; }
 endef
 
-# The load test's seed and users predate organizations; subtask 1.3 adapts them
+# The load test's seed and users predate organizations; subtask 1.6 adapts them
 # and removes this.
 define until_organizations
-@echo "The load test does not know organizations yet: subtask 1.3 adapts it (LOADTEST.md)"; exit 1
+@echo "The load test does not know organizations yet: subtask 1.6 adapts it (LOADTEST.md)"; exit 1
 endef
 
 .DEFAULT_GOAL := help
