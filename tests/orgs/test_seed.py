@@ -1,4 +1,5 @@
-"""make seed: two demo organizations with an owner each, shop's monitors in acme."""
+"""make seed: two development organizations with an owner each, shop's monitors in
+acme."""
 
 import re
 from pathlib import Path
@@ -26,7 +27,7 @@ def seeded(settings) -> None:
     call_command("seed_demo", stdout=None)  # again: nothing is added twice
 
 
-def test_each_demo_organization_has_an_owner(seeded):
+def test_each_development_organization_has_an_owner(seeded):
     owners = Membership.objects.filter(role="owner", user__email__endswith=".test")
 
     assert sorted(owners.values_list("organization__slug", "user__email")) == [
