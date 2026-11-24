@@ -156,6 +156,14 @@ def test_the_nonce_is_new_for_every_response(anon):
     assert first != second
 
 
-@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
-def test_the_live_page_only_answers_get(anon, method):
-    assert getattr(anon, method)("/status/live").status_code == 405
+@pytest.mark.parametrize(
+    "method", ["post", "put", "patch", "delete", "head", "options", "trace"]
+)
+def test_the_live_page_only_answers_get_and_refuses_the_rest_in_json(anon, method):
+    response = anon.generic(method.upper(), "/status/live")
+
+    assert response.status_code == 405
+    assert response.headers["Content-Type"] == "application/json"
+    assert response.headers["Allow"] == "GET"
+    if method != "head":
+        assert response.json() == {"detail": f'Method "{method.upper()}" not allowed.'}
