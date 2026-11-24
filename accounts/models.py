@@ -21,7 +21,8 @@ class UserManager(BaseUserManager["User"]):
 
 
 class User(AbstractBaseUser):
-    """Who owns a monitor. Hashing and checking the password are Django's."""
+    """A person who can log in; their memberships say where. Hashing and checking the
+    password are Django's."""
 
     email = models.EmailField()
     password = models.CharField(max_length=128, db_column="password_hash")

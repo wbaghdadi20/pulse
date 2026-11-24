@@ -40,7 +40,10 @@ DEMO_MONITORS: list[dict[str, Any]] = [
 
 
 class Command(BaseCommand):
-    help = "Two demo organizations with an owner each, and the shop monitors in acme."
+    help = (
+        "Two development organizations with an owner each, and the shop monitors in "
+        "acme."
+    )
 
     def handle(self, *args: Any, **options: Any) -> None:
         # Known accounts with known passwords: never in a deployment.

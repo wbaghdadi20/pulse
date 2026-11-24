@@ -1,5 +1,6 @@
 """POST /signup: an account is created once, and its password is never kept or shown.
-What it creates besides the account, the organization: tests/orgs/test_organizations.py"""
+What it creates besides the account, the organization:
+tests/accounts/test_signup_organization.py"""
 
 import pytest
 from django.db import IntegrityError, transaction
