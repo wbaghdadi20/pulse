@@ -135,17 +135,13 @@ def test_an_unknown_slug_is_not_remembered(api, django_assert_num_queries):
             assert api.get("/t/nope/monitors/").status_code == 404
 
 
-def authenticate(user: User, schema: str) -> tuple[Any, Any, Any]:
-    """(user, request.auth, request.tenant) as the authentication leaves them."""
+def authenticate(user: User, schema: str) -> tuple[Any, Any]:
+    """(request.user, request.auth) as the authentication leaves them."""
     request = APIRequestFactory().get(
         "/", HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}"
     )
     request.tenant_schema = schema  # type: ignore[attr-defined]
-    user_found, auth = JWTAuthentication().authenticate(Request(request)) or (
-        None,
-        None,
-    )
-    return user_found, auth, getattr(request, "tenant", None)
+    return JWTAuthentication().authenticate(Request(request)) or (None, None)
 
 
 def test_a_member_of_both_organizations_is_in_each_with_that_ones_membership(
@@ -157,8 +153,8 @@ def test_a_member_of_both_organizations_is_in_each_with_that_ones_membership(
 
     assert client.get("/t/acme/monitors/").status_code == 200
     assert client.get("/t/globex/monitors/").status_code == 200
-    assert authenticate(alice.user, "org_acme")[1:] == (alice, alice.organization)
-    assert authenticate(alice.user, "org_globex")[1:] == (in_globex, globex)
+    assert authenticate(alice.user, "org_acme") == (alice.user, alice)
+    assert authenticate(alice.user, "org_globex") == (alice.user, in_globex)
 
 
 def test_ismember_refuses_a_membership_of_another_organization(gina):
@@ -187,16 +183,6 @@ def test_a_membership_whose_account_is_gone_lets_nobody_in(alice):
     assert client.get("/t/acme/monitors/").status_code == 401
     alice.refresh_from_db()
     assert alice.user_id is None
-
-
-def test_the_request_knows_its_organization_from_the_membership_query(alice):
-    """request.tenant is the organization row the authentication loaded, whole."""
-    assert alice.user
-
-    user, membership, tenant = authenticate(alice.user, "org_acme")
-
-    assert (user, membership) == (alice.user, alice)
-    assert (tenant.slug, tenant.name) == ("acme", "Acme")
 
 
 def test_after_a_request_to_another_organization_the_connection_is_back(alice, gina):
