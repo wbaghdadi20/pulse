@@ -42,4 +42,9 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
         exc = exceptions.ValidationError({exc.field: [str(exc)]})
     elif isinstance(exc, UnavailableError):
         exc = Unavailable(str(exc), wait=exc.retry_after)
-    return drf_exception_handler(exc, context)
+    response = drf_exception_handler(exc, context)
+    if response is not None and response.status_code == 404 and "view" in context:
+        # DRF would add Allow from the view's methods: a non-member's 404 would then
+        # differ from an unknown slug's, which has no view.
+        context["view"].headers.pop("Allow", None)
+    return response
