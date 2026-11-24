@@ -97,3 +97,16 @@ def test_deleting_a_membership_in_public_never_touches_an_organization(alice):
 
     with Organization.objects.get(slug="acme"):
         assert Monitor.objects.get(pk=monitor.pk).assignee_id == alice.pk
+
+
+def test_a_deleted_account_leaves_its_monitors_assigned_and_checked(monitor, user):
+    """No API call deletes an account: this is what a delete from the shell does
+    today. Removing a member, which unassigns their monitors, comes in ticket 3."""
+    membership = Membership.objects.get(user=user)
+
+    user.delete()
+
+    membership.refresh_from_db()
+    assert membership.user_id is None
+    assert Monitor.objects.get(pk=monitor.pk).assignee_id == membership.pk
+    assert services.claim_due_monitors() == [(monitor.pk, monitor.interval_s)]

@@ -1,15 +1,15 @@
 """A monitor exists only for the member it is assigned to. To any other member of the
 organization its id answers 404, the same as an id that was never used: 403 would
-confirm that the monitor is there. Other organizations: tests/orgs/test_tenancy.py."""
+confirm that the monitor is there. Members of other organizations, and people in
+none: the tenancy test, tests/orgs/test_every_route.py."""
 
 import pytest
 from django.urls import reverse
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from monitors import services, urls
+from monitors import urls
 from monitors.models import Check, Incident, Monitor
-from orgs.models import Membership
 from tests.conftest import (
     MONITOR_PAYLOAD,
     client_for,
@@ -134,23 +134,3 @@ def test_renaming_to_a_colleagues_name_is_a_409_too(api, monitor, other_user):
 
     assert response.status_code == 409
     assert response.json() == {"detail": 'A monitor named "theirs" already exists.'}
-
-
-def test_another_organization_can_use_the_same_name(monitor, globex):
-    with globex:
-        create_monitor(None)
-        assert Monitor.objects.filter(name=MONITOR_PAYLOAD["name"]).count() == 1
-    assert Monitor.objects.filter(name=MONITOR_PAYLOAD["name"]).count() == 1
-
-
-def test_a_deleted_account_leaves_its_monitors_assigned_and_checked(monitor, user):
-    """No API call deletes an account: this is what a delete from the shell does
-    today. Removing a member, which unassigns their monitors, comes in ticket 3."""
-    membership = Membership.objects.get(user=user)
-
-    user.delete()
-
-    membership.refresh_from_db()
-    assert membership.user_id is None
-    assert Monitor.objects.get(pk=monitor.pk).assignee_id == membership.pk
-    assert services.claim_due_monitors() == [(monitor.pk, monitor.interval_s)]
