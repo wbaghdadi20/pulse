@@ -1,5 +1,5 @@
-"""Creating an organization: its row, its schema cloned from the template and its
-Domain, all in the caller's transaction (TEN-1, docs/adr/0026). What signup adds,
+"""Creating an organization: its row and its schema cloned from the template, all in
+the caller's transaction (TEN-1, docs/adr/0026). What signup adds,
 the account and its owner membership: tests/accounts/test_signup_organization.py"""
 
 import time
@@ -17,7 +17,7 @@ from orgs.errors import (
     SlugTaken,
     TemplateNotReady,
 )
-from orgs.models import Domain, Organization
+from orgs.models import Organization
 from tests.orgs.test_slugs import HOSTILE
 
 pytestmark = pytest.mark.django_db
@@ -29,7 +29,7 @@ def nothing_was_created(slug: str = "initech") -> bool:
     )
 
 
-def test_an_organization_comes_with_its_schema_and_its_domain(db):
+def test_an_organization_comes_with_its_schema(db):
     org = services.create_organization("Initech", "initech")
 
     assert (org.name, org.slug, org.schema_name) == (
@@ -37,7 +37,6 @@ def test_an_organization_comes_with_its_schema_and_its_domain(db):
         "initech",
         "org_initech",
     )
-    assert Domain.objects.get(tenant=org).domain == "initech"
     with connection.cursor() as cursor:
         cursor.execute("SELECT to_regclass('org_initech.monitors')")
         assert cursor.fetchone()[0] is not None

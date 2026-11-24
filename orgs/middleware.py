@@ -11,7 +11,7 @@ from django_tenants.urlresolvers import get_subfolder_urlconf
 from django_tenants.utils import schema_context
 
 from . import slugs
-from .models import Domain
+from .models import Organization
 from .tenancy import PUBLIC_SCHEMA, in_public
 
 PREFIX = f"/{settings.TENANT_SUBFOLDER_PREFIX}/"
@@ -47,8 +47,8 @@ def tenant_for(slug: str) -> _Tenant | None:
             return None
         with in_public():
             schema_name = (
-                Domain.objects.filter(domain=slug)
-                .values_list("tenant__schema_name", flat=True)
+                Organization.objects.filter(slug=slug)
+                .values_list("schema_name", flat=True)
                 .first()
             )
         if schema_name is None:
