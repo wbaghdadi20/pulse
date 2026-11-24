@@ -478,7 +478,6 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
         "auth_group_permissions",
         "users",
         "organizations",
-        "organization_domains",
         "memberships",
     }
     assert table_names("tenant_template") == {
