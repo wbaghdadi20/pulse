@@ -61,7 +61,7 @@ down: ## Stop Pulse and shop (database data is kept)
 migrate: ## Apply migrations to public, the template schema and every organization
 	$(DEV) exec api python manage.py migrate_all
 
-seed: ## Create the demo organizations acme and globex, and shop's monitors in acme
+seed: ## Create the development organizations acme and globex, and shop's monitors in acme
 	$(DEV) exec api python manage.py seed_demo
 
 test: ## Run the tests. One file: make test ARGS=tests/monitors/test_retention.py

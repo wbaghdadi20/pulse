@@ -65,8 +65,9 @@ def invalidate() -> None:
 
 
 def build_status_page(now: datetime | None = None) -> dict[str, Any]:
-    """Seven queries at most, however many monitors there are. Only is_public monitors,
-    whoever owns them: nothing about a private one is read, let alone shown."""
+    """Seven queries at most, however many monitors there are. Only the organization's
+    is_public monitors, whoever they are assigned to: nothing about a private one is
+    read, let alone shown."""
     now = now or timezone.now()
 
     stats = uptime.totals(Q(monitor__is_public=True), WINDOW_DAYS, now)
