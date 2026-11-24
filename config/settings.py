@@ -71,12 +71,13 @@ PULSE_SIGNUP_LOCK_TIMEOUT_MS = env_int("PULSE_SIGNUP_LOCK_TIMEOUT_MS", default=2
 MIDDLEWARE = [
     # First, so that what the others answer and log carries the id too.
     "core.middleware.RequestIDMiddleware",
-    # Before the tenant middleware, so its 404 for an unknown slug has their headers.
+    # Before the tenant middleware, so its 404 for an unknown slug gets what they add
+    # to every answer (Content-Length included): it cannot be told from a view's 404.
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "django.middleware.common.CommonMiddleware",
     # Before anything that may query: it sets the schema.
     "orgs.middleware.TenantMiddleware",
-    "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
 ]
 
