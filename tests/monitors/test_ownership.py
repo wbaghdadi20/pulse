@@ -145,7 +145,7 @@ def test_another_organization_can_use_the_same_name(monitor, globex):
 
 def test_a_deleted_account_leaves_its_monitors_assigned_and_checked(monitor, user):
     """No API call deletes an account: this is what a delete from the shell does
-    today. Removing a member, and their monitors with it, comes in a later ticket."""
+    today. Removing a member, which unassigns their monitors, comes in ticket 3."""
     membership = Membership.objects.get(user=user)
 
     user.delete()

@@ -396,8 +396,8 @@ def test_a_locked_organization_does_not_hold_up_the_tick_for_the_others(
     assert run_checks(published) == [(globex.schema_name, in_globex.pk)]
 
 
-def test_a_tick_that_beat_could_not_send_on_time_is_dropped_and_one_has_a_limit():
-    """Beat queues one every 10 s: a late one would only run after the next."""
+def test_a_tick_no_worker_started_in_time_expires_and_a_tick_has_a_limit():
+    """Beat queues one every 10 s: one still queued after that only repeats the next."""
     tick: dict[str, Any] = settings.CELERY_BEAT_SCHEDULE["enqueue-due-checks"]
 
     assert tick["options"]["expires"] == tick["schedule"]
@@ -569,11 +569,11 @@ def test_no_foreign_key_crosses_from_an_organization_into_public(acme, globex):
 
 
 def test_a_monitor_made_in_globex_needs_an_assignee_named_by_the_test(globex):
-    with globex, pytest.raises(AssertionError, match="org_acme"):
+    with globex, pytest.raises(AssertionError, match="is acme's; in org_globex"):
         create_monitor()
 
 
 def test_the_default_account_is_made_a_member_of_acme_only(globex):
-    with globex, pytest.raises(AssertionError, match="org_acme"):
+    with globex, pytest.raises(AssertionError, match="is acme's; in org_globex"):
         default_owner()
     assert not Membership.objects.filter(organization=globex).exists()
