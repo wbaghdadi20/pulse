@@ -7,11 +7,11 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from monitors import urls
+from monitors import services, urls
 from monitors.models import Check, Incident, Monitor
+from orgs.models import Membership
 from tests.conftest import (
     MONITOR_PAYLOAD,
-    assignee_problems,
     client_for,
     create_monitor,
     membership_of,
@@ -143,14 +143,14 @@ def test_another_organization_can_use_the_same_name(monitor, globex):
     assert Monitor.objects.filter(name=MONITOR_PAYLOAD["name"]).count() == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Accounts cannot be deleted or deactivated yet. Deletion, which moves a "
-    "leaver's monitors first, is ticket 3's (later.md).",
-)
-def test_deleting_an_account_leaves_no_monitor_assigned_to_a_dead_membership(
-    monitor, user
-):
+def test_a_deleted_account_leaves_its_monitors_assigned_and_checked(monitor, user):
+    """No API call deletes an account: this is what a delete from the shell does
+    today. Removing a member, and their monitors with it, comes in a later ticket."""
+    membership = Membership.objects.get(user=user)
+
     user.delete()
 
-    assert assignee_problems() == []
+    membership.refresh_from_db()
+    assert membership.user_id is None
+    assert Monitor.objects.get(pk=monitor.pk).assignee_id == membership.pk
+    assert services.claim_due_monitors() == [(monitor.pk, monitor.interval_s)]
