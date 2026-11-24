@@ -54,9 +54,6 @@ the same way: `uq_organization_slug` (a slug taken at signup is a 409) and
 `uq_membership_user_organization`. A new organization's schema is cloned, and the
 clone renames UNIQUE constraints, so `orgs.services.restore_constraint_names`
 gives them back the names this ADR relies on.
-`organization_domains.domain` is unique too, under a name Postgres chose: the field
-is django-tenants', and its row is written once at signup, right after the
-organization's, so `uq_organization_slug` has already decided.
 
 ## Amendment, 2026-11-22: a rule over two fields of a row
 
@@ -88,6 +85,8 @@ The migration sets their `interval_s` to `timeout_s + 1`.
   to accept, and logs Postgres's "Failing row contains" detail with it: the monitor's
   name, URL and assertions. Its claims and checks go on. To go back to such code,
   run `migrate monitors 0012` first, while this code still runs (README, Releases).
+  Once organizations are released ([0026](0026-schema-per-tenant.md)), no such code
+  can run on the database at all: it is from before them.
 - Each refused request also makes Postgres write the whole failing row, URL and
   assertions included, to its own log, and a refused create uses up an id.
 - Rejected: refusing to migrate (a user's rows would block a deploy), and a condition
