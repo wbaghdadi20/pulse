@@ -71,19 +71,23 @@ def has_column(schema: str, table: str, column: str) -> bool:
 
 
 def test_every_organization_behind_the_code_is_migrated(acme, globex):
-    graph = MigrationLoader(None, ignore_no_migrations=True).graph
-    (newest,) = graph.leaf_nodes("monitors")
-    (previous,) = (
-        parent.key
-        for parent in graph.node_map[newest].parents
-        if parent.key[0] == "monitors"
+    """Both organizations from before the assignee (0014): migrate_all applies it, and
+    whatever came after it, in each."""
+    (newest,) = MigrationLoader(None, ignore_no_migrations=True).graph.leaf_nodes(
+        "monitors"
     )
     schemas = [acme.schema_name, globex.schema_name]
     for schema in schemas:
         call_command(
-            "migrate_schemas", "monitors", previous[1], schema_name=schema, verbosity=0
+            "migrate_schemas",
+            "monitors",
+            "0013_monitor_timeout_below_interval",
+            schema_name=schema,
+            verbosity=0,
         )
-    assert {last_monitors_migration(schema) for schema in schemas} == {previous[1]}
+    assert {last_monitors_migration(schema) for schema in schemas} == {
+        "0013_monitor_timeout_below_interval"
+    }
     assert not any(has_column(schema, "monitors", "assignee_id") for schema in schemas)
 
     call_command("migrate_all", "--no-input", verbosity=0)
