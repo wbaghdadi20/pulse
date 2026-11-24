@@ -15,7 +15,9 @@ def signup(email: str, password: str, organization_name: str, slug: str) -> Memb
     account's owner membership there: all of it, or none of it."""
     orgs.check_slug(slug)
     try:
-        with transaction.atomic():
+        # Bounded from the first statement: the user's INSERT can wait on another
+        # signup's uncommitted row with the same email.
+        with transaction.atomic(), orgs.bounded_lock_waits():
             user = User.objects.create_user(email, password)
             org = orgs.create_organization(organization_name, slug)
             return orgs.add_member(org, user, Membership.Role.OWNER)
