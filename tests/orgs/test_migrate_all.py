@@ -9,10 +9,12 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
+from django.db.migrations.loader import MigrationLoader
 from django_tenants.signals import schema_pre_migration
 
 from orgs import services
 from orgs.models import Organization
+from orgs.services import _compose
 
 pytestmark = pytest.mark.django_db
 
@@ -43,6 +45,52 @@ def test_migrating_stops_at_the_organization_that_fails_and_names_it():
     assert "org_acme" in started and "org_globex" in started
     assert started[-1] == "org_broken"
     assert after.schema_name not in started
+
+
+def last_monitors_migration(schema: str) -> str:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            _compose(
+                "SELECT max(name) FROM {}.django_migrations WHERE app = 'monitors'",
+                schema,
+            )
+        )
+        (name,) = cursor.fetchone()
+    return str(name)
+
+
+def has_column(schema: str, table: str, column: str) -> bool:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT EXISTS (SELECT FROM information_schema.columns"
+            " WHERE table_schema = %s AND table_name = %s AND column_name = %s)",
+            [schema, table, column],
+        )
+        (exists,) = cursor.fetchone()
+    return bool(exists)
+
+
+def test_every_organization_behind_the_code_is_migrated(acme, globex):
+    graph = MigrationLoader(None, ignore_no_migrations=True).graph
+    (newest,) = graph.leaf_nodes("monitors")
+    (previous,) = (
+        parent.key
+        for parent in graph.node_map[newest].parents
+        if parent.key[0] == "monitors"
+    )
+    schemas = [acme.schema_name, globex.schema_name]
+    for schema in schemas:
+        call_command(
+            "migrate_schemas", "monitors", previous[1], schema_name=schema, verbosity=0
+        )
+    assert {last_monitors_migration(schema) for schema in schemas} == {previous[1]}
+    assert not any(has_column(schema, "monitors", "assignee_id") for schema in schemas)
+
+    call_command("migrate_all", "--no-input", verbosity=0)
+
+    for schema in schemas:
+        assert last_monitors_migration(schema) == newest[1]
+        assert has_column(schema, "monitors", "assignee_id")
 
 
 def test_make_migrate_runs_this_command():
