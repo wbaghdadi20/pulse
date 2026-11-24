@@ -1,0 +1,174 @@
+"""The response contract of every /t/<slug>/ URL, checked in this order (README):
+
+1. an unknown slug: 404 for everyone, token or not;
+2. the status API of an existing organization: 200 without a token;
+3. anything else with no token or an invalid one: 401;
+4. a valid token that is not an active member there: 404.
+
+Every route against these rows: tests/orgs/test_every_route.py."""
+
+import pytest
+from rest_framework.test import APIClient
+
+from accounts import tokens
+from accounts.models import User
+from orgs.models import Membership
+from tests.conftest import membership_of
+
+pytestmark = pytest.mark.django_db
+
+NOT_FOUND = {"detail": "Not found."}
+NO_TOKEN = {"detail": "Authentication credentials were not provided."}
+BAD_TOKEN = {"detail": "Invalid or expired token."}
+STATUS_PATHS = ["/status", "/status/live"]
+
+
+def caller(token: str | None) -> APIClient:
+    client = APIClient()
+    if token is not None:
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+    return client
+
+
+@pytest.fixture
+def gina(globex) -> Membership:
+    """A member of globex only."""
+    return membership_of(User.objects.create_user("gina@example.com"), globex)
+
+
+@pytest.fixture
+def member_token(membership) -> str:
+    return tokens.issue(membership.user_id)
+
+
+@pytest.fixture
+def outsider_token(gina) -> str:
+    return tokens.issue(gina.user_id)
+
+
+# Row 1: an unknown slug
+
+
+@pytest.mark.parametrize("token", ["member", "outsider", "invalid", None])
+@pytest.mark.parametrize("path", ["/monitors/", "/monitors/1/", *STATUS_PATHS])
+def test_an_unknown_slug_is_a_404_for_everyone(
+    member_token, outsider_token, token, path
+):
+    sent = {"member": member_token, "outsider": outsider_token, "invalid": "x.y.z"}
+
+    response = caller(sent.get(token or "")).get(f"/t/nosuch{path}")
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+@pytest.mark.parametrize("slug", ["ACME", "a", "Not_A_Slug", "-acme"])
+def test_a_slug_that_cannot_exist_is_a_404_without_a_query(
+    member_token, slug, django_assert_num_queries
+):
+    with django_assert_num_queries(0):
+        response = caller(member_token).get(f"/t/{slug}/monitors/")
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+def test_a_well_formed_unknown_slug_costs_one_query(django_assert_num_queries):
+    """Not remembered, and not rate limited yet (ARCHITECTURE.md, known limits)."""
+    with django_assert_num_queries(2):  # SET public (tests start in acme), the lookup
+        assert caller(None).get("/t/nosuch/monitors/").status_code == 404
+
+
+# Row 2: the status API
+
+
+@pytest.mark.parametrize("token", ["member", "outsider", "invalid", None])
+@pytest.mark.parametrize("path", STATUS_PATHS)
+def test_the_status_api_answers_everyone(member_token, outsider_token, token, path):
+    sent = {"member": member_token, "outsider": outsider_token, "invalid": "x.y.z"}
+
+    assert caller(sent.get(token or "")).get(f"/t/acme{path}").status_code == 200
+
+
+# Row 3: no token, or an invalid one
+
+
+def test_no_token_is_a_401(acme):
+    response = caller(None).get("/t/acme/monitors/")
+
+    assert (response.status_code, response.json()) == (401, NO_TOKEN)
+
+
+def test_an_invalid_token_is_a_401(acme):
+    response = caller("x.y.z").get("/t/acme/monitors/")
+
+    assert (response.status_code, response.json()) == (401, BAD_TOKEN)
+
+
+def test_the_token_of_an_account_deleted_since_login_is_a_401_inside_and_outside_t(
+    user, member_token
+):
+    user.delete()
+
+    for path in ("/t/acme/monitors/", "/me/organizations"):
+        response = caller(member_token).get(path)
+        assert (response.status_code, response.json()) == (401, BAD_TOKEN), path
+
+
+# Row 4: a valid token, not a member
+
+
+def test_a_valid_token_that_is_not_a_member_is_a_404(outsider_token):
+    response = caller(outsider_token).get("/t/acme/monitors/")
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+def test_a_member_gets_in(member_token):
+    assert caller(member_token).get("/t/acme/monitors/").status_code == 200
+
+
+# The order
+
+
+def test_an_unknown_slug_comes_before_the_status_api(member_token):
+    """Row 1 before row 2: no status page for an organization that does not exist."""
+    assert caller(member_token).get("/t/nosuch/status").status_code == 404
+
+
+def test_an_unknown_slug_comes_before_the_token(db):
+    """Row 1 before row 3: an invalid token cannot tell existing slugs apart either."""
+    assert caller("x.y.z").get("/t/nosuch/monitors/").status_code == 404
+
+
+def test_the_status_api_comes_before_the_token(acme):
+    """Row 2 before row 3: a stale token sent along does not break the status page."""
+    assert caller("x.y.z").get("/t/acme/status").status_code == 200
+
+
+def test_the_token_comes_before_membership(outsider_token, settings):
+    """Row 3 before row 4: an expired token of a non-member is a 401, not a 404."""
+    settings.PULSE_JWT_TTL_SECONDS = -1
+    expired = tokens.issue(User.objects.get(email="gina@example.com").pk)
+
+    assert caller(expired).get("/t/acme/monitors/").status_code == 401
+
+
+# The two 404s cannot be told apart
+
+
+def comparable(response) -> tuple[int, bytes, dict[str, str]]:
+    headers = {k: v for k, v in response.headers.items() if k != "X-Request-ID"}
+    return response.status_code, response.content, headers
+
+
+@pytest.mark.parametrize("method", ["get", "post", "put", "patch", "delete", "options"])
+@pytest.mark.parametrize("path", ["/monitors/", "/monitors/1/", "/monitors/1/check/"])
+def test_a_non_members_404_and_an_unknown_slugs_404_are_the_same_answer(
+    outsider_token, method, path
+):
+    client = caller(outsider_token)
+
+    theirs = getattr(client, method)(f"/t/acme{path}")
+    nobodys = getattr(client, method)(f"/t/nosuch{path}")
+
+    assert theirs.status_code == 404
+    assert comparable(theirs) == comparable(nobodys)
