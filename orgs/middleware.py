@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from types import ModuleType, SimpleNamespace
 
 from django.conf import settings
-from django.http import Http404, HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse
 from django_tenants.urlresolvers import get_subfolder_urlconf
 from django_tenants.utils import schema_context
+
+from core.views import not_found
 
 from . import slugs
 from .models import Organization
@@ -70,7 +72,9 @@ class TenantMiddleware:
                 return self.get_response(request)
         tenant = tenant_for(slug)
         if tenant is None:
-            raise Http404("No such organization.")
+            # Answered, not raised: with DEBUG on, Django would answer a raised
+            # Http404 with its HTML page.
+            return not_found(request)
         # Read by authentication and IsMember: which organization the request is for.
         request.tenant_schema = tenant.schema_name  # type: ignore[attr-defined]
         request.urlconf = tenant.urlconf  # type: ignore[assignment]  # a module works too

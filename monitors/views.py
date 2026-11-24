@@ -11,7 +11,6 @@ from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.shortcuts import render
 from django.utils.cache import get_conditional_response
-from django.views.decorators.http import require_GET
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -19,7 +18,7 @@ from rest_framework.views import APIView
 
 from accounts.authentication import current_membership
 from core.pagination import AfterIdPagination, DefaultPagination
-from core.views import PublicAPIView
+from core.views import PublicAPIView, get_only
 
 from . import services, status_page
 from .models import Monitor
@@ -121,7 +120,7 @@ class StatusPageView(PublicAPIView):
         return response
 
 
-@require_GET
+@get_only
 def status_live(request: HttpRequest) -> HttpResponse:
     """/status/live : the status page for a browser. The HTML holds no data: its
     script asks /status every few seconds and redraws when the answer changes."""
