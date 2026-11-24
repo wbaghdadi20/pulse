@@ -110,12 +110,6 @@ def repair_kept_test_database() -> None:
         conn.execute("DELETE FROM memberships")
         conn.execute("DELETE FROM users")
         conn.execute(
-            "DELETE FROM organization_domains d USING organizations o"
-            " WHERE d.tenant_id = o.id AND (o.schema_name <> ALL(%(keep)s)"
-            " OR o.schema_name NOT IN (SELECT nspname FROM pg_namespace))",
-            {"keep": keep},
-        )
-        conn.execute(
             "DELETE FROM organizations o WHERE o.schema_name <> ALL(%(keep)s)"
             " OR o.schema_name NOT IN (SELECT nspname FROM pg_namespace)",
             {"keep": keep},

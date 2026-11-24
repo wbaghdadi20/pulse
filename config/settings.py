@@ -53,7 +53,6 @@ TENANT_APPS = ["monitors"]
 INSTALLED_APPS = SHARED_APPS + [app for app in TENANT_APPS if app not in SHARED_APPS]
 
 TENANT_MODEL = "orgs.Organization"
-TENANT_DOMAIN_MODEL = "orgs.Domain"
 # Tenant URLs are under /t/<slug>/.
 TENANT_SUBFOLDER_PREFIX = "t"
 # A new organization's schema is a copy of this one, not migrated one by one.

@@ -27,7 +27,7 @@ from .errors import (
     SlugTaken,
     TemplateNotReady,
 )
-from .models import Domain, Membership, Organization
+from .models import Membership, Organization
 from .tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
 
 TEMPLATE_SCHEMA: str = settings.TENANT_BASE_SCHEMA
@@ -50,8 +50,8 @@ def check_slug(slug: str) -> None:
 
 
 def create_organization(name: str, slug: str) -> Organization:
-    """The row, its schema cloned from the template, and its Domain. In the caller's
-    transaction if there is one: a later failure there takes the schema back too."""
+    """The row and its schema cloned from the template. In the caller's transaction
+    if there is one: a later failure there takes the schema back too."""
     check_slug(slug)
     with in_public(), transaction.atomic():
         try:
@@ -73,7 +73,6 @@ def create_organization(name: str, slug: str) -> Organization:
                 raise OrganizationsBusy from exc
             raise
         restore_constraint_names(org.schema_name)
-        Domain.objects.create(domain=slug, tenant=org, is_primary=True)
     return org
 
 
