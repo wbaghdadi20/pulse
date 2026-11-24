@@ -5,6 +5,8 @@ keeps up to date, inside the caller's transaction: why, docs/adr/0026.
 """
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 from typing import LiteralString
 
@@ -53,27 +55,33 @@ def create_organization(name: str, slug: str) -> Organization:
     """The row and its schema cloned from the template. In the caller's transaction
     if there is one: a later failure there takes the schema back too."""
     check_slug(slug)
-    with in_public(), transaction.atomic():
-        try:
-            with connection.cursor() as cursor:
-                # Until the end of the transaction: any wait past it is a 503.
-                cursor.execute(
-                    "SELECT set_config('lock_timeout', %s, true)",
-                    [f"{settings.PULSE_SIGNUP_LOCK_TIMEOUT_MS}ms"],
-                )
-                cursor.execute(
-                    "SELECT pg_advisory_xact_lock_shared(%s)", [TEMPLATE_LOCK]
-                )
-                cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CLONE_LOCK])
-            check_template()
-            org = _insert(name, slug)
-            org.create_schema(verbosity=0)
-        except OperationalError as exc:
-            if isinstance(exc.__cause__, errors.LockNotAvailable):
-                raise OrganizationsBusy from exc
-            raise
+    with in_public(), transaction.atomic(), bounded_lock_waits():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock_shared(%s)", [TEMPLATE_LOCK])
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CLONE_LOCK])
+        check_template()
+        org = _insert(name, slug)
+        org.create_schema(verbosity=0)
         restore_constraint_names(org.schema_name)
     return org
+
+
+@contextmanager
+def bounded_lock_waits() -> Iterator[None]:
+    """Until the end of the caller's transaction, a wait for a lock longer than
+    PULSE_SIGNUP_LOCK_TIMEOUT_MS raises OrganizationsBusy, a 503."""
+    assert connection.in_atomic_block, "set_config(..., true) lasts one transaction"
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT set_config('lock_timeout', %s, true)",
+                [f"{settings.PULSE_SIGNUP_LOCK_TIMEOUT_MS}ms"],
+            )
+        yield
+    except OperationalError as exc:
+        if isinstance(exc.__cause__, errors.LockNotAvailable):
+            raise OrganizationsBusy from exc
+        raise
 
 
 def _insert(name: str, slug: str) -> Organization:
