@@ -41,10 +41,11 @@ For the reference from a tenant row (a monitor) to a person, decided in ticket 1
 `tenant-schemas-celery==5.0.0`, path routing under `/t/<slug>/`, tenants created by
 **cloning** a template schema.
 
-- Shared, in `public`: auth, contenttypes (so a clone copies no rows), `accounts`,
-  and `orgs` with `Organization` (`TenantMixin`, its public row from `orgs.0002`)
-  and `Membership`. Tenant app: `monitors`. No `Domain` model: the middleware finds
-  the schema by slug, and nothing else of the library that reads domains is used.
+- Shared, in `public`, among others: auth, contenttypes (so a clone copies no rows),
+  `accounts`, and `orgs` with `Organization` (`TenantMixin`, its public row from
+  `orgs.0002`) and `Membership`. Tenant app: `monitors`. No `Domain` model: the
+  middleware finds the schema by slug; the library's `create_tenant` and
+  `create_domain` commands do not work (organizations come from signup or the seed).
 - **The slug** never changes (`Organization.save` refuses it) and is checked before
   any SQL (`orgs/slugs.py`): 3 to 40 lowercase letters, digits and single hyphens, a
   letter first, not reserved. No underscore, so the schema name (`org_` and the slug
@@ -131,8 +132,8 @@ range is given. The library's middleware then read a `Domain` table, gone since.
 | Tick, 2 tenants, 3 monitors each | 7.6 ms every monitor due, 3.3 ms nothing due |
 | Tick, 100 tenants, 300 monitors | 348.2 ms due, 118.3 ms idle; with `TENANT_LIMIT_SET_CALLS` off 361.3 and 118.1 ms; one schema with 300 monitors, as before tenancy, 141.6 ms due |
 | Tick on the running worker, 100 tenants, checks running | 0.52, 0.40, 0.39, 0.38 s, 300 queued each |
-| Idle tick, 2 organizations, this ticket, 500 runs twice | 3.07 and 3.14 ms before the claim's `lock_timeout`, 3.41 and 3.42 ms after |
-| `GET /t/<slug>/monitors/`, two monitors | 6 queries with the library's middleware (`SET` public, the domain and organization, `SET` tenant, user and role, COUNT, page); 4 with Pulse's (`SET` tenant, user with membership, COUNT, page); 8 and 6 with `TENANT_LIMIT_SET_CALLS` off. The first request for a slug in a process adds 2 |
+| Idle tick, 2 organizations, after 1.2, 500 runs twice | 3.07 and 3.14 ms before the claim's `lock_timeout`, 3.41 and 3.42 ms after |
+| `GET /t/<slug>/monitors/`, two monitors | 6 queries with the library's middleware (`SET` public, the domain and organization, `SET` tenant, user and role, COUNT, page); 4 with Pulse's (`SET` tenant, user with membership, COUNT, page); 8 and 6 with `TENANT_LIMIT_SET_CALLS` off. The first request for a slug in a process adds 2; `/health` makes 0 |
 | Its latency in-process, 5 x 300 requests | 4.18 ms with the library's middleware, 3.51 ms with Pulse's |
 | `migrate_all` with nothing to apply | the template 0.82 s, 100 tenants 3.10 s |
 | The spike's run of the old suite in a tenant | 564 passed, 31 failed the same way four times, all understood (10 tenant URLs with a plain client, 9 other users not members, 9 query counts one short, 2 lock keys, 1 middleware order); 7.1 s against 7.35 s parallel, 12.4 s against 12.0 s serial |
@@ -140,9 +141,9 @@ range is given. The library's middleware then read a `Domain` table, gone since.
 | Suite after 1.2's corrections, inside acme | 780 passed, no expected failure; parallel 9.0 and 9.1 s, with new databases 10.5 s twice; serial 22.2 to 28.7 s over six runs (23.5 and 23.9 s in the last two) |
 
 Each tenant costs about 1.2 ms of an idle tick (a transaction, `SET search_path`, the
-claim; about 0.15 ms more with the `lock_timeout`) and about 2 ms with due monitors:
-the 1 s budget is reached near 850 idle tenants, or 280 with three due monitors
-each. Past that, the next step is one claim task per tenant, run in parallel.
+claim) and about 2 ms with due monitors: the 1 s budget was reached near 850 idle
+tenants, or 280 with three due monitors each. The `lock_timeout` adds about 0.15 ms
+a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 
 ## Threshold verdicts
 
@@ -150,7 +151,7 @@ each. Past that, the next step is one claim task per tenant, run in parallel.
 | --- | --- | --- |
 | Creating a tenant < 2 s | 0.16 s, either way | met |
 | Tick at 100 tenants < 1 s | 0.35 s in-process, 0.38 to 0.52 s on the worker | met |
-| Suite < 2x today | parallel 1.2x; serial 1.9x to 2.4x, with 197 tests more (780 against 583): 1.4x to 1.8x per test | parallel met; serial missed in 3 of 6 runs |
+| Suite < 2x today | in 1.2: parallel 1.2x to 1.6x, serial 1.8x. After its corrections: parallel 1.2x; serial 1.9x to 2.4x with 197 tests more (780 against 583), 1.4x to 1.8x per test | parallel met; serial missed in 3 of 6 runs, not yet decided whether that reopens anything |
 | No test passes alone but fails in parallel | the same result in every run, serial and parallel | met |
 
 ## Consequences
@@ -169,8 +170,9 @@ each. Past that, the next step is one claim task per tenant, run in parallel.
   while assigning; deleting an account is for later. ADR 0014 is amended.
 - Signups take turns, six or seven a second at most: each clone rewrites shared
   objects in `public` (the clone function, 4,600 lines of PL/pgSQL, and its types),
-  so they could not run side by side anyway. Each creates a schema that stays, and only the limit of 5 a
-  minute per address (ADR 0016) bounds them until ticket 5.
+  so they could not run side by side, even with the function installed once. Each
+  signup creates a schema that stays; only the limit of 5 a minute per address
+  (ADR 0016) bounds them until ticket 5.
 - A well-formed slug that does not exist costs one query and a `SET` every time,
   before any rate limit: unknown slugs are not remembered. The middleware's 404 is
   Django's HTML, before DRF, with an `X-Request-ID` (subtask 1.3 gives it JSON).

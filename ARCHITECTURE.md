@@ -556,12 +556,13 @@ sequenceDiagram
     participant T as Target
 
     loop every 10 s
-        B->>R0: enqueue_due_checks
+        B->>R0: enqueue_due_checks, expires after 10 s
     end
     R0->>W: enqueue_due_checks, in public
     W->>DB: SELECT the organizations
     loop each organization
-        W->>DB: SET search_path to its schema, BEGIN
+        W->>DB: SET search_path to its schema, BEGIN, lock_timeout 1 s
+        Note over W,DB: a lock not obtained in 1 s: this organization fails, logged, and the loop goes on
         W->>DB: SELECT id, interval_s WHERE next_check_at has passed FOR UPDATE SKIP LOCKED
         W->>DB: UPDATE next_check_at = now + interval_s for those rows
         W->>DB: COMMIT
@@ -891,14 +892,14 @@ table after them lists every record.
 | A release is rebuilt from the tag, not promoted from the CI build | the published image could differ from the one that was tested | not scheduled: ADR 0020 |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |
-| Anyone can sign up, and each signup creates a schema that stays | only 5 signups a minute per address bound it; every organization adds to the catalog, to `migrate_all`, and about 1.2 ms to beat's tick (1 s budget: about 850 idle organizations) | ticket 5 (P2-5): limits |
+| Anyone can sign up, and each signup creates a schema that stays | only 5 signups a minute per address bound it; every organization adds to the catalog, to `migrate_all`, and about 1.35 ms to beat's tick (1 s budget: about 750 idle organizations) | ticket 5 (P2-5): limits |
 | A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request | subtask 1.3 |
 | The catcher deduplicates by `alert_id` alone | alert ids repeat across organizations, so Globex's alert 1 is dropped as a repeat of Acme's | subtask 1.4: by organization and `alert_id` |
 | Log lines carry the request id, not the organization | a line cannot be tied to its organization without the request | subtask 1.4 |
-| Beat's tick visits every organization in turn | about 1.2 ms per idle organization: the 10 s tick's 1 s budget is reached near 850 | not scheduled: one claim task per organization, ADR 0026 |
+| Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
 | The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; ticket 3 adds the lifecycle check |
 | An unknown slug is Django's HTML 404 | no JSON body for `/t/<unknown>/...` | subtask 1.3 |
-| No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | ticket 3: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: not scheduled |
+| No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | ticket 3: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: later |
 | A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | ticket 3: roles |
 | No `GET /me/organizations` | a client learns its slugs from signup, not from the API | subtask 1.3 |
 | No CORS for the status API | a browser page on another origin cannot read `/t/<slug>/status` | subtask 1.5 |
