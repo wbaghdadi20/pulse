@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 from django.core.management import CommandError, call_command
+from django_tenants.utils import schema_exists
 
 from monitors.models import Check, Monitor
+from orgs.management.commands import seed_demo
 from orgs.models import Membership
 from tests.conftest import use_public
 
@@ -44,6 +46,31 @@ def test_shops_monitors_are_public_in_acme_and_assigned_to_its_owner(
         ) == [("shop", owner.pk), ("shop deep", owner.pk)]
     with globex:
         assert not Monitor.objects.exists()
+
+
+def test_the_seed_creates_organizations_that_do_not_exist_yet(settings, monkeypatch):
+    """Every test database already has acme and globex: these two it has to make."""
+    monkeypatch.setattr(
+        seed_demo,
+        "ORGANIZATIONS",
+        [("initech", "Initech", "owner@initech.test", "initech passphrase")],
+    )
+    monkeypatch.setattr(seed_demo, "DEMO_ORG", "initech")
+    settings.DEBUG = True
+    use_public()
+
+    call_command("seed_demo", stdout=None)
+
+    owner = Membership.objects.select_related("organization").get(
+        user__email="owner@initech.test", role="owner"
+    )
+    assert owner.organization.slug == "initech"
+    assert schema_exists("org_initech")
+    with owner.organization:
+        assert sorted(Monitor.objects.values_list("name", "assignee_id")) == [
+            ("shop", owner.pk),
+            ("shop deep", owner.pk),
+        ]
 
 
 def test_the_seed_refuses_to_run_without_debug(settings):
