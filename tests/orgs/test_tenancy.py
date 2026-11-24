@@ -1,8 +1,10 @@
 """Two organizations side by side, each in its own schema (docs/adr/0026, TEN-2)."""
 
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
+import celery
 import pytest
 from django.conf import settings
 from django.core.cache import cache
@@ -286,25 +288,42 @@ def test_monitors_live_only_in_organization_schemas():
         Monitor.objects.count()
 
 
+@dataclass(frozen=True)
+class Published:
+    task: str
+    args: tuple[Any, ...]
+    schema: Any  # the _schema_name header the worker enters
+
+
 @pytest.fixture
-def queued(monkeypatch) -> list[tuple[str, Any]]:
-    """(schema, monitor id) of each run_check the tick queues, instead of queueing."""
-    found: list[tuple[str, Any]] = []
-    monkeypatch.setattr(
-        tasks.run_check,
-        "apply_async",
-        lambda **kw: found.append((current_schema(), kw["args"][0])),
+def published(monkeypatch) -> list[Published]:
+    """Each message as it would reach the broker, headers included, instead of sending
+    it: below tenant-schemas-celery's CeleryApp, which adds the schema header."""
+    sent: list[Published] = []
+
+    def send_task(self, name, args=None, kwargs=None, **options):
+        headers = options.get("headers") or {}
+        sent.append(Published(name, tuple(args or ()), headers.get("_schema_name")))
+
+    monkeypatch.setattr(celery.Celery, "send_task", send_task)
+    return sent
+
+
+def run_checks(published: list[Published]) -> list[tuple[Any, Any]]:
+    return sorted(
+        (message.schema, message.args[0])
+        for message in published
+        if message.task == tasks.run_check.name
     )
-    return found
 
 
-def test_the_tick_claims_due_monitors_in_every_organization(acme, globex, queued):
+def test_the_tick_claims_due_monitors_in_every_organization(acme, globex, published):
     in_acme = create_monitor(name="a")
     with globex:
         in_globex = create_monitor(None, name="g")
 
     assert tasks.enqueue_due_checks() == 2
-    assert sorted(queued) == [
+    assert run_checks(published) == [
         (acme.schema_name, in_acme.pk),
         (globex.schema_name, in_globex.pk),
     ]
@@ -312,7 +331,7 @@ def test_the_tick_claims_due_monitors_in_every_organization(acme, globex, queued
 
 
 def test_one_organization_failing_does_not_stop_the_tick_for_the_others(
-    globex, queued, monkeypatch, caplog
+    globex, published, monkeypatch, caplog
 ):
     create_monitor(name="a")
     with globex:
@@ -329,7 +348,7 @@ def test_one_organization_failing_does_not_stop_the_tick_for_the_others(
     with pytest.raises(RuntimeError, match="enqueue_due_checks failed in acme"):
         tasks.enqueue_due_checks()
 
-    assert queued == [(globex.schema_name, in_globex.pk)]
+    assert run_checks(published) == [(globex.schema_name, in_globex.pk)]
     assert "enqueue_due_checks failed in acme" in caplog.text
 
 
