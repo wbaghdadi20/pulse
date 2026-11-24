@@ -27,7 +27,11 @@ CHECK_TIME_LIMIT_S = 2 * MAX_TIMEOUT_S + 15
 CHECK_LOCK_TTL_S = CHECK_TIME_LIMIT_S + 15
 
 
-@shared_task
+# Hard only: a soft limit's exception would be caught by in_each_organization.
+TICK_TIME_LIMIT_S = 60
+
+
+@shared_task(time_limit=TICK_TIME_LIMIT_S)
 def enqueue_due_checks() -> int:
     """Queue one run_check per due monitor, organization by organization. Beat calls this."""
     queued = sum(in_each_organization("enqueue_due_checks", _enqueue_due_checks))

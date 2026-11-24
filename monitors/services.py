@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.conf import settings
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import (
     Case,
     DateTimeField,
@@ -42,6 +42,10 @@ from .errors import (
     TimeoutNotBelowInterval,
 )
 from .models import Alert, Check, Incident, Monitor
+
+# How long a claim waits for a lock on the monitors table before its organization's
+# tick gives up; the next tick tries again.
+CLAIM_LOCK_TIMEOUT_MS = 1000
 
 
 def _monitors(assignee: Membership) -> QuerySet[Monitor]:
@@ -129,6 +133,13 @@ def claim_due_monitors(now: datetime | None = None) -> list[tuple[int, int]]:
         Value(now) + interval, output_field=DateTimeField()
     )
     with transaction.atomic():
+        with connection.cursor() as cursor:
+            # SKIP LOCKED skips locked rows, not a locked table: a migration's LOCK
+            # TABLE would hold up the tick for every organization after this one.
+            cursor.execute(
+                "SELECT set_config('lock_timeout', %s, true)",
+                [f"{CLAIM_LOCK_TIMEOUT_MS}ms"],
+            )
         due = list(
             Monitor.objects.select_for_update(skip_locked=True)
             .filter(next_check_at__lte=now)

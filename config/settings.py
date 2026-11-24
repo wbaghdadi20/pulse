@@ -274,6 +274,8 @@ CELERY_BEAT_SCHEDULE = {
     "enqueue-due-checks": {
         "task": "monitors.tasks.enqueue_due_checks",
         "schedule": 10.0,
+        # A tick still queued when the next is sent would only repeat it.
+        "options": {"expires": 10.0},
     },
     "roll-up-checks": {
         "task": "monitors.tasks.roll_up_checks",
