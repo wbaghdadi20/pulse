@@ -1209,7 +1209,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_FAIL_THRESHOLD` | Failed checks in a row before an incident opens. 1–10, default `3`.   |
 | `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10, default `2`.     |
 | `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365, default `7`. |
-| `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for its turn to create its organization (they are created one at a time) before answering 503. 100–30,000, default `2000`. |
+| `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
 | `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Defaults to `http://catcher:8000/webhook`.   |
 | `PULSE_WEBHOOK_SECRET` | Shared with the catcher; alerts are HMAC-signed with it. Required.    |
@@ -1325,10 +1325,14 @@ docker compose -f compose.yaml -f compose.release.yaml images api   # which vers
 
 To roll back, set `PULSE_VERSION` to the previous tag and run `up -d` again. That
 changes the code, not the database: migrations the newer version applied stay
-applied.
+applied. A version with organizations cannot go back to one without them: their
+monitors are in `public`. Restore a backup from before, or recreate the database
+(_Troubleshooting_).
 
-Going back to a version without `monitors.0013` (the rule that `timeout_s` is below
-`interval_s`) needs one step first, while the newer version still runs:
+Only between versions without organizations: going back to one without
+`monitors.0013` (the rule that `timeout_s` is below `interval_s`) needs one step
+first, while the newer version still runs. On a database with organizations this
+command would also undo `monitors.0014` and drop every assignee: never run it there.
 
 ```bash
 docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate monitors 0012
@@ -1337,9 +1341,7 @@ docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py
 It drops the constraint; the raised intervals stay. Without it the older code
 answers 500 to such a pair, and that error's log line carries Postgres's "Failing
 row contains" detail: the monitor's name, URL and assertions, which the logs
-otherwise never hold (SECURITY.md). Once organizations are released, no version
-without `monitors.0013` can run on the database at all: it is from before them, and
-looks for monitors in `public`.
+otherwise never hold (SECURITY.md).
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
@@ -1468,8 +1470,7 @@ process gets its own Postgres database from pytest-django (`test_pulse_gw0`,
 `test_pulse_gw1`, ...) and its own in-process cache. The Redis tests share one
 Redis database, so the `redis_db` fixture holds a file lock for the length of a
 test and the workers take turns. After a new migration, pass `--create-db` once.
-With a suite this small the gain is modest: about 5 s with 8 workers against 8 s
-serially, and no faster with 16, because starting the workers costs what they save.
+It is about 9 s with `-n auto` against 22 to 29 s serially (16 cores).
 
 The kinds of tests, fastest first:
 
