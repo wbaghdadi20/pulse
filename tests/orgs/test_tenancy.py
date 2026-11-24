@@ -1,5 +1,8 @@
 """Two organizations side by side, each in its own schema (docs/adr/0026, TEN-2)."""
 
+import threading
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -8,7 +11,7 @@ import celery
 import pytest
 from django.conf import settings
 from django.core.cache import cache
-from django.db import ProgrammingError, connection
+from django.db import ProgrammingError, connection, transaction
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from rest_framework.request import Request
@@ -350,6 +353,51 @@ def test_one_organization_failing_does_not_stop_the_tick_for_the_others(
 
     assert run_checks(published) == [(globex.schema_name, in_globex.pk)]
     assert "enqueue_due_checks failed in acme" in caplog.text
+
+
+@pytest.fixture
+def acme_monitors_locked() -> Iterator[None]:
+    """Another connection holds acme's monitors table, as a migration's LOCK TABLE
+    does, for up to 10 s."""
+    taken, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        try:
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute("LOCK TABLE org_acme.monitors IN ACCESS EXCLUSIVE MODE")
+                taken.set()
+                done.wait(10)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    assert taken.wait(5)
+    yield
+    done.set()
+    thread.join(10)
+
+
+def test_a_locked_organization_does_not_hold_up_the_tick_for_the_others(
+    globex, published, acme_monitors_locked
+):
+    with globex:
+        in_globex = create_monitor(None, name="g")
+    started = time.monotonic()
+
+    with pytest.raises(RuntimeError, match="enqueue_due_checks failed in acme$"):
+        tasks.enqueue_due_checks()
+
+    assert time.monotonic() - started < 5, "the lock timeout, not the 10 s lock"
+    assert run_checks(published) == [(globex.schema_name, in_globex.pk)]
+
+
+def test_a_tick_that_beat_could_not_send_on_time_is_dropped_and_one_has_a_limit():
+    """Beat queues one every 10 s: a late one would only run after the next."""
+    tick: dict[str, Any] = settings.CELERY_BEAT_SCHEDULE["enqueue-due-checks"]
+
+    assert tick["options"]["expires"] == tick["schedule"]
+    assert tasks.enqueue_due_checks.time_limit == tasks.TICK_TIME_LIMIT_S == 60
 
 
 def test_the_roll_up_sums_hours_in_every_organization(acme, globex):
