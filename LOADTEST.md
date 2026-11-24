@@ -5,7 +5,7 @@ How much load Pulse takes, what limited it, and what one fix changed.
 **Before organizations.** Everything below was measured, and `loadtest/seed.py`
 and `loadtest/locustfile.py` are written, for the single-schema Pulse of D9: they
 do not run against the organizations of ticket 1, whose monitors are under
-`/t/<slug>/`. Subtask 1.3 adapts them and measures again (NF-3: at least 90% of
+`/t/<slug>/`. Subtask 1.6 adapts them and measures again (NF-3: at least 90% of
 these requests a second).
 
 **Result.** With 50 concurrent users and 4 gunicorn workers Pulse served about
@@ -107,7 +107,7 @@ make explain DB=pulse_loadtest MONITOR=123 DAYS=30
 ```
 
 Before organizations only: the load-test data has no organization schema, and
-`make explain` now looks in one (`ORG`). Subtask 1.3 seeds the load test into
+`make explain` now looks in one (`ORG`). Subtask 1.6 seeds the load test into
 organizations and brings this step back.
 
 **6. Always last: back to development.** This undoes step 1: `api` is the
