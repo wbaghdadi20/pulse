@@ -9,3 +9,9 @@ urlpatterns = [
     path("ready", ReadyView.as_view(), name="ready"),
     path("", include("accounts.urls")),
 ]
+
+# JSON, not Django's HTML pages, for errors outside DRF's views (core/views.py).
+handler400 = "core.views.bad_request"
+handler403 = "core.views.permission_denied"
+handler404 = "core.views.not_found"
+handler500 = "core.views.server_error"
