@@ -32,6 +32,7 @@ from tests.conftest import (
     TenantClient,
     client_for,
     create_monitor,
+    default_owner,
     membership_of,
     use_public,
 )
@@ -553,3 +554,17 @@ def test_no_foreign_key_crosses_from_an_organization_into_public(acme, globex):
             [["tenant_template", acme.schema_name, globex.schema_name]],
         )
         assert cursor.fetchall() == []
+
+
+# The fixtures: their defaults are acme's, and never grant anything in globex.
+
+
+def test_a_monitor_made_in_globex_needs_an_assignee_named_by_the_test(globex):
+    with globex, pytest.raises(AssertionError, match="org_acme"):
+        create_monitor()
+
+
+def test_the_default_account_is_made_a_member_of_acme_only(globex):
+    with globex, pytest.raises(AssertionError, match="org_acme"):
+        default_owner()
+    assert not Membership.objects.filter(organization=globex).exists()
