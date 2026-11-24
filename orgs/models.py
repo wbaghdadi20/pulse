@@ -4,7 +4,7 @@ shared, in public: the request needs them before it can enter a schema."""
 from typing import Any
 
 from django.db import models
-from django_tenants.models import DomainMixin, TenantMixin
+from django_tenants.models import TenantMixin
 
 from accounts.models import User
 
@@ -51,14 +51,6 @@ class Organization(TenantMixin):  # type: ignore[misc]
             raise SlugChanged(f"{saved} cannot become {self.slug}")
         super().save(*args, **kwargs)
         self._saved_slug = self.slug
-
-
-class Domain(DomainMixin):  # type: ignore[misc]
-    """django-tenants' way from a URL to a tenant. In subfolder mode `domain` holds
-    the slug, written once at signup."""
-
-    class Meta:
-        db_table = "organization_domains"
 
 
 class MembershipQuerySet(models.QuerySet["Membership"]):
