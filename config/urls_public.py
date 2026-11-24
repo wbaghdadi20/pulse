@@ -8,6 +8,7 @@ urlpatterns = [
     path("health", HealthView.as_view(), name="health"),
     path("ready", ReadyView.as_view(), name="ready"),
     path("", include("accounts.urls")),
+    path("", include("orgs.urls")),
 ]
 
 # JSON, not Django's HTML pages, for errors outside DRF's views (core/views.py).

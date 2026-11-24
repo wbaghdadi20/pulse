@@ -16,6 +16,7 @@ from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.migrations.loader import MigrationLoader
+from django.db.models import QuerySet
 from psycopg import errors, sql
 
 from accounts.models import User
@@ -117,6 +118,16 @@ def active_membership(user_id: int, schema: str) -> Membership | None:
         .select_related("user", "organization")
         .filter(user_id=user_id, organization__schema_name=schema)
         .first()
+    )
+
+
+def memberships_of(user: User) -> QuerySet[Membership]:
+    """The user's active memberships with their organizations, by name: one query."""
+    return (
+        Membership.objects.active()
+        .select_related("organization")
+        .filter(user=user)
+        .order_by("organization__name", "organization__slug")
     )
 
 
