@@ -29,7 +29,7 @@ do not copy it.
 - `services.py`: the rules. No `Request`, no `Response`, no status codes. It
   raises domain errors (`core/errors.py`).
 - `core/exception_handler.py`: the single place a domain error becomes 400, 401,
-  404 or 409.
+  404, 409 or 503.
 - `incidents.py`, `checks.py`, `alerting.py`: one concern each, called by services.
 
 ## Consequences
