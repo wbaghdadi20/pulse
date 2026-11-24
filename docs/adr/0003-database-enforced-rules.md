@@ -86,7 +86,8 @@ The migration sets their `interval_s` to `timeout_s + 1`.
   name, URL and assertions. Its claims and checks go on. To go back to such code,
   run `migrate monitors 0012` first, while this code still runs (README, Releases).
   Once organizations are released ([0026](0026-schema-per-tenant.md)), no such code
-  can run on the database at all: it is from before them.
+  can run on the database at all, and on it the same command would also undo
+  `monitors.0014` and drop every assignee.
 - Each refused request also makes Postgres write the whole failing row, URL and
   assertions included, to its own log, and a refused create uses up an id.
 - Rejected: refusing to migrate (a user's rows would block a deploy), and a condition
