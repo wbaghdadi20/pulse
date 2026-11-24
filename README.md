@@ -1359,6 +1359,11 @@ where those are on `localhost` and not under their Compose names; the workflow s
 job runs the catcher's tests. The check `ci` is required on `main`: a red pull
 request cannot be merged.
 
+`.github/workflows/jira.yml` fails a pull request whose description names no Jira
+issue (`BGERP-<number>`), unless it has the label `no-jira` (dependency bumps, pure
+chores). Its check `jira` is not required on `main` yet. A pull request opened in
+the browser starts from `.github/pull_request_template.md`, which begins with that link.
+
 To reproduce a CI failure, read the failing step's log in the pull request's
 _Checks_ tab. When it passes locally and fails there, the difference is nearly
 always an environment variable or a host name.
