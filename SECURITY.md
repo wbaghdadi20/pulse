@@ -31,7 +31,8 @@ credentials at all.
   from `Authorization: Bearer <token>`.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
-  `/t/<slug>/status`, `/signup`, `/login`.
+  `/t/<slug>/status`, `/signup`, `/login`. `/t/<slug>/status/live` is a plain
+  Django view, public too.
 - A missing, malformed, expired or forged token, or one whose account was deleted,
   answers 401 with `WWW-Authenticate: Bearer`.
 - An unknown email and a wrong password get the same 401 and the same body, and
@@ -39,7 +40,7 @@ credentials at all.
 
 **The test.** `tests/accounts/test_authentication.py` walks the URL configuration:
 every route answers 401 without a token for every method, and the routes that do
-not are exactly the four above. A new route is protected unless that list changes.
+not are exactly the six above. A new route is protected unless that list changes.
 `tests/accounts/test_tokens.py` covers expiry, a wrong secret, an edited payload,
 `alg: none`, another algorithm and missing claims.
 
@@ -91,12 +92,12 @@ After:
 alice GET -> 200
 ```
 
-**The test.** `tests/monitors/test_ownership.py`: user B gets 404 on all six ways
-to reach a monitor by id (read, edit, delete, check, uptime, open an incident),
-the body matches that of an unused id, and nothing changed afterwards. One test
-compares that list with the URL configuration, so a new `/monitors/<id>/...` route
-fails until it is covered. With the assignee filter removed, 15 of its 21 tests
-fail.
+**The test.** `tests/monitors/test_assigned_to_another_member.py`: user B gets
+404 on all six ways to reach a monitor by id (read, edit, delete, check, uptime,
+open an incident), the body matches that of an unused id, and nothing changed
+afterwards. One test compares that list with the URL configuration, so a new
+`/monitors/<id>/...` route fails until it is covered. With the assignee filter
+removed, 15 of its 19 tests fail.
 
 The public status page is the deliberate exception: it shows the monitors of every
 member of the organization, but only those with `is_public` set (default off), and nothing about the
@@ -109,8 +110,31 @@ a member of the organization gets 404 before any monitor is looked up, the same
 as an unknown slug. Inside one organization the filter above is by the caller's
 membership (`assignee_id`) instead of `owner_id`, and names are unique in the
 organization: a 409 tells a member that a colleague uses a name, and nothing
-outside it. `tests/orgs/test_tenancy.py`, `tests/monitors/test_ownership.py`,
+outside it. `tests/orgs/test_tenancy.py`, `tests/monitors/test_assigned_to_another_member.py`,
 [ADR 0026](docs/adr/0026-schema-per-tenant.md).
+
+**The response contract.** Every `/t/<slug>/` URL answers in one order: a slug
+that does not exist 404 for everyone; the status API of an existing organization
+200 without a token; anything else without a valid token 401; a valid token that
+is not an active member 404. The two 404s cannot be told apart by status, body or
+headers: both are `{"detail": "Not found."}`, DRF's `Allow` header is left off
+every 404, and the tenant middleware runs inside every middleware that adds
+headers (`CommonMiddleware` included), so both 404s have the same ones. What a
+non-member can still learn is that a slug exists: from its public status page, the
+401 a request without a token gets, the redirect a URL without its trailing slash
+gets (301 for an existing slug, 404 for an unknown one), and the time the answer
+takes. Slugs are not secret.
+`tests/orgs/test_response_contract.py` has one test per row and for the order.
+The tenancy test, `tests/orgs/test_every_route.py`, is built from the URL
+configuration: every tenant route, with every method it allows, is called as a
+member of acme, a member of globex only and a person in no organization, and only
+the first gets anything but 404; every public route is called by the same three,
+and no answer holds another organization's slug, name, members or monitors. A
+route without a case fails it, and so does a route whose view sets
+`permission_classes = []` (the test checks itself against such a route). Errors
+are JSON, never Django's HTML pages, except with `DEBUG` on: an unknown path, a
+refused request and an unhandled error then get Django's debug pages. An unknown
+slug is JSON either way.
 
 ## 3. Making Pulse call internal addresses (SSRF)
 
@@ -322,7 +346,7 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 | Signup answers 409 for a registered email | it reveals who has an account. Hiding that needs email verification |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are ticket 5's |
-| A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; revisited in subtask 1.3 |
+| A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve |

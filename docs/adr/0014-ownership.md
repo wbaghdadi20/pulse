@@ -1,6 +1,6 @@
 # 14. A monitor is looked up together with its owner
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2)
+- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2) and 2026-11-24 (ticket 1, subtask 1.3)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -78,3 +78,10 @@ A monitor belongs to an organization, and inside it is assigned to a membership
   to a membership with no account, and still checked. Ticket 3 brings removal from
   an organization, which unassigns the leaver's monitors, and an operator command
   to deactivate an account. Deleting an account comes later.
+
+## Amended 2026-11-24 (ticket 1, subtask 1.3)
+
+- `tests/monitors/test_ownership.py` is now
+  `tests/monitors/test_assigned_to_another_member.py`. Members of other
+  organizations, and people in none, are covered by the tenancy test,
+  `tests/orgs/test_every_route.py`, over every route and method.
