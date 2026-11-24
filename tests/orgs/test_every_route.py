@@ -1,0 +1,386 @@
+"""The tenancy test. Every tenant route, with every method it allows, is called as an
+active member of acme, as a member of globex only, and as a person in no
+organization: only the member gets anything but 404, and the status API answers all
+three. Every public route is called by the same three, and no answer shows another
+organization's slug, name, members or monitors.
+
+The routes come from the URL configuration and the methods from what the member is
+not refused (405), so a route or method without a case below fails the test, naming
+it. A new endpoint follows the response contract (tests/orgs/test_response_contract.py)
+and gets its case here."""
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from django.conf import settings as django_settings
+from django.db import transaction
+from django.http import HttpRequest
+from django.test import override_settings
+from django.urls import NoReverseMatch, URLResolver, get_resolver, reverse
+from django.utils import timezone
+from rest_framework.test import APIClient
+from rest_framework.views import APIView
+
+from accounts import tokens
+from accounts.models import User
+from monitors.models import Incident, Monitor
+from orgs import middleware
+from orgs.models import Membership, Organization
+from orgs.tenancy import current_schema, request_schema
+from tests.conftest import MONITOR_PAYLOAD, create_monitor, membership_of
+
+pytestmark = pytest.mark.django_db
+
+METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
+NOT_FOUND = {"detail": "Not found."}
+PASSWORD = "a long passphrase for the tenancy test"
+
+
+@dataclass(frozen=True)
+class Case:
+    """What an active member of acme gets; `public`: everyone gets it. In `body`,
+    "{caller}" becomes the caller's name, for bodies that must differ per caller."""
+
+    member: int
+    body: dict[str, Any] | None = None
+    public: bool = False
+
+
+TENANT_CASES: dict[tuple[str, str], Case] = {
+    ("monitor-list", "get"): Case(200),
+    ("monitor-list", "head"): Case(200),
+    ("monitor-list", "options"): Case(200),
+    ("monitor-list", "post"): Case(201, {**MONITOR_PAYLOAD, "name": "added"}),
+    ("monitor-detail", "get"): Case(200),
+    ("monitor-detail", "head"): Case(200),
+    ("monitor-detail", "options"): Case(200),
+    ("monitor-detail", "patch"): Case(200, {"name": "renamed"}),
+    ("monitor-detail", "delete"): Case(204),
+    ("monitor-check", "options"): Case(200),
+    ("monitor-check", "post"): Case(200),
+    ("monitor-uptime", "get"): Case(200),
+    ("monitor-uptime", "head"): Case(200),
+    ("monitor-uptime", "options"): Case(200),
+    ("monitor-incidents", "options"): Case(200),
+    ("monitor-incidents", "post"): Case(201, {"cause": "planned"}),
+    ("status-page", "get"): Case(200, public=True),
+    ("status-page", "head"): Case(200, public=True),
+    ("status-page", "options"): Case(200, public=True),
+    ("status-live", "get"): Case(200, public=True),
+}
+
+# Outside /t/: about the person or the process, the same answer whoever calls.
+SIGNUP = {
+    "email": "{caller}-signs-up@example.com",
+    "password": PASSWORD,
+    "organization_name": "New",
+    "slug": "{caller}-new",
+}
+PUBLIC_CASES: dict[tuple[str, str], Case] = {
+    ("health", "get"): Case(200, public=True),
+    ("health", "head"): Case(200, public=True),
+    ("health", "options"): Case(200, public=True),
+    ("ready", "get"): Case(200, public=True),
+    ("ready", "head"): Case(200, public=True),
+    ("ready", "options"): Case(200, public=True),
+    ("signup", "post"): Case(201, SIGNUP, public=True),
+    ("signup", "options"): Case(200, public=True),
+    ("login", "post"): Case(
+        200, {"email": "{caller}@example.com", "password": PASSWORD}, public=True
+    ),
+    ("login", "options"): Case(200, public=True),
+    ("my-organizations", "get"): Case(200, public=True),
+    ("my-organizations", "head"): Case(200, public=True),
+    ("my-organizations", "options"): Case(200, public=True),
+}
+
+
+@dataclass(frozen=True)
+class Rows:
+    """Acme's rows the paths are filled from, and what would show a leak."""
+
+    monitor: Monitor
+    incident: Incident
+    # Per organization: strings only its own members may see.
+    secrets: dict[str, set[str]]
+
+
+# Path parameters, by name: a route taking one not listed here fails the test.
+FILLERS: dict[str, Callable[[Rows], Any]] = {"pk": lambda rows: rows.monitor.pk}
+
+
+@dataclass(frozen=True)
+class Caller:
+    name: str
+    client: APIClient
+    slugs: set[str]  # the organizations they are an active member of
+
+
+def account(email: str, *orgs: Organization) -> APIClient:
+    user = User.objects.create_user(email, password=PASSWORD)
+    for org in orgs:
+        membership_of(user, org)
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}")
+    return client
+
+
+@pytest.fixture
+def callers(acme, globex) -> list[Caller]:
+    return [
+        Caller("member", account("member@example.com", acme), {"acme"}),
+        Caller("other", account("other@example.com", globex), {"globex"}),
+        Caller("nobody", account("nobody@example.com"), set()),
+    ]
+
+
+@pytest.fixture
+def rows(callers, acme, globex, fake_check) -> Rows:
+    member = Membership.objects.get(organization=acme, user__email="member@example.com")
+    monitor = create_monitor(member, name="acme-web", is_public=True)
+    incident = Incident.objects.create(
+        monitor=monitor, cause="acme-outage", resolved_at=timezone.now()
+    )
+    with globex:
+        theirs = Membership.objects.get(organization=globex)
+        create_monitor(theirs, name="globex-api", is_public=True)
+    return Rows(
+        monitor,
+        incident,
+        secrets={
+            "acme": {"acme", "Acme", "member@example.com", "acme-web", "acme-outage"},
+            "globex": {"globex", "Globex", "other@example.com", "globex-api"},
+        },
+    )
+
+
+@pytest.fixture(autouse=True)
+def no_rate_limits(settings) -> None:
+    """Over a hundred requests from one address, a few to /signup and /login."""
+    settings.PULSE_RATE_LIMIT_PER_MINUTE = 100_000
+    settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 100_000
+
+
+Seen = list[tuple[str, str | None, str]]
+
+
+class RecordSchemas:
+    """Test middleware, last: for a view outside DRF, just before it runs, the
+    schema the middleware set for the request and the connection's."""
+
+    seen: Seen = []
+
+    def __init__(self, get_response: Callable[[HttpRequest], Any]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> Any:
+        return self.get_response(request)
+
+    def process_view(self, request: HttpRequest, view: Any, *args: Any) -> None:
+        if not hasattr(view, "cls"):  # DRF's views record after their checks
+            self.seen.append((request.path, request_schema(request), current_schema()))
+
+
+@pytest.fixture(autouse=True)
+def schemas_seen(settings, monkeypatch) -> Iterator[Seen]:
+    """What each view saw: for DRF's, once authentication, permissions and throttles
+    have run, the last code before the handler."""
+    settings.MIDDLEWARE = [*settings.MIDDLEWARE, f"{__name__}.RecordSchemas"]
+    RecordSchemas.seen = []
+    real = APIView.initial
+
+    def initial(self, request, *args, **kwargs):
+        real(self, request, *args, **kwargs)
+        RecordSchemas.seen.append(
+            (request.path, request_schema(request._request), current_schema())
+        )
+
+    monkeypatch.setattr(APIView, "initial", initial)
+    yield RecordSchemas.seen
+    RecordSchemas.seen = []
+
+
+def routes(
+    urlconf: str, rows: Rows, prefix: str = ""
+) -> tuple[dict[str, str], list[str]]:
+    """({route name: its path, filled from `rows`}, problems)."""
+    found: dict[str, str] = {}
+    problems: list[str] = []
+
+    def walk(patterns: list[Any]) -> None:
+        for entry in patterns:
+            if isinstance(entry, URLResolver):
+                walk(entry.url_patterns)
+                continue
+            if not entry.name:
+                problems.append(f"route {entry.pattern} has no name")
+                continue
+            if entry.name in found:
+                problems.append(f"two routes are named {entry.name}")
+                continue
+            missing = set(entry.pattern.converters) - set(FILLERS)
+            if missing:
+                problems.append(f"{entry.name} takes {missing}, nothing fills it")
+                continue
+            kwargs = {name: FILLERS[name](rows) for name in entry.pattern.converters}
+            try:
+                path = reverse(entry.name, urlconf=urlconf, kwargs=kwargs)
+            except NoReverseMatch:
+                problems.append(f"{entry.name}: no path could be built for it")
+                continue
+            found[entry.name] = prefix + path
+
+    walk(get_resolver(urlconf).url_patterns)
+    return found, problems
+
+
+def call(client: APIClient, method: str, path: str, body: Any = None) -> Any:
+    """One request, its changes undone afterwards: each call sees the same rows."""
+    with transaction.atomic():
+        if method in ("head", "trace"):
+            response = client.generic(method.upper(), path)
+        else:
+            response = getattr(client, method)(path, body, format="json")
+        transaction.set_rollback(True)
+    return response
+
+
+def filled(body: dict[str, Any] | None, caller: str) -> dict[str, Any] | None:
+    if body is None:
+        return None
+    return {
+        k: v.format(caller=caller) if isinstance(v, str) else v for k, v in body.items()
+    }
+
+
+def token_in(response: Any) -> str:
+    is_json = response.headers.get("Content-Type") == "application/json"
+    data = response.json() if is_json and response.content else None
+    return data.get("access_token", "") if isinstance(data, dict) else ""
+
+
+def comparable(response: Any) -> tuple[int, bytes, dict[str, str]]:
+    headers = {k: v for k, v in response.headers.items() if k != "X-Request-ID"}
+    return response.status_code, response.content, headers
+
+
+def problems_with(
+    urlconf: str,
+    cases: dict[tuple[str, str], Case],
+    callers: list[Caller],
+    rows: Rows,
+    slug: str | None = None,
+) -> list[str]:
+    """Every way the routes of `urlconf`, served under /t/<slug>/ if a slug is given,
+    break the contract or the cases."""
+    paths, problems = routes(urlconf, rows, f"/t/{slug}" if slug else "")
+    prober = callers[0].client  # the member: only they reach the views
+    allowed = {
+        (name, method)
+        for name, path in paths.items()
+        for method in METHODS
+        if call(prober, method, path).status_code != 405
+    }
+    problems += [
+        f"{n} {m.upper()} has no case" for n, m in sorted(allowed - set(cases))
+    ]
+    problems += [
+        f"{n} {m.upper()} has a case but is not allowed"
+        for n, m in sorted(set(cases) - allowed)
+    ]
+    for name, method in sorted(allowed & set(cases)):
+        case = cases[name, method]
+        for caller in callers:
+            response = call(
+                caller.client, method, paths[name], filled(case.body, caller.name)
+            )
+            gets = f"{name} {method.upper()} as {caller.name}"
+            expected = case.member if case.public or caller.name == "member" else 404
+            if response.status_code != expected:
+                problems.append(f"{gets}: {response.status_code}, not {expected}")
+            elif expected == 404 and method != "head" and response.json() != NOT_FOUND:
+                problems.append(f"{gets}: {response.json()}, not {NOT_FOUND}")
+            elif expected == 404 and slug:
+                nowhere = paths[name].replace(f"/t/{slug}/", "/t/nosuch/", 1)
+                unknown = call(caller.client, method, nowhere, filled(case.body, ""))
+                if comparable(response) != comparable(unknown):
+                    problems.append(f"{gets}: not the same answer as for {nowhere}")
+            # The status API shows its own organization to anyone, nothing else.
+            may_see = caller.slugs | ({slug} if case.public and slug else set())
+            # A token is random text, and four letters of it could spell a slug.
+            body = response.content.decode().replace(token_in(response), "")
+            for owner, secrets in rows.secrets.items():
+                shown = sorted(s for s in secrets if s in body)
+                if owner not in may_see and shown:
+                    problems.append(f"{gets} shows {owner}'s {shown}")
+    return problems
+
+
+def test_every_tenant_route_and_method_follows_the_contract(
+    callers, rows, globex, schemas_seen
+):
+    # Called from globex: a request that did not enter acme would see globex's rows.
+    with globex:
+        problems = problems_with(
+            django_settings.ROOT_URLCONF, TENANT_CASES, callers, rows, slug="acme"
+        )
+
+    assert problems == []
+    paths, _ = routes(django_settings.ROOT_URLCONF, rows, "/t/acme")
+    assert {seen[0] for seen in schemas_seen} == set(paths.values()), "every view ran"
+    assert {(seen[1], seen[2]) for seen in schemas_seen} == {("org_acme", "org_acme")}
+
+
+def test_every_public_route_shows_no_other_organization(
+    callers, rows, globex, schemas_seen
+):
+    with globex:
+        problems = problems_with(
+            django_settings.PUBLIC_SCHEMA_URLCONF, PUBLIC_CASES, callers, rows
+        )
+
+    assert problems == []
+    assert {(seen[1], seen[2]) for seen in schemas_seen} == {(None, "public")}
+
+
+# The test itself: a route that forgets IsMember fails it.
+
+
+@pytest.fixture
+def unguarded_urlconf() -> Iterator[str]:
+    """acme served with tests/orgs/urls_unguarded.py instead of config/urls.py."""
+    name = "tests.orgs.urls_unguarded"
+    with override_settings(ROOT_URLCONF=name):
+        middleware.forget_for_tests(keep=["globex"])
+        yield name
+    middleware.forget_for_tests(keep=["globex"])
+    middleware.tenant_for("acme")
+
+
+def test_a_route_without_a_case_fails_it_naming_the_route(
+    callers, rows, unguarded_urlconf
+):
+    problems = problems_with(
+        unguarded_urlconf, TENANT_CASES, callers, rows, slug="acme"
+    )
+
+    assert problems == [
+        "unguarded GET has no case",
+        "unguarded HEAD has no case",
+        "unguarded OPTIONS has no case",
+    ]
+
+
+def test_a_route_whose_view_sets_no_permission_classes_fails_it(
+    callers, rows, unguarded_urlconf
+):
+    cases = {**TENANT_CASES, ("unguarded", "get"): Case(200)}
+    cases |= {("unguarded", "head"): Case(200), ("unguarded", "options"): Case(200)}
+
+    problems = problems_with(unguarded_urlconf, cases, callers, rows, slug="acme")
+
+    assert "unguarded GET as other: 200, not 404" in problems
+    assert "unguarded GET as nobody: 200, not 404" in problems
+    assert "unguarded GET as other shows acme's ['acme', 'acme-web']" in problems
