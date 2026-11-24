@@ -48,6 +48,16 @@ def test_a_taken_slug_is_refused(slug):
         services.create_organization("Again", slug)
 
 
+def test_a_slug_taken_by_a_row_the_schema_check_cannot_see_is_refused_too(db):
+    """As when another signup inserted it a moment ago: the constraint decides."""
+    Organization.objects.bulk_create(
+        [Organization(name="Initech", slug="initech", schema_name="org_other")]
+    )
+
+    with pytest.raises(SlugTaken):
+        services.create_organization("Initech", "initech")
+
+
 def test_a_slug_is_taken_whatever_wrote_the_existing_schema(db):
     with connection.cursor() as cursor:
         cursor.execute("CREATE SCHEMA org_leftover")
