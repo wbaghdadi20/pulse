@@ -31,7 +31,6 @@ class JWTAuthentication(BaseAuthentication):
             membership = active_membership(user_id, schema)
             if membership is not None:
                 assert membership.user is not None, "active() has a user"
-                request._request.tenant = membership.organization  # type: ignore[attr-defined]
                 return membership.user, membership
         # A token outlives its user: an account deleted since login is rejected too.
         user = User.objects.filter(pk=user_id).first() if user_id is not None else None
