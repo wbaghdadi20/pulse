@@ -83,6 +83,8 @@ MIDDLEWARE = [
 # The tenant URLs, served under /t/<slug>/. Everything else is in the public ones.
 ROOT_URLCONF = "config.urls"
 PUBLIC_SCHEMA_URLCONF = "config.urls_public"
+# A refused CSRF token answers JSON, like every other error (core/views.py).
+CSRF_FAILURE_VIEW = "core.views.csrf_failure"
 
 TEMPLATES = [
     {
@@ -210,6 +212,10 @@ REST_FRAMEWORK = {
         "orgs.permissions.IsMember",
     ],
     "DEFAULT_THROTTLE_CLASSES": ["core.throttling.RateLimitThrottle"],
+    # JSON only. The browsable API answered browsers in HTML, errors included, and
+    # it cannot send a Bearer token anyway.
+    "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
+    "DEFAULT_CONTENT_NEGOTIATION_CLASS": "core.negotiation.AlwaysJSON",
     "NUM_PROXIES": PULSE_NUM_PROXIES,
 }
 

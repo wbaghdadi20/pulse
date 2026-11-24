@@ -1,10 +1,7 @@
 """The request id: where it comes from, where it goes, and what the request line says."""
 
 import json
-import logging
 import uuid
-from collections.abc import Callable
-from typing import Any
 
 import pytest
 from django.conf import settings
@@ -12,9 +9,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from accounts import tokens
-from core.logs import ContextFilter, request_id
+from core.logs import request_id
 from core.middleware import ACCEPTABLE, id_for
-from tests.core.test_logs import json_formatter
 
 # --- choosing the id ----------------------------------------------------------------
 
@@ -108,16 +104,6 @@ def test_it_is_the_first_middleware():
 
 
 # --- in the logs --------------------------------------------------------------------
-
-
-@pytest.fixture
-def logged(caplog) -> Callable[[], list[dict[str, Any]]]:
-    """Call it after the requests: every record so far, as the real handler would
-    write it. The filter added here is the one that handler has."""
-    caplog.set_level(logging.INFO)
-    caplog.handler.addFilter(ContextFilter())
-    formatter = json_formatter()
-    return lambda: [json.loads(formatter.format(record)) for record in caplog.records]
 
 
 @pytest.mark.django_db
