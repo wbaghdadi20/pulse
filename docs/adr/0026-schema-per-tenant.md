@@ -182,17 +182,17 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 - A template migration that is not atomic and fails halfway leaves changes that are
   not recorded; code whose migrations match what is recorded (the old code still
   serving) can still clone it. A mark on such a template is for later.
-- Squashing tenant migrations: while the replaced files are on disk,
-  `check_template` refuses every signup and `--prune` removes nothing. Delete the
-  replaced files and the `replaces` list in the same release, and run
-  `migrate_schemas monitors --prune --schema=tenant_template` before signups.
-- `migrate_all` and the hourly roll-up have no `lock_timeout` yet: a lock held on
-  one organization's table makes them wait (ticket 7).
+- Do not squash tenant migrations yet: while the replaced files are on disk
+  `check_template` refuses every signup (it does not read `replaces`), and deleting
+  them before every schema has recorded the squash makes `migrate_all` apply it
+  again. `check_template` must learn replacements first.
+- `migrate_all`, the roll-up, `run_check` and requests have no `lock_timeout` yet:
+  a lock held on one organization's table makes them wait. Enough stuck checks fill
+  every worker process, and ticks then expire behind them (ticket 7).
 - `transaction.on_commit` callbacks run in whatever schema the connection is in at
   commit. The two Pulse has (queueing `send_alert`, dropping the cached status
   page) capture the schema when registered; any new one must too.
-- Tests run inside acme, and those that commit never let pytest-django flush
-  `public`: how, `tests/conftest.py`.
+- Tests run inside acme; how those that commit spare `public`: `tests/conftest.py`.
 - Until subtask 1.4 the catcher drops Globex's alert 1 as a repeat of Acme's, and
   log lines carry the request id, not the organization. The load test (LOADTEST.md)
   waits for subtask 1.6.

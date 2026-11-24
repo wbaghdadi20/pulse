@@ -903,4 +903,4 @@ table after them lists every record.
 | A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | ticket 3: roles |
 | No `GET /me/organizations` | a client learns its slugs from signup, not from the API | subtask 1.3 |
 | No CORS for the status API | a browser page on another origin cannot read `/t/<slug>/status` | subtask 1.5 |
-| `migrate_all` and the hourly roll-up have no `lock_timeout` | a lock held on one organization's table makes them wait; the tick gives up after 1 s instead (ADR 0026) | ticket 7 |
+| `migrate_all`, the hourly roll-up, `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's own claim gives up after 1 s, but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | ticket 7: a lock timeout on the worker's connections, or the tick on its own queue |
