@@ -73,7 +73,8 @@ A monitor belongs to an organization, and inside it is assigned to a membership
   only.
 - The status page is per organization: its public monitors, whoever they are
   assigned to.
-- Deleting an account no longer deletes its monitors. Accounts cannot be deleted
-  or deactivated yet: deleting one in `public` would leave its monitors assigned
-  to a membership with no account. Ticket 3 brings both, deletion moving a
-  leaver's monitors first.
+- Deleting an account no longer deletes its monitors. No API call deletes or
+  deactivates an account; one deleted from the shell leaves its monitors assigned
+  to a membership with no account, and still checked. Ticket 3 brings removal from
+  an organization, which unassigns the leaver's monitors, and an operator command
+  to deactivate an account. Deleting an account is not scheduled.
