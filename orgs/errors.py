@@ -29,7 +29,8 @@ class NotAnActiveMember(InvalidInputError):
 
 
 class OrganizationsBusy(UnavailableError):
-    """Organizations are created one at a time, and this one waited too long."""
+    """A signup waited too long for a lock: for its turn to clone (organizations are
+    created one at a time), or on another signup with the same email."""
 
     def __init__(self) -> None:
         super().__init__(

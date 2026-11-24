@@ -1,14 +1,19 @@
 """Signing up creates the account, its organization and the account's owner
 membership there, all in one transaction (TEN-1, docs/adr/0026)."""
 
+import threading
+import time
+from collections.abc import Iterator
+
 import pytest
+from django.db import connection, transaction
 from django_tenants.clone import CloneSchema
 from django_tenants.utils import schema_exists
 
 from accounts import services as accounts
 from accounts.models import User
 from orgs import services
-from orgs.errors import InvalidSlug, TemplateNotReady
+from orgs.errors import InvalidSlug, OrganizationsBusy, TemplateNotReady
 from orgs.models import Membership, Organization
 from tests.orgs.test_slugs import HOSTILE
 
@@ -132,6 +137,41 @@ def test_a_signup_waiting_on_a_template_migration_answers_503(
 
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "5"
+    assert nothing_was_created()
+
+
+@pytest.fixture
+def same_email_uncommitted(settings) -> Iterator[None]:
+    """Another signup with SIGNUP's email has created its user and not committed yet,
+    for up to 10 s. A wait gives up after 0.2 s here."""
+    settings.PULSE_SIGNUP_LOCK_TIMEOUT_MS = 200
+    taken, done = threading.Event(), threading.Event()
+
+    def other_signup() -> None:
+        try:
+            with transaction.atomic():
+                User.objects.create_user(SIGNUP["email"])
+                taken.set()
+                done.wait(10)
+                transaction.set_rollback(True)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=other_signup)
+    thread.start()
+    assert taken.wait(5)
+    yield
+    done.set()
+    thread.join(10)
+
+
+def test_a_signup_waiting_on_another_with_its_email_gives_up(same_email_uncommitted):
+    started = time.monotonic()
+
+    with pytest.raises(OrganizationsBusy):
+        accounts.signup(**SIGNUP)
+
+    assert time.monotonic() - started < 5, "the lock timeout, not the other signup"
     assert nothing_was_created()
 
 
