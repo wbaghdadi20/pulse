@@ -34,8 +34,8 @@ from .tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
 
 TEMPLATE_SCHEMA: str = settings.TENANT_BASE_SCHEMA
 SLUG_CONSTRAINTS = {"uq_organization_slug", "uq_organization_schema_name"}
-# Held exclusively while the template is migrated and shared by every clone, so a
-# clone never copies a template halfway through a migration.
+# Held exclusively while the template is migrated and shared by every clone, so the
+# template is never copied while a migration of it is running.
 TEMPLATE_LOCK = 7_011_984
 # Held exclusively by every clone, after TEMPLATE_LOCK: organizations are created
 # one at a time, waiting on this one lock (docs/adr/0026).
