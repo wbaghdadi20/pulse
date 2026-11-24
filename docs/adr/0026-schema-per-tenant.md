@@ -93,7 +93,7 @@ With these changes to the library's defaults:
    name cached in the process, nothing else (not the organization's id: a slug
    freed by a deletion must not let its old members in), the URLconf built once per
    slug, nothing read outside `/t/`. A slug that cannot be one is a 404 without a
-   query. It runs after the security middleware, so its 404 has their headers.
+   query; its 404 is a non-member's, headers included (after `CommonMiddleware`).
 5. **`TENANT_LIMIT_SET_CALLS = True`** (or every query has its own `SET`) and
    **`CELERY_TASK_TENANT_CACHE_SECONDS = 60`** (or every task loads its tenant row).
 6. **`TENANT_REJECT_EXISTING_SCHEMA = True`**: a new organization never takes over a
@@ -174,8 +174,8 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
   signup creates a schema that stays; only the limit of 5 a minute per address
   (ADR 0016) bounds them until ticket 5.
 - A well-formed slug that does not exist costs one query and a `SET` every time,
-  before any rate limit: unknown slugs are not remembered. The middleware's 404 is
-  Django's HTML, before DRF, with an `X-Request-ID` (subtask 1.3 gives it JSON).
+  before any rate limit: unknown slugs are not remembered. Since subtask 1.3 its
+  404 is the JSON a non-member gets (ADR 0002, amended), not Django's HTML page.
 - The template is migrated with every release, before any signup: `migrate_all`
   does it second. `manage.py migrate` is the library's `migrate_schemas`, which
   skips the template; a signup then answers 503 instead of cloning it.
