@@ -10,6 +10,7 @@ not refused (405), so a route or method without a case below fails the test, nam
 it. A new endpoint follows the response contract (tests/orgs/test_response_contract.py)
 and gets its case here."""
 
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -25,7 +26,7 @@ from rest_framework.test import APIClient
 from rest_framework.views import APIView
 
 from accounts import services as accounts
-from accounts.models import User
+from accounts.models import Session, User
 from monitors.models import Incident, Monitor
 from orgs import middleware
 from orgs.models import Membership, Organization
@@ -112,6 +113,16 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("login", "options"): Case(200, public=True),
     ("token-refresh", "post"): Case(200, {"refresh_token": "{refresh}"}, public=True),
     ("token-refresh", "options"): Case(200, public=True),
+    ("logout", "post"): Case(204, public=True),
+    ("logout", "options"): Case(200, public=True),
+    ("logout-all", "post"): Case(204, public=True),
+    ("logout-all", "options"): Case(200, public=True),
+    ("my-sessions", "get"): Case(200, public=True),
+    ("my-sessions", "head"): Case(200, public=True),
+    ("my-sessions", "options"): Case(200, public=True),
+    # The member's own session; to the others it is someone else's: 404.
+    ("my-session", "delete"): Case(204),
+    ("my-session", "options"): Case(200, public=True),
     ("my-organizations", "get"): Case(200, public=True),
     ("my-organizations", "head"): Case(200, public=True),
     ("my-organizations", "options"): Case(200, public=True),
@@ -130,12 +141,17 @@ class Rows:
 
     monitor: Monitor
     incident: Incident
+    # The member's session: someone else's to the other callers, so theirs is a 404.
+    member_session: uuid.UUID
     # Per organization: strings only its own members may see.
     secrets: dict[str, set[str]]
 
 
 # Path parameters, by name: a route taking one not listed here fails the test.
-FILLERS: dict[str, Callable[[Rows], Any]] = {"pk": lambda rows: rows.monitor.pk}
+FILLERS: dict[str, Callable[[Rows], Any]] = {
+    "pk": lambda rows: rows.monitor.pk,
+    "session_id": lambda rows: rows.member_session,
+}
 
 
 @dataclass(frozen=True)
@@ -178,6 +194,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
     return Rows(
         monitor,
         incident,
+        Session.objects.get(user__email="member@example.com").pk,
         secrets={
             "acme": {"acme", "Acme", "member@example.com", "acme-web", "acme-outage"},
             "globex": {"globex", "Globex", "other@example.com", "globex-api"},

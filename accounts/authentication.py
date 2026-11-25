@@ -76,3 +76,11 @@ def current_user(request: Request) -> User:
     user = request.user
     assert isinstance(user, User)
     return user
+
+
+def current_access(request: Request) -> Access:
+    """request.auth as an Access. IsAuthenticated has already turned anonymous callers
+    away, and JWTAuthentication is the only way in."""
+    access = request.auth
+    assert isinstance(access, Access)
+    return access

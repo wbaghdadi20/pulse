@@ -12,7 +12,7 @@ info:
     Each organization has a slug, its short name in every URL: Acme's is `acme`. What
     belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
     you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
-    `/me/organizations`, `/health`, `/ready`.
+    `/logout`, `/me/sessions`, `/me/organizations`, `/health`, `/ready`.
 
     Every `/t/<slug>/` URL answers in this order:
 
@@ -38,6 +38,8 @@ info:
        sent again ends the session, as a stolen copy would.
     5. A session ends 30 days after its login, however often it is refreshed: then log
        in again.
+    6. `POST /logout` ends it sooner. `GET /me/sessions` lists your sessions, and
+       `DELETE /me/sessions/<id>` ends one, for example a lost device's.
 
     On `/docs`: press **Authorize**, paste the `access_token` alone (without
     `Bearer`), and the calls you try from here send it. The page forgets it on reload.
@@ -411,6 +413,253 @@ paths:
                   summary: refused
           description: 'Unknown, expired, used before, or of a session that ended:
             one answer. A token used before also ends its session.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /logout:
+    post:
+      operationId: logout
+      description: 'Ends the session of the access token sent: that token and the
+        session''s refresh token stop working from the next request on, in every server
+        process. Your other sessions go on. No request body. Sent again with the same
+        token, the answer is 401.'
+      summary: 'Log out: end this session'
+      tags:
+      - accounts
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Logged out. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /logout/all:
+    post:
+      operationId: logout_all
+      description: 'Ends every session you have, this one included: every device and
+        client has to log in again. Their access and refresh tokens stop working from
+        the next request on. Nobody else''s session is touched. No request body.'
+      summary: 'Log out everywhere: end every session'
+      tags:
+      - accounts
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Every session ended. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /me/sessions:
+    get:
+      operationId: me_sessions_list
+      description: 'Every session of yours that is still open, the most recently used
+        first: one per login, on a device or client. `current` marks the session of
+        the access token sent. Not paginated. A session you do not recognise can be
+        ended with `DELETE /me/sessions/<id>`.'
+      summary: List your sessions
+      tags:
+      - accounts
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Session'
+              examples:
+                ALaptop:
+                  value:
+                  - id: 5f0c6a2e-8b1d-4c3a-9e7f-2a4b6c8d0e1f
+                    label: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101
+                      Firefox/140.0
+                    created_at: '2026-11-20T08:00:00Z'
+                    last_used_at: '2026-11-25T09:00:00Z'
+                    expires_at: '2026-12-20T08:00:00Z'
+                    current: true
+                  summary: a laptop
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /me/sessions/{session_id}:
+    delete:
+      operationId: me_sessions_destroy
+      description: 'Ends the session: its access and refresh tokens stop working from
+        the next request on. It may be the current one, which logs you out. For a
+        lost or stolen device: find it in `GET /me/sessions` and end it.'
+      summary: End one of your sessions
+      parameters:
+      - in: path
+        name: session_id
+        schema:
+          type: string
+          format: uuid
+        description: The session's `id`, from `GET /me/sessions`.
+        required: true
+      tags:
+      - accounts
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Ended. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No open session of yours has this id: unknown, ended (logged
+            out or expired), or someone else''s, one answer.'
         '429':
           headers:
             Retry-After:
@@ -2342,6 +2591,48 @@ components:
       enum:
       - owner
       type: string
+    Session:
+      type: object
+      description: 'One open session: a login, on one device or client, until it is
+        ended.'
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: 'Ends this session: `DELETE /me/sessions/<id>`.'
+        label:
+          type: string
+          readOnly: true
+          description: 'The User-Agent the login was sent with, cut to 100 characters:
+            which device or client it is.'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: The login.
+        last_used_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: The last login or refresh of it.
+        expires_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: '30 days after the login: it ends then, however often it is
+            refreshed.'
+        current:
+          type: boolean
+          readOnly: true
+          description: True for the session of the access token this request sent.
+      required:
+      - created_at
+      - current
+      - expires_at
+      - id
+      - label
+      - last_used_at
     SignedUp:
       type: object
       description: The new account, and the organization it now owns.
@@ -2533,7 +2824,7 @@ components:
       description: The `access_token` from `POST /login` or `POST /token/refresh`.
 tags:
 - name: accounts
-  description: Signing up, logging in and refreshing tokens.
+  description: Signing up, logging in and out, tokens and your sessions.
 - name: organizations
   description: Your organizations.
 - name: monitors
