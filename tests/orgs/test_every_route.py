@@ -105,6 +105,8 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
         200, {"email": "{caller}@example.com", "password": PASSWORD}, public=True
     ),
     ("login", "options"): Case(200, public=True),
+    ("token-refresh", "post"): Case(200, {"refresh_token": "{refresh}"}, public=True),
+    ("token-refresh", "options"): Case(200, public=True),
     ("my-organizations", "get"): Case(200, public=True),
     ("my-organizations", "head"): Case(200, public=True),
     ("my-organizations", "options"): Case(200, public=True),

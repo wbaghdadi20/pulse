@@ -11,3 +11,10 @@ class InvalidCredentials(AuthenticationError):
 
     def __init__(self) -> None:
         super().__init__("Invalid email or password.")
+
+
+class InvalidRefreshToken(AuthenticationError):
+    """Unknown, expired, used, or of an ended session: one error, one answer."""
+
+    def __init__(self) -> None:
+        super().__init__("Invalid or expired refresh token.")

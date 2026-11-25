@@ -14,12 +14,10 @@ from tests.conftest import TenantClient, client_for, token_for
 
 pytestmark = pytest.mark.django_db
 
-# schema, docs and redoc: the API's documentation, public (docs/adr/0028).
-PUBLIC = {"health", "ready", "status-page", "status-live", "signup", "login"} | {
-    "schema",
-    "docs",
-    "redoc",
-}
+# token-refresh: the refresh token is its credential (docs/adr/0030). schema, docs
+# and redoc: the API's documentation, public (docs/adr/0028).
+PUBLIC = {"health", "ready", "status-page", "status-live", "signup", "login"}
+PUBLIC |= {"token-refresh", "schema", "docs", "redoc"}
 METHODS = ["get", "post", "put", "patch", "delete"]
 
 
