@@ -9,8 +9,8 @@ when one stops answering, sends alerts and publishes a status page.
 
 Each organization has a slug, its short name in every URL: Acme's is `acme`. What
 belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
-you or about Pulse itself is at the root: `/signup`, `/login`, `/me/organizations`,
-`/health`, `/ready`.
+you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
+`/me/organizations`, `/health`, `/ready`.
 
 Every `/t/<slug>/` URL answers in this order:
 
@@ -27,9 +27,15 @@ that was never used.
 ## Logging in
 
 1. `POST /signup` creates your account and your organization, with you as its owner.
-2. `POST /login` with the same email and password answers an `access_token`, valid
-   for `expires_in` seconds (an hour unless the server is set otherwise).
-3. Send it on every other call: `Authorization: Bearer <access_token>`.
+2. `POST /login` with the same email and password opens a session and answers an
+   `access_token`, valid for `expires_in` seconds (15 minutes unless the server is
+   set otherwise), and a `refresh_token`.
+3. Send the access token on every other call: `Authorization: Bearer <access_token>`.
+4. Before it expires, `POST /token/refresh` with the refresh token answers new ones.
+   Each refresh token works once: keep the newest, and refresh one at a time. One
+   sent again ends the session, as a stolen copy would.
+5. A session ends 30 days after its login, however often it is refreshed: then log
+   in again.
 
 On `/docs`: press **Authorize**, paste the `access_token` alone (without
 `Bearer`), and the calls you try from here send it. The page forgets it on reload.

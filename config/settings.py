@@ -242,7 +242,10 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "0.2.0",
     "DESCRIPTION": API_DESCRIPTION,
     "TAGS": [
-        {"name": "accounts", "description": "Signing up and logging in."},
+        {
+            "name": "accounts",
+            "description": "Signing up, logging in and refreshing tokens.",
+        },
         {"name": "organizations", "description": "Your organizations."},
         {"name": "monitors", "description": "What Pulse checks, and the results."},
         {"name": "status", "description": "The public status API."},
@@ -281,8 +284,8 @@ SPECTACULAR_SETTINGS = {
     "SWAGGER_UI_SETTINGS": {"deepLinking": True, "persistAuthorization": False},
 }
 
-# Signs the access tokens /login hands out. Not DJANGO_SECRET_KEY: rotating one
-# must not invalidate what the other protects.
+# Signs the access tokens /login and /token/refresh hand out. Not DJANGO_SECRET_KEY:
+# rotating one must not invalidate what the other protects.
 PULSE_JWT_SECRET = env_str("PULSE_JWT_SECRET")
 PULSE_JWT_TTL_SECONDS = env_int("PULSE_JWT_TTL_SECONDS", default=900)
 

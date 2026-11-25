@@ -15,6 +15,8 @@ from .models import User
 
 # Hashing cost grows with the input, so a password has a ceiling as well as a floor.
 MAX_PASSWORD_LENGTH = 128
+# A refresh token is 43 characters; anything far longer is not one.
+MAX_REFRESH_TOKEN_LENGTH = 128
 
 
 # No password rules on /login: they would describe the policy to whoever guesses.
@@ -64,18 +66,30 @@ class SignedUpSerializer(serializers.ModelSerializer[Membership]):
         fields = ["id", "email", "created_at", "organization"]
 
 
+class RefreshSerializer(serializers.Serializer[Any]):
+    """A refresh token from `POST /login` or the last `POST /token/refresh`."""
+
+    refresh_token = serializers.CharField(
+        max_length=MAX_REFRESH_TOKEN_LENGTH,
+        trim_whitespace=False,
+        help_text="Works once: the answer holds the next one.",
+    )
+
+
 # Documents the dict accounts.views.tokens_answer builds; it shapes nothing.
 class TokenSerializer(serializers.Serializer[Any]):
     """An access token, to send as `Authorization: Bearer <access_token>`, and the
-    session's refresh token."""
+    refresh token that gets the next one."""
 
     access_token = serializers.CharField(help_text="Send it as `Bearer <token>`.")
     token_type = serializers.ChoiceField(choices=["Bearer"])
     expires_in = serializers.IntegerField(
         help_text="Seconds the access token is valid for."
     )
-    refresh_token = serializers.CharField(help_text="The session's refresh token.")
+    refresh_token = serializers.CharField(
+        help_text="Send it to `POST /token/refresh` for new tokens. It works once."
+    )
     refresh_expires_in = serializers.IntegerField(
         help_text="Seconds the refresh token is valid for: until 30 days after the "
-        "login."
+        "login, however often it is refreshed."
     )

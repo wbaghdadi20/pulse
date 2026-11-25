@@ -1,5 +1,5 @@
-"""The OpenAPI description of /signup and /login, and of the Bearer token the other
-endpoints need."""
+"""The OpenAPI description of /signup, /login and /token/refresh, and of the Bearer
+token the other endpoints need."""
 
 from typing import Any
 
@@ -12,6 +12,7 @@ from orgs.openapi import ACME_ID
 
 from .serializers import (
     CredentialsSerializer,
+    RefreshSerializer,
     SignedUpSerializer,
     SignupSerializer,
     TokenSerializer,
@@ -29,7 +30,7 @@ class BearerAuthentication(OpenApiAuthenticationExtension):
             "type": "http",
             "scheme": "bearer",
             "bearerFormat": "JWT",
-            "description": "The `access_token` from `POST /login`.",
+            "description": "The `access_token` from `POST /login` or `POST /token/refresh`.",
         }
 
 
@@ -119,8 +120,9 @@ login = extend_schema(
         "Opens a session of 30 days and answers its first tokens. Send the access "
         "token on every other call as `Authorization: Bearer <access_token>`; on "
         "`/docs`, paste it into Authorize. It is valid for `expires_in` seconds, 15 "
-        "minutes unless the server is set otherwise: then log in again. The "
-        "session ends 30 days after this login."
+        "minutes unless the server is set otherwise. Before it expires, send the "
+        "refresh token to `POST /token/refresh` for new ones. The session ends 30 "
+        "days after this login however often it is refreshed: then log in again."
     ),
     tags=["accounts"],
     auth=[],
@@ -152,6 +154,52 @@ login = extend_schema(
             response_only=True,
             status_codes=[200],
             value=TOKENS_EXAMPLE,
+        ),
+    ],
+)
+
+token_refresh = extend_schema(
+    operation_id="token_refresh",
+    summary="Refresh: new tokens for a refresh token",
+    description=(
+        "Answers a new access token and a new refresh token, as `POST /login` does; "
+        "the refresh token sent stops working. No access token is needed. The "
+        "session still ends 30 days after its login, and `refresh_expires_in` "
+        "counts down to it.\n\n"
+        "**Refresh one at a time, and keep only the newest refresh token.** A "
+        "refresh token sent a second time is taken for a stolen copy: the session "
+        "ends, for whoever holds its tokens, and the answer is 401. Two refreshes "
+        "at once with the same token, or a lost answer refreshed again, do that "
+        "too: log in again. A 401 here is always the same answer."
+    ),
+    tags=["accounts"],
+    auth=[],
+    request=RefreshSerializer,
+    parameters=[NO_STORE, openapi.RETRY_AFTER],
+    responses={
+        200: TokenSerializer,
+        400: openapi.field_errors(
+            "The refresh token is missing, blank, or too long to be one.",
+            missing={"refresh_token": ["This field is required."]},
+        ),
+        401: openapi.error(
+            "Unknown, expired, used before, or of a session that ended: one "
+            "answer. A token used before also ends its session.",
+            refused="Invalid or expired refresh token.",
+        ),
+        429: openapi.THROTTLED,
+    },
+    examples=[
+        OpenApiExample("Acme", request_only=True, value={"refresh_token": "r3fr..."}),
+        OpenApiExample(
+            "Acme",
+            response_only=True,
+            status_codes=[200],
+            value={
+                **TOKENS_EXAMPLE,
+                "refresh_token": "n3xt...",
+                "refresh_expires_in": 2591100,
+            },
         ),
     ],
 )

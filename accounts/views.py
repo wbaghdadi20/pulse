@@ -1,14 +1,17 @@
+from django.db import transaction
+from django.utils.decorators import method_decorator
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from core.throttling import AuthRateThrottle, client_address
+from core.throttling import AuthRateThrottle, RateLimitThrottle, client_address
 from core.views import PublicAPIView
 
 from . import openapi, services
 from .authentication import KEYWORD
 from .serializers import (
     CredentialsSerializer,
+    RefreshSerializer,
     SignedUpSerializer,
     SignupSerializer,
 )
@@ -38,6 +41,22 @@ class LoginView(PublicAPIView):
             **serializer.validated_data,
             label=request.headers.get("User-Agent", ""),
             address=client_address(request),
+        )
+        return tokens_answer(issued)
+
+
+# Never inside a request's transaction: a reuse's revocation commits although the
+# answer is a 401, which ATOMIC_REQUESTS would roll back.
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
+class RefreshView(PublicAPIView):
+    throttle_classes = [RateLimitThrottle]
+
+    @openapi.token_refresh
+    def post(self, request: Request) -> Response:
+        serializer = RefreshSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        issued = services.refresh(
+            **serializer.validated_data, address=client_address(request)
         )
         return tokens_answer(issued)
 
