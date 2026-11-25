@@ -45,3 +45,8 @@ class TemplateNotReady(UnavailableError):
     def __init__(self, detail: str) -> None:
         super().__init__("Signup is unavailable for a moment. Try again shortly.", 30)
         self.detail = detail
+
+
+class NoSuchOrganization(Exception):
+    """A task's message names a schema that is no organization's: forged, or left
+    from one that is gone. The task runs nowhere."""
