@@ -112,6 +112,14 @@ def check_bounded_settings(
         hint="Set it in .env. It is what slows down password guessing on /login.",
     )
     errors += _in_range(
+        "PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE",
+        1,
+        MAX_AUTH_RATE_LIMIT_PER_MINUTE,
+        id="pulse.E013",
+        hint="Set it in .env. Wrong passwords a minute for one email on /login, "
+        "and for one session on /reauth; over it, they wait for the next minute.",
+    )
+    errors += _in_range(
         "PULSE_NUM_PROXIES",
         0,
         MAX_NUM_PROXIES,

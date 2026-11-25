@@ -39,6 +39,12 @@ class InvalidInputError(DomainError):
         self.field = field
 
 
+class TooManyAttemptsError(DomainError):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("Too many attempts.")
+        self.retry_after = retry_after
+
+
 class UnavailableError(DomainError):
     def __init__(self, message: str, retry_after: int = 5) -> None:
         super().__init__(message)
