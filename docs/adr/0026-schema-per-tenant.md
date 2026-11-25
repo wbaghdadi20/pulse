@@ -189,12 +189,12 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 - `migrate_all`, the roll-up, `run_check` and requests have no `lock_timeout` yet:
   a lock held on one organization's table makes them wait. Enough stuck checks fill
   every worker process, and ticks then expire behind them (ticket 7).
-- `transaction.on_commit` callbacks run in whatever schema the connection is in at
-  commit. The two Pulse has (queueing `send_alert`, dropping the cached status
-  page) capture the schema when registered; any new one must too.
-- Tests run inside acme; how those that commit spare `public`: `tests/conftest.py`.
-- Until subtask 1.4 the catcher drops Globex's alert 1 as a repeat of Acme's, and
-  log lines carry the request id, not the organization. The load test (LOADTEST.md)
-  waits for subtask 1.6.
+- Django's `transaction.on_commit` runs work in whatever schema the connection is
+  in at commit; `orgs.tenancy.on_commit` runs it in the one it was called in, ruff's
+  `TID251` bans Django's, and Celery's `delay_on_commit` goes through it. A task
+  whose schema is no organization's ran in `public` (the library's lookup fails in
+  a signal receiver, which Celery only logs): `orgs.worker.OrganizationTask` fails it.
+- Tests run inside acme, the tick's, roll-up's and `migrate_all`'s in `public`;
+  see `tests/conftest.py`. The load test (LOADTEST.md) waits for subtask 1.6.
 - No incompatibility with Django 6.1.2 or Celery 5.7.0; tenant-schemas-celery's
-  `datetime.utcnow()` warns once per test run on Python 3.14.
+  `datetime.utcnow()` warns on Python 3.14, once per test where a task loads its tenant.

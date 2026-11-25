@@ -590,13 +590,15 @@ twice). Three layers make that harmless:
    stops if its status is no longer `pending`. Running it twice sends once.
 3. **The receiver stores each alert once.** When an attempt times out, Pulse cannot
    tell a request that was lost from an answer that was lost, so it sends again:
-   delivery is at-least-once. Every attempt carries the same `alert_id` inside the
-   signed body, and the catcher answers an id it already stored with 200 without
-   storing it again.
+   delivery is at-least-once. Every attempt carries the same `organization` and
+   `alert_id` inside the signed body, and the catcher answers a pair it already
+   stored with 200 without storing it again. Both, because each organization counts
+   its alerts from 1: Acme's alert 1 and Globex's alert 1 are two alerts.
 
 The row is inserted in the same transaction as the incident change, and the task is
-queued with `transaction.on_commit`, so a worker can never pick up a message for a
-row that isn't visible yet.
+queued once that transaction commits (`orgs.tenancy.on_commit`), so a worker can
+never pick up a message for a row that isn't visible yet. The message names the
+organization's schema, and the worker sends the alert from there.
 
 **Retries.** The receiver being unreachable, timing out or answering non-2xx is a
 task failure: `send_alert` retries with exponential backoff and jitter (attempt *n*
@@ -618,10 +620,15 @@ is a 401 and nothing is stored.
 Payload, for example:
 
 ```json
-{"alert_id": 52, "event": "incident.resolved", "monitor": "flaky", "monitor_id": 15,
- "incident_id": 37, "incident_kind": "availability", "cause": "3 failed checks in a row",
- "opened_at": "2026-11-10T03:18:42Z", "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39}
+{"organization": "acme", "alert_id": 52, "event": "incident.resolved", "monitor": "flaky",
+ "monitor_id": 15, "incident_id": 37, "incident_kind": "availability",
+ "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
+ "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39}
 ```
+
+`organization` is the slug of the organization the alert is from, as in its URLs
+(`acme-eu`, not the schema name `org_acme_eu`). `alert_id`, `monitor_id` and
+`incident_id` are counted per organization.
 
 ### Maintenance windows
 
@@ -637,9 +644,11 @@ incident by hand is not affected.
 
 `catcher/` is a tiny FastAPI app standing in for Slack or PagerDuty. `POST /webhook`
 verifies the signature and stores the alert; `GET /` (http://localhost:8400/) lists
-everything received, newest first. An `alert_id` it has already stored is answered
-200 and not stored again. Memory only: restarting it empties the inbox and forgets
-the ids.
+everything received, newest first. An `organization` and `alert_id` pair it has
+already stored is answered 200 and not stored again. A payload whose
+`organization` is not a string, or whose `alert_id` is not an integer (`1`; not
+`1.0`, `"1"` or `true`), is stored every time. Memory only:
+restarting it empties the inbox and forgets the pairs.
 
 ### Watch it work
 
@@ -957,6 +966,7 @@ start-up banner in development.
 | ------------------------------------------- | --------------------------------------------------------- |
 | `time`, `level`, `logger`, `message`        | every line                                                |
 | `request_id`                                | every line written while a request is served, and by a task that request queued |
+| `organization`                              | every line written for an organization: while a `/t/<slug>/` request is served, while a task runs in its schema, during its pass of the tick or the roll-up. The slug, as in the URL. Absent in public |
 | `task_id`, `task`                           | every line written inside a Celery task                   |
 | `method`, `path`, `status`, `duration_ms`   | `request finished`, one per request                       |
 | `exc_info`                                  | a line that logs an exception: the traceback, as one string |
@@ -978,12 +988,17 @@ docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.r
 ```
 
 ```json
-{"level": "INFO", "logger": "core.middleware", "message": "request finished", "method": "POST", "path": "/t/my-team/monitors/8/check/", "status": 200, "duration_ms": 86, "request_id": "demo-check-3", "time": "2026-11-13T08:02:47.486868+00:00"}
-{"level": "INFO", "logger": "monitors.tasks", "message": "alert 3 sent: opened", "request_id": "demo-check-3", "task_id": "7dbfae3c-c642-4c6e-a636-5b15427f683f", "task": "monitors.tasks.send_alert", "time": "2026-11-13T08:02:47.497594+00:00"}
+{"level": "INFO", "logger": "core.middleware", "message": "request finished", "method": "POST", "path": "/t/my-team/monitors/8/check/", "status": 200, "duration_ms": 86, "request_id": "demo-check-3", "organization": "my-team", "time": "2026-11-13T08:02:47.486868+00:00"}
+{"level": "INFO", "logger": "monitors.tasks", "message": "alert 3 sent: opened", "request_id": "demo-check-3", "organization": "my-team", "task_id": "7dbfae3c-c642-4c6e-a636-5b15427f683f", "task": "monitors.tasks.send_alert", "time": "2026-11-13T08:02:47.497594+00:00"}
 ```
 
 A scheduled check was queued by beat, not by a request, so its lines have a
-`task_id` and no `request_id`.
+`task_id` and no `request_id`. One organization's lines, from the API and the
+worker:
+
+```bash
+docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.organization == "my-team")'
+```
 
 ### What is never logged
 
@@ -1520,11 +1535,18 @@ for every test so none looks a name up for real.
 Every test database holds the template schema and two organizations, `acme` and
 `globex`, created once. A test that uses the database runs inside `acme`'s schema,
 `user` is its owner, and the clients send any path the public URLs do not know to
-`/t/acme/...`. `with globex:` runs a block in the other one. A test that needs its
+`/t/acme/...`. `with globex:` runs a block in the other one. A test of the tick,
+the roll-up or `migrate_all` is marked `starts_in_public`, as a worker and
+`manage.py` start there. `published` records every task message as it would reach
+the broker, its schema header included, and `as_the_worker` runs one message the
+way the worker does. A test that needs its
 rows committed (a second connection must see them) uses the `committed` fixture
 instead of `transaction=True`, whose cleanup would empty the shared tables. It
-empties acme's tables before and after, and refuses any database whose name does
-not start with `test_`, even when it is the only test selected. Keeping tests out of
+empties acme's tables before and after, deletes any row the test left in a table
+of `public` (the apps in `SHARED_APPS`) and fails it, fails it too if a row there
+was removed, and refuses any
+database whose name does not start with `test_`, even when it is the only test
+selected. Keeping tests out of
 the app packages also keeps them out of the coverage report's `source`.
 
 Locally, tests run inside the `api` container because they need the same
