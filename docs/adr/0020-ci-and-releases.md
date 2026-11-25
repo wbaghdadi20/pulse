@@ -1,6 +1,6 @@
 # 20. Every pull request passes CI; a version tag publishes the image
 
-- Status: accepted
+- Status: accepted, amended 2026-11-25 (API documentation)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -63,3 +63,15 @@ author's machine, and "the version of Pulse" meant whatever `main` was that day.
 - The mutation tests are not in CI: minutes per run, and a score to read, not a
   pass or fail.
 - A new package on ghcr.io is private until its visibility is changed by hand.
+
+## Amended 2026-11-25 (API documentation)
+
+- A step "API schema is current" runs after "Migrations match the models": it
+  generates the OpenAPI schema with `--validate --fail-on-warn` into a temporary
+  file and `diff -u`s it with `docs/openapi.yaml`. It fails on a schema warning
+  (a plain `APIView` without its documentation), an invalid schema, or a committed file that
+  is not what the code generates. The fix is `make openapi` and a commit (ADR 0028).
+- "Image works" also fetches `/schema`, `/docs` and Swagger UI's main script under
+  `/static/` from the runtime image: the files `collectstatic` put there, served by
+  WhiteNoise. And it checks that Swagger UI's `oauth2-redirect.html` is not there
+  (404).
