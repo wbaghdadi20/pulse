@@ -11,7 +11,7 @@ from orgs.slugs import MAX_LENGTH as MAX_SLUG_LENGTH
 from orgs.slugs import MIN_LENGTH as MIN_SLUG_LENGTH
 from orgs.slugs import validate_slug
 
-from .models import User
+from .models import Session, User
 
 # Hashing cost grows with the input, so a password has a ceiling as well as a floor.
 MAX_PASSWORD_LENGTH = 128
@@ -93,3 +93,32 @@ class TokenSerializer(serializers.Serializer[Any]):
         help_text="Seconds the refresh token is valid for: until 30 days after the "
         "login, however often it is refreshed."
     )
+
+
+class SessionSerializer(serializers.ModelSerializer[Session]):
+    """One open session: a login, on one device or client, until it is ended."""
+
+    current = serializers.SerializerMethodField(
+        help_text="True for the session of the access token this request sent."
+    )
+
+    class Meta:
+        model = Session
+        fields = ["id", "label", "created_at", "last_used_at", "expires_at", "current"]
+        read_only_fields = fields
+        extra_kwargs = {
+            "id": {"help_text": "Ends this session: `DELETE /me/sessions/<id>`."},
+            "label": {
+                "help_text": "The User-Agent the login was sent with, cut to 100 "
+                "characters: which device or client it is."
+            },
+            "created_at": {"help_text": "The login."},
+            "last_used_at": {"help_text": "The last login or refresh of it."},
+            "expires_at": {
+                "help_text": "30 days after the login: it ends then, however often "
+                "it is refreshed."
+            },
+        }
+
+    def get_current(self, session: Session) -> bool:
+        return bool(session.pk == self.context["current"])

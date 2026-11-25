@@ -1,11 +1,17 @@
-"""The OpenAPI description of /signup, /login and /token/refresh, and of the Bearer
-token the other endpoints need."""
+"""The OpenAPI description of /signup, /login, /token/refresh, /logout and
+/me/sessions, and of the Bearer token the other endpoints need."""
 
 from typing import Any
 
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
 from drf_spectacular.openapi import AutoSchema
-from drf_spectacular.utils import OpenApiExample, extend_schema
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import (
+    OpenApiExample,
+    OpenApiParameter,
+    OpenApiResponse,
+    extend_schema,
+)
 
 from core import openapi
 from orgs.openapi import ACME_ID
@@ -13,6 +19,7 @@ from orgs.openapi import ACME_ID
 from .serializers import (
     CredentialsSerializer,
     RefreshSerializer,
+    SessionSerializer,
     SignedUpSerializer,
     SignupSerializer,
     TokenSerializer,
@@ -202,4 +209,98 @@ token_refresh = extend_schema(
             },
         ),
     ],
+)
+
+logout = extend_schema(
+    operation_id="logout",
+    summary="Log out: end this session",
+    description=(
+        "Ends the session of the access token sent: that token and the session's "
+        "refresh token stop working from the next request on, in every server "
+        "process. Your other sessions go on. No request body. Sent again with the "
+        "same token, the answer is 401."
+    ),
+    tags=["accounts"],
+    request=None,
+    parameters=openapi.TOKEN_PARAMETERS,
+    responses={
+        204: OpenApiResponse(description="Logged out. No body."),
+        **openapi.TOKEN_ERRORS,
+    },
+)
+
+logout_all = extend_schema(
+    operation_id="logout_all",
+    summary="Log out everywhere: end every session",
+    description=(
+        "Ends every session you have, this one included: every device and client "
+        "has to log in again. Their access and refresh tokens stop working from "
+        "the next request on. Nobody else's session is touched. No request body."
+    ),
+    tags=["accounts"],
+    request=None,
+    parameters=openapi.TOKEN_PARAMETERS,
+    responses={
+        204: OpenApiResponse(description="Every session ended. No body."),
+        **openapi.TOKEN_ERRORS,
+    },
+)
+
+ONE_SESSION = {
+    "id": "5f0c6a2e-8b1d-4c3a-9e7f-2a4b6c8d0e1f",
+    "label": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+    "created_at": "2026-11-20T08:00:00Z",
+    "last_used_at": "2026-11-25T09:00:00Z",
+    "expires_at": "2026-12-20T08:00:00Z",
+    "current": True,
+}
+
+me_sessions_list = extend_schema(
+    operation_id="me_sessions_list",
+    summary="List your sessions",
+    description=(
+        "Every session of yours that is still open, the most recently used first: "
+        "one per login, on a device or client. `current` marks the "
+        "session of the access token sent. Not paginated. A session you do not "
+        "recognise can be ended with `DELETE /me/sessions/<id>`."
+    ),
+    tags=["accounts"],
+    parameters=openapi.TOKEN_PARAMETERS,
+    responses={200: SessionSerializer(many=True), **openapi.TOKEN_ERRORS},
+    examples=[
+        OpenApiExample(
+            "a laptop",
+            response_only=True,
+            # A list answer: drf-spectacular puts the example in a list itself.
+            value=ONE_SESSION,
+        ),
+    ],
+)
+
+SESSION_ID = OpenApiParameter(
+    "session_id",
+    OpenApiTypes.UUID,
+    OpenApiParameter.PATH,
+    description="The session's `id`, from `GET /me/sessions`.",
+)
+
+me_sessions_destroy = extend_schema(
+    operation_id="me_sessions_destroy",
+    summary="End one of your sessions",
+    description=(
+        "Ends the session: its access and refresh tokens stop working from the "
+        "next request on. It may be the current one, which logs you out. For a "
+        "lost or stolen device: find it in `GET /me/sessions` and end it."
+    ),
+    tags=["accounts"],
+    parameters=[SESSION_ID, *openapi.TOKEN_PARAMETERS],
+    responses={
+        204: OpenApiResponse(description="Ended. No body."),
+        **openapi.TOKEN_ERRORS,
+        404: openapi.error(
+            "No open session of yours has this id: unknown, ended (logged out or "
+            "expired), or someone else's, one answer.",
+            not_found="Not found.",
+        ),
+    },
 )

@@ -244,7 +244,7 @@ SPECTACULAR_SETTINGS = {
     "TAGS": [
         {
             "name": "accounts",
-            "description": "Signing up, logging in and refreshing tokens.",
+            "description": "Signing up, logging in and out, tokens and your sessions.",
         },
         {"name": "organizations", "description": "Your organizations."},
         {"name": "monitors", "description": "What Pulse checks, and the results."},
