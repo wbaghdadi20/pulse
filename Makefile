@@ -46,7 +46,7 @@ define require_loadtest_api
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down migrate migrate-orgs-back seed test openapi release-check logs psql explain status rollup \
+.PHONY: help up down migrate migrate-orgs-back seed test openapi release-check end-sessions logs psql explain status rollup \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down \
 	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
@@ -85,6 +85,9 @@ openapi: ## Write docs/openapi.yaml from the code, after changing an endpoint. C
 release-check: ## Before tagging: is TAG the API version in docs/openapi.yaml? make release-check TAG=v0.2.0
 	@test -n "$(TAG)" || { echo "Name the tag: make release-check TAG=v0.2.0"; exit 1; }
 	$(DEV) exec api python .github/release_version.py $(TAG)
+
+end-sessions: ## End every session, everyone logs in again: after changing a leaked PULSE_JWT_SECRET, or a theft
+	$(DEV) exec api python manage.py end_sessions
 
 logs: ## Follow one service's log: make logs SERVICE=worker
 	$(DEV) logs -f $(SERVICE)
