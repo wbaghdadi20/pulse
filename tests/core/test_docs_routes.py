@@ -1,5 +1,5 @@
-"""/schema, /docs and /redoc: public, rate limited, JSON on error, the pages under
-their CSP; and the files they load, served from /static/ by WhiteNoise."""
+"""/schema and /docs: public, rate limited, JSON on error, the page under its CSP;
+the files it loads, served from /static/ by WhiteNoise; and no ReDoc."""
 
 import json
 import re
@@ -9,12 +9,11 @@ import pytest
 import yaml
 from rest_framework.test import APIClient
 
-from core.docs import REDOC_STYLE_HASHES
 from tests.test_project_files import ROOT
 
 pytestmark = pytest.mark.django_db
 
-DOCS = ("/schema", "/docs", "/redoc")
+DOCS = ("/schema", "/docs")
 SWAGGER_CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
     "font-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; "
@@ -79,21 +78,12 @@ def test_swagger_ui_runs_no_inline_script_and_loads_pulses_files_only(anon):
     assert 'url: "/schema"' in script.content.decode()
 
 
-def test_redoc_loads_pulses_files_only_with_its_two_inline_styles(anon):
-    page = anon.get("/redoc")
-    html = page.content.decode()
+def test_redoc_is_not_served(anon):
+    """Removed (docs/adr/0028). CI checks that the image does not serve its files."""
+    response = anon.get("/redoc")
 
-    assert page["Content-Type"].startswith("text/html")
-    assert page["Content-Security-Policy"] == SWAGGER_CSP.replace(
-        "style-src 'self'", "style-src 'self' " + " ".join(REDOC_STYLE_HASHES)
-    ).replace("worker-src 'none'", "worker-src blob:")
-    assert not re.search(r"<script(?![^>]*\bsrc=)", html), "an inline script"
-    assert not re.search(r"<style", html), "an inline style"
-    assert set(re.findall(r'(?:src|href)="([^"]+)"', html)) == {
-        "/static/core/redoc.css",
-        "/static/drf_spectacular_sidecar/redoc/bundles/redoc.standalone.js",
-    }
-    assert '<redoc spec-url="/schema">' in html
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not found."}
 
 
 @pytest.mark.usefixtures("one_clock_minute")
@@ -143,14 +133,9 @@ def test_a_docs_request_logs_one_request_finished_line(anon, logged):
     assert [(r["path"], r["status"]) for r in finished] == [("/schema", 200)]
 
 
-def test_the_pages_were_checked_in_a_browser_with_these_versions():
-    """core/docs.py allows ReDoc's two inline styles by their hash, and Swagger UI
-    starts from Pulse's own script (core/templates/core/swagger_ui.js). Either may
-    break with a new version, and only a browser shows it."""
-    assert version("drf-spectacular-sidecar") == "2026.10.1", (
-        "Open /redoc in a browser; take the hashes of any blocked inline style from "
-        "the console into core/docs.py REDOC_STYLE_HASHES, then update this version"
-    )
+def test_the_page_was_checked_in_a_browser_with_this_version():
+    """Swagger UI starts from Pulse's own script (core/templates/core/swagger_ui.js),
+    which a new drf-spectacular may break, and only a browser shows it."""
     assert version("drf-spectacular") == "0.30.0", (
         "Compare drf-spectacular's swagger_ui.js with core/templates/core/"
         "swagger_ui.js, try Authorize on /docs, then update this version"
