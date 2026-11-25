@@ -42,16 +42,21 @@ define require_file
 @test -n "$(FILE)" || { echo "FILE=<dump> is needed: make backups lists them"; exit 1; }
 endef
 
+# ORG has a default for the read-only targets; a restore names its organization.
+define require_org
+@test "$(origin ORG)" != file || { echo "ORG=<slug> is needed: the organization to restore"; exit 1; }
+endef
 
 .DEFAULT_GOAL := help
 .PHONY: help up down migrate seed test openapi logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
+	restore-tenant restore-tenant-undo \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down
 
 help: ## List the targets
-	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  make %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  make %-19s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 up: ## Start Pulse and shop for development (also the way back from a load test)
 	@test -f .env || { echo "No .env yet: README, Quick start, steps 2 and 3"; exit 1; }
@@ -120,6 +125,15 @@ restore-undo: ## Pulse stopped: back to the database from before make restore
 
 restore-done: ## Drop the database from before make restore; it cannot be undone after this
 	$(BACKUP) restore-done
+
+restore-tenant: ## One organization whose schema is gone, into the running database: make restore-tenant FILE=<dump> ORG=<slug>. Undo: make restore-tenant-undo ORG=<slug>
+	$(require_file)
+	$(require_org)
+	$(BACKUP) restore-tenant '$(FILE)' '$(ORG)'
+
+restore-tenant-undo: ## Drop an organization's restored schema and the shared rows its restore added: make restore-tenant-undo ORG=<slug>
+	$(require_org)
+	$(BACKUP) restore-tenant-undo '$(ORG)'
 
 demo-ready: ## Before the demo: is everything it needs running? Each line says ok, or what to run
 	@curl -fs -o /dev/null localhost:8100/ready \

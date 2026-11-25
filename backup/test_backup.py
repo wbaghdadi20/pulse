@@ -619,3 +619,245 @@ def test_a_full_restore_killed_hard_leaves_no_database_and_the_undo_puts_it_back
 
     assert sql("SELECT count(*) FROM org_acme.checks") == "30"
     assert not backup.exists(f"{db}_restoring")
+
+
+# Restoring one organization
+
+
+def deleted_whole(slug_id: int = 1) -> str:
+    """An organization's memberships, its only member's account, its row, schema."""
+    return (
+        f"DELETE FROM memberships WHERE organization_id = {slug_id};"
+        "DELETE FROM users WHERE id = 1;"
+        f"DELETE FROM organizations WHERE id = {slug_id};"
+        "DROP SCHEMA org_acme CASCADE;"
+    )
+
+
+def test_an_organization_whose_schema_was_dropped_comes_back_alone(db, directory):
+    name = made(directory)
+    sql("INSERT INTO org_globex.checks (monitor_id, ok) VALUES (1, false);")
+    sql("DROP SCHEMA org_acme CASCADE;")
+
+    report = backup.restore_tenant(directory, name, "acme")
+
+    assert sql("SELECT count(*) FROM org_acme.checks") == "30"
+    assert sql("SELECT id, name, assignee_id FROM org_acme.monitors ORDER BY id") == (
+        "1|shop|1\n2|api|"
+    )
+    assert sql("SELECT count(*) FROM org_globex.checks") == "13", "Globex untouched"
+    assert sql("SELECT count(*) FROM users") == "3"
+    assert sql(
+        "INSERT INTO org_acme.monitors (name) VALUES ('new') RETURNING id"
+    ) == str(2 + backup.ID_GAP + 1), "ids after the dump unused"
+    assert "0 users, 0 organizations, 0 memberships" in report
+    record_path = directory / ".restore-tenant-acme.json"
+    record = json.loads(record_path.read_text())
+    assert record["added"] == {"users": [], "organizations": [], "memberships": []}
+    assert record["organization_id"] == 1
+    assert record_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_with_its_row_still_there_the_shared_tables_are_not_touched(db, directory):
+    """A member removed since stays removed: the running database decides who is in."""
+    name = made(directory)
+    sql("DELETE FROM memberships WHERE id = 3; DROP SCHEMA org_acme CASCADE;")
+
+    backup.restore_tenant(directory, name, "acme")
+
+    assert sql("SELECT string_agg(id::text, ',' ORDER BY id) FROM memberships") == (
+        "1,2,4"
+    )
+
+
+def test_an_existing_schema_is_never_restored_over(db, directory):
+    name = made(directory)
+    sql("DELETE FROM org_acme.checks;")
+
+    with pytest.raises(backup.Refused, match="org_acme exists"):
+        backup.restore_tenant(directory, name, "acme")
+
+    assert sql("SELECT count(*) FROM org_acme.checks") == "0"
+
+
+def test_a_deleted_organization_comes_back_with_its_ids_and_members(db, directory):
+    name = made(directory)
+    sql("UPDATE users SET password_hash = 'c2' WHERE id = 3;" + deleted_whole())
+    # Sequences behind the restored ids, as after a full restore of an older dump.
+    sql(
+        "SELECT setval(pg_get_serial_sequence('users', 'id'), 1);"
+        "SELECT setval(pg_get_serial_sequence('organizations', 'id'), 1);"
+        "SELECT setval(pg_get_serial_sequence('memberships', 'id'), 1);"
+    )
+
+    report = backup.restore_tenant(directory, name, "acme")
+
+    assert sql("SELECT id, slug, status_origins FROM organizations WHERE id = 1") == (
+        '1|acme|["https://acme.example"]'
+    )
+    assert sql(
+        "SELECT id, user_id FROM memberships WHERE organization_id = 1 ORDER BY id"
+    ) == ("1|1\n3|3")
+    assert sql("SELECT id, email FROM users WHERE id = 1") == "1|alice@acme.test"
+    assert sql("SELECT password_hash FROM users WHERE id = 3") == "c2", "not changed"
+    assert "1 users, 1 organizations, 2 memberships" in report
+    new = "INSERT INTO {} RETURNING id"
+    assert (
+        sql(new.format("users (email, password_hash) VALUES ('dan@new.test', 'd')"))
+        == "4"
+    )
+    assert (
+        sql(
+            new.format(
+                "organizations (schema_name, name, slug) VALUES ('org_x', 'X', 'x')"
+            )
+        )
+        == "3"
+    )
+    assert (
+        sql(new.format("memberships (role, organization_id) VALUES ('owner', 2)"))
+        == "5"
+    )
+
+
+def test_a_sequence_ahead_of_the_restored_ids_is_not_moved_back(db, directory):
+    name = made(directory)
+    sql(deleted_whole())
+    sql("SELECT setval(pg_get_serial_sequence('users', 'id'), 50);")
+
+    backup.restore_tenant(directory, name, "acme")
+
+    assert (
+        sql(
+            "INSERT INTO users (email, password_hash) VALUES ('d@x.test', 'd') RETURNING id"
+        )
+        == "51"
+    )
+
+
+def test_undoing_an_organization_restore_removes_only_what_it_added(db, directory):
+    name = made(directory)
+    sql(
+        deleted_whole()
+        + "INSERT INTO users (email, password_hash) VALUES ('eve@acme.test', 'e');"
+    )
+    sql("UPDATE users SET id = 9 WHERE email = 'eve@acme.test';")
+    backup.restore_tenant(directory, name, "acme")
+    sql(
+        "INSERT INTO memberships (role, user_id, organization_id) VALUES ('owner', 1, 2);"
+    )
+
+    report = backup.restore_tenant_undo(directory, "acme")
+
+    assert sql("SELECT nspname FROM pg_namespace WHERE nspname = 'org_acme'") == ""
+    assert sql("SELECT string_agg(slug, ',') FROM organizations") == "globex"
+    assert (
+        sql("SELECT string_agg(id::text, ',' ORDER BY id) FROM users") == "1,2,3,9"
+    ), "alice joined Globex since, so she stays"
+    assert sql("SELECT count(*) FROM memberships WHERE organization_id = 1") == "0"
+    assert "with what was written to it since" in report
+    assert not (directory / ".restore-tenant-acme.json").exists()
+    with pytest.raises(backup.Refused, match="No restore of acme"):
+        backup.restore_tenant_undo(directory, "acme")
+
+
+def test_an_undo_refuses_a_schema_that_is_no_longer_the_restored_one(db, directory):
+    """Purged since and signed up again under the same slug: not the restore's."""
+    name = made(directory)
+    sql("DROP SCHEMA org_acme CASCADE;")
+    backup.restore_tenant(directory, name, "acme")
+    sql("DROP SCHEMA org_acme CASCADE; CREATE SCHEMA org_acme;")
+    sql(
+        "CREATE TABLE org_acme.monitors (id int); INSERT INTO org_acme.monitors VALUES (7);"
+    )
+
+    with pytest.raises(backup.Refused, match="is not the schema restored from"):
+        backup.restore_tenant_undo(directory, "acme")
+
+    assert sql("SELECT id FROM org_acme.monitors") == "7"
+
+
+def test_a_member_whose_email_is_now_another_account_is_refused(db, directory):
+    name = made(directory)
+    sql(
+        deleted_whole()
+        + "INSERT INTO users (email, password_hash) VALUES ('alice@acme.test', 'new');"
+    )
+
+    with pytest.raises(backup.Refused, match="email of member account 1 belongs"):
+        backup.restore_tenant(directory, name, "acme")
+
+    assert sql("SELECT nspname FROM pg_namespace WHERE nspname = 'org_acme'") == ""
+    assert sql("SELECT count(*) FROM organizations") == "1", "all or nothing"
+
+
+def test_a_member_id_given_to_another_account_since_is_refused(db, directory):
+    """Ids handed out again (after a full restore of an older dump): alice's id 1
+    is zed's now, and zed must not become Acme's owner."""
+    name = made(directory)
+    sql(
+        deleted_whole()
+        + "INSERT INTO users (id, email, password_hash) VALUES (1, 'zed@globex.test', 'z');"
+    )
+
+    with pytest.raises(backup.Refused, match="account id 1 belongs to another account"):
+        backup.restore_tenant(directory, name, "acme")
+
+    assert sql("SELECT count(*) FROM memberships WHERE user_id = 1") == "0"
+    assert sql("SELECT nspname FROM pg_namespace WHERE nspname = 'org_acme'") == ""
+
+
+def test_an_organization_the_dump_does_not_hold_is_refused(db, directory):
+    name = made(directory)
+
+    with pytest.raises(backup.Refused, match="holds no schema org_initech"):
+        backup.restore_tenant(directory, name, "initech")
+
+
+ODD = "tab\there, back\\slash, new\nline, $$dollars$$, 'quote', \\. ünïcode"
+
+
+def test_any_content_and_a_hyphenated_slug_come_back_exactly(db, directory):
+    sql(
+        "INSERT INTO organizations (schema_name, name, slug) VALUES "
+        f"('org_my_co', {backup.literal(ODD)}, 'my-co');"
+        "INSERT INTO memberships (role, user_id, organization_id) VALUES ('owner', 3, 3);"
+        + TENANT.format(schema="org_my_co", member=5, checks=3)
+        + f"UPDATE org_my_co.monitors SET name = {backup.literal(ODD)} WHERE id = 1;"
+    )
+    fingerprint = "SELECT md5(string_agg(name, '|' ORDER BY id)) FROM {}"
+    before = (
+        sql(fingerprint.format("organizations")),
+        sql(fingerprint.format("org_my_co.monitors")),
+    )
+    name = made(directory)
+    sql(
+        "DELETE FROM memberships WHERE organization_id = 3;"
+        "DELETE FROM organizations WHERE id = 3; DROP SCHEMA org_my_co CASCADE;"
+    )
+
+    backup.restore_tenant(directory, name, "my-co")
+
+    assert (
+        sql(fingerprint.format("organizations")),
+        sql(fingerprint.format("org_my_co.monitors")),
+    ) == before
+
+
+def test_a_failing_pg_restore_commits_nothing(db, directory):
+    """Whatever it printed before failing is rolled back with the rest."""
+    name = made(directory)
+    fails = ["sh", "-c", "echo 'CREATE TABLE half.t (a int);'; exit 3", "sh"]
+
+    with pytest.raises(backup.Refused, match="pg_restore failed"):
+        backup.run_restore_script(
+            db, "CREATE SCHEMA half;", fails, directory / name, "SELECT 1;"
+        )
+
+    assert sql("SELECT nspname FROM pg_namespace WHERE nspname = 'half'") == ""
+
+
+@pytest.mark.parametrize("slug", ["Acme", "a", "ab", "acme;drop", "-acme", "acme--x"])
+def test_a_slug_that_cannot_exist_is_refused_before_any_sql(slug):
+    with pytest.raises(backup.Refused, match="not an organization's slug"):
+        backup.schema_of(slug)

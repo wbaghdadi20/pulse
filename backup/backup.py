@@ -12,6 +12,8 @@
                                                dump restored into a new one
     python3 backup.py restore-undo             the kept database comes back
     python3 backup.py restore-done             the kept database is dropped
+    python3 backup.py restore-tenant FILE SLUG one organization, into the running database
+    python3 backup.py restore-tenant-undo SLUG that organization's restore taken back
 
 It reaches Postgres through libpq's variables (PGHOST, PGUSER, PGPASSWORD,
 PGDATABASE) and its tools: pg_dump, pg_restore, psql. Why:
@@ -26,6 +28,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -50,9 +53,17 @@ RETRY_S = 900
 # After a restore every restored sequence moves ahead by this many ids, so an id
 # handed out after the dump (an alert's, an account's) is never handed out again.
 ID_GAP = 1_000_000
+# Statements of a restore into the running database wait this long for a lock.
+RESTORE_LOCK_TIMEOUT = "5s"
+# Pulse's own clone lock (orgs/services.py, CLONE_LOCK): held while an organization
+# is restored, so no signup creates one at the same moment.
+CLONE_LOCK = 7_011_985
+SHARED_TABLES = ("users", "organizations", "memberships")
 
 NAME = re.compile(r"(?P<database>.+)-(?P<stamp>\d{8}T\d{6}Z)\.dump")
 STAMP = "%Y%m%dT%H%M%SZ"
+# orgs/slugs.py: 3 to 40 lowercase letters, digits and single hyphens, a letter first.
+SLUG = re.compile(r"[a-z](?:-?[a-z0-9])+")
 
 
 class Refused(Exception):
@@ -647,6 +658,347 @@ def restore_done(directory: Path) -> str:
     return f"{kept} dropped: the restore can no longer be undone"
 
 
+# Restoring one organization
+
+
+def schema_of(slug: str) -> str:
+    """orgs/slugs.py's schema_name, for a slug its rules allow."""
+    if not SLUG.fullmatch(slug) or not 3 <= len(slug) <= 40:
+        raise Refused(f"{slug!r} is not an organization's slug")
+    return "org_" + slug.replace("-", "_")
+
+
+def tenant_record(directory: Path, slug: str) -> Path:
+    return directory / f".restore-tenant-{slug}.json"
+
+
+def scratch_database() -> str:
+    return f"{database()}_restore_tenant"
+
+
+def columns(db: str, table: str) -> list[str]:
+    found = psql(
+        "SELECT column_name FROM information_schema.columns"
+        f" WHERE table_schema = 'public' AND table_name = {literal(table)}"
+        " ORDER BY ordinal_position;",
+        db,
+    )
+    return found.split()
+
+
+def copy_out(db: str, query: str) -> str:
+    """The rows of a query in COPY's text format, which loads back exactly."""
+    return psql(f"COPY ({query}) TO STDOUT;", db)
+
+
+def restore_tenant(directory: Path, name: str, slug: str) -> str:
+    """The organization's schema from the dump, into the running database. If its
+    row in organizations is gone too, the row comes back with its memberships and
+    those of their accounts that are missing, ids kept. If the row is there, the
+    shared tables are not touched. One transaction; existing rows never change."""
+    path = dump_named(directory, name)
+    schema = schema_of(slug)
+    db, scratch = database(), scratch_database()
+    with exclusive(directory):
+        if not re.search(rf"^\d+; \d+ \d+ SCHEMA - {schema} ", list_of(path), re.M):
+            raise Refused(f"{name} holds no schema {schema}")
+        if psql(f"SELECT 1 FROM pg_namespace WHERE nspname = {literal(schema)};", db):
+            raise Refused(
+                f"{schema} exists: only an organization whose schema is gone is restored"
+            )
+        rows = shared_rows(path, name, slug, db, scratch)
+        output = run_restore_script(
+            db,
+            tenant_prelude(schema, slug, rows),
+            ["pg_restore", "--no-owner", "--no-privileges", f"--schema={schema}"],
+            path,
+            tenant_postlude(schema, slug),
+        )
+        result = tenant_result(output)
+        write_record(
+            tenant_record(directory, slug),
+            {"dump": name, "slug": slug, "restored_at": utcnow().isoformat(), **result},
+        )
+    added = result["added"]
+    return f"{schema} restored from {name}; added to the shared tables: " + ", ".join(
+        f"{len(ids)} {table}" for table, ids in added.items()
+    )
+
+
+def shared_rows(
+    path: Path, name: str, slug: str, db: str, scratch: str
+) -> dict[str, str]:
+    """The organization's rows of the shared tables in the dump, as COPY text, read
+    from a scratch database the dump's shared tables are restored into."""
+    drop(scratch)
+    try:
+        create(scratch)
+        restore_into(
+            scratch,
+            path,
+            "--schema=public",
+            *(f"--table={table}" for table in SHARED_TABLES),
+        )
+        for table in SHARED_TABLES:
+            if columns(scratch, table) != columns(db, table):
+                raise Refused(
+                    f"{table} has other columns in {name} than in {db}: the dump "
+                    "is from another version of Pulse. Restore it whole instead"
+                )
+        in_org = f"SELECT id FROM organizations WHERE slug = {literal(slug)}"
+        rows = {
+            "organizations": copy_out(
+                scratch, f"SELECT * FROM organizations WHERE slug = {literal(slug)}"
+            ),
+            "memberships": copy_out(
+                scratch, f"SELECT * FROM memberships WHERE organization_id = ({in_org})"
+            ),
+            "users": copy_out(
+                scratch,
+                "SELECT * FROM users WHERE id IN (SELECT user_id FROM memberships"
+                f" WHERE organization_id = ({in_org}))",
+            ),
+        }
+    finally:
+        drop(scratch)
+    if not rows["organizations"]:
+        raise Refused(f"{name} has no organization {slug}")
+    return rows
+
+
+def run_restore_script(
+    db: str, prelude: str, restore_args: list[str], path: Path, postlude: str
+) -> str:
+    """prelude, then pg_restore's SQL streamed from the dump, then postlude, through
+    one psql session in one transaction. If pg_restore fails, nothing commits."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        session = subprocess.Popen(
+            [*PSQL, "--single-transaction", "-d", db, "-f", "-"],
+            stdin=subprocess.PIPE,
+            stdout=out,
+            stderr=err,
+        )
+        source = subprocess.Popen(
+            [*restore_args, "-f", "-", str(path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert session.stdin is not None and source.stdout is not None
+        failed = ""
+        try:
+            session.stdin.write(prelude.encode())
+            shutil.copyfileobj(source.stdout, session.stdin)
+            if source.wait() != 0:
+                failed = reason(source.communicate()[1].decode())
+                # psql commits at the end of its input: an error stops it first.
+                session.stdin.write(
+                    b"DO $$ BEGIN RAISE EXCEPTION 'pg_restore failed'; END $$;\n"
+                )
+            else:
+                session.stdin.write(postlude.encode())
+        except BrokenPipeError:
+            pass  # psql stopped at an error: its own message says which
+        finally:
+            session.stdin.close()
+            source.kill()
+            source.wait()
+            code = session.wait()
+        out.seek(0)
+        err.seek(0)
+        if code != 0 or failed:
+            raise Refused(
+                failed or reason(err.read().decode()) or f"psql exited {code}"
+            )
+        return out.read().decode()
+
+
+def tenant_prelude(schema: str, slug: str, rows: Mapping[str, str]) -> str:
+    """Before the schema's SQL: the dump's shared rows into temporary tables, the
+    checks that refuse a restore, and the new schema."""
+    loads = "".join(
+        f"CREATE TEMP TABLE restored_{table} (LIKE public.{table}) ON COMMIT DROP;\n"
+        f"COPY pg_temp.restored_{table} FROM stdin;\n{data}\\.\n"
+        for table, data in rows.items()
+    )
+    return f"""
+SET lock_timeout = {literal(RESTORE_LOCK_TIMEOUT)};
+{loads}
+{tenant_checks(schema, slug)}
+CREATE SCHEMA {ident(schema)};
+"""
+
+
+def tenant_checks(schema: str, slug: str, *, schema_made: bool = False) -> str:
+    """Refusals, run before the schema is loaded and again under the clone lock,
+    once this transaction has made the schema."""
+    return f"""
+DO $$
+DECLARE
+    org_missing boolean := NOT EXISTS (
+        SELECT FROM public.organizations o JOIN pg_temp.restored_organizations r
+        ON o.id = r.id);
+    ids text;
+BEGIN
+    IF {"FALSE" if schema_made else "TRUE"} AND EXISTS (
+            SELECT FROM pg_namespace WHERE nspname = {literal(schema)}) THEN
+        RAISE EXCEPTION '{schema} exists: only an organization whose schema is gone is restored';
+    END IF;
+    IF EXISTS (SELECT FROM public.organizations o JOIN pg_temp.restored_organizations r
+               ON o.id <> r.id AND (o.slug = r.slug OR o.schema_name = r.schema_name)) THEN
+        RAISE EXCEPTION 'another organization has the slug {slug} now';
+    END IF;
+    IF EXISTS (SELECT FROM public.organizations o JOIN pg_temp.restored_organizations r
+               ON o.id = r.id AND (o.slug <> r.slug OR o.created_at <> r.created_at)) THEN
+        RAISE EXCEPTION 'the id of {slug} belongs to another organization now';
+    END IF;
+    IF org_missing THEN
+        SELECT string_agg(r.id::text, ', ') INTO ids FROM public.users u
+            JOIN pg_temp.restored_users r ON u.email = r.email AND u.id <> r.id;
+        IF ids IS NOT NULL THEN
+            RAISE EXCEPTION 'the email of member account % belongs to another account now', ids;
+        END IF;
+        SELECT string_agg(r.id::text, ', ') INTO ids FROM public.users u
+            JOIN pg_temp.restored_users r ON u.id = r.id AND u.created_at <> r.created_at;
+        IF ids IS NOT NULL THEN
+            RAISE EXCEPTION 'account id % belongs to another account now', ids;
+        END IF;
+        SELECT string_agg(r.id::text, ', ') INTO ids FROM public.memberships m
+            JOIN pg_temp.restored_memberships r ON m.id = r.id;
+        IF ids IS NOT NULL THEN
+            RAISE EXCEPTION 'membership id % belongs to another membership now', ids;
+        END IF;
+    END IF;
+END $$;
+"""
+
+
+def tenant_postlude(schema: str, slug: str) -> str:
+    """After the schema's SQL (which turns lock_timeout off): under Pulse's clone
+    lock, the checks again, then the shared rows, then what was added."""
+    inserts = "".join(
+        f"WITH added AS (INSERT INTO public.{table} SELECT r.* FROM pg_temp.restored_{table} r"
+        f" WHERE {condition} RETURNING id)"
+        f" INSERT INTO pg_temp.restore_added SELECT {literal(table)}, id FROM added;\n"
+        for table, condition in (
+            ("organizations", "TRUE"),
+            ("memberships", "TRUE"),
+            ("users", "NOT EXISTS (SELECT FROM public.users u WHERE u.id = r.id)"),
+        )
+    )
+    return f"""
+SET lock_timeout = {literal(RESTORE_LOCK_TIMEOUT)};
+SELECT pg_advisory_xact_lock({CLONE_LOCK});
+{tenant_checks(schema, slug, schema_made=True)}
+CREATE TEMP TABLE restore_added (kind text, id bigint) ON COMMIT DROP;
+DO $$
+BEGIN
+    -- The organization's row is there: the running database's shared rows stand.
+    IF EXISTS (SELECT FROM public.organizations o JOIN pg_temp.restored_organizations r
+               ON o.id = r.id) THEN
+        DELETE FROM pg_temp.restored_organizations;
+        DELETE FROM pg_temp.restored_memberships;
+        DELETE FROM pg_temp.restored_users;
+    END IF;
+END $$;
+{inserts}
+DO $$
+DECLARE
+    t text;
+    s text;
+BEGIN
+    -- Restored ids may be past a sequence (a dump newer than the database). Only
+    -- then is it moved: setval is not transactional, so never backwards.
+    FOREACH t IN ARRAY ARRAY['users', 'organizations', 'memberships'] LOOP
+        s := pg_get_serial_sequence('public.' || t, 'id');
+        EXECUTE format('SELECT setval(%L, m) FROM (SELECT max(id) AS m FROM public.%I) x'
+                       ' WHERE m > (SELECT last_value FROM %s)', s, t, s);
+    END LOOP;
+END $$;
+DO $$
+DECLARE
+    s text;
+BEGIN
+    -- Ahead by ID_GAP: ids handed out in this schema after the dump stay unused.
+    FOR s IN SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind = 'S' AND n.nspname = {literal(schema)} LOOP
+        EXECUTE format('SELECT setval(%L, (SELECT last_value FROM %s) + {ID_GAP})', s, s);
+    END LOOP;
+END $$;
+SELECT 'added', kind, id FROM pg_temp.restore_added ORDER BY 2, 3;
+SELECT 'organization', id FROM pg_temp.restored_organizations
+    UNION ALL SELECT 'organization', o.id FROM public.organizations o WHERE o.slug = {literal(slug)}
+    LIMIT 1;
+SELECT 'schema', oid FROM pg_namespace WHERE nspname = {literal(schema)};
+"""
+
+
+def tenant_result(output: str) -> dict[str, Any]:
+    added: dict[str, list[int]] = {table: [] for table in SHARED_TABLES}
+    result: dict[str, Any] = {"added": added}
+    for line in output.splitlines():
+        parts = line.split("|")
+        if len(parts) == 3 and parts[0] == "added":
+            added[parts[1]].append(int(parts[2]))
+        elif len(parts) == 2 and parts[0] in ("organization", "schema"):
+            result[f"{parts[0]}_id"] = int(parts[1])
+    return result
+
+
+def write_record(path: Path, record: Mapping[str, Any]) -> None:
+    """Whole or not at all, readable by the service's user only."""
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(json.dumps(record) + "\n")
+    partial.chmod(0o600)
+    partial.rename(path)
+
+
+def restore_tenant_undo(directory: Path, slug: str) -> str:
+    """Take back what restore_tenant did: drop the schema it created, with what Pulse
+    wrote to it since, and delete the shared rows it added. Refused when that schema
+    or organization is no longer the one it restored."""
+    schema = schema_of(slug)
+    record_path = tenant_record(directory, slug)
+    with exclusive(directory):
+        if not record_path.is_file():
+            raise Refused(f"No restore of {slug} to undo")
+        record = json.loads(record_path.read_text())
+        added = record["added"]
+
+        def ids(table: str) -> str:
+            return ", ".join(str(int(i)) for i in added[table]) or "NULL"
+
+        psql(
+            f"""
+SET lock_timeout = {literal(RESTORE_LOCK_TIMEOUT)};
+SELECT pg_advisory_xact_lock({CLONE_LOCK});
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname = {literal(schema)}
+                   AND oid = {int(record["schema_id"])}) THEN
+        RAISE EXCEPTION '{schema} is not the schema restored from {record["dump"]} on {record["restored_at"]}: nothing undone';
+    END IF;
+    IF NOT EXISTS (SELECT FROM public.organizations WHERE slug = {literal(slug)}
+                   AND id = {int(record["organization_id"])}) THEN
+        RAISE EXCEPTION 'the organization {slug} is not the one restored: nothing undone';
+    END IF;
+END $$;
+DROP SCHEMA {ident(schema)} CASCADE;
+DELETE FROM public.memberships WHERE id IN ({ids("memberships")});
+DELETE FROM public.organizations WHERE id IN ({ids("organizations")});
+DELETE FROM public.users u WHERE id IN ({ids("users")})
+    AND NOT EXISTS (SELECT FROM public.memberships m WHERE m.user_id = u.id);
+""",
+            database(),
+            single_transaction=True,
+        )
+        record_path.unlink()
+    return (
+        f"{schema} dropped, with what was written to it since {record['restored_at']},"
+        " and the shared rows its restore added deleted"
+    )
+
+
 # The command line
 
 
@@ -690,6 +1042,8 @@ def run_command(command: str, args: Sequence[str]) -> str:
         "restore": (1, lambda name: restore(DIRECTORY, name)),
         "restore-undo": (0, lambda: restore_undo(DIRECTORY)),
         "restore-done": (0, lambda: restore_done(DIRECTORY)),
+        "restore-tenant": (2, lambda name, slug: restore_tenant(DIRECTORY, name, slug)),
+        "restore-tenant-undo": (1, lambda slug: restore_tenant_undo(DIRECTORY, slug)),
     }
     if command not in commands or len(args) != commands[command][0]:
         raise Refused(f"usage: see the top of {__file__}")
