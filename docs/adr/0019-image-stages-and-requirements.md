@@ -1,6 +1,6 @@
 # 19. One Dockerfile with a dev and a runtime target, and requirements split the same way
 
-- Status: accepted
+- Status: accepted, amended 2026-11-25 (API documentation)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -58,3 +58,24 @@ development, so the tools cannot simply be removed.
   same CI step.
 - The base image's own packages are not pinned beyond `python:3.14-slim`.
 - The image is built for linux/amd64 only.
+
+## Amended 2026-11-25 (API documentation)
+
+The docs pages load Swagger UI's and ReDoc's files from Pulse itself (ADR 0028), so
+the image now holds static files.
+
+- Both `dev` and `runtime` run `manage.py collectstatic --no-input --ignore '*.html'`,
+  which copies every app's static files but HTML pages into `/static`
+  (`STATIC_ROOT`), 11 MB. WhiteNoise serves them from gunicorn, at `/static/`. An
+  HTML page there would have none of the docs pages' Content-Security-Policy.
+- `/static` is outside `/app` because the development containers mount the
+  repository over `/app`; files collected there would be hidden.
+- Settings refuse to load without their required variables, and `collectstatic`
+  connects to nothing, so the `RUN` line gives placeholders for them, on that line
+  only: none of them is in the image's environment afterwards.
+- The files are written as root before `USER app`, so the app can read them and
+  cannot change them.
+- `runtime` grows by 38 MB, to 427 MB: these 11 MB, drf-spectacular and its
+  dependencies, and the same files as installed in `/venv`.
+- In development, with `DJANGO_DEBUG=true`, WhiteNoise reads the files from the
+  installed packages instead, so a change to `core/static/` shows without a rebuild.
