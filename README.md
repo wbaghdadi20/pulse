@@ -280,6 +280,11 @@ Conventions:
   the stored other. Otherwise the answer is a 400, under `timeout_s` whichever was
   sent: `{"timeout_s": ["Must be less than interval_s (10 s)."]}`.
   [ADR 0008](docs/adr/0008-one-check-per-interval.md).
+- **`interval_s` is 10 to 86,400 s (24 hours).** Above that the answer is a 400 on
+  `interval_s`, `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`,
+  together with any other field's error. A longer interval is more often a mistake
+  in units (600000 for 600) than a wish: an outage would be noticed after three of
+  them (_Choosing N and M_).
 - **Monitor URLs must be on a public address.** A host that resolves to a private,
   loopback, link-local or otherwise internal address is refused with a 400 when
   the monitor is created or edited, and a check of one that turns internal later
@@ -353,7 +358,9 @@ from Postgres, calls it, and applies the answer.
 
 The number that matters is not N itself but **time to detect = N × `interval_s`**:
 with the defaults and a 30 s interval, Pulse needs 90 s to open an incident and
-60 s to resolve one. 3-then-2 is not derived from our targets; it is the shape most
+60 s to resolve one. At a one-hour interval the same three checks take 3 hours, at
+24 hours (the largest `interval_s`) 3 days: above about an hour, an outage takes
+long to be noticed. 3-then-2 is not derived from our targets; it is the shape most
 systems default to. HAProxy health checks default to `fall 3` / `rise 2`, and three
 consecutive failures is also the default for Kubernetes probes (`failureThreshold`),
 AWS Route 53 health checks (`FailureThreshold`, 3 × 30 s: the same 90 s) and
@@ -365,7 +372,8 @@ does not make detection safer: `decide()` needs N *consecutive* failures, so a
 target that flaps would never open an incident at all. The bound is enforced by a
 Django system check (`core/system_checks.py`, error id `pulse.E001`) that runs on
 `manage.py check`, `migrate` and `runserver`, so a bad `.env` fails at startup
-instead of silently muting a monitor. To detect slower, raise `interval_s` instead.
+instead of silently muting a monitor. To detect slower, raise `interval_s` instead,
+up to 86,400 s.
 
 The values are a starting point, to be tuned from real incidents. `opened_at`,
 `resolved_at` and the check history give the signals; each one points at one knob:
@@ -511,6 +519,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | ----------------------------- | ---------------------------------------------------------------------------------------- | --------------- |
 | Monitor names are unique in an organization | `uq_monitor_name` (unique on `name`, in each organization's schema)        | 409             |
 | A monitor's `timeout_s` is less than its `interval_s` | `ck_monitor_timeout_below_interval` (check)                      | 400             |
+| A monitor's `interval_s` is at most 86,400 | `ck_monitor_interval_at_most_day` (check), also a validator: the API answers 400 before Postgres sees it | 500, a bug      |
 | One organization per slug     | `uq_organization_slug`, `uq_organization_schema_name` (unique)                           | 409             |
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
@@ -1331,6 +1340,11 @@ variable's name. `tests/config/` covers them with Hypothesis.
   below it, so `monitors.0013` set it to `timeout_s + 1`. The old value is only in
   that command's output, one line per monitor: save it. A PATCH of both fields sets
   a lower one.
+- **A monitor's `interval_s` is lower after `make migrate`**: it was above 86,400 s,
+  so `monitors.0015` set it to 86,400 and its next check to within 24 hours. The
+  old value is only in that command's output, one line per monitor with its schema
+  first (`org_acme: monitor 7: interval_s 600000 -> 86400, above the maximum of
+  86400`): save it. Nothing tells the monitor's assignee.
 - **After pulling ticket 1 (organizations)**, a database from before cannot be
   migrated: its monitors are in `public`. Recreate it, which deletes its data:
   `docker compose down -v`, then `docker compose run --rm api python manage.py migrate_all`
@@ -1430,6 +1444,24 @@ It drops the constraint; the raised intervals stay. Without it the older code
 answers 500 to such a pair, and that error's log line carries Postgres's "Failing
 row contains" detail: the monitor's name, URL and assertions, which the logs
 otherwise never hold (SECURITY.md).
+
+Between versions with organizations: going back to one without `monitors.0015`
+(`interval_s` at most 86,400) needs two steps first, while the newer version still runs, in this order. The first
+unapplies it in the template new organizations are cloned from; from then on until
+the older version runs, signups answer 503, as the template is behind the code. The
+second unapplies it in every organization (and in `public`, where it only changes
+the record); it does not reach the template.
+
+```bash
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0014 --schema=tenant_template
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0014
+```
+
+They drop `ck_monitor_interval_at_most_day`; the lowered intervals stay. In the other
+order, an organization signed up between the two keeps the constraint. Without the
+second, the older code answers 500 to an `interval_s` above 86,400, with the same
+"Failing row contains" log line. Without the first, every signup answers 503 on the
+older version: the template would hold a migration it does not have.
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
