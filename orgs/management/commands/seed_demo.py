@@ -15,6 +15,9 @@ ORGANIZATIONS = [
     ("acme", "Acme", "owner@acme.test", "acme demo passphrase"),
     ("globex", "Globex", "owner@globex.test", "globex demo passphrase"),
 ]
+# Besides its owner, each organization has one of each other role: <role>@<slug>.test,
+# password "<slug> <role> demo passphrase".
+OTHER_ROLES = [Membership.Role.ADMIN, Membership.Role.MEMBER]
 # The D10 demo, in acme: shop with and without its dependencies (README, shop).
 DEMO_ORG = "acme"
 DEMO_MONITORS: list[dict[str, Any]] = [
@@ -41,8 +44,8 @@ DEMO_MONITORS: list[dict[str, Any]] = [
 
 class Command(BaseCommand):
     help = (
-        "Two development organizations with an owner each, and the shop monitors in "
-        "acme."
+        "Two development organizations with an owner, an admin and a member each, "
+        "and the shop monitors in acme."
     )
 
     def handle(self, *args: Any, **options: Any) -> None:
@@ -50,23 +53,38 @@ class Command(BaseCommand):
         if not settings.DEBUG:
             raise CommandError("Development only: DJANGO_DEBUG is off.")
         for slug, name, email, password in ORGANIZATIONS:
-            membership = self._organization(slug, name, email, password)
+            owner = self._organization(slug, name, email, password)
             self.stdout.write(f"/t/{slug}/  owner {email}  password {password!r}")
+            for role in OTHER_ROLES:
+                their_email = f"{role}@{slug}.test"
+                their_password = f"{slug} {role} demo passphrase"
+                self._member(owner.organization, their_email, their_password, role)
+                self.stdout.write(
+                    f"/t/{slug}/  {role} {their_email}  password {their_password!r}"
+                )
             if slug == DEMO_ORG:
-                with membership.organization:
-                    self._monitors(membership)
+                with owner.organization:
+                    self._monitors(owner)
 
-    @staticmethod
+    @classmethod
     @transaction.atomic
-    def _organization(slug: str, name: str, email: str, password: str) -> Membership:
-        user = User.objects.filter(email=email).first() or User.objects.create_user(
-            email, password
-        )
+    def _organization(
+        cls, slug: str, name: str, email: str, password: str
+    ) -> Membership:
         org = Organization.objects.filter(slug=slug).first()
         if org is None:
             org = services.create_organization(name, slug)
+        return cls._member(org, email, password, Membership.Role.OWNER)
+
+    @staticmethod
+    def _member(
+        org: Organization, email: str, password: str, role: Membership.Role
+    ) -> Membership:
+        user = User.objects.filter(email=email).first() or User.objects.create_user(
+            email, password
+        )
         existing = Membership.objects.filter(user=user, organization=org).first()
-        return existing or members.add_member(org, user, Membership.Role.OWNER)
+        return existing or members.add_member(org, user, role)
 
     def _monitors(self, owner: Membership) -> None:
         for fields in DEMO_MONITORS:
