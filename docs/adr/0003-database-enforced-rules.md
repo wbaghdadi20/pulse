@@ -1,7 +1,8 @@
 # 3. Rules that can race are enforced by Postgres constraints
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2) and 2026-11-22 (a rule
-  over two fields of a row)
+- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2), 2026-11-22 (a rule
+  over two fields of a row) and 2026-11-24 (a single-field range that is also a
+  constraint)
 - Date: 2026-11-04 (D3), recorded 2026-11-10
 
 ## Context
@@ -65,7 +66,8 @@ field as it was, and break the rule together. "`timeout_s` is less than
 the first. A PATCH writes only the fields it was sent, so Postgres checks the
 second's field next to what the first stored; writing every field would put the old
 value back. The violation is answered as a 400 on `timeout_s`, not as a 409: the
-input is wrong, nothing clashes. The ranges of single fields stay in validators.
+input is wrong, nothing clashes. The ranges of single fields stay in validators;
+since 2026-11-24 one is also a constraint (below).
 
 Some stored monitors broke the rule. They could not stay: Postgres checks every
 UPDATE of a row, also under `NOT VALID`, and the claim is one UPDATE over all due
@@ -92,3 +94,49 @@ The migration sets their `interval_s` to `timeout_s + 1`.
   assertions included, to its own log, and a refused create uses up an id.
 - Rejected: refusing to migrate (a user's rows would block a deploy), and a condition
   that exempts old rows.
+
+## Amendment, 2026-11-24: a single-field range that is also a constraint
+
+`interval_s` gets a maximum of 86,400 s, a day: at three failed checks per incident,
+a longer interval notices an outage after more than three days, and is more often a
+mistake in units than a wish. The decision keeps single-field ranges out of the
+database; this one is in both places.
+
+- `MaxValueValidator(MAX_INTERVAL_S)` on the field answers the 400, in the
+  serializer's shape and together with the other field errors.
+- `ck_monitor_interval_at_most_day` holds it for every writer that skips the
+  serializer: the shell, data migrations, `seed_demo`, the load-test seed, operator
+  commands. The reason it is in the database at all: the migration changes stored
+  rows, and only a constraint proves that none is left above the bound and none
+  comes back. A new range that no stored row breaks needs no repair, and stays a
+  validator only.
+- A violation is not mapped to a domain error. One field cannot race, so through
+  the API the validator always answers first; a violation is code that skipped it,
+  a 500 and a bug.
+- Code from before the maximum, on the migrated database, answers 500 to an
+  `interval_s` above 86,400 and logs Postgres's "Failing row contains" detail: the
+  monitor's name, URL and assertions. Postgres also writes that row to its own log
+  for every violation. To go back to such code, unapply `monitors.0015` first, the
+  template before the organizations (README, Releases).
+
+`monitors.0015` locks `monitors`, lowers every `interval_s` above the maximum to
+86,400, brings each such monitor's `next_check_at` to at most a day after the
+migration, then adds the constraint. Lowering always works: a monitor checked more
+often never makes a passing check fail, and `timeout_s` (at most 30) stays below.
+It prints one line per lowered monitor, schema first, and nothing else keeps the
+old values. It runs once per schema through `migrate_all`. Going back takes
+`migrate_schemas monitors 0014 --schema=tenant_template` first, then `migrate_schemas
+monitors 0014`, which drops the constraint in every organization and does not reach
+the template (README, Releases).
+
+Pulse has no customer data yet, so one release lowers the rows and adds the
+constraint. Once there is, a change like this ships in two releases:
+
+1. The validator alone: new values above the maximum are refused, and the existing
+   ones are announced (a log line per monitor and the release notes), so their
+   owners can change them first.
+2. Lower what is left, then add the constraint `NOT VALID` (a short lock, no scan)
+   and run `VALIDATE CONSTRAINT` (a scan that does not block writes). The rows come
+   first because Postgres checks a `NOT VALID` constraint on every UPDATE, and the
+   claim updates all due monitors of an organization in one statement: one row
+   above the bound would stop every check of its organization.
