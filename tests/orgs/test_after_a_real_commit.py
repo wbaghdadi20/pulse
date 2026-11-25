@@ -1,0 +1,166 @@
+"""orgs.tenancy.on_commit against real commits, rollbacks and savepoints: no test
+transaction around these tests (the `committed` fixture), so Django runs the work
+itself, as in production."""
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+from django.db import transaction
+
+from core import logs
+from monitors import tasks
+from orgs import tenancy
+from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_schema
+from tests.conftest import organization
+
+ACME, GLOBEX = "org_acme", "org_globex"
+
+
+class Boom(Exception):
+    pass
+
+
+def recorder() -> tuple[list[tuple[str, str]], Callable[[str], Callable[[], None]]]:
+    """A list of (label, schema the work ran in), and work that appends to it."""
+    ran: list[tuple[str, str]] = []
+
+    def work(label: str) -> Callable[[], None]:
+        return lambda: ran.append((label, current_schema()))
+
+    return ran, work
+
+
+def boom() -> None:
+    raise Boom
+
+
+@contextmanager
+def logged_as_someone_else() -> Iterator[None]:
+    """A slug the helper never sets, so going back to it is seen."""
+    token = logs.organization.set("someone-else")
+    try:
+        yield
+    finally:
+        logs.organization.reset(token)
+
+
+@pytest.mark.parametrize("schema_at_commit", [GLOBEX, PUBLIC_SCHEMA])
+def test_work_registered_in_acme_runs_in_acme_whatever_the_schema_at_commit(
+    committed, schema_at_commit
+):
+    ran, work = recorder()
+
+    with in_schema(schema_at_commit):
+        with transaction.atomic():
+            with in_schema(ACME):
+                tenancy.on_commit(work("acme's"))
+            assert ran == []
+        # The commit happened here, with the connection in schema_at_commit.
+        assert ran == [("acme's", ACME)]
+        assert current_schema() == schema_at_commit, "and the connection comes back"
+
+
+def test_two_organizations_in_one_transaction_each_run_in_their_own(committed):
+    ran, work = recorder()
+    globex = organization("globex")
+
+    with transaction.atomic():
+        tenancy.on_commit(work("acme's"))
+        with globex:
+            tenancy.on_commit(work("globex's"))
+        tenancy.on_commit(work("acme's again"))
+
+    assert ran == [("acme's", ACME), ("globex's", GLOBEX), ("acme's again", ACME)]
+    assert current_schema() == ACME
+
+
+def test_a_rolled_back_transaction_runs_nothing_and_queues_nothing(
+    committed, published
+):
+    ran, work = recorder()
+    send_alert: Any = tasks.send_alert  # typed as a plain Celery task
+
+    with pytest.raises(Boom), transaction.atomic():
+        tenancy.on_commit(work("rolled back"))
+        send_alert.delay_on_commit(7)
+        raise Boom
+    with transaction.atomic():
+        pass  # a later commit does not pick them up either
+
+    assert ran == []
+    assert published == []
+
+
+def test_a_task_queued_on_commit_in_globex_and_committed_from_acme_names_globex(
+    committed, published
+):
+    send_alert: Any = tasks.send_alert
+    run_check: Any = tasks.run_check
+    globex = organization("globex")
+
+    with transaction.atomic():
+        with globex:
+            send_alert.delay_on_commit(7)
+            run_check.apply_async_on_commit(args=(5,))
+        assert published == []
+
+    assert [(m.task, m.args, m.schema) for m in published] == [
+        (tasks.send_alert.name, (7,), GLOBEX),
+        (tasks.run_check.name, (5,), GLOBEX),
+    ]
+
+
+def test_work_waits_for_the_outermost_commit_and_a_rolled_back_savepoint_drops_its_own(
+    committed,
+):
+    ran, work = recorder()
+
+    with transaction.atomic():
+        with transaction.atomic():  # a savepoint
+            tenancy.on_commit(work("kept"))
+        assert ran == [], "releasing a savepoint is not the commit"
+        with pytest.raises(Boom), transaction.atomic():
+            tenancy.on_commit(work("in the rolled-back savepoint"))
+            raise Boom
+        assert ran == []
+
+    assert ran == [("kept", ACME)]
+
+
+def test_with_no_transaction_open_the_work_runs_at_once_in_the_current_schema(
+    committed,
+):
+    ran, work = recorder()
+    globex = organization("globex")
+
+    tenancy.on_commit(work("in acme"))
+    assert ran == [("in acme", ACME)]
+    with globex:
+        tenancy.on_commit(work("in globex"))
+        assert ran == [("in acme", ACME), ("in globex", GLOBEX)]
+        assert current_schema() == GLOBEX
+
+
+def test_work_that_raises_at_commit_leaves_the_schema_and_log_organization_as_they_were(
+    committed,
+):
+    """Django's default, not robust: the error reaches whoever committed, after the
+    commit."""
+    with in_schema(GLOBEX), logged_as_someone_else():
+        with pytest.raises(Boom), transaction.atomic():
+            with in_schema(ACME):
+                tenancy.on_commit(boom)
+        assert current_schema() == GLOBEX
+        assert logs.organization.get() == "someone-else"
+
+
+def test_work_that_raises_with_no_transaction_leaves_the_log_organization_as_it_was(
+    committed,
+):
+    """It runs where it was registered, so the schema has nothing to restore."""
+    with logged_as_someone_else():
+        with pytest.raises(Boom):
+            tenancy.on_commit(boom)
+        assert logs.organization.get() == "someone-else"
