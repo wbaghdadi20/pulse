@@ -14,6 +14,7 @@ from pathlib import Path
 
 from celery.schedules import crontab
 
+from config.api_description import API_DESCRIPTION
 from config.env import env_bool, env_int, env_list, env_str
 from core.logs import logging_config
 
@@ -228,6 +229,56 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_CONTENT_NEGOTIATION_CLASS": "core.negotiation.AlwaysJSON",
     "NUM_PROXIES": PULSE_NUM_PROXIES,
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+# The OpenAPI schema (/schema, /docs, /redoc and docs/openapi.yaml): docs/adr/0028.
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Pulse API",
+    # The next release.
+    "VERSION": "0.2.0",
+    "DESCRIPTION": API_DESCRIPTION,
+    "TAGS": [
+        {"name": "accounts", "description": "Signing up and logging in."},
+        {"name": "organizations", "description": "Your organizations."},
+        {"name": "monitors", "description": "What Pulse checks, and the results."},
+        {"name": "status", "description": "The public status API."},
+        {"name": "health", "description": "Whether Pulse itself is up."},
+    ],
+    # The public routes, and the tenant routes under /t/{slug}/.
+    "SERVE_URLCONF": "config.urls_schema",
+    "DEFAULT_GENERATOR_CLASS": "core.openapi.PulseSchemaGenerator",
+    # Public, and a token sent along is not read (docs/adr/0028).
+    "SERVE_AUTHENTICATION": [],
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
+    "SERVE_INCLUDE_SCHEMA": False,
+    # Request bodies leave out the read-only fields (id, created_at).
+    "COMPONENT_SPLIT_REQUEST": True,
+    # Bodies are documented as JSON, the one way clients are told to send them.
+    "PARSER_WHITELIST": ["rest_framework.parsers.JSONParser"],
+    # Served by Pulse from drf-spectacular-sidecar, not from a CDN.
+    "SWAGGER_UI_DIST": "SIDECAR",
+    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
+    "REDOC_DIST": "SIDECAR",
+    "POSTPROCESSING_HOOKS": [
+        "drf_spectacular.hooks.postprocess_schema_enums",
+        "core.openapi.responses_by_status",
+        "core.openapi.overlapping_shapes_any_of",
+        "core.openapi.answer_fields_required",
+        "core.openapi.unused_components_removed",
+    ],
+    # The fields' own descriptions say what each choice means.
+    "ENUM_GENERATE_CHOICE_DESCRIPTION": False,
+    # A nullable choice is the enum marked nullable, not a oneOf with a NullEnum.
+    "ENUM_ADD_EXPLICIT_BLANK_NULL_CHOICE": False,
+    # Operations in the order of the URLconfs (signup before login), parameters in
+    # the order given (slug before id).
+    "SORT_OPERATIONS": False,
+    "SORT_OPERATION_PARAMETERS": False,
+    # One name for a choice set that two fields use (each of /ready's checks).
+    "ENUM_NAME_OVERRIDES": {"ReadyCheckEnum": ["ok", "failed"]},
+    # A reload forgets the token pasted into Authorize.
+    "SWAGGER_UI_SETTINGS": {"deepLinking": True, "persistAuthorization": False},
 }
 
 # Signs the access tokens /login hands out. Not DJANGO_SECRET_KEY: rotating one

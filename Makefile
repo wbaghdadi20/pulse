@@ -47,7 +47,7 @@ define require_loadtest_api
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down migrate seed test logs psql explain status rollup \
+.PHONY: help up down migrate seed test openapi logs psql explain status rollup \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down \
 	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
@@ -75,6 +75,9 @@ seed: ## Create the development organizations acme and globex, and shop's monito
 
 test: ## Run the tests. One file: make test ARGS=tests/monitors/test_retention.py
 	$(DEV) exec api pytest -q -n auto $(ARGS)
+
+openapi: ## Write docs/openapi.yaml from the code, after changing an endpoint. CI fails when it is stale
+	$(DEV) exec api python manage.py spectacular --file docs/openapi.yaml --validate --fail-on-warn
 
 logs: ## Follow one service's log: make logs SERVICE=worker
 	$(DEV) logs -f $(SERVICE)

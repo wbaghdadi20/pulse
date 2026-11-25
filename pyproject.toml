@@ -77,6 +77,8 @@ plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
 # dependencies, and shop/ reuses the package names config/ and core/.
 files = ["accounts", "config", "core", "monitors", "orgs", "tests", "manage.py"]
 exclude = ["/migrations/"]
+# Typed (py.typed), but its classes' __init__ and __init_subclass__ are not.
+untyped_calls_exclude = ["drf_spectacular"]
 
 [[tool.mypy.overrides]]
 # Test functions take fixtures by name; annotating every `api`, `monitor`, `settings`
@@ -93,4 +95,10 @@ django_settings_module = "config.settings_typecheck"
 [[tool.mypy.overrides]]
 # Neither ships type hints (no py.typed).
 module = ["django_tenants.*", "tenant_schemas_celery.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# drf-spectacular's dependency; only tests/core/test_openapi.py imports it, and
+# its stubs are a separate package (types-jsonschema) not worth installing for that.
+module = ["jsonschema.*"]
 ignore_missing_imports = true
