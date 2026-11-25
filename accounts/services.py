@@ -302,6 +302,10 @@ def require_recent_password(claims: tokens.Claims) -> None:
         raise ReauthRequired
 
 
+def activity(user_id: int) -> QuerySet[AccountEvent]:
+    return AccountEvent.objects.filter(user_id=user_id).order_by("-at", "-pk")
+
+
 def open_sessions(user_id: int, now: datetime | None = None) -> list[Session]:
     return list(_open_sessions_of(user_id, now or timezone.now()))
 
