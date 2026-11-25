@@ -41,3 +41,7 @@ class AuthRateThrottle(RateLimitThrottle):
 
     scope = "auth"
     limit_setting = "PULSE_AUTH_RATE_LIMIT_PER_MINUTE"
+
+
+def client_address(request: Request) -> str:
+    return BaseThrottle().get_ident(request)

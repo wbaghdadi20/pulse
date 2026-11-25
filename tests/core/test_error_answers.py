@@ -6,9 +6,9 @@ from django.conf import settings
 from django.test import Client
 from rest_framework.test import APIClient
 
-from accounts import tokens
 from core import views
 from monitors.views import MonitorListView
+from tests.conftest import token_for
 
 pytestmark = pytest.mark.django_db
 
@@ -47,7 +47,7 @@ def test_a_404_outside_drf_is_json_with_the_id_and_the_security_headers(
 ):
     response = APIClient().get(
         path,
-        HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}",
+        HTTP_AUTHORIZATION=f"Bearer {token_for(user)}",
         HTTP_X_REQUEST_ID="abc-123",
     )
 
@@ -61,7 +61,7 @@ def test_a_404_outside_drf_is_json_with_the_id_and_the_security_headers(
 
 
 def test_a_404_is_json_even_when_a_browser_asks_for_html(user):
-    token = f"Bearer {tokens.issue(user.pk)}"
+    token = f"Bearer {token_for(user)}"
     for path in ("/t/nosuch/monitors/", "/t/acme/monitors/999999/", "/no-such-page"):
         response = APIClient().get(
             path, HTTP_AUTHORIZATION=token, HTTP_ACCEPT="text/html"
@@ -92,7 +92,7 @@ def test_an_unhandled_error_is_a_json_500_and_its_traceback_is_logged(
     monkeypatch.setattr(view, "get", get)
     response = APIClient(raise_request_exception=False).get(
         path,
-        HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}",
+        HTTP_AUTHORIZATION=f"Bearer {token_for(user)}",
         HTTP_X_REQUEST_ID="abc-123",
     )
 

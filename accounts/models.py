@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime
 from typing import ClassVar
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
@@ -77,6 +78,18 @@ class Session(models.Model):
 
     def __str__(self) -> str:
         return f"session {self.pk} of {self.user_id}"
+
+
+def session_is_open(session_id: uuid.UUID, now: datetime, through: str = "") -> Q:
+    """`through` is the path to the session from another model: "user__sessions__"
+    from a membership."""
+    return Q(
+        **{
+            f"{through}id": session_id,
+            f"{through}revoked_at__isnull": True,
+            f"{through}expires_at__gt": now,
+        }
+    )
 
 
 class RefreshToken(models.Model):

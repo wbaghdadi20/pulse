@@ -146,7 +146,7 @@ def unused_components_removed(
 
 
 UNAUTHORIZED = error(
-    "No token, or an invalid or expired one.",
+    "No token, an invalid or expired one, or one whose session has ended.",
     no_token="Authentication credentials were not provided.",
     bad_token="Invalid or expired token.",
 )

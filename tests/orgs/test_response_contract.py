@@ -11,10 +11,9 @@ Every route against these rows: tests/orgs/test_every_route.py."""
 import pytest
 from rest_framework.test import APIClient
 
-from accounts import tokens
 from accounts.models import User
 from orgs.models import Membership
-from tests.conftest import membership_of
+from tests.conftest import membership_of, token_for
 
 pytestmark = pytest.mark.django_db
 
@@ -39,12 +38,12 @@ def gina(globex) -> Membership:
 
 @pytest.fixture
 def member_token(membership) -> str:
-    return tokens.issue(membership.user_id)
+    return token_for(membership.user)
 
 
 @pytest.fixture
 def outsider_token(gina) -> str:
-    return tokens.issue(gina.user_id)
+    return token_for(gina.user)
 
 
 # Row 1: an unknown slug
@@ -148,7 +147,7 @@ def test_the_status_api_comes_before_the_token(acme):
 def test_the_token_comes_before_membership(outsider_token, settings):
     """Row 3 before row 4: an expired token of a non-member is a 401, not a 404."""
     settings.PULSE_JWT_TTL_SECONDS = -1
-    expired = tokens.issue(User.objects.get(email="gina@example.com").pk)
+    expired = token_for(User.objects.get(email="gina@example.com"))
 
     assert caller(expired).get("/t/acme/monitors/").status_code == 401
 
