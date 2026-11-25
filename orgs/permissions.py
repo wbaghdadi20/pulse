@@ -20,7 +20,7 @@ class IsMember(BasePermission):
         schema = request_schema(request._request)
         if schema is None:
             return True
-        membership = request.auth
+        membership = getattr(request.auth, "membership", None)
         if (
             not isinstance(membership, Membership)
             or membership.organization.schema_name != schema
@@ -30,8 +30,9 @@ class IsMember(BasePermission):
 
 
 def current_membership(request: Request) -> Membership:
-    """The caller's membership in this organization. IsMember has already turned
-    non-members away, so inside /t/<slug>/ there always is one."""
-    membership = request.auth
+    """The caller's membership in this organization, from request.auth (an
+    accounts.authentication.Access). IsMember has already turned non-members away,
+    so inside /t/<slug>/ there always is one."""
+    membership = getattr(request.auth, "membership", None)
     assert isinstance(membership, Membership)
     return membership

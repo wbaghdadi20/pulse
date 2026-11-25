@@ -1,14 +1,17 @@
-from django.conf import settings
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from core.throttling import AuthRateThrottle
+from core.throttling import AuthRateThrottle, client_address
 from core.views import PublicAPIView
 
 from . import openapi, services
 from .authentication import KEYWORD
-from .serializers import CredentialsSerializer, SignedUpSerializer, SignupSerializer
+from .serializers import (
+    CredentialsSerializer,
+    SignedUpSerializer,
+    SignupSerializer,
+)
 
 
 class SignupView(PublicAPIView):
@@ -31,11 +34,22 @@ class LoginView(PublicAPIView):
     def post(self, request: Request) -> Response:
         serializer = CredentialsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        token = services.login(**serializer.validated_data)
-        return Response(
-            {
-                "access_token": token,
-                "token_type": KEYWORD,
-                "expires_in": settings.PULSE_JWT_TTL_SECONDS,
-            }
+        issued = services.login(
+            **serializer.validated_data,
+            label=request.headers.get("User-Agent", ""),
+            address=client_address(request),
         )
+        return tokens_answer(issued)
+
+
+def tokens_answer(issued: services.Issued) -> Response:
+    return Response(
+        {
+            "access_token": issued.access_token,
+            "token_type": KEYWORD,
+            "expires_in": issued.expires_in,
+            "refresh_token": issued.refresh_token,
+            "refresh_expires_in": issued.refresh_expires_in,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
