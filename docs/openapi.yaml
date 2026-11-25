@@ -75,8 +75,10 @@ info:
 
     ## Request ids
 
-    Every answer carries `X-Request-ID`, a random id that Pulse also writes on each log
-    line of that request. Quote it when you report a problem.
+    Every answer carries `X-Request-ID`, the id Pulse writes on each log line of that
+    request. Send your own, 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and
+    `-`, and Pulse keeps it; anything else, or none, gets a new random id. Quote it
+    when you report a problem.
 
     ## Not described here
 
