@@ -12,6 +12,8 @@ from django.apps import AppConfig
 from django.conf import settings
 from django.core.checks import Error, register
 
+from monitors.models import MAX_INTERVAL_S
+
 # Route 53 and ALB cap their equivalents at 10; above that, detection time is
 # better expressed by lengthening interval_s than by piling up checks.
 MAX_THRESHOLD = 10
@@ -39,6 +41,8 @@ MAX_RAW_CHECK_DAYS = 365
 # A signup waiting longer than gunicorn's 30 s worker timeout is killed anyway.
 MIN_SIGNUP_LOCK_TIMEOUT_MS = 100
 MAX_SIGNUP_LOCK_TIMEOUT_MS = 30_000
+# PULSE_RAW_CHECK_DAYS in seconds, to compare with threshold x MAX_INTERVAL_S.
+DAY_S = 86_400
 
 
 @register()
@@ -132,7 +136,35 @@ def check_bounded_settings(
         id="pulse.E012",
         hint="Set it in .env. A signup waiting longer for a lock answers 503.",
     )
+    errors += _fits_raw_checks("PULSE_FAIL_THRESHOLD", never="open an incident")
+    errors += _fits_raw_checks("PULSE_OK_THRESHOLD", never="resolve its incident")
     return errors
+
+
+def _fits_raw_checks(name: str, *, never: str) -> list[Error]:
+    """A threshold's checks at the longest interval_s must fit in the raw checks kept.
+
+    N checks span N - 1 intervals; asking for N leaves one interval for late checks
+    and the prune's cut at the hour (docs/adr/0004, amended 2026-11-25).
+    """
+    threshold = getattr(settings, name)
+    days = settings.PULSE_RAW_CHECK_DAYS
+    if not (1 <= threshold <= MAX_THRESHOLD and 1 <= days <= MAX_RAW_CHECK_DAYS):
+        return []  # E001 or E011 already says what is wrong
+    needed_s = threshold * MAX_INTERVAL_S
+    if needed_s <= days * DAY_S:
+        return []
+    needed_days = -(-needed_s // DAY_S)
+    return [
+        Error(
+            f"{name}={threshold} is more checks than PULSE_RAW_CHECK_DAYS={days} "
+            f"days safely keep for a monitor checked every {MAX_INTERVAL_S} s (the "
+            f"longest interval_s): that monitor might never {never}.",
+            hint=f"Set {name} to {days * DAY_S // MAX_INTERVAL_S} or less, or "
+            f"PULSE_RAW_CHECK_DAYS to {needed_days} or more.",
+            id="pulse.E014",
+        )
+    ]
 
 
 def _in_range(name: str, low: int, high: int, *, id: str, hint: str) -> list[Error]:
