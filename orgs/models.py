@@ -10,8 +10,16 @@ from accounts.models import User
 
 from .errors import SlugChanged
 from .slugs import MAX_LENGTH, validate_slug
+from .tenancy import PUBLIC_SCHEMA
 
 NAME_MAX_LENGTH = 100
+
+
+class OrganizationQuerySet(models.QuerySet["Organization"]):
+    def active(self) -> "OrganizationQuerySet":
+        """Every organization, not the `public` row: the one place that says which
+        organizations are in use ("Delete and restore an organization" adds more)."""
+        return self.exclude(schema_name=PUBLIC_SCHEMA)
 
 
 class Organization(TenantMixin):  # type: ignore[misc]
@@ -29,6 +37,8 @@ class Organization(TenantMixin):  # type: ignore[misc]
     auto_create_schema = False
     # The template holds no rows worth copying; NODATA makes sure none are.
     clone_mode = "NODATA"
+
+    objects = OrganizationQuerySet.as_manager()
 
     class Meta:
         db_table = "organizations"

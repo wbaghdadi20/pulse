@@ -5,8 +5,8 @@ from rest_framework.authentication import BaseAuthentication, get_authorization_
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 
+from orgs.members import active_membership
 from orgs.models import Membership
-from orgs.services import active_membership
 from orgs.tenancy import request_schema
 
 from . import tokens

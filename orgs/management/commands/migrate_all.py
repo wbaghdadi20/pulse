@@ -8,7 +8,7 @@ from django.db.backends.signals import connection_created
 from django_tenants.signals import schema_pre_migration
 from psycopg import errors
 
-from orgs import services
+from orgs import schemas
 
 # A migration waiting for a lock (behind a backup's pg_dump, which holds every
 # table) would queue every query on that table behind it: it gives up instead.
@@ -62,8 +62,8 @@ class Command(BaseCommand):
                 interactive=interactive,
                 verbosity=verbosity,
             )
-            started.append(services.TEMPLATE_SCHEMA)  # its CREATE SCHEMA comes first
-            services.migrate_template(verbosity=verbosity)
+            started.append(schemas.TEMPLATE_SCHEMA)  # its CREATE SCHEMA comes first
+            schemas.migrate_template(verbosity=verbosity)
             call_command(
                 "migrate_schemas",
                 tenant=True,

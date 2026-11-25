@@ -51,7 +51,7 @@ from core import throttling
 from core.ratelimit import fixed_window
 from monitors import clients, ssrf
 from monitors.models import Monitor
-from orgs import middleware, slugs
+from orgs import middleware, schemas, slugs
 from orgs import services as orgs
 from orgs.models import Membership, Organization
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
@@ -162,8 +162,8 @@ def django_db_setup(
                 keepdb=django_db_keepdb and not django_db_createdb,
             )
         assert on_test_database(), connection.settings_dict["NAME"]
-        if not orgs.template_is_current():
-            orgs.migrate_template()
+        if not schemas.template_is_current():
+            schemas.migrate_template()
         for slug in TENANT_SLUGS:
             if not Organization.objects.filter(slug=slug).exists():
                 orgs.create_organization(slug.title(), slug)
@@ -318,10 +318,10 @@ def template_being_migrated(settings) -> Iterator[None]:
     def hold() -> None:
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_lock(%s)", [orgs.TEMPLATE_LOCK])
+                cursor.execute("SELECT pg_advisory_lock(%s)", [schemas.TEMPLATE_LOCK])
                 taken.set()
                 done.wait(10)
-                cursor.execute("SELECT pg_advisory_unlock(%s)", [orgs.TEMPLATE_LOCK])
+                cursor.execute("SELECT pg_advisory_unlock(%s)", [schemas.TEMPLATE_LOCK])
         finally:
             connection.close()
 

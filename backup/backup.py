@@ -55,7 +55,7 @@ RETRY_S = 900
 ID_GAP = 1_000_000
 # Statements of a restore into the running database wait this long for a lock.
 RESTORE_LOCK_TIMEOUT = "5s"
-# Pulse's own clone lock (orgs/services.py, CLONE_LOCK): held while an organization
+# Pulse's own clone lock (orgs/schemas.py, CLONE_LOCK): held while an organization
 # is restored, so no signup creates one at the same moment.
 CLONE_LOCK = 7_011_985
 SHARED_TABLES = ("users", "organizations", "memberships")

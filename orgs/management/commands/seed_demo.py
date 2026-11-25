@@ -7,7 +7,7 @@ from django.db import transaction
 from accounts.models import User
 from monitors import services as monitors
 from monitors.models import Monitor
-from orgs import services
+from orgs import members, services
 from orgs.models import Membership, Organization
 
 # Development only: these accounts and passwords are in the repository.
@@ -66,7 +66,7 @@ class Command(BaseCommand):
         if org is None:
             org = services.create_organization(name, slug)
         existing = Membership.objects.filter(user=user, organization=org).first()
-        return existing or services.add_member(org, user, Membership.Role.OWNER)
+        return existing or members.add_member(org, user, Membership.Role.OWNER)
 
     def _monitors(self, owner: Membership) -> None:
         for fields in DEMO_MONITORS:

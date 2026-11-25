@@ -30,8 +30,8 @@ from django.db.models.lookups import GreaterThan
 from django.utils import timezone
 
 from core.db import violated_constraint
+from orgs.members import require_active_member
 from orgs.models import Membership
-from orgs.services import require_active_member
 
 from . import alerting, incidents, status_page, uptime
 from .checks import CheckResult, probe

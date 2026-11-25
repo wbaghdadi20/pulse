@@ -12,9 +12,9 @@ from django.db import connection
 from django.db.migrations.loader import MigrationLoader
 from django_tenants.signals import schema_pre_migration
 
-from orgs import services
+from orgs import schemas
 from orgs.models import Organization
-from orgs.services import _compose
+from orgs.schemas import _compose
 
 # As manage.py does.
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
@@ -42,7 +42,7 @@ def test_migrating_stops_at_the_organization_that_fails_and_names_it():
     finally:
         schema_pre_migration.disconnect(note)
 
-    assert started[:2] == ["public", services.TEMPLATE_SCHEMA]
+    assert started[:2] == ["public", schemas.TEMPLATE_SCHEMA]
     assert "org_acme" in started and "org_globex" in started
     assert started[-1] == "org_broken"
     assert after.schema_name not in started
@@ -112,11 +112,11 @@ def test_migrating_the_template_holds_its_lock_the_whole_time(monkeypatch):
         inside.set()
         finish.wait(10)
 
-    monkeypatch.setattr(services, "call_command", migrating)
+    monkeypatch.setattr(schemas, "call_command", migrating)
 
     def run() -> None:
         try:
-            services.migrate_template()
+            schemas.migrate_template()
         finally:
             connection.close()
 
@@ -132,7 +132,7 @@ def test_migrating_the_template_holds_its_lock_the_whole_time(monkeypatch):
                 # pg_locks is the whole server's: other xdist workers' databases too.
                 " AND database = (SELECT oid FROM pg_database"
                 " WHERE datname = current_database())",
-                [services.TEMPLATE_LOCK],
+                [schemas.TEMPLATE_LOCK],
             )
             (held,) = cursor.fetchone()
     finally:

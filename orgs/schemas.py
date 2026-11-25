@@ -1,0 +1,146 @@
+"""The template schema and the clone of it each new organization gets. No HTTP in
+here. Why clone, and why inside the caller's transaction: docs/adr/0026."""
+
+import logging
+from functools import cache
+from typing import LiteralString
+
+from django.apps import apps
+from django.conf import settings
+from django.core.management import call_command
+from django.db import connection
+from django.db.migrations.loader import MigrationLoader
+from psycopg import sql
+
+from .errors import TemplateNotReady
+
+TEMPLATE_SCHEMA: str = settings.TENANT_BASE_SCHEMA
+# Held exclusively while the template is migrated and shared by every clone, so the
+# template is never copied while a migration of it is running.
+TEMPLATE_LOCK = 7_011_984
+# Held exclusively by every clone, after TEMPLATE_LOCK: organizations are created
+# one at a time, waiting on this one lock (docs/adr/0026).
+CLONE_LOCK = 7_011_985
+
+log = logging.getLogger(__name__)
+
+
+def migrate_template(verbosity: int = 0) -> None:
+    """Create the template schema if it is missing, then apply what it lacks."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_lock(%s)", [TEMPLATE_LOCK])
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(_compose("CREATE SCHEMA IF NOT EXISTS {}", TEMPLATE_SCHEMA))
+        call_command(
+            "migrate_schemas",
+            tenant=True,
+            schema_name=TEMPLATE_SCHEMA,
+            interactive=False,
+            verbosity=verbosity,
+        )
+    finally:
+        # migrate_schemas closes its connection when done, which already let go.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(%s)", [TEMPLATE_LOCK])
+
+
+def check_template() -> None:
+    """Refuse to clone a template whose tenant-app migrations are not exactly the
+    code's. A clone's migrations are recorded from disk without running: from a
+    template behind, the schema would lack one; from one ahead, it would hold one
+    recorded as not applied, which the next migrate_all fails to apply again."""
+    applied = _template_migrations()
+    on_disk = _tenant_migrations()
+    if applied is None:
+        problem = f"No {TEMPLATE_SCHEMA} schema: make migrate"
+    elif applied != on_disk:
+        problem = (
+            f"{TEMPLATE_SCHEMA} lacks {sorted(on_disk - applied)} and has "
+            f"{sorted(applied - on_disk)} that this code does not: make migrate, "
+            "with the code that is deployed"
+        )
+    else:
+        return
+    log.error("organization not created: %s", problem)
+    raise TemplateNotReady(problem)
+
+
+def template_is_current() -> bool:
+    return _template_migrations() == _tenant_migrations()
+
+
+def _template_migrations() -> frozenset[tuple[str, str]] | None:
+    """(app, name) of the tenant apps' migrations applied in the template; None if
+    it does not exist."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT to_regclass(%s)",
+            [_compose("{}.django_migrations", TEMPLATE_SCHEMA)],
+        )
+        (table,) = cursor.fetchone()
+        if table is None:
+            return None
+        cursor.execute(
+            _compose("SELECT app, name FROM {}.django_migrations", TEMPLATE_SCHEMA)
+        )
+        rows = cursor.fetchall()
+    labels = _tenant_app_labels()
+    return frozenset((app, name) for app, name in rows if app in labels)
+
+
+def _tenant_app_labels() -> set[str]:
+    return {
+        config.label
+        for config in apps.get_app_configs()
+        if config.name in settings.TENANT_APPS
+    }
+
+
+@cache
+def _tenant_migrations() -> frozenset[tuple[str, str]]:
+    """(app, name) of every migration of the tenant apps, read from disk once."""
+    graph = MigrationLoader(None, ignore_no_migrations=True).graph
+    labels = _tenant_app_labels()
+    return frozenset(node for node in graph.nodes if node[0] in labels)
+
+
+# The clone function (pg-clone-schema, inside django-tenants) recreates UNIQUE
+# constraints under Postgres's default names (uq_monitor_name -> monitors_name_key).
+# The code maps violations to errors by name, so each gets the template's name back.
+_RENAMED_CONSTRAINTS = """
+SELECT cls.relname, made.conname, orig.conname
+FROM pg_constraint orig
+JOIN pg_class orig_cls ON orig_cls.oid = orig.conrelid
+JOIN pg_namespace orig_ns ON orig_ns.oid = orig.connamespace
+JOIN pg_class cls ON cls.relname = orig_cls.relname
+JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+JOIN pg_constraint made ON made.conrelid = cls.oid
+    AND made.contype = orig.contype
+    AND pg_get_constraintdef(made.oid) = pg_get_constraintdef(orig.oid)
+WHERE orig_ns.nspname = %s AND ns.nspname = %s
+    AND orig.contype IN ('u', 'c', 'p', 'x') AND made.conname <> orig.conname
+"""
+
+
+def restore_constraint_names(schema: str) -> int:
+    """Give a cloned schema's constraints the template's names. Returns how many."""
+    with connection.cursor() as cursor:
+        cursor.execute(_RENAMED_CONSTRAINTS, [TEMPLATE_SCHEMA, schema])
+        renames = cursor.fetchall()
+        for table, made, original in renames:
+            cursor.execute(
+                _compose(
+                    "ALTER TABLE {}.{} RENAME CONSTRAINT {} TO {}",
+                    schema,
+                    table,
+                    made,
+                    original,
+                )
+            )
+    return len(renames)
+
+
+def _compose(template: LiteralString, *identifiers: str) -> str:
+    """SQL with each {} an identifier, quoted by psycopg: never an f-string."""
+    return sql.SQL(template).format(*map(sql.Identifier, identifiers)).as_string()
