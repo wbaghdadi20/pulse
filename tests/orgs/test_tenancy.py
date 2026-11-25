@@ -3,11 +3,9 @@
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-import celery
 import pytest
 from django.conf import settings
 from django.core.cache import cache
@@ -29,6 +27,7 @@ from orgs.permissions import IsMember
 from orgs.tenancy import current_schema
 from tests.conftest import (
     MONITOR_PAYLOAD,
+    Published,
     TenantClient,
     client_for,
     create_monitor,
@@ -285,27 +284,6 @@ def test_monitors_live_only_in_organization_schemas():
         Monitor.objects.count()
 
 
-@dataclass(frozen=True)
-class Published:
-    task: str
-    args: tuple[Any, ...]
-    schema: Any  # the _schema_name header the worker enters
-
-
-@pytest.fixture
-def published(monkeypatch) -> list[Published]:
-    """Each message as it would reach the broker, headers included, instead of sending
-    it: below tenant-schemas-celery's CeleryApp, which adds the schema header."""
-    sent: list[Published] = []
-
-    def send_task(self, name, args=None, kwargs=None, **options):
-        headers = options.get("headers") or {}
-        sent.append(Published(name, tuple(args or ()), headers.get("_schema_name")))
-
-    monkeypatch.setattr(celery.Celery, "send_task", send_task)
-    return sent
-
-
 def run_checks(published: list[Published]) -> list[tuple[Any, Any]]:
     return sorted(
         (message.schema, message.args[0])
@@ -314,8 +292,10 @@ def run_checks(published: list[Published]) -> list[tuple[Any, Any]]:
     )
 
 
+@pytest.mark.starts_in_public
 def test_the_tick_claims_due_monitors_in_every_organization(acme, globex, published):
-    in_acme = create_monitor(name="a")
+    with acme:
+        in_acme = create_monitor(name="a")
     with globex:
         in_globex = create_monitor(None, name="g")
 
@@ -324,13 +304,15 @@ def test_the_tick_claims_due_monitors_in_every_organization(acme, globex, publis
         (acme.schema_name, in_acme.pk),
         (globex.schema_name, in_globex.pk),
     ]
-    assert current_schema() == acme.schema_name, "back where it started"
+    assert current_schema() == "public", "back where it started"
 
 
+@pytest.mark.starts_in_public
 def test_one_organization_failing_does_not_stop_the_tick_for_the_others(
-    globex, published, monkeypatch, caplog
+    acme, globex, published, monkeypatch, caplog
 ):
-    create_monitor(name="a")
+    with acme:
+        create_monitor(name="a")
     with globex:
         in_globex = create_monitor(None, name="g")
     real = services.claim_due_monitors
@@ -372,6 +354,7 @@ def acme_monitors_locked() -> Iterator[None]:
     thread.join(10)
 
 
+@pytest.mark.starts_in_public
 def test_a_locked_organization_does_not_hold_up_the_tick_for_the_others(
     globex, published, acme_monitors_locked
 ):
@@ -394,6 +377,7 @@ def test_a_tick_no_worker_started_in_time_expires_and_a_tick_has_a_limit():
     assert tasks.enqueue_due_checks.time_limit == tasks.TICK_TIME_LIMIT_S == 60
 
 
+@pytest.mark.starts_in_public
 def test_the_roll_up_sums_and_prunes_in_every_organization(acme, globex, settings):
     now = timezone.now()
     two_hours_ago = now - timedelta(hours=2)
@@ -420,6 +404,7 @@ def test_the_roll_up_sums_and_prunes_in_every_organization(acme, globex, setting
             ], f"the old check is pruned in {org.slug}"
 
 
+@pytest.mark.starts_in_public
 def test_one_organization_failing_does_not_stop_the_roll_up_for_the_others(
     globex, monkeypatch
 ):
