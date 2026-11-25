@@ -192,6 +192,7 @@ the commands it runs, and they are the ones in the table above and in
 | `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`; it prints their passwords), and the `shop` and `shop deep` monitors, public, in `acme`. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
+| `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema (`ORG` defaults to `acme`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
@@ -1467,18 +1468,41 @@ variable's name. `tests/config/` covers them with Hypothesis.
 ## Releases
 
 A release is a version tag on `main`. Pushing the tag runs
-`.github/workflows/release.yml`: the CI checks again, on the tagged commit, then
-the image is built and pushed to GitHub's registry as
-`ghcr.io/wbaghdadi20/pulse:<tag>` and `:latest`
+`.github/workflows/release.yml`: the CI checks again, on the tagged commit, and a
+check that the tag is the API version the docs show; then the image is built and
+pushed to GitHub's registry as `ghcr.io/wbaghdadi20/pulse:<tag>` and `:latest`
 ([ADR 0020](docs/adr/0020-ci-and-releases.md)).
 
 ### Cutting one
 
-```bash
-git switch main && git pull
-git tag -a v0.2.0 -m "v0.2.0"
-git push origin v0.2.0
-```
+1. On a branch, set the version in `config/settings.py`, without the `v`:
+   `SPECTACULAR_SETTINGS["VERSION"] = "0.2.0"` (a pre-release too:
+   `"0.2.0-rc.1"`). Then write the schema again, which puts it in
+   `info.version`:
+
+   ```bash
+   make openapi
+   make release-check TAG=v0.2.0
+   ```
+
+   `make release-check` runs the release workflow's check early
+   (`.github/release_version.py`, in the `api` container): it prints
+   `v0.2.0 is the API version in docs/openapi.yaml.` Commit both files and open
+   a pull request. Undo: close the pull request.
+2. After it is merged, tag `main` and push the tag:
+
+   ```bash
+   git switch main && git pull
+   git tag -a v0.2.0 -m "v0.2.0"
+   git push origin v0.2.0
+   ```
+
+   `git tag -a` makes an annotated tag (`-m` is its message), and pushing it
+   starts the release. Undo, only if the release failed before publishing:
+   `git push origin --delete v0.2.0 && git tag --delete v0.2.0`.
+3. If the job `version` fails with `The tag v0.2.0 is not v0.1.0, ...`, step 1
+   was skipped. Nothing was published, because `publish` waits for it: delete
+   the tag (undo of step 2), do step 1, then step 2 again.
 
 Tag `main`, after the pull request is merged. "Rebase and merge" gives the
 commits new hashes, so a tag made on the branch names commits that never reach
