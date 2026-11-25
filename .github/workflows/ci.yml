@@ -126,6 +126,19 @@ jobs:
           done
           exit 1
 
+      # make rollup and the README queue a task this way, from a process that is not
+      # a worker; the worker started above must then run it, in public.
+      - name: A task sent from the command line runs (celery call)
+        run: |
+          id=$(docker run --network host --env-file image.env --rm pulse:ci celery -A config call monitors.tasks.roll_up_checks)
+          for attempt in $(seq 1 30); do
+            if docker logs worker 2>&1 | grep 'rolled up' | grep "$id"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
       - name: Container logs
         if: always()
         run: |
