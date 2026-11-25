@@ -389,7 +389,7 @@ erDiagram
         varchar method "GET or HEAD"
         smallint expected_status "default 200"
         smallint timeout_s "1 to 30, less than interval_s"
-        int interval_s "at least 10"
+        int interval_s "10 to 86400, a day"
         jsonb assertions "nullable"
         timestamptz created_at
         timestamptz last_checked_at "nullable"
@@ -440,6 +440,7 @@ erDiagram
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
 | `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
 | `monitors`  | `ck_monitor_timeout_below_interval` check `timeout_s < interval_s`           | `timeout_s` is below `interval_s`, also when two PATCHes each send one of them |
+| `monitors`  | `ck_monitor_interval_at_most_day` check `interval_s <= 86400`                | no writer stores an interval above a day, the shell and seeds included; the API's validator answers 400 first |
 | `monitors`  | index on `(assignee_id)`, and no foreign key: it would cross schemas         | "the monitors assigned to me"; `require_active_member` stands in for the constraint |
 | `monitors`  | index on `(next_check_at)`                                                   | "which monitors are due" every 10 s            |
 | `checks`    | `checks_monitor_checked_cover` on `(monitor_id, checked_at)`, carrying `ok` and `latency_ms` | the uptime query (answered from the index alone), "last N checks", the status page |

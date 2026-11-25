@@ -98,9 +98,9 @@ Measured on a copy of the load-test database: 4,666,100 checks of 500 monitors.
 - A single check older than a week cannot be looked at any more, only its
   hour's sums. A monitor not checked for a week shows no `latest_check`.
 - Incident detection reads the last N raw checks of a monitor. With the bounds
-  as they are (N at most 10) that needs `interval_s` under about 16 hours to
-  stay inside a week of raw checks; a monitor checked once a day with N = 10
-  would need a longer `PULSE_RAW_CHECK_DAYS`.
+  as they are (N at most 10, `interval_s` at most 86,400) that needs `interval_s`
+  under about 16 hours to stay inside a week of raw checks; at the maximum, an N
+  above 7 never opens an incident unless `PULSE_RAW_CHECK_DAYS` is raised.
 - A check saved more than five minutes after its hour ended is never summed
   up: it is counted for a week and then lost. A check's row is written when its
   probe finishes, and a probe is killed at 75 s.
