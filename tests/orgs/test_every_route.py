@@ -2,7 +2,8 @@
 active member of acme, as a member of globex only, and as a person in no
 organization: only the member gets anything but 404, and the status API answers all
 three. Every public route is called by the same three, and no answer shows another
-organization's slug, name, members or monitors.
+organization's slug, name, members or monitors. Every call comes from a page on
+another website, and only the status API answers it with CORS headers.
 
 The routes come from the URL configuration and the methods from what the member is
 not refused (405), so a route or method without a case below fails the test, naming
@@ -36,6 +37,10 @@ pytestmark = pytest.mark.django_db
 METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 NOT_FOUND = {"detail": "Not found."}
 PASSWORD = "a long passphrase for the tenancy test"
+# Every caller sends it, as a script on another website would.
+ORIGIN = "https://elsewhere.example"
+# The only routes that may answer with CORS headers.
+CORS_ROUTES = {"status-page"}
 
 
 @dataclass(frozen=True)
@@ -70,7 +75,7 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("monitor-incidents", "post"): Case(201, {"cause": "planned"}),
     ("status-page", "get"): Case(200, public=True),
     ("status-page", "head"): Case(200, public=True),
-    ("status-page", "options"): Case(200, public=True),
+    ("status-page", "options"): Case(204, public=True),
     ("status-live", "get"): Case(200, public=True),
 }
 
@@ -126,7 +131,9 @@ def account(email: str, *orgs: Organization) -> APIClient:
     for org in orgs:
         membership_of(user, org)
     client = APIClient()
-    client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}")
+    client.credentials(
+        HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}", HTTP_ORIGIN=ORIGIN
+    )
     return client
 
 
@@ -264,9 +271,19 @@ def token_in(response: Any) -> str:
     return data.get("access_token", "") if isinstance(data, dict) else ""
 
 
+def cors_headers(response: Any) -> list[str]:
+    return sorted(
+        h for h in response.headers if h.lower().startswith("access-control-")
+    )
+
+
 def comparable(response: Any) -> tuple[int, bytes, dict[str, str]]:
     headers = {k: v for k, v in response.headers.items() if k != "X-Request-ID"}
     return response.status_code, response.content, headers
+
+
+def sends_cors(name: str, slug: str | None) -> bool:
+    return name in CORS_ROUTES and slug is not None
 
 
 def problems_with(
@@ -280,12 +297,14 @@ def problems_with(
     break the contract or the cases."""
     paths, problems = routes(urlconf, rows, f"/t/{slug}" if slug else "")
     prober = callers[0].client  # the member: only they reach the views
-    allowed = {
-        (name, method)
-        for name, path in paths.items()
-        for method in METHODS
-        if call(prober, method, path).status_code != 405
-    }
+    allowed = set()
+    for name, path in paths.items():
+        for method in METHODS:
+            response = call(prober, method, path)
+            if response.status_code != 405:
+                allowed.add((name, method))
+            elif (cors := cors_headers(response)) and not sends_cors(name, slug):
+                problems.append(f"{name} {method.upper()} refused, sends {cors}")
     problems += [
         f"{n} {m.upper()} has no case" for n, m in sorted(allowed - set(cases))
     ]
@@ -301,6 +320,8 @@ def problems_with(
             )
             gets = f"{name} {method.upper()} as {caller.name}"
             expected = case.member if case.public or caller.name == "member" else 404
+            if (cors := cors_headers(response)) and not sends_cors(name, slug):
+                problems.append(f"{gets} sends {cors}")
             if response.status_code != expected:
                 problems.append(f"{gets}: {response.status_code}, not {expected}")
             elif expected == 404 and method != "head" and response.json() != NOT_FOUND:

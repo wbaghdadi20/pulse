@@ -6,6 +6,7 @@ there is no try/except here.
 """
 
 import secrets
+from typing import Any
 
 from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
@@ -26,6 +27,19 @@ from .serializers import IncidentSerializer, MonitorSerializer, UptimeQuerySeria
 
 # How often the live page asks. Most answers are a 304, so asking often is cheap.
 LIVE_POLL_SECONDS = 5
+
+# Any website's page may read the status API and its ETag: the data is public, and
+# no credentials are allowed (docs/adr/0027-cors-for-the-status-api.md).
+CORS_ANSWER = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Expose-Headers": "ETag",
+}
+# What a script may send after the preflight: If-None-Match, for the 304s.
+CORS_PREFLIGHT = {
+    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "Access-Control-Allow-Headers": "If-None-Match",
+    "Access-Control-Max-Age": "600",
+}
 
 
 def own_monitor(request: Request, pk: int) -> Monitor:
@@ -106,7 +120,8 @@ class MonitorIncidentListView(APIView):
 
 
 class StatusPageView(PublicAPIView):
-    """/status : public. 304 with no body when the caller's copy still holds."""
+    """/status : public. 304 with no body when the caller's copy still holds. A page
+    on any website may read it (CORS)."""
 
     def get(self, request: Request) -> HttpResponseBase:
         page, etag = status_page.get_status_page()
@@ -117,6 +132,20 @@ class StatusPageView(PublicAPIView):
         response["ETag"] = etag
         # A copy may be kept, but has to be checked with Pulse before each use.
         response["Cache-Control"] = "no-cache"
+        return response
+
+    # DRF's Request where Django's View takes an HttpRequest; DRF's stub does the same.
+    def options(self, request: Request, *args: Any, **kwargs: Any) -> Response:  # type: ignore[override]
+        """A browser's preflight, before a request that sends If-None-Match."""
+        return Response(status=status.HTTP_204_NO_CONTENT, headers=CORS_PREFLIGHT)
+
+    def finalize_response(
+        self, request: Request, response: Response, *args: Any, **kwargs: Any
+    ) -> Response:
+        # Every answer of the view, whatever the Origin, so none can miss them.
+        response = super().finalize_response(request, response, *args, **kwargs)
+        for name, value in CORS_ANSWER.items():
+            response[name] = value
         return response
 
 
