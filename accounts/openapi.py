@@ -49,6 +49,21 @@ AUTH_THROTTLED = openapi.error(
     "says in how many seconds to try again.",
     throttled="Request was throttled. Expected available in 42 seconds.",
 )
+LOGIN_THROTTLED = openapi.error(
+    "Over the limit of `/login`, `/reauth` and `/signup` together from this "
+    "address, or too many wrong passwords for this email this minute, from any "
+    "address: then even the right one waits. `Retry-After` says in how many "
+    "seconds to try again, at the latest the next minute.",
+    throttled="Request was throttled. Expected available in 42 seconds.",
+)
+REAUTH_THROTTLED = openapi.error(
+    "Over the limit of `/login`, `/reauth` and `/signup` together from this "
+    "address, or too many wrong passwords for this session this minute: then "
+    "even the right one waits. `Retry-After` says in how many seconds to try "
+    "again, at the latest the next minute.",
+    throttled="Request was throttled. Expected available in 42 seconds.",
+)
+
 REAUTH_REQUIRED = openapi.coded_error(
     "This action needs your password typed in the last 5 minutes: at a login, or "
     "with `POST /reauth`, which answers a token that does. A token from "
@@ -155,7 +170,7 @@ login = extend_schema(
             "An unknown email and a wrong password: the same answer.",
             refused="Invalid email or password.",
         ),
-        429: AUTH_THROTTLED,
+        429: LOGIN_THROTTLED,
     },
     examples=[
         OpenApiExample(
@@ -231,8 +246,10 @@ reauth = extend_schema(
         "token from `POST /token/refresh` never does. The session, its refresh "
         "token and its 30-day end do not change. Use the new token from now on; "
         "the old one keeps working until it expires.\n\n"
-        "Limited per address with `/login`. Each wrong password is a "
-        "`reauth_failed` account event."
+        "Limited per address with `/login`, and per session: after too many "
+        "wrong passwords on this session in a minute, 429 until the minute ends, "
+        "even with the right one. Wrong passwords on `/login` do not count here. "
+        "Each wrong password is a `reauth_failed` account event."
     ),
     tags=["accounts"],
     request=PasswordSerializer,
@@ -248,7 +265,7 @@ reauth = extend_schema(
             "Not this account's password.",
             invalid_password=("Wrong password.", "invalid_password"),
         ),
-        429: AUTH_THROTTLED,
+        429: REAUTH_THROTTLED,
     },
     examples=[
         OpenApiExample(

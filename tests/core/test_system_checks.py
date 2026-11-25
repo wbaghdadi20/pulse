@@ -90,6 +90,7 @@ def test_a_token_secret_of_32_characters_is_long_enough(settings):
     [
         ("PULSE_RATE_LIMIT_PER_MINUTE", "pulse.E007", 0, 6001),
         ("PULSE_AUTH_RATE_LIMIT_PER_MINUTE", "pulse.E008", 0, 61),
+        ("PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE", "pulse.E013", 0, 61),
         ("PULSE_SIGNUP_LOCK_TIMEOUT_MS", "pulse.E012", 99, 30_001),
     ],
 )

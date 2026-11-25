@@ -39,3 +39,13 @@ def fixed_window(key: str, limit: int, now: float | None = None) -> Decision:
     counters.add(counter, 0, timeout=WINDOW_S)
     count: int = counters.incr(counter)
     return Decision(allowed=count <= limit, retry_after=WINDOW_S - elapsed)
+
+
+def give_back(key: str, now: float) -> None:
+    """Take back one count of fixed_window(key, ..., now): for an attempt that, once
+    made, turns out not to count. Nothing if its minute's counter is gone."""
+    window = int(now) // WINDOW_S
+    try:
+        counters.decr(f"rl:{key}:{window}")
+    except ValueError:
+        pass
