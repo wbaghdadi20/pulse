@@ -10,6 +10,9 @@ SHOP     := docker compose -f shop/compose.yaml
 # under gunicorn, on its own database.
 LOADTEST := docker compose -f compose.yaml -f loadtest/compose.loadtest.yaml
 LOCUST   := loadtest/.venv/bin/locust
+# A new container of the backup service for one command: it alone mounts the dumps'
+# volume. Compose starts Postgres first if it is not running.
+BACKUP   := $(DEV) run --rm backup python3 backup.py
 
 SERVICE  ?= api
 DB       ?=
@@ -35,6 +38,7 @@ endef
 
 .DEFAULT_GOAL := help
 .PHONY: help up down migrate seed test openapi logs psql explain status rollup \
+	backup backups \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down
 
@@ -78,6 +82,12 @@ status: ## Print the state of each monitor on an organization's status page: mak
 
 rollup: ## Run the hourly roll-up of checks now
 	$(DEV) exec worker celery -A config call monitors.tasks.roll_up_checks
+
+backup: ## One dump of the whole database now, into the backups volume
+	$(BACKUP) dump
+
+backups: ## The dumps, oldest first, with their time and size
+	$(BACKUP) list
 
 demo-ready: ## Before the demo: is everything it needs running? Each line says ok, or what to run
 	@curl -fs -o /dev/null localhost:8100/ready \

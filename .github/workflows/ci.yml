@@ -142,3 +142,32 @@ jobs:
 
       - name: Tests (pytest)
         run: docker run --rm --env PULSE_WEBHOOK_SECRET=ci-only-not-a-secret catcher:ci pytest -q
+
+  backup:
+    runs-on: ubuntu-latest
+
+    # The backup service's tests run in its own image, with its pg_dump and
+    # pg_restore, against this Postgres; each test makes and drops a database.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: docker build --tag backup:ci backup
+
+      - name: Tests (pytest)
+        run: >-
+          docker run --rm --network host
+          --env PGHOST=localhost --env PGUSER=postgres --env PGPASSWORD=postgres
+          backup:ci python3 -m pytest -q

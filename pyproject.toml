@@ -75,7 +75,7 @@ warn_unreachable = true
 plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
 # Explicit: shop/ and flaky/ are separate apps with their own settings and
 # dependencies, and shop/ reuses the package names config/ and core/.
-files = ["accounts", "config", "core", "monitors", "orgs", "tests", "manage.py"]
+files = ["accounts", "backup", "config", "core", "monitors", "orgs", "tests", "manage.py"]
 exclude = ["/migrations/"]
 # Typed (py.typed), but its classes' __init__ and __init_subclass__ are not.
 untyped_calls_exclude = ["drf_spectacular"]
@@ -84,7 +84,7 @@ untyped_calls_exclude = ["drf_spectacular"]
 # Test functions take fixtures by name; annotating every `api`, `monitor`, `settings`
 # parameter adds nothing, and the same goes for small helpers next to the tests.
 # Bodies are still type-checked (check_untyped_defs stays on).
-module = "tests.*"
+module = ["tests.*", "test_backup"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false
