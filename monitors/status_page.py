@@ -11,12 +11,11 @@ from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import transaction
 from django.db.models import F, Q, QuerySet, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
-from orgs.tenancy import current_schema, in_schema
+from orgs import tenancy
 
 from . import uptime
 from .models import Incident, Monitor
@@ -53,15 +52,10 @@ def invalidate() -> None:
     """Drop the cached page once the current transaction has committed.
 
     Not before: a request arriving in between would rebuild the page from the old
-    rows and cache that for a full TTL.
+    rows and cache that for a full TTL. The page of the organization that changed:
+    the key is the schema's.
     """
-    schema = current_schema()  # the page of the organization that changed
-
-    def drop() -> None:
-        with in_schema(schema):
-            cache.delete(CACHE_KEY)
-
-    transaction.on_commit(drop)
+    tenancy.on_commit(lambda: cache.delete(CACHE_KEY))
 
 
 def build_status_page(now: datetime | None = None) -> dict[str, Any]:

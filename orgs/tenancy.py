@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any, cast
 
-from django.db import connection
+from django.db import connection, transaction
 from django.http import HttpRequest
 from django_tenants.utils import get_public_schema_name, schema_context
 
@@ -37,6 +37,18 @@ def in_schema(schema: str) -> Iterator[None]:
 
 def in_public() -> AbstractContextManager[None]:
     return in_schema(PUBLIC_SCHEMA)
+
+
+def on_commit(work: Callable[[], object]) -> None:
+    """Run `work` once the current transaction commits, in the schema the connection
+    is in now: by the commit it may be in another. The only caller of Django's."""
+    schema = current_schema()
+
+    def run() -> None:
+        with in_schema(schema):
+            work()
+
+    transaction.on_commit(run)
 
 
 def request_schema(request: HttpRequest) -> str | None:

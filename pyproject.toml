@@ -3,8 +3,15 @@ line-length = 88
 extend-exclude = ["*/migrations/*"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "DJ"]
+select = ["E", "F", "I", "B", "UP", "DJ", "TID251"]
 ignore = ["E501"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"django.db.transaction.on_commit".msg = "Use orgs.tenancy.on_commit: Django's runs the work in whatever schema the connection is in at commit."
+"django.db.connection.on_commit".msg = "Use orgs.tenancy.on_commit: Django's runs the work in whatever schema the connection is in at commit."
+
+[tool.ruff.lint.per-file-ignores]
+"orgs/tenancy.py" = ["TID251"]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.settings"
