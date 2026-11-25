@@ -1,6 +1,6 @@
 # 6. Alerts: row first, queue on commit, at-least-once delivery
 
-- Status: accepted
+- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.4)
 - Date: 2026-11-10 (D6)
 
 ## Context
@@ -56,3 +56,19 @@ task can run more than once and the receiver can be down.
   closes the gap. Not built. Late acknowledgement would cover only the second
   case, an hour later: ADR 0021.
 - Every delivery and failure is a row that can be queried.
+
+## Amended 2026-11-24 (ticket 1, subtask 1.4)
+
+Each organization counts its alerts from 1, so Acme's alert 1 and Globex's alert 1
+had the same `alert_id`: the catcher stored the first and answered the second as a
+repeat, and Pulse marked both sent.
+
+- Every payload carries `organization`, the slug of the organization the alert is
+  from, derived from the schema it is sent in. The signature covers it with the
+  rest of the body. It is in every payload, so a receiver needs no rule for one
+  without it.
+- A repeat is the same `(organization, alert_id)`. The catcher keeps one entry per
+  pair. A payload whose `organization` is not a string, or whose `alert_id` is not
+  an integer (`1`; not `1.0`, `"1"` or `true`), is stored every time.
+- The task is queued with `orgs.tenancy.on_commit`, not `transaction.on_commit`:
+  it queues from the schema the alert was written in (ADR 0026).
