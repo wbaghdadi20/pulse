@@ -22,6 +22,8 @@ WORKERS  ?= 4
 USERS    ?= 50
 RATE     ?= 5
 DURATION ?= 2m
+FILE     ?=
+DIR      ?=
 MONITOR  ?= 1
 DAYS     ?= 30
 # The organization `status`, `explain` and the demo targets look at, by its slug.
@@ -50,7 +52,7 @@ endef
 
 .DEFAULT_GOAL := help
 .PHONY: help up down migrate migrate-orgs-back seed test openapi release-check end-sessions logs psql explain status rollup \
-	backup backups \
+	backup backups backup-export backup-import \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down \
 	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
@@ -113,6 +115,16 @@ backup: ## One dump of the whole database now, into the backups volume
 
 backups: ## The dumps, oldest first, with their time and size
 	$(BACKUP) list
+
+# As root inside the container, which can read the dumps' volume and give each copy
+# the owner of the folder it lands in.
+backup-export: ## Copy the dumps a folder of this machine lacks into it, for the copy kept elsewhere: make backup-export DIR=<folder>
+	@test -d "$(DIR)" || { echo "DIR=<an existing folder> is needed"; exit 1; }
+	$(DEV) run --rm --no-deps --user root --volume "$(abspath $(DIR)):/export" backup python3 backup.py export /export
+
+backup-import: ## Copy one dump from elsewhere into the backups volume: make backup-import FILE=<path of a .dump>
+	@test -f "$(FILE)" || { echo "FILE=<path of a .dump on this machine> is needed"; exit 1; }
+	$(DEV) run --rm --no-deps --user root --volume "$(abspath $(dir $(FILE))):/import:ro" backup python3 backup.py import '/import/$(notdir $(FILE))'
 
 demo-ready: ## Before the demo: is everything it needs running? Each line says ok, or what to run
 	@curl -fs -o /dev/null localhost:8100/ready \
