@@ -1,5 +1,5 @@
 """The OpenAPI schema's description (SPECTACULAR_SETTINGS["DESCRIPTION"]): what holds
-for every endpoint, written once. Markdown, shown at the top of /docs and /redoc."""
+for every endpoint, written once. Markdown, shown at the top of /docs."""
 
 API_DESCRIPTION = """
 Pulse is an uptime monitor. It calls your websites on a schedule, opens an incident
@@ -83,7 +83,6 @@ when you report a problem.
 - `/t/<slug>/status/live`: the status page as HTML, for a browser.
 - `OPTIONS /t/<slug>/status`: a browser's CORS preflight; it answers `204`.
 - `HEAD` on every `GET` endpoint, and `OPTIONS` elsewhere: as HTTP defines them.
-- These docs: `/schema` (this schema, YAML; `?format=json` for JSON), `/docs`
-  (Swagger UI) and `/redoc` (ReDoc). They need no token and count against the rate
-  limit.
+- These docs: `/schema` (this schema, YAML; `?format=json` for JSON) and `/docs`
+  (Swagger UI). They need no token and count against the rate limit.
 """
