@@ -353,12 +353,12 @@ Both settings must be between 1 and 10, the cap Route 53 and ALB use. A larger N
 does not make detection safer: `decide()` needs N *consecutive* failures, so a
 target that flaps would never open an incident at all. The bound is enforced by a
 Django system check (`core/system_checks.py`, error id `pulse.E001`) that runs on
-`manage.py check`, `migrate_all` and `runserver`, so `make up`, which runs
-`migrate_all` first, stops on a bad `.env` instead of silently muting a monitor.
-gunicorn and the Celery processes do not run these checks: `docker compose up -d`
-after editing `.env` starts them with the bad value (ARCHITECTURE.md, Known
-limits). To detect slower, raise `interval_s` instead,
-up to 86,400 s.
+`manage.py check`, `migrate_all` and `runserver`, and every time `api`, `worker` or
+`beat` starts: each exits with the check's message instead of silently muting a
+monitor, also after `docker compose up -d` with an edited `.env`, which recreates
+the containers and runs no `migrate_all`
+([ADR 0032](docs/adr/0032-settings-checks-at-start.md)). To detect slower, raise
+`interval_s` instead, up to 86,400 s.
 
 Both must also fit in the raw checks kept. `decide()` reads raw checks only, and
 those are kept `PULSE_RAW_CHECK_DAYS` days (7), so a monitor checked once a day
@@ -1340,7 +1340,9 @@ All settings come from environment variables in `.env` (never committed).
 Parsing is done by the typed readers in `config/env.py` (`env_str`, `env_bool`,
 `env_int`, `env_list`): a blank value counts as unset, a boolean accepts only
 `true`/`false`/`1`/`0`, and a value that can't be parsed fails at startup with the
-variable's name. `tests/config/` covers them with Hypothesis.
+variable's name. `tests/config/` covers them with Hypothesis. A value that parses
+but is outside the range in the table stops `api`, `worker` and `beat` as they
+start, with its `pulse.E0xx` line (_Troubleshooting_).
 
 ## Troubleshooting
 
@@ -1366,15 +1368,28 @@ variable's name. `tests/config/` covers them with Hypothesis.
   `docker compose down -v`, then `docker compose run --rm api python manage.py migrate_all`
   (Quick start, step 4). `make up` runs the second command too. A kept test
   database is from before too: run the tests once with `--create-db`.
+- **`api`, `worker` or `beat` exits as it starts, with `Pulse's settings are out
+  of their bounds` and a `(pulse.E0xx)` line**: a value in `.env` is outside its
+  bound, and the line names it with a hint. `docker compose ps -a` shows the
+  container as `Exited`: `worker` and `beat` with code 1; `api`, when it runs the
+  image's gunicorn (a release, or CI), with 3 (gunicorn's "Worker failed to boot")
+  or 1 (two of its workers failed at the same moment). In development `api` runs
+  `runserver` instead (`compose.override.yaml`), which prints the same lines in a
+  `SystemCheckError` traceback and keeps running without serving: it shows as `Up`.
+  `docker compose logs {api|worker|beat}` prints the message. Fix the value in
+  `.env`, then start again: `make up` in development, where it stops earlier, at
+  `migrate_all`, with the same line; for a release, the same `up -d --wait` as in
+  _Running one_.
 - **`make up` stops at `migrate_all` with `(pulse.E014)`**: a threshold is more
   than `PULSE_RAW_CHECK_DAYS`, so a monitor checked once a day might never reach it
   (_Choosing N and M_). Follow the hint: lower the threshold in `.env`, or raise
   `PULSE_RAW_CHECK_DAYS` (each extra day keeps one more day of raw check rows). A
   `PULSE_RAW_CHECK_DAYS` of 1 or 2 is refused for the same reason with the default
   thresholds, 3 and 2. To check the edited `.env` without starting anything:
-  `docker compose run --rm api python manage.py check` (`--rm` removes the
-  container afterwards; it prints `System check identified no issues` when the
-  values fit). Then `make up`.
+  `docker compose run --rm api python manage.py check --tag pulse_settings`
+  (`--rm` removes the container afterwards; `--tag pulse_settings` runs only the
+  settings checks, the ones `api`, `worker` and `beat` run as they start; it
+  prints `System check identified no issues` when the values fit). Then `make up`.
 - **CI fails at "API schema is current"**: with a warning that names a view, that
   view's method has no `extend_schema`; document it in its app's `openapi.py`. With
   a diff, `docs/openapi.yaml` is not what the code generates: run `make openapi`
@@ -1484,6 +1499,11 @@ docker compose -f compose.yaml -f compose.release.yaml up -d --wait
 docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_all
 docker compose -f compose.yaml -f compose.release.yaml images api   # which version is running
 ```
+
+If `up -d --wait` fails because `api`, `worker` or `beat` exited, a setting in
+`.env` is probably out of its bounds: read the message with
+`docker compose -f compose.yaml -f compose.release.yaml logs {api|worker|beat}`,
+fix `.env`, and run the same `up -d --wait` again (_Troubleshooting_).
 
 To roll back, set `PULSE_VERSION` to the previous tag and run `up -d` again. That
 changes the code, not the database: migrations the newer version applied stay
@@ -1620,6 +1640,7 @@ at the first failure:
 | Image builds (docker build)  | `docker build .`                                                     |
 | Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, sign up with an organization, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
 | A task sent from the command line runs (celery call) | `celery -A config call monitors.tasks.roll_up_checks` from a new container of the image, then wait up to 30 s for the worker's `rolled up` line with the printed task id |
+| Image refuses a bad setting (API, worker, beat) | the image's `CMD`, `celery -A config --quiet worker` and `celery -A config --quiet beat --schedule /tmp/celerybeat-schedule`, each with `PULSE_FAIL_THRESHOLD=8` and no network: each must exit non-zero with the `(pulse.E014)` line |
 
 Postgres and Redis run as service containers. The steps run on the runner itself,
 where those are on `localhost` and not under their Compose names; the workflow sets
