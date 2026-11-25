@@ -1,0 +1,234 @@
+"""What every operation of the OpenAPI schema shares: the error answers in Pulse's
+shapes, the token's errors and headers, and the generator. Each app's openapi.py
+documents its own views with these. Why: docs/adr/0028."""
+
+import json
+import re
+from typing import Any
+
+from drf_spectacular.extensions import OpenApiSerializerExtension
+from drf_spectacular.generators import SchemaGenerator
+from drf_spectacular.openapi import AutoSchema
+from drf_spectacular.settings import spectacular_settings
+from drf_spectacular.utils import (
+    OpenApiExample,
+    OpenApiParameter,
+    OpenApiResponse,
+    extend_schema,
+)
+from rest_framework import serializers
+
+from .serializers import HealthSerializer, ReadySerializer
+
+
+class PulseSchemaGenerator(SchemaGenerator):
+    """SERVE_URLCONF for `manage.py spectacular` too, so the command and /schema
+    describe the same routes: the public ones, and the tenant ones under /t/{slug}/."""
+
+    def __init__(self, *args: Any, urlconf: Any = None, **kwargs: Any) -> None:
+        super().__init__(  # type: ignore[no-untyped-call]  # through super(), not excluded
+            *args, urlconf=urlconf or spectacular_settings.SERVE_URLCONF, **kwargs
+        )
+
+
+class ErrorSerializer(serializers.Serializer[Any]):
+    """Every error but a 400."""
+
+    detail = serializers.CharField()
+
+
+class FieldErrorsSerializer(serializers.Serializer[Any]):
+    """A 400: {"<field>": ["<message>", ...]}, one list per field refused."""
+
+
+class FieldErrorsExtension(OpenApiSerializerExtension):
+    """A serializer has fixed fields; a 400's keys are the fields that were refused."""
+
+    target_class = FieldErrorsSerializer
+
+    def map_serializer(self, auto_schema: AutoSchema, direction: Any) -> Any:
+        return {
+            "type": "object",
+            "description": "One list of messages per field that was refused.",
+            "additionalProperties": {"type": "array", "items": {"type": "string"}},
+        }
+
+    def get_name(self, auto_schema: AutoSchema, direction: Any) -> str:
+        return "FieldErrors"
+
+
+def examples(**values: Any) -> list[OpenApiExample]:
+    """One example per value, named by its keyword: no_token is "no token"."""
+    return [
+        OpenApiExample(name.replace("_", " "), value=value)
+        for name, value in values.items()
+    ]
+
+
+def field_errors(description: str, **values: dict[str, list[str]]) -> OpenApiResponse:
+    """A 400, with a named example for each value."""
+    return OpenApiResponse(FieldErrorsSerializer, description, examples(**values))
+
+
+def error(description: str, **details: str) -> OpenApiResponse:
+    """Any other error, {"detail": ...}, with a named example for each detail."""
+    values = {name: {"detail": detail} for name, detail in details.items()}
+    return OpenApiResponse(ErrorSerializer, description, examples(**values))
+
+
+def responses_by_status(
+    result: dict[str, Any], generator: Any, request: Any, public: bool
+) -> dict[str, Any]:
+    """POSTPROCESSING_HOOKS: each operation's answers in the order of their status."""
+    for operations in result["paths"].values():
+        for operation in operations.values():
+            operation["responses"] = dict(sorted(operation["responses"].items()))
+    return result
+
+
+def overlapping_shapes_any_of(
+    result: dict[str, Any], generator: Any, request: Any, public: bool
+) -> dict[str, Any]:
+    """POSTPROCESSING_HOOKS: a oneOf with no discriminator becomes anyOf. Its shapes
+    may overlap (a limit/offset page has every field an `after` page has), and
+    oneOf would call an answer that fits both invalid."""
+    for schema in result.get("components", {}).get("schemas", {}).values():
+        if "oneOf" in schema and "discriminator" not in schema:
+            schema["anyOf"] = schema.pop("oneOf")
+    return result
+
+
+def answer_fields_required(
+    result: dict[str, Any], generator: Any, request: Any, public: bool
+) -> dict[str, Any]:
+    """POSTPROCESSING_HOOKS: every field of a model that answers refer to is
+    required, since Pulse always sends it (null when it has no value).
+    drf-spectacular leaves out the ones with a model default."""
+    schemas = result.get("components", {}).get("schemas", {})
+    answers = [
+        answer
+        for operations in result["paths"].values()
+        for operation in operations.values()
+        for answer in operation["responses"].values()
+    ]
+    for name in _referred_to(answers, schemas):
+        if "properties" in schemas[name]:
+            schemas[name]["required"] = sorted(schemas[name]["properties"])
+    return result
+
+
+def _referred_to(nodes: Any, schemas: dict[str, Any]) -> set[str]:
+    """The components these nodes refer to, and the ones those refer to."""
+    found: set[str] = set()
+    todo = [nodes]
+    while todo:
+        text = json.dumps(todo.pop(), default=str)
+        for name in re.findall(r'"#/components/schemas/(\w+)"', text):
+            if name not in found:
+                found.add(name)
+                todo.append(schemas[name])
+    return found
+
+
+def unused_components_removed(
+    result: dict[str, Any], generator: Any, request: Any, public: bool
+) -> dict[str, Any]:
+    """POSTPROCESSING_HOOKS: no component that nothing refers to, such as the request
+    form of a read-only nested serializer."""
+    schemas = result.get("components", {}).get("schemas", {})
+    while True:
+        text = json.dumps([result["paths"], schemas], default=str)
+        unused = [name for name in schemas if f'/schemas/{name}"' not in text]
+        if not unused:
+            return result
+        for name in unused:
+            del schemas[name]
+
+
+UNAUTHORIZED = error(
+    "No token, or an invalid or expired one.",
+    no_token="Authentication credentials were not provided.",
+    bad_token="Invalid or expired token.",
+)
+THROTTLED = error(
+    "Over the rate limit. `Retry-After` says in how many seconds to try again.",
+    throttled="Request was throttled. Expected available in 42 seconds.",
+)
+
+
+def response_header(name: str, description: str, *statuses: int) -> OpenApiParameter:
+    """A header an answer carries, on the statuses that send it."""
+    return OpenApiParameter(
+        name,
+        str,
+        OpenApiParameter.HEADER,
+        description=description,
+        response=list(statuses),
+    )
+
+
+WWW_AUTHENTICATE = response_header(
+    "WWW-Authenticate", "`Bearer`: the scheme a token is sent with.", 401
+)
+RETRY_AFTER = OpenApiParameter(
+    "Retry-After",
+    int,
+    OpenApiParameter.HEADER,
+    description="Seconds to wait before trying again.",
+    response=[429, 503],
+)
+
+# What every operation that needs a token adds. orgs/openapi.py adds the slug and
+# the 404 of every /t/<slug>/ operation.
+TOKEN_PARAMETERS = [WWW_AUTHENTICATE, RETRY_AFTER]
+TOKEN_ERRORS = {401: UNAUTHORIZED, 429: THROTTLED}
+
+
+# /health and /ready, the two endpoints of core itself.
+
+health = extend_schema(
+    operation_id="health",
+    summary="Liveness: the process answers",
+    description=(
+        "200 while the process runs. It asks nothing of Postgres or Redis, so it "
+        "stays 200 when they fail: for whatever restarts a dead process. Not rate "
+        "limited."
+    ),
+    tags=["health"],
+    auth=[],
+    responses={200: HealthSerializer},
+    examples=[OpenApiExample("up", response_only=True, value={"status": "ok"})],
+)
+
+ready = extend_schema(
+    operation_id="ready",
+    summary="Readiness: the process and what it needs answer",
+    description=(
+        "Asks Postgres and Redis. 200 when both answer; 503 otherwise, naming the "
+        "one that failed, for whatever decides to send traffic. Each is given up "
+        "on after 2 s unless the server is set otherwise. Not rate limited."
+    ),
+    tags=["health"],
+    auth=[],
+    responses={
+        200: ReadySerializer,
+        503: OpenApiResponse(ReadySerializer, "A dependency did not answer."),
+    },
+    examples=[
+        OpenApiExample(
+            "ready",
+            response_only=True,
+            status_codes=[200],
+            value={"status": "ok", "checks": {"database": "ok", "redis": "ok"}},
+        ),
+        OpenApiExample(
+            "Postgres down",
+            response_only=True,
+            status_codes=[503],
+            value={
+                "status": "unavailable",
+                "checks": {"database": "failed", "redis": "ok"},
+            },
+        ),
+    ],
+)

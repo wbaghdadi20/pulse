@@ -6,7 +6,7 @@ from .models import Membership
 
 
 class MembershipSerializer(serializers.ModelSerializer[Membership]):
-    """An organization as one of its members sees it: which, and their role there."""
+    """An organization you are a member of, and your role there."""
 
     slug = serializers.CharField(source="organization.slug")
     name = serializers.CharField(source="organization.name")
@@ -18,7 +18,7 @@ class MembershipSerializer(serializers.ModelSerializer[Membership]):
 
 
 class OrganizationSerializer(MembershipSerializer):
-    """The caller's organization: the same three, and when it was created."""
+    """The organization as you see it: your role, and when it was created."""
 
     created_at = serializers.DateTimeField(
         source="organization.created_at", read_only=True
