@@ -1,0 +1,123 @@
+"""Work after a commit runs in the schema it was registered in (docs/adr/0026), and
+orgs.tenancy.on_commit is the only way to register it: ruff bans the other."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from django.core.cache import cache
+
+from monitors import alerting, status_page, tasks
+from monitors.models import Incident
+from orgs import tenancy
+from orgs.tenancy import current_schema
+from tests.conftest import create_monitor
+
+pytestmark = pytest.mark.django_db
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def test_the_work_runs_once_the_transaction_commits_and_not_before(
+    django_capture_on_commit_callbacks,
+):
+    ran: list[str] = []
+
+    with django_capture_on_commit_callbacks() as callbacks:
+        tenancy.on_commit(lambda: ran.append(current_schema()))
+        assert ran == []
+
+    for callback in callbacks:
+        callback()
+
+    assert ran == ["org_acme"]
+
+
+def test_the_work_runs_in_the_schema_it_was_registered_in(
+    globex, django_capture_on_commit_callbacks
+):
+    """At commit the connection may be elsewhere: here, back in acme."""
+    ran: list[str] = []
+    with django_capture_on_commit_callbacks() as callbacks, globex:
+        tenancy.on_commit(lambda: ran.append(current_schema()))
+    assert current_schema() == "org_acme"
+
+    for callback in callbacks:
+        callback()
+
+    assert ran == ["org_globex"]
+    assert current_schema() == "org_acme", "and the connection comes back"
+
+
+def test_an_alert_queued_in_globex_is_sent_in_globex(
+    globex, published, django_capture_on_commit_callbacks
+):
+    with django_capture_on_commit_callbacks() as callbacks, globex:
+        incident = Incident.objects.create(monitor=create_monitor(None))
+        alert = alerting.queue_alert(incident, "opened")
+    assert alert is not None
+    assert current_schema() == "org_acme"
+
+    for callback in callbacks:
+        callback()
+
+    assert [(m.task, m.args, m.schema) for m in published] == [
+        (tasks.send_alert.name, (alert.pk,), globex.schema_name)
+    ]
+
+
+def test_a_change_in_globex_drops_globexs_page_and_not_acmes(
+    globex, django_capture_on_commit_callbacks
+):
+    cache.set(status_page.CACHE_KEY, "acme's page")
+    with globex:
+        cache.set(status_page.CACHE_KEY, "globex's page")
+    with django_capture_on_commit_callbacks() as callbacks, globex:
+        status_page.invalidate()
+
+    for callback in callbacks:
+        callback()
+
+    assert cache.get(status_page.CACHE_KEY) == "acme's page"
+    with globex:
+        assert cache.get(status_page.CACHE_KEY) is None
+
+
+# The ban
+
+
+def ruff(source: str, path: str) -> str:
+    """ruff's findings for `source` as if it were the file at `path`, with the
+    project's configuration."""
+    result = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "--no-cache", "--stdin-filename"]
+        + [path, "-"],
+        input=source,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
+    )
+    return result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from django.db import transaction\n\ntransaction.on_commit(print)\n",
+        "from django.db.transaction import on_commit\n\non_commit(print)\n",
+        "import django.db.transaction\n\ndjango.db.transaction.on_commit(print)\n",
+        "from django.db import connection\n\nconnection.on_commit(print)\n",
+    ],
+    ids=["attribute", "imported-name", "module-path", "connection"],
+)
+def test_ruff_fails_on_a_module_that_calls_transaction_on_commit(source):
+    assert "TID251" in ruff(source, "monitors/anywhere.py")
+
+
+def test_the_helper_itself_may_call_it():
+    source = (ROOT / "orgs" / "tenancy.py").read_text()
+
+    assert "transaction.on_commit" in source
+    assert "All checks passed!" in ruff(source, "orgs/tenancy.py")
