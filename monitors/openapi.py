@@ -48,6 +48,9 @@ SHOP = {
     "expected_status": 200,
     "timeout_s": 5,
     "interval_s": 60,
+    # With the default thresholds, 3 and 2.
+    "time_to_detect_s": 180,
+    "time_to_resolve_s": 120,
     "assertions": None,
     "is_public": True,
     "created_at": "2026-11-25T09:00:00Z",
@@ -239,7 +242,12 @@ monitors_partial_update = extend_schema(
             "shop",
             response_only=True,
             status_codes=[200],
-            value={**SHOP, "interval_s": 300},
+            value={
+                **SHOP,
+                "interval_s": 300,
+                "time_to_detect_s": 900,
+                "time_to_resolve_s": 600,
+            },
         ),
     ],
 )

@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q
@@ -76,6 +77,16 @@ class Monitor(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+    @property
+    def time_to_detect_s(self) -> int:
+        """Failed checks in a row that open an incident, as seconds of this monitor."""
+        return int(settings.PULSE_FAIL_THRESHOLD) * self.interval_s
+
+    @property
+    def time_to_resolve_s(self) -> int:
+        """Passing checks in a row that resolve it, as seconds of this monitor."""
+        return int(settings.PULSE_OK_THRESHOLD) * self.interval_s
 
     def in_maintenance(self, now: datetime | None = None) -> bool:
         if self.maintenance_until is None:
