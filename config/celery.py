@@ -13,8 +13,9 @@ from tenant_schemas_celery.app import CeleryApp
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 
-# Every message carries the schema it was queued from, and the task runs there.
-app = CeleryApp("pulse")
+# Every message carries the schema it was queued from, and the task runs there, or
+# fails if no organization has that schema.
+app = CeleryApp("pulse", task_cls="orgs.worker:OrganizationTask")
 app.config_from_object("django.conf:settings", namespace="CELERY")
 app.autodiscover_tasks()
 
