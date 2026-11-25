@@ -255,12 +255,11 @@ Pulse describes its own API, generated from the code
 | URL | What |
 | --- | --- |
 | http://localhost:8100/docs | Swagger UI: every endpoint, its fields and limits, its errors and examples, and a form to try it |
-| http://localhost:8100/redoc | ReDoc: the same, as one page to read and search |
 | http://localhost:8100/schema | the OpenAPI 3 schema itself, YAML. `?format=json` gives JSON |
 | `docs/openapi.yaml` | the same schema, committed: every API change is in a pull request's diff, collapsed until a reviewer expands it |
 
-The three pages need no token: they describe routes and shapes, never data. They
-count against the rate limit, like the rest of the API. Every file they load is
+Both need no token: they describe routes and shapes, never data. They count
+against the rate limit, like the rest of the API. Every file `/docs` loads is
 Pulse's own, served from `/static/`; nothing comes from a CDN.
 
 To try the calls that need a token, from `/docs`:
@@ -316,7 +315,7 @@ marks it as generated). Reviewers expand it whenever the API contract changes.
 
 Not in the schema, and named in its description: `/t/<slug>/status/live` (an HTML
 page), the status API's `OPTIONS` preflight, `HEAD` and `OPTIONS` in general, and
-the three docs routes. The body of the alerts Pulse sends to receivers is described
+the two docs routes. The body of the alerts Pulse sends to receivers is described
 in _Alerts_ below, not in the schema.
 
 ### Incidents and flap protection
@@ -1336,9 +1335,9 @@ variable's name. `tests/config/` covers them with Hypothesis.
 - **CI fails at "API schema is current"**: with a warning that names a view, that
   view's method has no `extend_schema`; document it in its app's `openapi.py`. With
   a diff, `docs/openapi.yaml` is not what the code generates: run `make openapi`
-  and commit the file. The same shows locally in
-  `tests/core/test_openapi.py`.
-- **`/docs` or `/redoc` is a blank page**: the browser did not get their files from
+  and commit the file. Locally, a file whose content is stale also fails
+  `tests/core/test_docs_routes.py`, which compares `/schema` with it.
+- **`/docs` is a blank page**: the browser did not get its files from
   `/static/`. With `DJANGO_DEBUG=true` (development) they are read from the
   installed packages: `docker compose exec api pip show drf-spectacular-sidecar`
   should print its version; if not, `make up` rebuilds the image with it. In the
@@ -1534,9 +1533,11 @@ that are no longer copied. Every dependency installs as a ready-made wheel, so t
 builder stage has no compiler to leave behind.
 
 The API docs (2026-11-25) made `runtime` 427 MB on disk, from 389 MB just before
-them, and `dev` 635 MB. The 38 MB are drf-spectacular and its dependencies, and
-Swagger UI's and ReDoc's files twice: once installed, and once (11 MB) collected
-into `/static`. Compressed, `runtime` went from 73.6 MB to 81.7 MB, measured with:
+them, and `dev` 635 MB: drf-spectacular and its dependencies, and Swagger UI's and
+ReDoc's files twice, once installed and once (11 MB) collected into `/static`.
+Without ReDoc, its files are no longer collected: `runtime` is 420 MB with 6 MB in
+`/static`. Compressed, `runtime` went from 73.6 MB to 81.7 MB
+with ReDoc and 80.4 MB without, measured with:
 
 ```bash
 docker build --tag pulse:runtime .
@@ -1574,7 +1575,7 @@ at the first failure:
 | API schema is current        | `manage.py spectacular --validate --fail-on-warn` into a temporary file, then `diff -u` with `docs/openapi.yaml`. Fails on a warning, an invalid schema or any difference: run `make openapi` and commit the file |
 | Tests (pytest)               | `pytest -n auto --cov`, with `HYPOTHESIS_PROFILE=ci`                 |
 | Image builds (docker build)  | `docker build .`                                                     |
-| Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, sign up with an organization, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, ping the worker |
+| Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, sign up with an organization, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
 | A task sent from the command line runs (celery call) | `celery -A config call monitors.tasks.roll_up_checks` from a new container of the image, then wait up to 30 s for the worker's `rolled up` line with the printed task id |
 
 Postgres and Redis run as service containers. The steps run on the runner itself,
