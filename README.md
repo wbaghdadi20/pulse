@@ -11,6 +11,7 @@ How it fits together: [ARCHITECTURE.md](ARCHITECTURE.md) (C4 diagrams, data mode
 request and task flows, the main decisions). Why it is built this way:
 [docs/adr/](docs/adr/). How it was attacked and fixed: [SECURITY.md](SECURITY.md).
 How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
+How to bring the data back from a backup: [docs/RESTORE.md](docs/RESTORE.md).
 
 ## Prerequisites
 
@@ -182,6 +183,7 @@ How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
 | `worker`   | Celery worker: runs the scheduled checks and sends alerts | no port |
 | `beat`     | Celery beat: the clock that queues due checks every 10 s  | no port |
 | `catcher`  | alert inbox (FastAPI) | http://localhost:8400                      |
+| `backup`   | dumps the database at 02:00 UTC into the `backups` volume (_Backups_) | no port |
 
 Host ports 8100 / 8200 / 8400 / 5433 are used instead of 8000 / 5432 so Pulse can run
 alongside other local stacks. The `shop` target is a separate Compose project
@@ -196,9 +198,9 @@ name, without the braces. `<...>` is something you fill in.
 | ---------------------------------------------------- | ------------------------------------------------ |
 | `docker compose up --build -d --wait`                | Build and start everything in the background     |
 | `docker compose ps`                                  | Show running services and their health           |
-| `docker compose logs -f {api\|worker\|beat\|postgres\|redis\|catcher\|flaky}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run |
+| `docker compose logs -f {api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run |
 | `docker compose exec {api\|worker\|beat} python manage.py <command>` | Run a Django management command inside a running container. The three run the same code, so any of them works |
-| `docker compose restart {api\|worker\|beat\|postgres\|redis\|catcher\|flaky}` | Stop and start one service              |
+| `docker compose restart {api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Stop and start one service              |
 | `docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'` | Open `psql` on Pulse's database (`\q` leaves) |
 | `docker compose -f shop/compose.yaml {stop\|start} {shop\|shop-db\|shop-redis}` | Stop or start one part of the `shop` target, a separate Compose project |
 | `docker compose down`                                | Stop everything (database data is kept)          |
@@ -226,11 +228,19 @@ the commands it runs, and they are the ones in the table above and in
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
 | `make end-sessions` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. Run twice, the second ends nothing |
-| `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky}` | Follows one service's log. Without `SERVICE`, `api` |
+| `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
 | `make status` | Prints `up` or `down` and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
 | `make rollup` | Queues the hourly roll-up of checks now (_Data retention_) |
+| `make backup` | One dump of the whole database now, into the `backups` volume (_Backups_) |
+| `make backups` | Lists the dumps, oldest first, with their time and size |
+| `make backup-export DIR=<folder>` | Copies the dumps the folder lacks into it, each mode 0600 and owned by the folder's owner: the folder a copy elsewhere is made from |
+| `make backup-import FILE=<path of a .dump>` | Copies one dump of this database from elsewhere into the `backups` volume, after a lost disk ([docs/RESTORE.md](docs/RESTORE.md), A2) |
+| `make restore-check FILE=<dump>` | Restores a dump into a new database, `pulse_restore_check`, prints every organization in it (schema, slug and public id) and the rows of every table next to Pulse's, and drops it again. Pulse is not touched |
+| `make restore FILE=<dump>`, `make restore-undo`, `make restore-done` | The whole database from a dump, with Pulse stopped: [docs/RESTORE.md](docs/RESTORE.md), A. The undo and the drop of the old database say what they would do, and do it with `CONFIRM=yes`. **Undo: `make restore-undo CONFIRM=yes`** until `make restore-done CONFIRM=yes` |
+| `make restore-clear-redis` | After `make restore`, before `make up`: stops `api`, `worker` and `beat` and empties the Redis databases of `CELERY_BROKER_URL` and `PULSE_REDIS_URL` (0 and 1: the task queue, the cache and the locks), so nothing from after the dump reaches the restored data ([docs/RESTORE.md](docs/RESTORE.md), A6) |
+| `make restore-tenant FILE=<dump> ORG_ID=<public id>` | Prints the plan for restoring one organization whose schema is gone into the running database, its conflicts included, and changes nothing. With `CONFIRM=yes`, applies it: [docs/RESTORE.md](docs/RESTORE.md), B. **Undo: `make restore-tenant-undo ORG_ID=<public id> CONFIRM=yes`** |
 | `make demo-ready` | Checks what an outage demo needs: Pulse, `worker` and `beat`, the three `shop` containers, the catcher, every monitor on `acme`'s status page up (`make seed` puts them there). Each line is `ok`, or `FAIL` with the command that fixes it |
 | `make demo-break` | Stops `shop-redis`. The deep monitor on `shop` fails while the shallow one stays up (_shop_). **Undo: `make demo-fix`** |
 | `make demo-fix` | Starts `shop-redis` again |
@@ -555,6 +565,66 @@ Change the schema only through migrations, never by hand in `psql`, so every
 database ends up identical.
 
 Open a SQL shell: `docker compose exec postgres psql -U <user> <db>`.
+
+## Backups
+
+The `backup` service dumps the whole database with `pg_dump --format=custom` at
+02:00 UTC, then every `PULSE_BACKUP_INTERVAL_HOURS` (24), while Pulse runs, and
+keeps `PULSE_BACKUP_KEEP_DAYS` (7) of dumps
+([ADR 0029](docs/adr/0029-backups.md)). Its image is built from `postgres:16`, the
+same major version as `postgres`, so its `pg_dump` and `pg_restore` match the
+server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
+
+- **What can be lost.** Everything written since the last dump: up to one interval,
+  a day by default. A shorter interval loses less and dumps more often.
+- **Where the dumps are.** In the `backups` volume, mounted only by `backup`, each
+  named by its UTC start time (`pulse-20261125T020000Z.dump`), mode 0600 in a
+  directory only the service's user can open: a dump holds every organization's
+  data and every password hash. The keys in `.env` (`PULSE_JWT_SECRET`,
+  `DJANGO_SECRET_KEY`, `PULSE_WEBHOOK_SECRET`) are never in a dump; keep a copy of
+  them apart from the dumps.
+- **Locally the copy is on the same disk** as the database, so a lost disk takes
+  both. In production, a second copy is kept somewhere else: after each dump,
+  `make backup-export DIR=<folder>` copies the new ones into a folder that the
+  host's own backup sends to another machine or region (an object store, a backup
+  host), kept with the same care as the database. `make backup-import` brings one
+  back.
+- **A dump** is written under a temporary name and renamed when complete, so a
+  file named `.dump` is always whole. Older dumps are removed only after a newer
+  one succeeded, and the newest is never removed. A failed dump is logged at
+  `ERROR` with its reason, its partial file removed, the last good one kept, and
+  it is tried again every 15 minutes until the next slot. One line per
+  dump: its file, size and duration. If the service was not running at a slot (a
+  laptop asleep at 02:00), it dumps when it starts.
+- **What a dump costs.** It reads every table, so it takes as long as the data
+  takes to read: 0.7 s for 8 MB (500,000 checks) on a laptop, and `make
+  restore-check` of that dump 2.3 s. Requests, checks and signups go on during it.
+- **Locks.** A dump holds a share lock on every table and sequence until it ends:
+  12 per organization (its 6 tables and their 6 sequences) and 186 more, 222
+  with three organizations. Postgres has `max_locks_per_transaction` times
+  `max_connections` lock slots for the whole server, 6,400 by default, about 500
+  organizations. `compose.yaml` runs `postgres` with
+  `max_locks_per_transaction=512`: 51,200 slots, about 4,200 organizations, for
+  20 MB of shared memory. Every session's locks share those slots, so raise it well
+  before a dump's count (12 per organization, plus 186) nears them; the new value
+  takes effect when `postgres` restarts.
+- **What waits on a dump.** Only a migration that changes a table, and everything
+  queued behind it on that table. So `migrate_all` gives up on a lock after 5 s
+  (`MIGRATE_LOCK_TIMEOUT_MS`), naming the schema it was migrating, and is run again
+  after the dump; the hourly roll-up gives up on an organization after 1 s
+  (`ROLL_UP_LOCK_TIMEOUT_MS`), logs it at `WARNING` with its slug and public id,
+  and the next hour
+  catches it up.
+- **What a restore brings back.** The whole database (Pulse stopped), or one
+  organization whose schema is gone, named by its public id and shown as a plan
+  before anything changes (Pulse running). A dump older than a deletion brings the
+  deleted data back. Public ids come back as they were. Every restored sequence
+  moves a million ids ahead, so ids handed out after the dump are not handed out
+  again: a heuristic, which fails only if more than that many were handed out in
+  between. After a full restore, `make restore-clear-redis` empties the task queue
+  and the cache before `make up`. The steps: [docs/RESTORE.md](docs/RESTORE.md).
+- **What is dumped.** Pulse's database (`POSTGRES_DB`): `public`, the template and
+  every organization's schema. Not `pulse_loadtest`, and not the test databases.
 
 ### Uptime query and its index
 
@@ -1070,6 +1140,12 @@ docker compose logs worker | grep "rolled up"
 It prints lines such as
 `rolled up 72 monitor hours, deleted 0 checks and 0 old hours`.
 
+Each organization is rolled up in one transaction that waits at most 1 s for a
+lock (`ROLL_UP_LOCK_TIMEOUT_MS`). An organization whose table a migration holds is
+skipped with `roll_up_checks skipped <slug> (<public id>): waited 1000 ms for a
+lock; the next run catches up` at `WARNING`, and the others are rolled up; the next run sums up
+every hour it missed, and no check is deleted before its hour is summed up.
+
 To run it now and not at ten past (`make rollup`): `celery call` puts one message
 on the queue and prints its id, and the worker picks it up within a second. The
 message can be sent from any container that has the code, so `{api|worker|beat}`
@@ -1468,6 +1544,8 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_FAIL_THRESHOLD` | Failed checks in a row before an incident opens. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `3`. |
 | `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |
 | `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365 and at least both thresholds, default `7`. |
+| `PULSE_BACKUP_INTERVAL_HOURS` | Hours between dumps, counted from 02:00 UTC (_Backups_). 1–168, default `24`. Up to this much data can be lost. With a number that divides 24 the dumps are at the same hours every day. Read by `backup` only, which refuses to start, naming it, outside the range. |
+| `PULSE_BACKUP_KEEP_DAYS` | Days a dump is kept. 1–365, default `7`. The newest is never removed. Read by `backup` only. |
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
 | `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Defaults to `http://catcher:8000/webhook`.   |
@@ -1580,6 +1658,23 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   runtime image they come from `/static`, filled when the image is built:
   `docker build --tag pulse:runtime .`, then `docker run --rm pulse:runtime ls /static`
   should list `drf_spectacular_sidecar` (`--rm` removes the container afterwards).
+- **`make migrate` fails with `a lock was not granted within 5000 ms`**: a backup
+  is running (`make logs SERVICE=backup` shows when it is done), or a long
+  transaction holds the table of the schema it names. The migration of that schema
+  was rolled back, and the schemas after it were not started. Run `make migrate`
+  again once the dump is written. `make up` runs the same command first and stops
+  the same way during a dump (at 02:00 UTC, by default): run it again too.
+- **`roll_up_checks skipped acme (<public id>): waited 1000 ms for a lock`** in the
+  worker's log:
+  a migration held one of that organization's tables during the roll-up. Nothing
+  is lost: the next hourly run sums up those hours too.
+- **`backup not started: PULSE_BACKUP_INTERVAL_HOURS=... is out of range: 1 to 168`**
+  in `make logs SERVICE=backup`, or the same for `PULSE_BACKUP_KEEP_DAYS` (1 to
+  365), or `... is not a whole number`: the value in `.env` is outside the range in
+  _Configuration_. Correct it, then `make up`.
+- **`dump failed:` in `make logs SERVICE=backup`**: the reason follows (a wrong
+  `POSTGRES_PASSWORD`, `No space left on device`). The earlier dumps are kept;
+  `make backups` lists them, and `make backup` tries again at once.
 - **Signup answers 503**: with `Retry-After: 5`, other signups were being created,
   or another with the same email had not finished, and this one waited longer than
   `PULSE_SIGNUP_LOCK_TIMEOUT_MS`; try again. With
@@ -1680,7 +1775,7 @@ under its own name and `latest` does not move.
 
 `compose.release.yaml` replaces the `build:` of `api`, `worker` and `beat` with the
 published image. `catcher` and `flaky` are test tools, not part of a release, and
-are still built locally.
+are still built locally, as `backup` is, from `backup/` in the same checkout.
 
 ```bash
 export PULSE_VERSION=v0.2.0   # the version to run
@@ -1701,8 +1796,8 @@ fix `.env`, and run the same `up -d --wait` again (_Troubleshooting_).
 To roll back, set `PULSE_VERSION` to the previous tag and run `up -d` again. That
 changes the code, not the database: migrations the newer version applied stay
 applied. A version with organizations cannot go back to one without them: their
-monitors are in `public`. Restore a backup from before, or recreate the database
-(_Troubleshooting_).
+monitors are in `public`. Restore a dump from before
+([docs/RESTORE.md](docs/RESTORE.md)), or recreate the database (_Troubleshooting_).
 
 Only between versions without organizations: going back to one without
 `monitors.0013` (the rule that `timeout_s` is below `interval_s`) needs one step
@@ -1873,7 +1968,8 @@ at the first failure:
 Postgres and Redis run as service containers. The steps run on the runner itself,
 where those are on `localhost` and not under their Compose names; the workflow sets
 `POSTGRES_HOST`, `CELERY_BROKER_URL` and `PULSE_REDIS_URL` accordingly. A second
-job runs the catcher's tests. The check `ci` is required on `main`: a red pull
+job runs the catcher's tests, and a third the backup service's, in its own image
+against a Postgres service container. The check `ci` is required on `main`: a red pull
 request cannot be merged.
 
 `.github/workflows/jira.yml` fails a pull request whose description names no Jira
@@ -1897,6 +1993,7 @@ docker compose exec api pytest -m "not django_db"  # only the pure tests, no dat
 docker compose exec api pytest tests/monitors/test_incidents_properties.py --hypothesis-show-statistics  # how often each branch ran
 docker compose exec api env HYPOTHESIS_PROFILE=ci pytest   # 2000 examples per property instead of 500
 docker compose run --rm catcher pytest -q  # the catcher's own tests (signature verification)
+docker compose run --rm backup python3 -m pytest -q  # the backup service's, against the postgres service
 ```
 
 Tests live in a root-level `tests/` package, one sub-package per Django app

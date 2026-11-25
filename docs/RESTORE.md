@@ -1,0 +1,264 @@
+# Restoring Pulse from a backup
+
+The `backup` service dumps Pulse's whole database at 02:00 UTC, then every
+`PULSE_BACKUP_INTERVAL_HOURS` (24), into its own volume, `backups`, and keeps
+`PULSE_BACKUP_KEEP_DAYS` (7) of dumps, never removing the newest. A dump is one
+file, `pulse-<UTC start time>.dump`, made by `pg_dump --format=custom` while Pulse
+runs ([ADR 0029](adr/0029-backups.md)).
+
+There are two ways back, each one list of steps to follow in order: **A** puts the
+whole database back, **B** brings back one organization alone while every other
+one keeps its data. Every command is a make target, run in the repository's root
+folder on the machine Pulse runs on. Each step says how to undo it.
+
+## Before you start
+
+- **What a restore loses.** Everything written after the dump was made: up to one
+  interval (a day).
+- **A dump older than a deletion brings the deleted data back.** Restoring
+  Tuesday's 02:00 dump brings back a monitor deleted at 10:00 that day, and an
+  account or a membership removed since.
+- **Ids are moved ahead, a heuristic.** Every sequence a restore brings back moves
+  `ID_GAP` (1,000,000) ids ahead, so that an alert, a monitor or an account created
+  after the dump does not have its id handed out again: an alert receiver that drops
+  a repeated `(organization_id, alert_id)` drops nothing new, and a token of an
+  account the restore took away does not name a new account. It is not a guarantee:
+  if more than a million ids of one table were handed out between the dump and the
+  restore, some would be handed out again. Ids are never reused on purpose.
+- **Public ids come back as they were.** An organization's public id (the
+  `organization_id` of API answers, alert payloads and logs) is read from the dump;
+  no step of a restore makes a new one, so receivers, logs and widgets go on naming
+  the same organizations.
+- **What a dump does not hold: the keys.** `PULSE_JWT_SECRET` (signs login
+  tokens), `DJANGO_SECRET_KEY` and `PULSE_WEBHOOK_SECRET` are kept in `.env` on the
+  host, and in production in the deployment's secret store, never in the database.
+  Keep a copy of them apart from the dumps. A restore works with any `.env`; with
+  another `PULSE_JWT_SECRET`, tokens issued before stop working and everyone logs
+  in again (the password hashes are in the dump).
+- **Where the dumps are.** In the `backups` volume, on the same disk as the
+  database; `make backup-export DIR=<folder>` copies them to a folder that is
+  backed up elsewhere (README, _Backups_). If the disk is gone, A2 brings one back.
+- **Room on the disk.** A4, A5 and B2 restore a second copy of the database next
+  to the first, B2 while Pulse runs: the disk needs free space at least the size of
+  the database, or Postgres, and Pulse with it, stops when the disk fills.
+- **A dump is run as SQL.** Restoring one runs its contents as the database's
+  owner: restore only the service's own dumps, and the copies of them kept
+  elsewhere with the same care as the database.
+- **Changes ask first.** B4, which writes into the database Pulse is running on,
+  and the steps that drop data for good (the undos and A10) print what they would
+  do and change nothing until they are run again with `CONFIRM=yes`, typed on the
+  command line. A5 needs Pulse stopped and keeps the old database; A6 empties only
+  what belongs to after the dump; neither asks.
+- **Names.** The databases are named after `POSTGRES_DB` (`pulse` here):
+  `pulse_before_restore`, `pulse_restoring`, `pulse_restore_check`.
+- **Waiting.** A make target that starts while a dump is being written prints
+  `Waiting for a dump or restore in /backups to finish...` and goes on after it.
+- **Old dumps go.** Each new dump removes those older than
+  `PULSE_BACKUP_KEEP_DAYS`, maybe the one you mean to restore from. The copy made
+  by `make backup-export` stays.
+- `FILE=` is a dump's name as `make backups` lists it (A2's is a path). `ORG_ID=` is
+  the organization's public id (`0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00`), never its
+  slug, which may belong to another organization since the dump, and never its
+  schema (`org_17`).
+  `make restore-check` prints every organization in the dump with its slug and
+  public id.
+
+## A. The whole database
+
+After a lost disk, or a mistaken change across organizations. After a bad
+migration, first deploy the release from before it (README, _Releases_), so that
+A7 does not apply it again.
+
+1. **A1. `make down`.** Stops Pulse, its `backup` service and `shop`, so nothing
+   writes to the database and no new dump removes an old one. The data is kept.
+   Undo: `make up`.
+2. **A2. `make backup-import FILE=<path of the .dump>`.** Only if the disk was lost
+   with the dumps: copies a dump from the copy kept elsewhere into the `backups`
+   volume. Refused for a dump of another database, or one already there.
+   Undo: nothing to undo; the volume holds one more dump.
+3. **A3. `make backups`.** Lists the dumps, oldest first, with their time and size.
+   Choose the newest one made before the problem. Undo: nothing changed.
+4. **A4. `make restore-check FILE=<dump>`.** Restores the dump into a new
+   database, `pulse_restore_check`, prints every organization it holds (its schema,
+   slug and public id), then the rows of every table in `public` and in every
+   organization's schema next to Pulse's database now, and drops it. Tables that
+   differ are marked: rows written or deleted since the dump; after a lost disk
+   every one, with `-` on Pulse's side. If it fails, choose another dump.
+   Undo: nothing changed.
+5. **A5. `make restore FILE=<dump>`.** Renames Pulse's database to
+   `pulse_before_restore`, restores the dump into a new database, `pulse_restoring`,
+   moves its sequences `ID_GAP` ahead, and only then renames it to `pulse`. Prints
+   the organizations and the rows of every table next to `pulse_before_restore`'s,
+   then the access the dump gives back: every membership in it that was removed
+   from `pulse_before_restore` since the dump (`carol@both.test, owner in acme`).
+   Those people can log in and reach those organizations again; remove them again
+   once Pulse runs. Refused while `api`, `worker` or `beat` runs or anything is
+   connected to Pulse's database, or while a `pulse_before_restore` is left from a
+   restore before (the refusal says which of A10 and A5's undo keeps which
+   database). If the restore fails or is stopped, the old database is put back; if
+   the machine dies halfway, Pulse has no database at all (it does not start) until
+   the undo.
+   Undo: `make restore-undo` prints what it drops; `make restore-undo CONFIRM=yes`
+   drops the restored database, with everything Pulse wrote to it since, and
+   renames `pulse_before_restore` back.
+6. **A6. `make restore-clear-redis`.** Stops `api`, `worker` and `beat` (already
+   stopped after A1), then empties the two Redis databases `.env` names: the task
+   queue (`CELERY_BROKER_URL`, database 0) and the cache (`PULSE_REDIS_URL`,
+   database 1), which holds the cached status pages, the rate limit counters and
+   the check locks. It prints each with the keys it removed. Without it, a task
+   queued after the dump (a check, an alert's delivery) would run against the
+   restored data, and a status page cached after the dump would be served for it.
+   It starts Redis (and Postgres) if they are not running, and leaves `api`,
+   `worker` and `beat` stopped. The
+   development stack's Redis keeps nothing once A1 removed its container; a Redis
+   that keeps its data, as in production, still holds all of it here.
+   Undo: none, and none needed: what it removes belongs to after the dump. After
+   A5's undo, the tasks queued before A1 are gone too: an alert whose delivery was
+   queued stays `pending`, since nothing sends pending alerts again yet.
+7. **A7. `make up`.** Applies the migrations the code has and the dump lacks
+   (`migrate_all`), then starts Pulse and `backup`. `backup` dumps the restored
+   database at once if its newest dump is older than an interval.
+   Undo: `make down`, then A5's undo.
+8. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:
+   its status page answers with its monitors, from the restored data.
+   Undo: nothing changed.
+9. **A9. `make logs SERVICE=worker`.** Shows checks running again
+   (`monitor <id> ok=...`) and alerts sent (`alert <id> sent`). Ctrl+C stops
+   following. Undo: nothing changed.
+10. **A10. `make restore-done CONFIRM=yes`.** Drops `pulse_before_restore`
+    (without `CONFIRM=yes` it only says so). Only once the restored database is the
+    one to keep: after this there is no going back.
+    Undo: none.
+
+## B. One organization
+
+After an organization's schema was dropped by mistake, with or without its row in
+`organizations`. The others keep every change they made since the dump. Rows
+deleted by mistake inside a schema that still exists are not brought back this
+way: B refuses a schema that exists, and A takes every organization back to the
+dump.
+
+1. **B1. `make backups`.** Lists the dumps. Choose the newest one made before the
+   problem. Undo: nothing changed.
+2. **B2. `make restore-check FILE=<dump>`.** As A4. Its first lines give the
+   organization's schema, slug and public id in the dump
+   (`org_17  acme (0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00)`); its tables are
+   `org_17.<table>`, with `-` on Pulse's side while its schema is gone. An
+   organization only in Pulse's database is marked `only in pulse`.
+   Undo: nothing changed.
+3. **B3. `make restore-tenant FILE=<dump> ORG_ID=<public id>`.** Prints the plan and
+   changes nothing: the dump and the time it was taken, the organization as the
+   dump has it (slug, name, public id, id), the destination database, the schema to
+   restore (`org_<id>`), what the shared tables get, and every conflict. When the
+   organization's row comes back, the plan lists each membership with its email and
+   role, and says which accounts come back with the dump's password: someone who
+   left or was removed after the dump gets access again. A conflict refuses the
+   restore, and nothing is overwritten:
+   - the schema exists in Pulse's database;
+   - a row of `organizations` has the organization's id or public id, but is
+     another organization;
+   - another organization holds its slug now;
+   - when the organization's row is gone too and comes back: a member's email or
+     account id belongs to another account now, or a membership's id to another
+     membership.
+
+   It is also refused when the dump holds no organization with that public id, or
+   comes from a version of Pulse whose shared tables differ (restore it whole).
+   A refused plan has no way through here: find out with the people concerned
+   whether the other organization or account is the one to keep; otherwise A brings
+   every organization back to the dump. Undo: nothing changed.
+4. **B4. `make restore-tenant FILE=<dump> ORG_ID=<public id> CONFIRM=yes`.**
+   Prints the plan again and applies it, in one transaction, while Pulse runs:
+   checks the conflicts again, creates the schema, restores it from the dump with
+   `pg_restore --schema=org_<id>`, and moves its sequences `ID_GAP` ahead. If the
+   organization's row is gone too, the row comes back with its public id, its
+   memberships, and those of its members' accounts that are missing, all with their
+   ids. If the row is still there, the shared tables are left as they are: a member
+   removed since stays removed, and a membership deleted along with the schema does
+   not come back. Rows already there are never changed: an account that changed its
+   password since keeps the new one. Signups wait for its last moments (Pulse's
+   clone lock), and answer 503 if that takes longer than
+   `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s). Until B5, Pulse checks the organization on
+   the dump's tables. If B4 is stopped or fails halfway, nothing is kept.
+   Undo: `make restore-tenant-undo ORG_ID=<public id>` prints what it drops;
+   with `CONFIRM=yes` it drops the schema, with everything Pulse wrote to it since
+   B4, and deletes the shared rows B4 added, nothing else; an account that joined
+   another organization since is kept. Refused if the schema or the organization is
+   no longer the one B4 restored, or if someone joined the organization since B4.
+   A B4 stopped before its end leaves nothing to undo, and the undo says so.
+5. **B5. `make migrate`.** Applies the migrations the code has and the dump lacks,
+   in that schema too. If it stops with `a lock was not granted`, a dump is being
+   written: run it again once `make logs SERVICE=backup` shows `dump ... written`.
+   Undo: B4's undo.
+6. **B6. `make status ORG=<slug>`.** Its status page answers with its monitors.
+   Undo: nothing changed.
+
+## Done once
+
+The date and the results of the last restore of each kind, by following this
+page. A restore is tried again when this page or the backup service changes.
+
+Both were done on a Compose project of their own, on the runtime image, not on the
+development stack: the same make targets with `DEV` pointing at that project
+(`make DEV="docker compose --env-file <its env> -f compose.yaml -f <its override>" SHOP=: <target>`),
+so `shop` was not stopped or started (`SHOP=:` makes its commands do nothing), and
+the command of `make status` was typed with that project's port instead of 8100.
+Data: `acme`, `globex`, `initech` and `hooli` (schemas `org_2` to `org_5`), five
+accounts, six memberships (`carol@both.test` in acme and globex), 40,010 checks.
+
+### 2026-11-27: A, the whole database, after a lost disk
+
+- Before: Pulse stopped, `make backup` made `pulse-20261127T225816Z.dump` (962 kB),
+  `make restore-check` on it gave 38 tables, 0 differ, and `make backup-export`
+  copied it to a folder outside Docker. Pulse was started again, Globex got a
+  monitor "after the dump", Acme's status page was served.
+- The disk was lost: Pulse stopped and both volumes, `pgdata` and `backups`,
+  deleted.
+- A1 to A10 as written. A2 imported the dump; A3 listed it alone; A4 showed every
+  table `-` on Pulse's side. A5 restored all 38 tables with exactly the dump's row
+  counts, table by table (`public.users` 5, `public.memberships` 6,
+  `public.organizations` 5, `org_3.checks` 40,010), and said there were no
+  memberships before it to compare with. A6 emptied databases 0 and 1 (0 keys:
+  A1 had removed the Redis container). A7 had no migration to apply and made no
+  dump, the imported one being less than a day old. A10 first said what it would
+  drop, then dropped `pulse_before_restore` with `CONFIRM=yes`.
+- After A7: four seeded owners logged in (200 each); `carol@both.test` listed
+  acme and globex; every public id was the dump's (acme `15a55178-...`, globex
+  `cd45326d-...`). Globex had 10 monitors, without "after the dump". A monitor on a
+  failing target opened an incident, and the catcher received `incident.opened`
+  from acme with `alert_id` 1,000,003, past the gap.
+
+### 2026-11-27: B, Acme alone, after its schema was dropped
+
+On the same project, Pulse running.
+
+- `make backup` made `pulse-20261127T230412Z.dump`. Then Globex got a monitor
+  "after the second dump", and Acme's schema was dropped with
+  `DROP SCHEMA org_2 CASCADE`. `/t/acme/status` answered 500.
+- B1 to B6 as written, with `ORG_ID=15a55178-3139-46d8-9527-6a56b485a388`. B2 listed
+  `org_2  acme (15a55178-...)` and its tables `-` on Pulse's side. B3 printed the
+  plan (the dump and its time, acme as the dump has it, id 2, the database `pulse`,
+  the schema `org_2`, its row still in `pulse`, no conflict) and changed nothing.
+  B4 printed it again and restored `org_2`, adding no shared row. B5 had nothing to
+  apply. B6: Acme's status page answered with its monitors again.
+- Globex kept "after the second dump": 11 monitors against the dump's 10.
+- Refused, nothing changed: Globex, whose schema exists (`the schema org_3 exists in
+  pulse`); `ORG_ID=acme` (not a public id); `CONFIRM=y`; a public id the dump does
+  not hold; and Initech, deleted whole and its slug signed up again by someone else
+  since (`the slug initech is organization b5485942-...'s now, id 1000006`).
+- Hooli deleted whole (its membership, its account, its row, its schema): the plan
+  listed its membership and the account coming back with the dump's password; B4
+  added 1 organization, 1 membership and 1 account with their ids, and its owner
+  logged in again. The undo first said what it would drop, then with `CONFIRM=yes`
+  removed exactly those and the schema; B4 again brought them back.
+
+### 2026-11-27: during a dump
+
+With a dump held on its output (its 222 locks taken): `make migrate` with a
+migration to apply failed after 6.2 s with `Migrating org_3, globex (<public id>),
+failed; ... a lock was not granted within 5000 ms`, and applied once the dump was
+done. A signup took 0.24 s (201), and its organization was in the next dump. The
+hourly roll-up ran to the end in 0.84 s. On a 200 kB disk a dump failed with
+`No space left on device`, its partial file was removed, and the earlier dump
+stayed; with a wrong password it failed with `password authentication failed`,
+and the earlier dump stayed.
