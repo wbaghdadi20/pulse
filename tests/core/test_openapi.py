@@ -283,6 +283,20 @@ def test_the_monitor_fields_show_the_models_limits(schema):
     assert "id" not in schema["components"]["schemas"]["MonitorRequest"]["properties"]
 
 
+def test_the_monitor_answer_documents_both_times_read_only(schema):
+    components = schema["components"]["schemas"]
+    answer = components["Monitor"]
+    times = ["time_to_detect_s", "time_to_resolve_s"]
+
+    for name in times:
+        field = answer["properties"][name]
+        assert (field["type"], field["readOnly"]) == ("integer", True), name
+        assert "interval_s" in field["description"], name
+        assert name in answer["required"], name
+        for request in ("MonitorRequest", "PatchedMonitorRequest"):
+            assert name not in components[request]["properties"], (request, name)
+
+
 def test_the_monitor_list_documents_both_kinds_of_page(schema):
     operation = schema["paths"]["/t/{slug}/monitors/"]["get"]
     parameters = {p["name"]: p["schema"] for p in operation["parameters"]}
