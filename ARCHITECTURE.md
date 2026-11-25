@@ -190,6 +190,25 @@ runs, and `dev`, with the test and lint tools and the whole repository, which
 Both run `collectstatic` into `/static`, outside `/app`: the files the API's docs
 pages load, served by WhiteNoise from gunicorn.
 
+### Starting
+
+Every bound on a setting is a Django system check in `core/system_checks.py`,
+registered under the tag `pulse_settings`. Besides `manage.py check`, `migrate_all`
+and `runserver`, each process runs those checks, and only those, once as it starts,
+before it answers a request or connects to the broker (`core/startup.py`,
+[ADR 0032](docs/adr/0032-settings-checks-at-start.md)). They read settings only,
+so they need neither Postgres nor Redis.
+
+| Container | Runs them                                              | On an error                                         |
+| --------- | ------------------------------------------------------ | --------------------------------------------------- |
+| `api`     | `config/wsgi.py`, as each gunicorn worker loads the app | the worker fails to boot and gunicorn exits, with 3 or 1 |
+| `worker`  | `config/celery.py`, on Celery's `import_modules` signal | logs the message at CRITICAL and exits with 1      |
+| `beat`    | the same signal                                         | the same                                            |
+
+A warning is logged and the process starts. Nothing runs per request or per task.
+In development `api` runs `runserver` (`compose.override.yaml`), which runs every
+check itself: on an error it prints them and keeps running without serving.
+
 ### Stopping
 
 `docker compose stop`, and so every deploy, sends SIGTERM to PID 1 of each
@@ -939,6 +958,7 @@ table after them lists every record.
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
+| [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 
 ## Known limits
 
@@ -959,7 +979,6 @@ table after them lists every record.
 | The rate limit is a fixed window per client address | twice the limit across a minute boundary; many addresses get many counts | accepted: ADR 0016. A proxy in front is the next layer |
 | No web UI for the data | rows are read with `manage.py shell` or `psql` | accepted: ADR 0013 says how to bring the admin back |
 | Pulse cannot alert about its own Postgres | with it down nothing is queued or recorded, so a monitor on its own `/ready` stays silent. Redis carries the queue, so the same is expected there; only Postgres was measured | not scheduled: an outside watcher or a heartbeat, ADR 0018 |
-| The startup bounds on settings (`pulse.E0xx`, `core/system_checks.py`) are Django system checks | they run on `manage.py check`, `migrate_all` and `runserver`, not when gunicorn or a Celery process starts: after `docker compose up -d` with an edited `.env`, or in a release that migrates after the image is up, api and the workers run with the bad value until the next `migrate_all` reports it | later: the ticket "Settings checks run when the API and workers start" |
 | `/schema` builds the schema on every call | about 20 ms per answer, and the docs are public | accepted: the per-address rate limit bounds it (ADR 0028) |
 | A release is rebuilt from the tag, not promoted from the CI build | the published image could differ from the one that was tested | not scheduled: ADR 0020 |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
