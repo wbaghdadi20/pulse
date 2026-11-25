@@ -80,6 +80,14 @@ jobs:
       - name: Migrations match the models
         run: python manage.py makemigrations --check --dry-run
 
+      # A warning (a view without its documentation) or an invalid schema fails the
+      # command; a docs/openapi.yaml that is not what the code generates fails diff.
+      # The fix for both: make openapi, then commit the file.
+      - name: API schema is current
+        run: |
+          python manage.py spectacular --file "$RUNNER_TEMP/openapi.yaml" --validate --fail-on-warn
+          diff -u docs/openapi.yaml "$RUNNER_TEMP/openapi.yaml"
+
       - name: Tests (pytest)
         run: pytest -n auto --cov
 
@@ -89,7 +97,7 @@ jobs:
       # The tests ran with the dev packages installed. This runs the image itself,
       # which has only the runtime ones: a package filed under the wrong
       # requirements file fails here.
-      - name: Image works (migrate, API, worker)
+      - name: Image works (migrate, API, docs, worker)
         run: |
           env | grep -E '^(DJANGO|POSTGRES|CELERY|PULSE)_' > image.env
           image="docker run --network host --env-file image.env"
@@ -105,6 +113,11 @@ jobs:
           $request --json "$signup" http://localhost:8000/signup
           token=$($request --json "$account" http://localhost:8000/login | python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])')
           $request -H "Authorization: Bearer $token" http://localhost:8000/t/ci-smoke/monitors/ > /dev/null
+          # The docs, and a file they load, from the image's /static.
+          $request http://localhost:8000/schema > /dev/null
+          $request http://localhost:8000/docs > /dev/null
+          $request http://localhost:8000/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui-bundle.js > /dev/null
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8000/static/drf_spectacular_sidecar/swagger-ui-dist/oauth2-redirect.html)" = 404
 
           for attempt in 1 2 3 4 5; do
             if $image --rm pulse:ci celery -A config inspect ping --timeout 5; then
