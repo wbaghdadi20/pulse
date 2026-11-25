@@ -33,6 +33,8 @@ from .models import (
 SESSION_LIFETIME = timedelta(days=30)
 # A refresh token's longest life; its session's end comes first when sooner.
 REFRESH_TOKEN_LIFETIME = timedelta(days=30)
+# Open sessions a person may have; a login beyond it ends the one unused longest.
+MAX_SESSIONS = 10
 
 log = logging.getLogger(__name__)
 
@@ -83,9 +85,12 @@ def start_session(
     user: User, label: str = "", address: str | None = None, now: datetime | None = None
 ) -> Issued:
     """A session for a user whose password was just checked: the session, its first
-    refresh token and the `login` event, together."""
+    refresh token and the `login` event, together. Logins of one person take turns,
+    so that at most MAX_SESSIONS are open."""
     now = now or timezone.now()
     with transaction.atomic():
+        _lock_person(user.pk)
+        evicted = _make_room(user.pk, now)
         session = Session.objects.create(
             user=user,
             # Postgres text cannot hold NUL, which a client could send.
@@ -96,8 +101,33 @@ def start_session(
         )
         refresh_token, row = _new_refresh_token(session.pk, session.expires_at, now)
         record_event(user.pk, AccountEvent.Action.LOGIN, address, now)
+    for session_id in evicted:
+        log.info(
+            "session ended by the limit of %d",
+            MAX_SESSIONS,
+            extra={"user_id": user.pk, "session_id": str(session_id)},
+        )
     claims = tokens.Claims(user.pk, session.pk, tokens.epoch_seconds(now), "password")
     return _issued(claims, refresh_token, row.expires_at, now)
+
+
+def _lock_person(user_id: int) -> None:
+    """Until the transaction ends. NO KEY: rows that reference the person, such as
+    another session's events, can still be written meanwhile."""
+    list(User.objects.select_for_update(no_key=True).filter(pk=user_id).values("pk"))
+
+
+def _make_room(user_id: int, now: datetime) -> list[uuid.UUID]:
+    """End the open sessions beyond the MAX_SESSIONS - 1 most recently used, so the
+    new one is the MAX_SESSIONS-th. Returns the ones it ended."""
+    ranked = _open_sessions_of(user_id, now).values_list("pk", flat=True)
+    beyond = list(ranked[MAX_SESSIONS - 1 :])
+    if not beyond:
+        return []
+    # Not one a logout ended meanwhile: logouts do not wait for the person's lock.
+    _open_sessions_of(user_id, now).filter(pk__in=beyond).update(revoked_at=now)
+    ended = Session.objects.filter(pk__in=beyond, revoked_at=now)
+    return list(ended.values_list("pk", flat=True))
 
 
 # Claims the token: of two requests with it, the second finds used_at set once the

@@ -255,7 +255,7 @@ me_sessions_list = extend_schema(
     summary="List your sessions",
     description=(
         "Every session of yours that is still open, the most recently used first: "
-        "one per login, on a device or client. `current` marks the "
+        "one per login, on a device or client, at most 10. `current` marks the "
         "session of the access token sent. Not paginated. A session you do not "
         "recognise can be ended with `DELETE /me/sessions/<id>`."
     ),

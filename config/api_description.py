@@ -37,7 +37,8 @@ that was never used.
 5. A session ends 30 days after its login, however often it is refreshed: then log
    in again.
 6. `POST /logout` ends it sooner. `GET /me/sessions` lists your sessions, and
-   `DELETE /me/sessions/<id>` ends one, for example a lost device's.
+   `DELETE /me/sessions/<id>` ends one, for example a lost device's. You have at
+   most 10: an 11th login ends the one unused longest.
 
 On `/docs`: press **Authorize**, paste the `access_token` alone (without
 `Bearer`), and the calls you try from here send it. The page forgets it on reload.
