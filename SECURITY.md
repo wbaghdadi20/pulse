@@ -35,8 +35,8 @@ credentials at all.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
   `/t/<slug>/status`, `/signup`, `/login`. `/t/<slug>/status/live` is a plain
-  Django view, public too, and so are the API's docs, `/schema`, `/docs` and
-  `/redoc` (_The API documentation_ below).
+  Django view, public too, and so are the API's docs, `/schema` and `/docs`
+  (_The API documentation_ below).
 - A missing, malformed, expired or forged token, or one whose account was deleted,
   answers 401 with `WWW-Authenticate: Bearer`.
 - An unknown email and a wrong password get the same 401 and the same body, and
@@ -410,7 +410,7 @@ with an `Access-Control-` header, refused methods (405) included.
 Not an attack tried, but a decision that touches the same surface
 ([ADR 0028](docs/adr/0028-api-documentation.md)).
 
-- **Public on purpose.** `/schema`, `/docs` and `/redoc` need no token. They
+- **Public on purpose.** `/schema` and `/docs` need no token. They
   describe routes and shapes, never data: the examples are made up (`acme`,
   `shop`, `eyJ...` for a token), and the same schema is in the repository as
   `docs/openapi.yaml`. An integrator reads them before having an account, and
@@ -422,12 +422,11 @@ Not an attack tried, but a decision that touches the same surface
   is not stored (`persistAuthorization` is off, so a reload forgets it), and Pulse
   sets no cookie on these pages: drf-spectacular's own start-up script sets a CSRF
   cookie, so Pulse serves its own.
-- **No script from another origin runs on the page.** Swagger UI's and ReDoc's files
-  are served by Pulse from `/static/`, not from a CDN, with no
-  `Access-Control-Allow-Origin` and no HTML page among them, and the pages answer with a
+- **No script from another origin runs on the page.** Swagger UI's files are
+  served by Pulse from `/static/`, not from a CDN, with no
+  `Access-Control-Allow-Origin` and no HTML page among them, and the page answers with a
   Content-Security-Policy: scripts, styles, fonts and images from Pulse only,
-  `connect-src 'self'`, `frame-ancestors 'none'`, no inline script. ReDoc needs two
-  inline styles, allowed by their hash, and `worker-src blob:` for its search.
+  `connect-src 'self'`, `frame-ancestors 'none'`, no inline script or style.
   `X-Frame-Options: DENY` holds too.
 
 ```
@@ -435,12 +434,12 @@ $ curl -sI localhost:8100/docs | grep -i content-security
 Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 ```
 
-**The test.** `tests/core/test_docs_routes.py`: the three answer without a token
+**The test.** `tests/core/test_docs_routes.py`: both answer without a token
 and with an invalid one, set no cookie, run no inline script, load only files under
 `/static/` and answer 429 in JSON on the 61st request of a minute.
 `tests/core/test_openapi.py`: the examples hold no real-looking token and only
 `.example` hosts. Checked by hand in Chrome: no request leaves Pulse's origin on
-`/docs` or `/redoc`.
+`/docs`.
 
 ## Secrets
 
@@ -482,7 +481,6 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 | An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go |
 | `api` is allow-listed, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. See [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | The API's docs are public | anyone can list every route, its fields and its errors, as the repository already shows; building the schema costs CPU, bounded by the rate limit ([ADR 0028](docs/adr/0028-api-documentation.md)) |
-| ReDoc always asks for its maker's logo from `cdn.redoc.ly` | the CSP blocks it, so nothing leaves Pulse's origin, and Chrome's console shows one CSP line on `/redoc`. No option turns the logo off |
 | `/ready` is public | anyone can learn that Postgres or Redis is down, and each call opens a connection to both. The reason for a failure is logged, not returned |
 | A caller chooses its own request id | two requests can share one, and a caller can make its lines look like part of another request's. Only ids of 1 to 64 characters from `[A-Za-z0-9._-]` are accepted |
 | The fixed window resets on the minute | 5 attempts at :59 and 5 at :00 are all allowed: twice the limit across a boundary |
