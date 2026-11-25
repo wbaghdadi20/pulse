@@ -2,11 +2,16 @@
 
 from django.urls import include, path
 
+from core.docs import RedocView, SchemaView, SwaggerView
 from core.views import HealthView, ReadyView
 
 urlpatterns = [
     path("health", HealthView.as_view(), name="health"),
     path("ready", ReadyView.as_view(), name="ready"),
+    # The API's documentation, public (docs/adr/0028).
+    path("schema", SchemaView.as_view(), name="schema"),
+    path("docs", SwaggerView.as_view(url_name="schema"), name="docs"),
+    path("redoc", RedocView.as_view(url_name="schema"), name="redoc"),
     path("", include("accounts.urls")),
     path("", include("orgs.urls")),
 ]
