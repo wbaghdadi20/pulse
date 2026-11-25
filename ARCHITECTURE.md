@@ -19,13 +19,13 @@ Who uses Pulse and what it talks to.
 flowchart TB
     operator["<b>Organization owner</b><br/>[Person]<br/>Signs up with an organization, logs in,<br/>manages the monitors assigned to them.<br/>One login, a membership in each organization"]
     oncall["<b>On-call engineer</b><br/>[Person]<br/>Reads alerts"]
-    visitor["<b>Visitor</b><br/>[Person]<br/>Reads an organization's public status page"]
+    visitor["<b>Visitor</b><br/>[Person]<br/>Reads an organization's public status page,<br/>on Pulse or on any other site"]
     pulse["<b>Pulse</b><br/>[Software system]<br/>One Postgres schema per organization.<br/>Checks HTTP services on a schedule,<br/>records every result, opens and resolves<br/>incidents, sends signed alerts,<br/>serves a status page per organization"]
     targets["<b>Monitored services</b><br/>[External systems]<br/>flaky and shop today"]
     receiver["<b>Alert receiver</b><br/>[External system]<br/>catcher, standing in for<br/>Slack or PagerDuty"]
 
     operator -- "/signup, /login, then /t/{slug}/...<br/>[JSON over HTTP, bearer token]" --> pulse
-    visitor -- "GET /t/{slug}/status, no login:<br/>public monitors only [JSON over HTTP]" --> pulse
+    visitor -- "GET /t/{slug}/status, no login:<br/>public monitors only, CORS for<br/>every website [JSON over HTTP]" --> pulse
     pulse -- "checks, public addresses and<br/>allow-listed targets only<br/>[HTTP GET or HEAD]" --> targets
     pulse -- "incident opened or resolved<br/>[signed webhook, HTTP POST]" --> receiver
     oncall -- "reads alerts<br/>[HTTP]" --> receiver
@@ -58,7 +58,7 @@ flowchart TB
     visitor["<b>Visitor</b><br/>[Person]"]
 
     subgraph pulse ["Pulse"]
-        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login; under /t/{slug}/,<br/>in that organization's schema: monitors,<br/>check now, uptime, incidents, status page"]
+        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login; under /t/{slug}/,<br/>in that organization's schema: the organization,<br/>monitors, check now, uptime, incidents, status page"]
         beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s and roll_up_checks every hour"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>incidents, alerts. The tick visits every one"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
@@ -69,7 +69,7 @@ flowchart TB
     catcher["<b>catcher</b><br/>[External system: FastAPI]<br/>Alert inbox, verifies signatures"]
 
     operator -- "REST calls with a bearer token<br/>[JSON over HTTP, host port 8100]" --> api
-    visitor -- "GET /t/{slug}/status<br/>[JSON over HTTP]" --> api
+    visitor -- "GET /t/{slug}/status, CORS for every website<br/>[JSON over HTTP]" --> api
     api -- "reads and fills the status page cache,<br/>counts requests per client address<br/>[Redis protocol]" --> redis
     api -- "public, then SET search_path to the<br/>organization's schema [SQL, psycopg]" --> postgres
     api -- "queues send_alert, the schema<br/>in a header [Redis protocol]" --> redis
@@ -228,7 +228,8 @@ flowchart TB
     subgraph entry ["Entry points: no business rules"]
         coreviews["<b>core/views.py</b><br/>[PublicAPIView]<br/>GET /health, GET /ready"]
         accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView]<br/>POST /signup, POST /login"]
-        views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership as assignee, shape the response"]
+        views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership as assignee, shape the response;<br/>CORS on the status API"]
+        orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations, GET /t/{slug}/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 404, 409 and 503"]
         tasks["<b>monitors/tasks.py</b><br/>[Celery tasks, run in their schema]<br/>enqueue_due_checks (every organization),<br/>run_check, send_alert"]
@@ -281,6 +282,8 @@ flowchart TB
     accservices --> orgservices
     orgservices --> orgmodels
     orgservices -. "raises SlugTaken, InvalidSlug,<br/>NotAnActiveMember, OrganizationsBusy" .-> handler
+    http --> orgviews
+    orgviews --> orgservices
     accservices -. "raises EmailTaken,<br/>InvalidCredentials" .-> handler
     http --> views
     views --> serializers
@@ -502,7 +505,7 @@ has no authentication step, so its throttle is the first thing that runs. A
 request makes one statement more than before tenants, the `SET search_path`.
 
 Every `/t/<slug>/` URL answers in one order: an unknown slug 404 (the middleware,
-before DRF); the status API 200 (no authentication at all); no token or an invalid
+before DRF); the status API 200, its preflight 204 (no authentication at all); no token or an invalid
 one 401 (`JWTAuthentication`, `IsAuthenticated`); a valid token that is not an
 active member 404 (`IsMember`). The two 404s are the same body and headers: DRF's
 `Allow` header is left off every 404 (`core/exception_handler.py`), and the
@@ -677,7 +680,7 @@ sequenceDiagram
         P->>C: SET org_acme::1:status:page, expires in 15 s
     end
     P-->>V: page
-    V-->>Visitor: 200
+    V-->>Visitor: 200, or 304 for a matching If-None-Match,<br/>with Access-Control-Allow-Origin: *
 
     Note over S,C: meanwhile, an incident opens or resolves,<br/>or a public monitor is created, changed, made private or deleted
     S->>DB: BEGIN, write, COMMIT
@@ -688,6 +691,13 @@ sequenceDiagram
 The page is the one place the monitors of every member of an organization are
 read together, and only those with `is_public` set. The cache key starts with the
 schema, so each organization has its own page and its own invalidation.
+
+Every answer of the status API carries the same CORS headers, whatever the
+`Origin` (`StatusPageView.finalize_response`): `Access-Control-Allow-Origin: *`
+and `Access-Control-Expose-Headers: ETag`, never credentials. They read nothing,
+so a cached page still costs no query, and since they never vary there is no
+`Vary: Origin`. `OPTIONS` is the browser's preflight, a 204. No other view sends
+CORS headers ([ADR 0027](docs/adr/0027-cors-for-the-status-api.md)).
 
 ## State machines
 
@@ -888,6 +898,7 @@ table after them lists every record.
 | [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets |
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed |
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants |
+| [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 
 ## Known limits
 
@@ -919,5 +930,4 @@ table after them lists every record.
 | The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; ticket 3 adds the lifecycle check |
 | No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | ticket 3: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: later |
 | A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | ticket 3: roles |
-| No CORS for the status API | a browser page on another origin cannot read `/t/<slug>/status` | subtask 1.5 |
 | `migrate_all`, the hourly roll-up, `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's own claim gives up after 1 s, but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | ticket 7: a lock timeout on the worker's connections, or the tick on its own queue |

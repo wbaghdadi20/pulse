@@ -208,16 +208,17 @@ the commands it runs, and they are the ones in the table above and in
 Built with Django REST framework. The first six endpoints are public. Every
 other one needs `Authorization: Bearer <token>`: without a valid token it answers
 401. Endpoints about the person or the process are at the root (`/signup`,
-`/login`, `/me/...`); everything about monitors is an organization's, under
-`/t/<slug>/`, and runs in that organization's schema. Every response carries an
-`X-Request-ID` header (see _Logs_), and every answer is JSON except the live status
-page.
+`/login`, `/me/...`); the organization itself and everything about its monitors
+are under `/t/<slug>/`, and run in that organization's schema. Every response
+carries an `X-Request-ID` header (see _Logs_), and every answer with a body is JSON
+except the live status page.
 
 **The response contract.** Every `/t/<slug>/` URL answers in this order:
 
 1. A slug that does not exist: 404 for everyone, with a token or without.
 2. The status API of an existing organization (`/t/<slug>/status`,
-   `/t/<slug>/status/live`): 200, no token needed.
+   `/t/<slug>/status/live`): 200, no token needed (`OPTIONS /t/<slug>/status`, the
+   browser's preflight, is a 204).
 3. Any other endpoint with no token or an invalid one: 401.
 4. A valid token that is not an active member of the organization: 404.
 5. A member whose role does not allow the action: 403 (comes with roles, ticket 3).
@@ -235,11 +236,12 @@ has a case there.
 | ------------------------------------------- | ------------------------------------------------- | ------- | ------------- |
 | `GET /health`                               | liveness: the process answers                     | 200     |               |
 | `GET /ready`                                | readiness: Postgres and Redis answer too          | 200     | 503           |
-| `GET /t/<slug>/status`                      | the organization's public status page: state, 90-day uptime, p95, latest incidents of its public monitors | 200 | 404 |
+| `GET /t/<slug>/status`                      | the organization's public status page: state, 90-day uptime, p95, latest incidents of its public monitors. Any website's page may read it (_Status page_) | 200 | 404 |
 | `GET /t/<slug>/status/live`                 | the status page as HTML, for a browser: updates by itself | 200 | 404       |
 | `POST /signup`                              | create an account and its organization: `email`, `password`, `organization_name`, `slug`. Answers the account and `organization` (`slug`, `name`, `role`) | 201 | 400, 409, 429, 503 |
 | `POST /login`                               | exchange `email` and `password` for a token       | 200     | 400, 401, 429 |
 | `GET /me/organizations`                     | the organizations you are a member of, by name: `[{"slug", "name", "role"}]`, `[]` for none. Not paginated | 200 | 401 |
+| `GET /t/<slug>/`                            | your organization: `slug`, `name`, your `role`, `created_at` | 200 | 404 |
 | `POST /t/<slug>/monitors/`                  | create a monitor                                  | 201     | 400, 409      |
 | `GET /t/<slug>/monitors/?limit&offset` or `?after` | list monitors (paginated)                         | 200     | 400           |
 | `GET /t/<slug>/monitors/<id>/`              | get one monitor                                   | 200     | 404           |
@@ -837,6 +839,42 @@ status code: `304`. Without the header the same request prints `200`.
 
 Polling and not Server-Sent Events, because with sync gunicorn workers every open
 tab would hold a worker: [ADR 0025](docs/adr/0025-live-status-page.md).
+
+### On your own site: CORS
+
+The status API has three kinds of client: the live page above, served by Pulse
+itself; programs such as curl or another server; and a page on another site, say
+a customer's `https://status.example.com`, whose script calls
+`/t/my-team/status`. A browser hands the answer to that script only if Pulse
+allows it in `Access-Control-Allow-Origin`: that is CORS. The data is public, so
+every website may read it:
+
+```js
+const answer = await fetch("https://pulse.example.com/t/my-team/status");
+const page = await answer.json();  // the same JSON as with curl
+```
+
+Every answer of `/t/<slug>/status`, 304s included, carries
+`Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`. The
+browser's own cache already sends `If-None-Match` for a plain `fetch` like this
+one, and hands the script the kept body when Pulse answers 304. A script that
+sends `If-None-Match` itself, as the live page does, can read the `ETag` to do so;
+that header makes the browser ask first with `OPTIONS` (a preflight). The answer
+is a 204 that allows `GET`, `HEAD` and `OPTIONS` and the `If-None-Match` header,
+and the browser keeps it for 10 minutes. The headers are
+the same whoever asks, and cost no query. No cookies or tokens are ever allowed
+(`Access-Control-Allow-Credentials` is never sent), and no other endpoint sends
+CORS headers. To see them:
+
+```bash
+curl -s -o /dev/null -D - -H 'Origin: https://status.example.com' localhost:8100/t/my-team/status
+```
+
+`-s` hides the progress meter, `-D -` prints the answer's headers, `-o /dev/null`
+drops the body, and `-H` sends
+the `Origin` a browser would. The headers include `Access-Control-Allow-Origin: *`
+with that `Origin`, with another, or with none. Why every website and not a list
+per organization: [ADR 0027](docs/adr/0027-cors-for-the-status-api.md).
 
 ### Benchmark
 
