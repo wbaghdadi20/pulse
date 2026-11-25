@@ -1,6 +1,6 @@
 # 17. JSON logs on stdout, and one id that follows a request into the worker
 
-- Status: accepted
+- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.4)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -80,3 +80,20 @@ opens an incident continues in a worker, in another container.
 - JSON is harder to read by eye. `docker compose logs --no-log-prefix api | jq` helps.
 - `PULSE_LOG_LEVEL` applies to every logger. At DEBUG with `DJANGO_DEBUG=true`,
   Django logs SQL with its parameters, which are user data.
+
+## Amended 2026-11-24 (ticket 1, subtask 1.4)
+
+With one schema per organization, a failing check in acme could not be told from
+one in globex: the lines carried the request id only.
+
+- A second `ContextVar`, `core.logs.organization`, holds the slug; `ContextFilter`
+  adds it as `organization` when it is set. The slug, not the schema name: it is
+  what customers and operators see in URLs. `orgs.slugs.slug_of` derives it from
+  the schema name (`org_` removed, `_` back to `-`), so no query.
+- Set by the tenant middleware for `/t/<slug>/`, by every task from the schema its
+  message names (`orgs.worker.OrganizationTask`), and by `in_each_organization` for
+  each pass, a pass's failure line included.
+- Cleared with the request id: on `request_finished` (Django's 4xx line comes
+  after the middleware) and in `task_postrun` (after Celery's line about the
+  task). A pass of a loop, and a task run in place, put back what was there.
+- Absent outside an organization. Never a member's email.
