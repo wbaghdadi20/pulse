@@ -1,6 +1,7 @@
 # 13. Email accounts, a signed token per request, and no Django admin
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2)
+- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2) and 2026-11-25
+  (Rotating sessions)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -92,3 +93,18 @@ transaction ([ADR 0026](0026-schema-per-tenant.md)); a taken slug is a 409 like 
 taken email. Inside `/t/<slug>/`, `JWTAuthentication` loads the token's user
 together with their active membership there, still one query, and a valid token
 that is not a member gets 404 (`orgs.permissions.IsMember`).
+
+## Amended 2026-11-25 (Rotating sessions)
+
+Login opens a session and answers an access token of 15 minutes and a refresh
+token ([ADR 0030](0030-sessions.md)). The token's claims are `sub`, `sid`,
+`auth_time`, `via`, `iat` and `exp`, all required: one without `sid` is refused.
+`PULSE_JWT_TTL_SECONDS` defaults to 900, still 60 to 86,400. The query that loads
+the user also checks the token's session, so of the consequences above, "a token
+cannot be revoked" no longer holds: an ended session's token answers 401 from its
+next request, and the exposure of a stolen access token is 15 minutes by default,
+at most a day. Rotating
+`PULSE_JWT_SECRET` no longer logs everyone out: refresh tokens are not signed with
+it; `make end-sessions` does. `request.auth` is an `Access`, the token's claims
+and inside `/t/<slug>/` the membership; `current_membership` moved to
+`orgs.permissions`.

@@ -25,8 +25,9 @@ folder on the machine Pulse runs on. Next to each step is the one that undoes it
   login tokens), `DJANGO_SECRET_KEY` and `PULSE_WEBHOOK_SECRET`. They are kept in
   `.env` on the host, and in production in the deployment's secret store, never
   in the database. Keep a copy of them apart from the dumps. A restore works with
-  any `.env`; with another `PULSE_JWT_SECRET`, tokens issued before stop working
-  and everyone logs in again (passwords are in the dump).
+  any `.env`; with another `PULSE_JWT_SECRET`, access tokens issued before stop
+  working, but refresh tokens are not signed with it and keep working: A7 ends
+  every session either way (passwords are in the dump).
 - **Where the dumps are.** In the `backups` volume, on the same disk as the
   database; `make backup-export DIR=<folder>` copies them to a folder that is
   backed up elsewhere (README, _Backups_). If the disk is gone, A2 brings one back.
@@ -54,9 +55,10 @@ one_), so that A6 does not apply it again.
 | A4 | `make restore-check FILE=<dump>` | Restores the dump into a new database, `pulse_restore_check`, prints the rows of every table in `public` and in every organization's schema next to Pulse's database now, then drops it. Tables that differ are marked: rows written or deleted since the dump; after a lost disk every one, with `-` on Pulse's side. If it fails, choose another dump. | nothing changed |
 | A5 | `make restore FILE=<dump>` | Renames Pulse's database to `pulse_before_restore`, restores the dump into a new database, `pulse_restoring`, moves its sequences ahead, and only then renames it to `pulse`. Prints the rows of every table next to `pulse_before_restore`'s. Refused while anything is connected to Pulse's database, or while a `pulse_before_restore` is left from a restore before. If the restore fails or is stopped, the old database is put back; if the machine dies halfway, Pulse has no database at all (it does not start) until the undo. | `make restore-undo`: drops the restored database, with everything Pulse wrote to it since A6, and renames `pulse_before_restore` back |
 | A6 | `make up` | Applies the migrations the code has and the dump lacks (`migrate_all`), then starts Pulse and `backup`. `backup` dumps the restored database at once if its newest dump is older than an interval. | `make down`, then A5's undo |
-| A7 | `make status ORG=<slug>` | For one organization with a public monitor: its status page answers with its monitors, from the restored data. | nothing changed |
-| A8 | `make logs SERVICE=worker` | Shows checks running again (`monitor <id> ok=...`) and alerts sent (`alert <id> sent`). Ctrl+C stops following. | nothing changed |
-| A9 | `make restore-done` | Drops `pulse_before_restore`. Only once the restored database is the one to keep: after this there is no going back. | none |
+| A7 | `make end-sessions` | Ends every session the dump brought back: one revoked since the dump, as a thief's is, would be open again, and a refresh token used since would work once more. Prints how many. Everyone logs in again; their latest refresh tokens are unknown to the restored database anyway. | none: people log in again |
+| A8 | `make status ORG=<slug>` | For one organization with a public monitor: its status page answers with its monitors, from the restored data. | nothing changed |
+| A9 | `make logs SERVICE=worker` | Shows checks running again (`monitor <id> ok=...`) and alerts sent (`alert <id> sent`). Ctrl+C stops following. | nothing changed |
+| A10 | `make restore-done` | Drops `pulse_before_restore`. Only once the restored database is the one to keep: after this there is no going back. | none |
 
 ## B. One organization
 
@@ -93,7 +95,7 @@ account in two organizations), about 40,000 checks.
   (1.4 MB), `make restore-check` on it gave 32 tables, 0 differ, and
   `make backup-export` copied it to a folder outside Docker.
 - The disk was lost: both volumes, `pgdata` and `backups`, deleted.
-- A1 to A9 as written. A2 imported the dump; A3 listed it alone. A4 showed every
+- A1 to A9 as written then, before ending every session became A7. A2 imported the dump; A3 listed it alone. A4 showed every
   table `-` on Pulse's side. A5 restored all 32 tables, and their rows were the
   counts of the database before the loss, table by table (`public.users` 5,
   `public.memberships` 6, `org_globex.checks` 39,988, ...). A6 made no dump: the

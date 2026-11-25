@@ -47,6 +47,11 @@ own account, then:
 | 20% | `GET /t/loadtest/monitors/` | the 10 monitors assigned to the account |
 | 10% | `GET /t/loadtest/monitors/<id>/uptime/?days=30` | one of those monitors, picked at random |
 
+A user refreshes its tokens a minute before its access token expires (15 minutes
+by default), one refresh at a time, so a run longer than that keeps its logins; a
+run of two minutes never refreshes. A refused refresh counts as a failure, and the
+user logs in again.
+
 There is no pause between requests: a user sends the next one when the last one
 is answered. Fifty users are fifty requests in flight, so requests per second
 is what Pulse can serve, not how fast the users click.
