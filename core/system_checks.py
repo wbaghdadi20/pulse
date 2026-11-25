@@ -1,8 +1,9 @@
 """Startup validation of Pulse settings, through Django's system check framework.
 
-Checks run on `manage.py check`, `migrate` and `runserver`, so a bad value fails
-fast with an error id instead of surfacing later as a monitor that never opens
-an incident, or an alert that is retried for hours.
+Checks run on `manage.py check`, `migrate` and `runserver`, and when the API, the
+worker or beat starts (core/startup.py), so a bad value fails fast with an error
+id instead of surfacing later as a monitor that never opens an incident, or an
+alert that is retried for hours.
 """
 
 from collections.abc import Sequence
@@ -12,6 +13,7 @@ from django.apps import AppConfig
 from django.conf import settings
 from django.core.checks import Error, register
 
+from core.startup import SETTINGS_TAG
 from monitors.models import MAX_INTERVAL_S
 
 # Route 53 and ALB cap their equivalents at 10; above that, detection time is
@@ -45,7 +47,7 @@ MAX_SIGNUP_LOCK_TIMEOUT_MS = 30_000
 DAY_S = 86_400
 
 
-@register()
+@register(SETTINGS_TAG)
 def check_bounded_settings(
     app_configs: Sequence[AppConfig] | None, **kwargs: Any
 ) -> list[Error]:
