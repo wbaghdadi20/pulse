@@ -1,4 +1,9 @@
-from core.errors import AuthenticationError, ConflictError, NotFoundError
+from core.errors import (
+    AuthenticationError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+)
 
 
 class EmailTaken(ConflictError):
@@ -25,3 +30,21 @@ class NoSuchSession(NotFoundError):
 
     def __init__(self) -> None:
         super().__init__("Not found.")
+
+
+class SessionEnded(AuthenticationError):
+    """The token's session ended while the request ran: a 401 with the token check's
+    message."""
+
+    def __init__(self) -> None:
+        super().__init__("Invalid or expired token.")
+
+
+class InvalidPassword(ForbiddenError):
+    def __init__(self) -> None:
+        super().__init__("Wrong password.", "invalid_password")
+
+
+class ReauthRequired(ForbiddenError):
+    def __init__(self) -> None:
+        super().__init__("Confirm your password.", "reauth_required")
