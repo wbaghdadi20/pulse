@@ -1,7 +1,11 @@
 """POST /logout ends the access token's session; POST /logout/all ends every session
 of the caller. Both answer 204 and write one `logout` event."""
 
+import logging
+from datetime import timedelta
+
 import pytest
+from django.utils import timezone
 
 from accounts import services
 from accounts.models import AccountEvent, Session, User
@@ -137,8 +141,7 @@ def test_logout_inside_an_organization_is_not_a_route(walid):
 
 
 def test_a_logout_that_lost_a_race_raises_nothing_and_writes_nothing(walid):
-    """Two logouts with one token at once: both pass the token check, one ends it;
-    the other's view still answers 204."""
+    """The second of two logouts with one token: its session is already ended."""
     services.start_session(walid)
     session = Session.objects.get()
     services.log_out(walid.pk, session.pk)
@@ -209,3 +212,21 @@ def test_logging_out_needs_an_access_token(anon, walid, path):
     assert response.status_code == 401
     assert response.headers["WWW-Authenticate"] == "Bearer"
     assert Session.objects.get().revoked_at is None
+
+
+def test_no_log_line_of_a_logout_an_eviction_or_the_cleanup_holds_a_token(
+    walid, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    logins = [services.start_session(walid) for _ in range(11)]
+    with_token(logins[10]).post("/logout")
+    with_token(logins[9]).post("/logout/all")
+    deleted = services.delete_ended_sessions(now=timezone.now() + timedelta(days=31))
+
+    assert deleted == 11
+    assert "session ended by the limit" in caplog.text
+    assert "deleted 11 ended sessions" in caplog.text
+    secrets = [t for i in logins for t in (i.access_token, i.refresh_token)]
+    for record in caplog.records:
+        line = f"{record.getMessage()} {record.__dict__}"
+        assert not [s for s in secrets if s in line], record.getMessage()
