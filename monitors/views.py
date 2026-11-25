@@ -23,7 +23,7 @@ from core.views import PublicAPIView, get_only
 from orgs import services as orgs
 from orgs.tenancy import request_schema
 
-from . import services, status_page
+from . import openapi, services, status_page
 from .models import Monitor
 from .serializers import IncidentSerializer, MonitorSerializer, UptimeQuerySerializer
 
@@ -48,6 +48,7 @@ def own_monitor(request: Request, pk: int) -> Monitor:
 class MonitorListView(APIView):
     """/monitors/ : the monitors assigned to the caller."""
 
+    @openapi.monitors_list
     def get(self, request: Request) -> Response:
         paginator: AfterIdPagination | DefaultPagination = (
             AfterIdPagination()
@@ -58,6 +59,7 @@ class MonitorListView(APIView):
         page = paginator.paginate_queryset(monitors, request, view=self)
         return paginator.get_paginated_response(MonitorSerializer(page, many=True).data)
 
+    @openapi.monitors_create
     def post(self, request: Request) -> Response:
         serializer = MonitorSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -70,9 +72,11 @@ class MonitorListView(APIView):
 class MonitorDetailView(APIView):
     """/monitors/<pk>/ : one monitor."""
 
+    @openapi.monitors_retrieve
     def get(self, request: Request, pk: int) -> Response:
         return Response(MonitorSerializer(own_monitor(request, pk)).data)
 
+    @openapi.monitors_partial_update
     def patch(self, request: Request, pk: int) -> Response:
         monitor = own_monitor(request, pk)  # 404 before validating the body
         serializer = MonitorSerializer(data=request.data, partial=True)
@@ -80,6 +84,7 @@ class MonitorDetailView(APIView):
         monitor = services.update_monitor(monitor, serializer.validated_data)
         return Response(MonitorSerializer(monitor).data)
 
+    @openapi.monitors_destroy
     def delete(self, request: Request, pk: int) -> Response:
         services.delete_monitor(own_monitor(request, pk))
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -88,6 +93,7 @@ class MonitorDetailView(APIView):
 class MonitorCheckView(APIView):
     """/monitors/<pk>/check/ : run one check now."""
 
+    @openapi.monitors_check
     def post(self, request: Request, pk: int) -> Response:
         # Always 200: a down target is a result, not an error in Pulse.
         return Response(services.check_monitor(own_monitor(request, pk)))
@@ -96,6 +102,7 @@ class MonitorCheckView(APIView):
 class MonitorUptimeView(APIView):
     """/monitors/<pk>/uptime/?days=7|30|90"""
 
+    @openapi.monitors_uptime
     def get(self, request: Request, pk: int) -> Response:
         monitor = own_monitor(request, pk)
         query = UptimeQuerySerializer(data=request.query_params)
@@ -106,6 +113,7 @@ class MonitorUptimeView(APIView):
 class MonitorIncidentListView(APIView):
     """/monitors/<pk>/incidents/ : open an incident by hand (e.g. planned outage)."""
 
+    @openapi.monitors_incidents_create
     def post(self, request: Request, pk: int) -> Response:
         monitor = own_monitor(request, pk)
         serializer = IncidentSerializer(data=request.data)
@@ -120,6 +128,7 @@ class StatusPageView(PublicAPIView):
     """/status : public. 304 with no body when the caller's copy still holds. A page
     on one of the organization's status_origins may read it (CORS)."""
 
+    @openapi.status_retrieve
     def get(self, request: Request) -> HttpResponseBase:
         page, etag = status_page.get_status_page()
         # Django's reading of If-None-Match: a list of tags, weak ones, and "*".

@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 
-from . import readiness
+from . import openapi, readiness
 
 
 class PublicAPIView(APIView):
@@ -32,6 +32,7 @@ class HealthView(PublicAPIView):
     """Liveness: the process answers. It asks nothing of Postgres or Redis, so a
     database blip does not make a healthy process look dead."""
 
+    @openapi.health
     def get(self, request: Request) -> Response:
         return Response({"status": "ok"})
 
@@ -40,6 +41,7 @@ class ReadyView(PublicAPIView):
     """Readiness: the process answers and its dependencies do too. 503 names the
     ones that failed."""
 
+    @openapi.ready
     def get(self, request: Request) -> Response:
         answers = readiness.answers()
         ready = all(answers.values())

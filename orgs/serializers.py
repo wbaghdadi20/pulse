@@ -1,12 +1,29 @@
 from typing import Any
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import Membership
 
 
+@extend_schema_field(
+    {
+        "type": "array",
+        "items": {"type": "string", "example": "https://status.acme.example"},
+        "description": (
+            "The websites whose pages may read the status API (CORS): each exactly "
+            "as a browser sends it in `Origin`, scheme and host, a port only if it "
+            "is not the default one."
+        ),
+    }
+)
+class OriginsField(serializers.JSONField):
+    """Any JSON here: orgs/origins.py says which lists are valid. Documented as the
+    list of strings it has to be."""
+
+
 class MembershipSerializer(serializers.ModelSerializer[Membership]):
-    """An organization as one of its members sees it: which, and their role there."""
+    """An organization you are a member of, and your role there."""
 
     slug = serializers.CharField(source="organization.slug")
     name = serializers.CharField(source="organization.name")
@@ -18,10 +35,10 @@ class MembershipSerializer(serializers.ModelSerializer[Membership]):
 
 
 class OrganizationSerializer(MembershipSerializer):
-    """The caller's organization: the same three, when it was created, its settings."""
+    """The organization as you see it: your role, when it was created, its settings."""
 
     created_at = serializers.DateTimeField(source="organization.created_at")
-    status_origins = serializers.JSONField(source="organization.status_origins")
+    status_origins = OriginsField(source="organization.status_origins")
 
     class Meta(MembershipSerializer.Meta):
         fields = [*MembershipSerializer.Meta.fields, "created_at", "status_origins"]
@@ -29,8 +46,7 @@ class OrganizationSerializer(MembershipSerializer):
 
 
 class OrganizationChangeSerializer(serializers.Serializer[None]):
-    """What PATCH /t/<slug>/ may change; anything else sent, `slug` or `name`, is
-    ignored."""
+    """What can change. Anything else sent, `slug` or `name`, is ignored."""
 
     # Any JSON: what makes a list of origins valid is orgs/origins.py's, in the service.
-    status_origins = serializers.JSONField()
+    status_origins = OriginsField()

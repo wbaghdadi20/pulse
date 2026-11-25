@@ -1,0 +1,522 @@
+"""The OpenAPI schema: generated without a warning and equal to docs/openapi.yaml,
+every route in it, every operation fully described, and the answers built as dicts
+shaped as their documentation says. The routes that serve it: test_docs_routes.py."""
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+from django.urls import URLPattern, URLResolver, get_resolver
+from django.utils import timezone
+from drf_spectacular.drainage import GENERATOR_STATS
+from drf_spectacular.renderers import OpenApiYamlRenderer
+from jsonschema import Draft202012Validator
+
+from accounts.models import User
+from core.openapi import PulseSchemaGenerator
+from monitors.models import Incident
+from orgs.openapi import SAME_404
+from tests.conftest import MONITOR_PAYLOAD, create_monitor
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+COMMITTED = ROOT / "docs" / "openapi.yaml"
+
+OPERATIONS = {
+    ("get", "/health"): "health",
+    ("get", "/ready"): "ready",
+    ("post", "/signup"): "signup",
+    ("post", "/login"): "login",
+    ("get", "/me/organizations"): "me_organizations_list",
+    ("get", "/t/{slug}/"): "organization_retrieve",
+    ("patch", "/t/{slug}/"): "organization_partial_update",
+    ("get", "/t/{slug}/monitors/"): "monitors_list",
+    ("post", "/t/{slug}/monitors/"): "monitors_create",
+    ("get", "/t/{slug}/monitors/{id}/"): "monitors_retrieve",
+    ("patch", "/t/{slug}/monitors/{id}/"): "monitors_partial_update",
+    ("delete", "/t/{slug}/monitors/{id}/"): "monitors_destroy",
+    ("post", "/t/{slug}/monitors/{id}/check/"): "monitors_check",
+    ("get", "/t/{slug}/monitors/{id}/uptime/"): "monitors_uptime",
+    ("post", "/t/{slug}/monitors/{id}/incidents/"): "monitors_incidents_create",
+    ("get", "/t/{slug}/status"): "status_retrieve",
+}
+# The errors each operation can answer, and nothing else: 405, 415 and 500 are in
+# the schema's description, once.
+ERRORS = {
+    "health": set(),
+    "ready": {"503"},
+    "signup": {"400", "409", "429", "503"},
+    "login": {"400", "401", "429"},
+    "me_organizations_list": {"401", "429"},
+    "organization_retrieve": {"401", "404", "429"},
+    "organization_partial_update": {"400", "401", "404", "429"},
+    "monitors_list": {"400", "401", "404", "429"},
+    "monitors_create": {"400", "401", "404", "409", "429"},
+    "monitors_retrieve": {"401", "404", "429"},
+    "monitors_partial_update": {"400", "401", "404", "409", "429"},
+    "monitors_destroy": {"401", "404", "429"},
+    "monitors_check": {"401", "404", "429"},
+    "monitors_uptime": {"400", "401", "404", "429"},
+    "monitors_incidents_create": {"400", "401", "404", "409", "429"},
+    "status_retrieve": {"404"},
+}
+PUBLIC = {"health", "ready", "signup", "login", "status_retrieve"}
+TAGS = {"accounts", "organizations", "monitors", "status", "health"}
+# Not in the schema, and named in its description.
+NOT_DOCUMENTED = {"status-live", "schema", "docs", "redoc"}
+
+
+def generate(urlconf: str | None = None) -> dict[str, Any]:
+    schema: dict[str, Any] = PulseSchemaGenerator(urlconf=urlconf).get_schema(
+        public=True
+    )
+    return schema
+
+
+@pytest.fixture(scope="module")
+def schema() -> dict[str, Any]:
+    return generate()
+
+
+def operations(schema: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    return [
+        (method, path, operation)
+        for path, methods in schema["paths"].items()
+        for method, operation in methods.items()
+    ]
+
+
+def resolve(schema: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
+    while "$ref" in node:
+        node = schema["components"]["schemas"][node["$ref"].rsplit("/", 1)[1]]
+    return node
+
+
+# --- generated, committed, current --------------------------------------------------
+
+
+def test_the_schema_has_no_warning_and_is_the_committed_file():
+    """What CI's "API schema is current" step checks, here too: run `make openapi`."""
+    GENERATOR_STATS.reset()
+    rendered = OpenApiYamlRenderer().render(generate(), renderer_context={})
+
+    assert not GENERATOR_STATS, "schema warnings: run `make openapi` to see them"
+    assert rendered.decode() == COMMITTED.read_text(), "run `make openapi`"
+
+
+def test_a_view_without_extend_schema_is_a_warning_naming_it():
+    GENERATOR_STATS.reset()
+    with GENERATOR_STATS.silence():
+        generate("tests.core.urls_undocumented")
+
+    assert any("BareView" in message for message in GENERATOR_STATS._error_cache)
+    GENERATOR_STATS.reset()
+
+
+# --- every route, and nothing else --------------------------------------------------
+
+
+def undocumented(urlconf: str, schema: dict[str, Any]) -> list[str]:
+    """Each route of `urlconf` and method it allows that the schema lacks."""
+    problems: list[str] = []
+
+    def walk(patterns: list[Any], prefix: str) -> None:
+        for entry in patterns:
+            if isinstance(entry, URLResolver):
+                walk(entry.url_patterns, prefix + str(entry.pattern))
+                continue
+            assert isinstance(entry, URLPattern)
+            if entry.name in NOT_DOCUMENTED:
+                continue
+            route = re.sub(r"<(?:\w+:)?(\w+)>", r"{\1}", prefix + str(entry.pattern))
+            path = "/" + route.replace("{pk}", "{id}")
+            view = getattr(entry.callback, "cls", None)
+            if view is None:
+                problems.append(f"{entry.name} ({path}): a view outside DRF")
+                continue
+            # HEAD and OPTIONS come with every view, named in the description.
+            methods = {m.lower() for m in view().allowed_methods} - {"head", "options"}
+            for method in sorted(methods - set(schema["paths"].get(path, {}))):
+                problems.append(f"{entry.name}: {method.upper()} {path}")
+
+    walk(get_resolver(urlconf).url_patterns, "")
+    return problems
+
+
+def test_every_public_and_tenant_route_is_in_the_schema(schema):
+    assert undocumented("config.urls_schema", schema) == []
+    assert {(m, p): op["operationId"] for m, p, op in operations(schema)} == OPERATIONS
+
+
+def test_the_schema_urlconf_is_every_public_and_every_tenant_route():
+    """config/urls_schema.py is only used to build the schema: it must not drift."""
+    names = {
+        entry.name
+        for urlconf in ("config.urls_public", "config.urls")
+        for entry in _patterns(urlconf)
+    }
+
+    assert {entry.name for entry in _patterns("config.urls_schema")} == names
+
+
+def _patterns(urlconf: str) -> list[URLPattern]:
+    found: list[URLPattern] = []
+
+    def walk(patterns: list[Any]) -> None:
+        for entry in patterns:
+            if isinstance(entry, URLResolver):
+                walk(entry.url_patterns)
+            else:
+                found.append(entry)
+
+    walk(get_resolver(urlconf).url_patterns)
+    return found
+
+
+def test_a_route_missing_from_the_schema_fails_naming_it(schema):
+    assert undocumented("tests.core.urls_undocumented", schema) == [
+        "plain (/plain): a view outside DRF",
+        "bare: GET /bare",
+    ]
+
+
+# --- every operation ----------------------------------------------------------------
+
+
+def test_every_operation_has_a_summary_description_tags_and_an_example(schema):
+    for method, path, operation in operations(schema):
+        where = f"{method.upper()} {path}"
+        assert operation.get("summary"), where
+        assert operation.get("description"), where
+        assert operation.get("tags") and set(operation["tags"]) <= TAGS, where
+        bodies = [operation.get("requestBody", {})] + list(
+            operation["responses"].values()
+        )
+        assert any(
+            content.get("examples")
+            for body in bodies
+            for content in body.get("content", {}).values()
+        ), f"{where}: no example"
+
+
+def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
+    for method, path, operation in operations(schema):
+        where = f"{method.upper()} {path}"
+        statuses = set(operation["responses"])
+        success = {s for s in statuses if s < "400"} - {"304"}
+        assert len(success) == 1, where
+        (ok,) = success
+        content = operation["responses"][ok].get("content")
+        if ok == "204":
+            assert content is None, where
+        else:
+            assert content["application/json"]["schema"], where
+        assert statuses - success - {"304"} == ERRORS[operation["operationId"]], where
+
+
+def test_every_error_has_pulses_shape_and_an_example(schema):
+    for method, path, operation in operations(schema):
+        for status, answer in operation["responses"].items():
+            if status < "400":
+                continue
+            where = f"{method.upper()} {path} {status}"
+            content = answer["content"]["application/json"]
+            body = resolve(schema, content["schema"])
+            if status == "400":
+                assert body["additionalProperties"]["type"] == "array", where
+            elif operation["operationId"] != "ready":
+                assert set(body["properties"]) == {"detail"}, where
+            assert content["examples"], where
+            assert answer["description"], where
+
+
+def test_token_operations_have_bearer_auth_and_a_401_and_public_ones_no_security(
+    schema,
+):
+    for method, path, operation in operations(schema):
+        where = f"{method.upper()} {path}"
+        if operation["operationId"] in PUBLIC:
+            assert not operation.get("security"), where
+            continue
+        assert operation["security"] == [{"bearerAuth": []}], where
+        unauthorized = operation["responses"]["401"]
+        assert "WWW-Authenticate" in unauthorized["headers"], where
+        assert "Retry-After" in operation["responses"]["429"]["headers"], where
+
+    assert schema["components"]["securitySchemes"]["bearerAuth"] == {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "The `access_token` from `POST /login`.",
+    }
+
+
+def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
+    for method, path, operation in operations(schema):
+        if not path.startswith("/t/{slug}/"):
+            continue
+        where = f"{method.upper()} {path}"
+        (slug,) = [p for p in operation["parameters"] if p["name"] == "slug"]
+        assert slug["in"] == "path" and slug["required"], where
+        assert slug["schema"] == {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 40,
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+        }, where
+        if operation["operationId"] == "status_retrieve":
+            continue  # public: only an unknown slug is a 404
+        assert (
+            "An organization that does not exist and one the caller is not a member "
+            "of answer the same 404." in slug["description"]
+        ), where
+        assert operation["responses"]["404"]["description"].startswith(SAME_404), where
+        if path.startswith("/t/{slug}/monitors/{id}/"):
+            (pk,) = [p for p in operation["parameters"] if p["name"] == "id"]
+            assert pk["schema"] == {"type": "integer"}, where
+            examples = operation["responses"]["404"]["content"]["application/json"]
+            details = {e["value"]["detail"] for e in examples["examples"].values()}
+            assert details == {"Not found.", "Monitor 5 not found."}, where
+
+
+def test_the_monitor_fields_show_the_models_limits(schema):
+    for component in ("Monitor", "MonitorRequest", "PatchedMonitorRequest"):
+        fields = schema["components"]["schemas"][component]["properties"]
+        assert (fields["interval_s"]["minimum"], fields["interval_s"]["maximum"]) == (
+            10,
+            86_400,
+        ), component
+        assert (fields["timeout_s"]["minimum"], fields["timeout_s"]["maximum"]) == (
+            1,
+            30,
+        ), component
+        assert fields["name"]["maxLength"] == 100, component
+    assert "id" not in schema["components"]["schemas"]["MonitorRequest"]["properties"]
+
+
+def test_the_monitor_list_documents_both_kinds_of_page(schema):
+    operation = schema["paths"]["/t/{slug}/monitors/"]["get"]
+    parameters = {p["name"]: p["schema"] for p in operation["parameters"]}
+    page = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    kinds = resolve(schema, page)["anyOf"]
+
+    assert parameters["limit"] == {"type": "integer", "default": 20}
+    assert parameters["offset"]["minimum"] == parameters["after"]["minimum"] == 0
+    assert [set(resolve(schema, kind)["properties"]) for kind in kinds] == [
+        {"count", "next", "previous", "results"},
+        {"next", "results"},
+    ]
+
+
+def test_the_status_api_documents_its_cache_and_cors_headers(schema):
+    operation = schema["paths"]["/t/{slug}/status"]["get"]
+    sent = {p["name"] for p in operation["parameters"] if p["in"] == "header"}
+    expected = {
+        "ETag",
+        "Cache-Control",
+        "Vary",
+        "Access-Control-Allow-Origin",
+        "Access-Control-Expose-Headers",
+    }
+
+    assert sent == {"If-None-Match"}
+    for status in ("200", "304"):
+        assert set(operation["responses"][status]["headers"]) == expected
+    assert "content" not in operation["responses"]["304"]
+
+
+def test_the_examples_hold_made_up_values_only():
+    text = COMMITTED.read_text()
+
+    assert "eyJ..." in text
+    assert not re.search(r"eyJ[A-Za-z0-9_-]{10,}", text), "a real-looking token"
+    hosts = set(re.findall(r"https?://([a-z0-9.-]+)", text))
+    assert all(h.endswith((".example", ".example.com")) for h in hosts), hosts
+
+
+# --- the answers built as dicts, against their documentation ------------------------
+
+
+def fields(schema: dict[str, Any], node: dict[str, Any]) -> Any:
+    """The documented shape: {field: its shape}, a list's item shape, or None."""
+    node = resolve(schema, node)
+    if "properties" in node:
+        return {name: fields(schema, sub) for name, sub in node["properties"].items()}
+    if node.get("type") == "array":
+        return fields(schema, node["items"])
+    return None
+
+
+def shape(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {name: shape(sub) for name, sub in value.items()}
+    if isinstance(value, list):
+        return shape(value[0]) if value else None
+    return None
+
+
+def documented(schema: dict[str, Any], method: str, path: str, status: str) -> Any:
+    answer = schema["paths"][path][method]["responses"][status]
+    return fields(schema, answer["content"]["application/json"]["schema"])
+
+
+@pytest.mark.django_db
+def test_login_check_uptime_status_health_and_ready_answer_as_documented(
+    schema, anon, api, fake_check
+):
+    User.objects.create_user("owner@acme.example", password="a long passphrase")
+    monitor = create_monitor(is_public=True)
+    Incident.objects.create(
+        monitor=monitor, cause="planned", resolved_at=timezone.now()
+    )
+    login = anon.post(
+        "/login", {"email": "owner@acme.example", "password": "a long passphrase"}
+    )
+    check = api.post(f"/monitors/{monitor.pk}/check/")
+    uptime = api.get(f"/monitors/{monitor.pk}/uptime/?days=30")
+    status = anon.get("/status")
+    health = anon.get("/health")
+    ready = anon.get("/ready")
+
+    pairs = [
+        (login, "post", "/login"),
+        (check, "post", "/t/{slug}/monitors/{id}/check/"),
+        (uptime, "get", "/t/{slug}/monitors/{id}/uptime/"),
+        (status, "get", "/t/{slug}/status"),
+        (health, "get", "/health"),
+        (ready, "get", "/ready"),
+    ]
+    for response, method, path in pairs:
+        assert response.status_code == 200, path
+        assert shape(response.json()) == documented(schema, method, path, "200"), path
+    assert status.json()["monitors"][0]["incidents"], "the nested incident was compared"
+
+
+# --- examples and real answers, validated against the schema ------------------------
+
+
+def validator(schema: dict[str, Any], node: dict[str, Any]) -> Draft202012Validator:
+    """A JSON Schema validator for one OpenAPI 3.0 schema: `nullable` becomes "or
+    null", and the components become $defs."""
+
+    def convert(value: Any) -> Any:
+        if isinstance(value, list):
+            return [convert(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        out = {k: convert(v) for k, v in value.items() if k not in OPENAPI_ONLY}
+        if "$ref" in out:
+            out["$ref"] = out["$ref"].replace("#/components/schemas/", "#/$defs/")
+        return {"anyOf": [out, {"type": "null"}]} if value.get("nullable") else out
+
+    defs = {name: convert(s) for name, s in schema["components"]["schemas"].items()}
+    return Draft202012Validator({**convert(node), "$defs": defs})
+
+
+OPENAPI_ONLY = {"nullable", "readOnly", "writeOnly", "example"}
+
+
+def test_every_example_is_valid_against_its_own_schema(schema):
+    problems = []
+    for method, path, operation in operations(schema):
+        bodies = [("request", operation.get("requestBody", {}))] + list(
+            operation["responses"].items()
+        )
+        for status, body in bodies:
+            for content in body.get("content", {}).values():
+                check = validator(schema, content["schema"])
+                for name, example in content.get("examples", {}).items():
+                    for error in check.iter_errors(example["value"]):
+                        problems.append(
+                            f"{method.upper()} {path} {status} {name}: {error.message}"
+                        )
+
+    assert problems == []
+
+
+def answer_schema(schema: dict[str, Any], method: str, path: str, status: int) -> Any:
+    answer = schema["paths"][path][method]["responses"][str(status)]
+    return answer["content"]["application/json"]["schema"]
+
+
+@pytest.mark.django_db
+def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check):
+    """Success and error answers of every kind of operation, as Pulse sends them."""
+    User.objects.create_user("owner@acme.example", password="a long passphrase")
+    monitor = create_monitor(is_public=True, name="shop")
+    Incident.objects.create(
+        monitor=monitor, cause="planned", resolved_at=timezone.now()
+    )
+    one = "/t/{slug}/monitors/{id}/"
+    calls = [
+        (
+            anon.post("/login", {"email": "owner@acme.example", "password": "x"}),
+            "post",
+            "/login",
+        ),
+        (
+            anon.post(
+                "/login",
+                {"email": "owner@acme.example", "password": "a long passphrase"},
+            ),
+            "post",
+            "/login",
+        ),
+        (api.get("/me/organizations"), "get", "/me/organizations"),
+        (api.get("/"), "get", "/t/{slug}/"),
+        (api.get("/monitors/"), "get", "/t/{slug}/monitors/"),
+        (api.get("/monitors/?after=0"), "get", "/t/{slug}/monitors/"),
+        (api.get("/monitors/?after=x"), "get", "/t/{slug}/monitors/"),
+        (anon.get("/monitors/"), "get", "/t/{slug}/monitors/"),
+        (
+            api.post("/monitors/", {**MONITOR_PAYLOAD, "name": "new"}, format="json"),
+            "post",
+            "/t/{slug}/monitors/",
+        ),
+        (
+            api.post("/monitors/", {**MONITOR_PAYLOAD, "name": "shop"}, format="json"),
+            "post",
+            "/t/{slug}/monitors/",
+        ),
+        (
+            api.post(
+                "/monitors/", {**MONITOR_PAYLOAD, "interval_s": 86_401}, format="json"
+            ),
+            "post",
+            "/t/{slug}/monitors/",
+        ),
+        (api.get(f"/monitors/{monitor.pk}/"), "get", one),
+        (api.get("/monitors/999999/"), "get", one),
+        (
+            api.patch(f"/monitors/{monitor.pk}/", {"interval_s": 60}, format="json"),
+            "patch",
+            one,
+        ),
+        (api.post(f"/monitors/{monitor.pk}/check/"), "post", one + "check/"),
+        (api.get(f"/monitors/{monitor.pk}/uptime/?days=30"), "get", one + "uptime/"),
+        (
+            api.post(f"/monitors/{monitor.pk}/incidents/", {}, format="json"),
+            "post",
+            one + "incidents/",
+        ),
+        (
+            api.post(f"/monitors/{monitor.pk}/incidents/", {}, format="json"),
+            "post",
+            one + "incidents/",
+        ),
+        (anon.get("/status"), "get", "/t/{slug}/status"),
+        (anon.get("/health"), "get", "/health"),
+        (anon.get("/ready"), "get", "/ready"),
+    ]
+    problems = []
+    for response, method, path in calls:
+        where = f"{method.upper()} {path} {response.status_code}"
+        check = validator(
+            schema, answer_schema(schema, method, path, response.status_code)
+        )
+        problems += [
+            f"{where}: {e.message}" for e in check.iter_errors(response.json())
+        ]
+
+    assert problems == []
+    assert {r.status_code for r, _, _ in calls} == {200, 201, 400, 401, 404, 409}

@@ -6,7 +6,7 @@ from rest_framework.views import APIView
 
 from accounts.authentication import current_membership, current_user
 
-from . import services
+from . import openapi, services
 from .serializers import (
     MembershipSerializer,
     OrganizationChangeSerializer,
@@ -17,6 +17,7 @@ from .serializers import (
 class MyOrganizationsView(APIView):
     """/me/organizations : every organization the caller is an active member of."""
 
+    @openapi.me_organizations_list
     def get(self, request: Request) -> Response:
         memberships = services.memberships_of(current_user(request))
         return Response(MembershipSerializer(memberships, many=True).data)
@@ -25,9 +26,11 @@ class MyOrganizationsView(APIView):
 class OrganizationView(APIView):
     """/t/<slug>/ : the organization, as the calling member sees it."""
 
+    @openapi.organization_retrieve
     def get(self, request: Request) -> Response:
         return Response(OrganizationSerializer(current_membership(request)).data)
 
+    @openapi.organization_partial_update
     def patch(self, request: Request) -> Response:
         membership = current_membership(request)
         change = OrganizationChangeSerializer(data=request.data, partial=True)
