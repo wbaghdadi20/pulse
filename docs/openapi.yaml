@@ -1,0 +1,2364 @@
+openapi: 3.0.3
+info:
+  title: Pulse API
+  version: 0.2.0
+  description: |2
+
+    Pulse is an uptime monitor. It calls your websites on a schedule, opens an incident
+    when one stops answering, sends alerts and publishes a status page.
+
+    ## Organizations and URLs
+
+    Each organization has a slug, its short name in every URL: Acme's is `acme`. What
+    belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
+    you or about Pulse itself is at the root: `/signup`, `/login`, `/me/organizations`,
+    `/health`, `/ready`.
+
+    Every `/t/<slug>/` URL answers in this order:
+
+    1. A slug that does not exist: `404`, for everyone, with a token or without.
+    2. The status API, `GET /t/<slug>/status`: `200`, no token needed.
+    3. Any other endpoint without a token, or with an invalid or expired one: `401`.
+    4. A valid token of someone who is not a member of the organization: `404`.
+
+    The 404s of rows 1 and 4 are the same answer, status, body and headers: an
+    organization you are not in cannot be told from one that does not exist. Inside an
+    organization, a monitor assigned to another member answers the same `404` as an id
+    that was never used.
+
+    ## Logging in
+
+    1. `POST /signup` creates your account and your organization, with you as its owner.
+    2. `POST /login` with the same email and password answers an `access_token`, valid
+       for `expires_in` seconds (an hour unless the server is set otherwise).
+    3. Send it on every other call: `Authorization: Bearer <access_token>`.
+
+    On `/docs`: press **Authorize**, paste the `access_token` alone (without
+    `Bearer`), and the calls you try from here send it. The page forgets it on reload.
+
+    ## Requests
+
+    Request bodies are JSON, sent with `Content-Type: application/json`. Write URLs as
+    they are here: `/t/acme/monitors/` ends with a slash, `/t/acme/status` does not. A
+    URL missing its slash answers a redirect, which loses the body of a `POST`.
+
+    ## Errors
+
+    Every error answer is JSON:
+
+    - `400`: one list of messages per field that was refused, all of them at once:
+      `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A body
+      that is not JSON at all is the one 400 in the other shape:
+      `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
+    - Every other error: `{"detail": "<message>"}`.
+
+    Each operation lists the errors it can answer. Three can come from any of them and
+    are written only here:
+
+    - `405` `{"detail": "Method \"PUT\" not allowed."}`, with the methods allowed in
+      `Allow`.
+    - `415` `{"detail": "Unsupported media type \"text/plain\" in request."}`: a body
+      of a type Pulse does not read.
+    - `500` `{"detail": "Server error."}`: a fault in Pulse. The details are in Pulse's
+      log only, under the answer's `X-Request-ID`.
+
+    ## Rate limits
+
+    Per client address and per clock minute: 60 requests on the API, and 5 on `/login`
+    and `/signup` together, counted apart. These are the defaults; a server may set
+    others. Over the limit the answer is `429`
+    `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
+    `Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
+
+    ## Request ids
+
+    Every answer carries `X-Request-ID`, a random id that Pulse also writes on each log
+    line of that request. Quote it when you report a problem.
+
+    ## Not described here
+
+    - `/t/<slug>/status/live`: the status page as HTML, for a browser.
+    - `OPTIONS /t/<slug>/status`: a browser's CORS preflight; it answers `204`.
+    - `HEAD` on every `GET` endpoint, and `OPTIONS` elsewhere: as HTTP defines them.
+    - These docs: `/schema` (this schema, YAML; `?format=json` for JSON), `/docs`
+      (Swagger UI) and `/redoc` (ReDoc). They need no token and count against the rate
+      limit.
+paths:
+  /health:
+    get:
+      operationId: health
+      description: '200 while the process runs. It asks nothing of Postgres or Redis,
+        so it stays 200 when they fail: for whatever restarts a dead process. Not
+        rate limited.'
+      summary: 'Liveness: the process answers'
+      tags:
+      - health
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              examples:
+                Up:
+                  value:
+                    status: ok
+                  summary: up
+          description: ''
+  /ready:
+    get:
+      operationId: ready
+      description: Asks Postgres and Redis. 200 when both answer; 503 otherwise, naming
+        the one that failed, for whatever decides to send traffic. Each is given up
+        on after 2 s unless the server is set otherwise. Not rate limited.
+      summary: 'Readiness: the process and what it needs answer'
+      tags:
+      - health
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ready'
+              examples:
+                Ready:
+                  value:
+                    status: ok
+                    checks:
+                      database: ok
+                      redis: ok
+                  summary: ready
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ready'
+              examples:
+                PostgresDown:
+                  value:
+                    status: unavailable
+                    checks:
+                      database: failed
+                      redis: ok
+                  summary: Postgres down
+          description: A dependency did not answer.
+  /signup:
+    post:
+      operationId: signup
+      description: 'Creates your account and an organization with you as its owner,
+        together: both, or neither. The slug is in every URL of the organization and
+        never changes. Then `POST /login` with the same email and password.'
+      summary: 'Sign up: an account and its organization'
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignupRequest'
+            examples:
+              Acme:
+                value:
+                  email: owner@acme.example
+                  password: a long passphrase only Acme knows
+                  organization_name: Acme
+                  slug: acme
+        required: true
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignedUp'
+              examples:
+                Acme:
+                  value:
+                    id: 1
+                    email: owner@acme.example
+                    created_at: '2026-11-25T09:00:00Z'
+                    organization:
+                      slug: acme
+                      name: Acme
+                      role: owner
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                ReservedSlug:
+                  value:
+                    slug:
+                    - This slug is reserved.
+                  summary: reserved slug
+                WeakPassword:
+                  value:
+                    password:
+                    - This password is too common.
+                  summary: weak password
+          description: A field is missing or refused, the password too weak among
+            them.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                EmailTaken:
+                  value:
+                    detail: An account with this email already exists.
+                  summary: email taken
+                SlugTaken:
+                  value:
+                    detail: The slug "acme" is taken.
+                  summary: slug taken
+          description: The email has an account, or the slug is taken.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the limit of `/login` and `/signup` together. `Retry-After`
+            says in how many seconds to try again.
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Busy:
+                  value:
+                    detail: Organizations cannot be created right now. Try again shortly.
+                  summary: busy
+                Deploying:
+                  value:
+                    detail: Signup is unavailable for a moment. Try again shortly.
+                  summary: deploying
+          description: Organizations cannot be created right now. Try again after
+            `Retry-After` seconds.
+  /login:
+    post:
+      operationId: login
+      description: 'Answers an access token. Send it on every other call as `Authorization:
+        Bearer <access_token>`; on `/docs`, paste it into Authorize. It is valid for
+        `expires_in` seconds and cannot be renewed: log in again.'
+      summary: 'Log in: a token for an email and password'
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialsRequest'
+            examples:
+              Acme:
+                value:
+                  email: owner@acme.example
+                  password: a long passphrase only Acme knows
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Token'
+              examples:
+                Acme:
+                  value:
+                    access_token: eyJ...
+                    token_type: Bearer
+                    expires_in: 3600
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                NotAnEmail:
+                  value:
+                    email:
+                    - Enter a valid email address.
+                  summary: not an email
+          description: A field is missing or not an email.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Refused:
+                  value:
+                    detail: Invalid email or password.
+                  summary: refused
+          description: 'An unknown email and a wrong password: the same answer.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the limit of `/login` and `/signup` together. `Retry-After`
+            says in how many seconds to try again.
+  /me/organizations:
+    get:
+      operationId: me_organizations_list
+      description: 'Every organization you are a member of, by name, with your role
+        in each: `[]` for none. Not paginated. Use a `slug` from here in `/t/<slug>/`
+        URLs.'
+      summary: List your organizations
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Membership'
+              examples:
+                Acme:
+                  value:
+                  - slug: acme
+                    name: Acme
+                    role: owner
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/:
+    get:
+      operationId: organization_retrieve
+      description: 'The organization as you see it: its slug and name, your role,
+        and when it was created.'
+      summary: Get the organization
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+              examples:
+                Acme:
+                  value:
+                    slug: acme
+                    name: Acme
+                    role: owner
+                    created_at: '2026-11-25T09:00:00Z'
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/status:
+    get:
+      operationId: status_retrieve
+      description: |-
+        Each public monitor's state, uptime and p95 latency over 90 days, and its latest incidents. Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise; an incident opened or resolved shows at once.
+
+        Send the `ETag` of your copy back in `If-None-Match`: while nothing has changed the answer is a `304` with no body.
+
+        A page on any website may read it from a browser: every answer carries `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`, whatever the `Origin`. Never with credentials.
+      summary: The public status page
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: The organization's slug. Anyone may read an existing organization's
+          status; one that does not exist answers 404.
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: header
+        name: If-None-Match
+        schema:
+          type: string
+        description: The `ETag` of the copy you have.
+      tags:
+      - status
+      responses:
+        '200':
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: 'Weak: changes when what the page says changes.'
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-cache`: a copy is checked with Pulse first.'
+            Access-Control-Allow-Origin:
+              schema:
+                type: string
+              description: '`*`: any website may read it.'
+            Access-Control-Expose-Headers:
+              schema:
+                type: string
+              description: '`ETag`: a script may read it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusPage'
+              examples:
+                Acme:
+                  value:
+                    generated_at: '2026-11-25T09:41:07Z'
+                    window_days: 90
+                    monitors:
+                    - id: 5
+                      name: shop
+                      state: up
+                      uptime_percent: 99.95
+                      p95_latency_ms: 212
+                      incidents:
+                      - id: 12
+                        kind: availability
+                        cause: database upgrade
+                        opened_at: '2026-11-20T22:00:00Z'
+                        resolved_at: '2026-11-20T22:14:00Z'
+          description: ''
+        '304':
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: 'Weak: changes when what the page says changes.'
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-cache`: a copy is checked with Pulse first.'
+            Access-Control-Allow-Origin:
+              schema:
+                type: string
+              description: '`*`: any website may read it.'
+            Access-Control-Expose-Headers:
+              schema:
+                type: string
+              description: '`ETag`: a script may read it.'
+          description: Your copy is current. No body.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: No such organization.
+  /t/{slug}/monitors/:
+    get:
+      operationId: monitors_list
+      description: 'The monitors assigned to you in this organization, by id, each
+        with its latest check. Two kinds of page: without `after` (`limit` and `offset`,
+        or nothing) the answer has `count`, `next`, `previous` and `results`; with
+        `after`, only `next` and `results`. Follow `next` until it is null.'
+      summary: List your monitors
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Monitors per page, 20 unless given. Above 100 counts as 100;
+          0, a negative number or not a number counts as 20.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+        description: How many to skip, by id. Not a number counts as 0.
+      - in: query
+        name: after
+        schema:
+          type: integer
+          minimum: 0
+        description: 'The page after this monitor id: `0` for the first. Answers `next`
+          and `results` only, without `count`. Better for long lists: nothing is counted,
+          and a monitor deleted between two pages makes no other one skipped. With
+          `after`, `offset` is ignored.'
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitorListPage'
+              examples:
+                LimitAndOffset:
+                  value:
+                    count: 1
+                    next: null
+                    previous: null
+                    results:
+                    - id: 5
+                      name: shop
+                      url: https://shop.acme.example/health
+                      method: GET
+                      expected_status: 200
+                      timeout_s: 5
+                      interval_s: 60
+                      assertions: null
+                      is_public: true
+                      created_at: '2026-11-25T09:00:00Z'
+                      last_checked_at: '2026-11-25T09:41:00Z'
+                      next_check_at: '2026-11-25T09:42:00Z'
+                      maintenance_until: null
+                      latest_check:
+                        checked_at: '2026-11-25T09:41:00Z'
+                        ok: true
+                        status_code: 200
+                        latency_ms: 84
+                        error_type: null
+                  summary: limit and offset
+                After:
+                  value:
+                    next: https://pulse.example/t/acme/monitors/?after=5
+                    results:
+                    - id: 5
+                      name: shop
+                      url: https://shop.acme.example/health
+                      method: GET
+                      expected_status: 200
+                      timeout_s: 5
+                      interval_s: 60
+                      assertions: null
+                      is_public: true
+                      created_at: '2026-11-25T09:00:00Z'
+                      last_checked_at: '2026-11-25T09:41:00Z'
+                      next_check_at: '2026-11-25T09:42:00Z'
+                      maintenance_until: null
+                      latest_check:
+                        checked_at: '2026-11-25T09:41:00Z'
+                        ok: true
+                        status_code: 200
+                        latency_ms: 84
+                        error_type: null
+                  summary: after
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadAfter:
+                  value:
+                    after:
+                    - Must be the id of the last row seen, or 0 to start.
+                  summary: bad after
+          description: '`after` is not a number of 0 or more.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+    post:
+      operationId: monitors_create
+      description: Pulse checks it within about 10 seconds, then every `interval_s`.
+        It is assigned to you. Its URL's host must not be on a private or internal
+        address; a host that does not resolve yet is accepted.
+      summary: Create a monitor
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - monitors
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MonitorRequest'
+            examples:
+              Shop:
+                value:
+                  name: shop
+                  url: https://shop.acme.example/health
+                  timeout_s: 5
+                  interval_s: 60
+                  is_public: true
+                summary: shop
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Monitor'
+              examples:
+                Shop:
+                  value:
+                    id: 5
+                    name: shop
+                    url: https://shop.acme.example/health
+                    method: GET
+                    expected_status: 200
+                    timeout_s: 5
+                    interval_s: 60
+                    assertions: null
+                    is_public: true
+                    created_at: '2026-11-25T09:00:00Z'
+                    last_checked_at: null
+                    next_check_at: '2026-11-25T09:42:00Z'
+                    maintenance_until: null
+                    latest_check: null
+                  summary: shop
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                IntervalAboveADay:
+                  value:
+                    interval_s:
+                    - Ensure this value is less than or equal to 86400.
+                  summary: interval above a day
+                TimeoutNotBelowInterval:
+                  value:
+                    timeout_s:
+                    - Must be less than interval_s (20 s).
+                  summary: timeout not below interval
+                MaintenanceInThePast:
+                  value:
+                    maintenance_until:
+                    - Must be in the future. Send null to end maintenance now.
+                  summary: maintenance in the past
+                PrivateAddress:
+                  value:
+                    url:
+                    - This host is on a private or internal address, which Pulse does
+                      not check.
+                  summary: private address
+          description: A field is refused. Every field refused on its own is named
+            at once; `timeout_s` is compared with `interval_s` only once both are
+            valid.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A monitor named "shop" already exists.
+                  summary: name taken
+          description: Another monitor of the organization has this name, whoever
+            it is assigned to.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/monitors/{id}/:
+    get:
+      operationId: monitors_retrieve
+      description: One of your monitors, with its latest check.
+      summary: Get a monitor
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Monitor'
+              examples:
+                Shop:
+                  value:
+                    id: 5
+                    name: shop
+                    url: https://shop.acme.example/health
+                    method: GET
+                    expected_status: 200
+                    timeout_s: 5
+                    interval_s: 60
+                    assertions: null
+                    is_public: true
+                    created_at: '2026-11-25T09:00:00Z'
+                    last_checked_at: '2026-11-25T09:41:00Z'
+                    next_check_at: '2026-11-25T09:42:00Z'
+                    maintenance_until: null
+                    latest_check:
+                      checked_at: '2026-11-25T09:41:00Z'
+                      ok: true
+                      status_code: 200
+                      latency_ms: 84
+                      error_type: null
+                  summary: shop
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor, or
+            it is assigned to another member: both answer the same.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+    patch:
+      operationId: monitors_partial_update
+      description: |-
+        Changes the fields sent, the others stay. `timeout_s` must stay below `interval_s`, compared with the stored one when only one is sent.
+
+        Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded, but no incident opens or resolves and no alert is sent until then. After the deploy, send `null` to end it sooner.
+      summary: Change a monitor
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedMonitorRequest'
+            examples:
+              CheckEvery5Minutes:
+                value:
+                  interval_s: 300
+                summary: check every 5 minutes
+              MaintenanceForADeploy:
+                value:
+                  maintenance_until: '2026-11-25T10:30:00Z'
+                summary: maintenance for a deploy
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Monitor'
+              examples:
+                Shop:
+                  value:
+                    id: 5
+                    name: shop
+                    url: https://shop.acme.example/health
+                    method: GET
+                    expected_status: 200
+                    timeout_s: 5
+                    interval_s: 300
+                    assertions: null
+                    is_public: true
+                    created_at: '2026-11-25T09:00:00Z'
+                    last_checked_at: '2026-11-25T09:41:00Z'
+                    next_check_at: '2026-11-25T09:42:00Z'
+                    maintenance_until: null
+                    latest_check:
+                      checked_at: '2026-11-25T09:41:00Z'
+                      ok: true
+                      status_code: 200
+                      latency_ms: 84
+                      error_type: null
+                  summary: shop
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                IntervalAboveADay:
+                  value:
+                    interval_s:
+                    - Ensure this value is less than or equal to 86400.
+                  summary: interval above a day
+                TimeoutNotBelowInterval:
+                  value:
+                    timeout_s:
+                    - Must be less than interval_s (20 s).
+                  summary: timeout not below interval
+                MaintenanceInThePast:
+                  value:
+                    maintenance_until:
+                    - Must be in the future. Send null to end maintenance now.
+                  summary: maintenance in the past
+                PrivateAddress:
+                  value:
+                    url:
+                    - This host is on a private or internal address, which Pulse does
+                      not check.
+                  summary: private address
+          description: A field is refused. Every field refused on its own is named
+            at once; `timeout_s` is compared with `interval_s` only once both are
+            valid.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor, or
+            it is assigned to another member: both answer the same.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A monitor named "shop" already exists.
+                  summary: name taken
+          description: Another monitor of the organization has this name, whoever
+            it is assigned to.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+    delete:
+      operationId: monitors_destroy
+      description: The monitor, its checks, incidents and alerts. It cannot be undone.
+      summary: Delete a monitor
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor, or
+            it is assigned to another member: both answer the same.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/monitors/{id}/check/:
+    post:
+      operationId: monitors_check
+      description: 'Calls the monitor''s URL once, records the result like a scheduled
+        check and answers it. Always 200 once the monitor is found: a target that
+        is down is a result, with `ok` false and the reason in `error_type`. Takes
+        up to `timeout_s` seconds. No request body.'
+      summary: Check a monitor now
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckResult'
+              examples:
+                Up:
+                  value:
+                    ok: true
+                    status_code: 200
+                    latency_ms: 84
+                    error_type: null
+                  summary: up
+                Down:
+                  value:
+                    ok: false
+                    status_code: null
+                    latency_ms: 5003
+                    error_type: timeout
+                  summary: down
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor, or
+            it is assigned to another member: both answer the same.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/monitors/{id}/uptime/:
+    get:
+      operationId: monitors_uptime
+      description: The share of checks that passed and the 95th percentile of their
+        latency, over the last 7, 30 or 90 days. With no check in that time, both
+        are null.
+      summary: A monitor's uptime
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      - in: query
+        name: days
+        schema:
+          type: integer
+          enum:
+          - 30
+          - 7
+          - 90
+          default: 7
+        description: 'The window: 7, 30 or 90 days, 7 unless given.'
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Uptime'
+              examples:
+                30Days:
+                  value:
+                    days: 30
+                    uptime_percent: 99.95
+                    p95_latency_ms: 212
+                    checks: 43200
+                  summary: 30 days
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                OtherDays:
+                  value:
+                    days:
+                    - '"14" is not a valid choice.'
+                  summary: other days
+          description: '`days` is not 7, 30 or 90.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor, or
+            it is assigned to another member: both answer the same.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/monitors/{id}/incidents/:
+    post:
+      operationId: monitors_incidents_create
+      description: For an outage Pulse cannot see, such as a planned one; the body
+        may be empty. It is resolved like any other, once checks pass again (two in
+        a row unless the server is set otherwise), and its alerts go out the same
+        way. No call resolves it by hand. During maintenance it is opened all the
+        same, and stays open, the monitor `down` on the status page, until maintenance
+        has ended and checks pass.
+      summary: Open an incident by hand
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IncidentRequest'
+            examples:
+              Planned:
+                value:
+                  cause: database upgrade
+                summary: planned
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Incident'
+              examples:
+                Planned:
+                  value:
+                    id: 12
+                    monitor: 5
+                    kind: availability
+                    opened_at: '2026-11-25T22:00:00Z'
+                    resolved_at: null
+                    cause: database upgrade
+                  summary: planned
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                CauseTooLong:
+                  value:
+                    cause:
+                    - Ensure this field has no more than 255 characters.
+                  summary: cause too long
+          description: '`cause` is longer than 255 characters, or `kind` is not `availability`.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor, or
+            it is assigned to another member: both answer the same.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                AlreadyOpen:
+                  value:
+                    detail: Monitor 5 already has an open availability incident.
+                  summary: already open
+          description: An incident of this kind is already open on this monitor.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+components:
+  schemas:
+    CheckResult:
+      type: object
+      description: One check of the monitor's URL.
+      properties:
+        ok:
+          type: boolean
+          description: Whether the check passed.
+        status_code:
+          type: integer
+          nullable: true
+          description: null when no answer came.
+        latency_ms:
+          type: integer
+        error_type:
+          allOf:
+          - $ref: '#/components/schemas/ErrorTypeEnum'
+          nullable: true
+          description: 'Why it failed, null when it passed. `wrong_status`: not `expected_status`;
+            `assertion_failed`: a key of `assertions` missing or different; `blocked`:
+            the host is on a private or internal address; `error`: anything else,
+            such as TLS.'
+      required:
+      - error_type
+      - latency_ms
+      - ok
+      - status_code
+    CredentialsRequest:
+      type: object
+      description: An account's email and password.
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 254
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+      required:
+      - email
+      - password
+    DaysEnum:
+      enum:
+      - 7
+      - 30
+      - 90
+      type: integer
+    Error:
+      type: object
+      description: Every error but a 400.
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
+    ErrorTypeEnum:
+      enum:
+      - timeout
+      - connection_refused
+      - dns
+      - wrong_status
+      - assertion_failed
+      - blocked
+      - error
+      type: string
+    FieldErrors:
+      type: object
+      description: One list of messages per field that was refused.
+      additionalProperties:
+        type: array
+        items:
+          type: string
+    Health:
+      type: object
+      description: The process answers.
+      properties:
+        status:
+          $ref: '#/components/schemas/HealthStatusEnum'
+      required:
+      - status
+    HealthStatusEnum:
+      enum:
+      - ok
+      type: string
+    Incident:
+      type: object
+      description: 'An incident: a time the monitor was down.'
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        monitor:
+          type: integer
+          readOnly: true
+        kind:
+          $ref: '#/components/schemas/KindEnum'
+        opened_at:
+          type: string
+          format: date-time
+          readOnly: true
+        resolved_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: null while it is open.
+        cause:
+          type: string
+          description: Why, in a few words. Empty unless given.
+          maxLength: 255
+      required:
+      - cause
+      - id
+      - kind
+      - monitor
+      - opened_at
+      - resolved_at
+    IncidentRequest:
+      type: object
+      description: 'An incident: a time the monitor was down.'
+      properties:
+        kind:
+          $ref: '#/components/schemas/KindEnum'
+        cause:
+          type: string
+          description: Why, in a few words. Empty unless given.
+          maxLength: 255
+    KindEnum:
+      enum:
+      - availability
+      type: string
+    LatestCheck:
+      type: object
+      description: The monitor's newest check. null before its first one.
+      properties:
+        checked_at:
+          type: string
+          format: date-time
+        ok:
+          type: boolean
+        status_code:
+          type: integer
+          nullable: true
+        latency_ms:
+          type: integer
+        error_type:
+          allOf:
+          - $ref: '#/components/schemas/ErrorTypeEnum'
+          nullable: true
+      required:
+      - checked_at
+      - error_type
+      - latency_ms
+      - ok
+      - status_code
+    Membership:
+      type: object
+      description: An organization you are a member of, and your role there.
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        role:
+          allOf:
+          - $ref: '#/components/schemas/RoleEnum'
+          readOnly: true
+      required:
+      - name
+      - role
+      - slug
+    MethodEnum:
+      enum:
+      - GET
+      - HEAD
+      type: string
+    Monitor:
+      type: object
+      description: A URL Pulse checks every `interval_s` seconds, assigned to one
+        member.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          description: Unique in the organization.
+          maxLength: 100
+        url:
+          type: string
+          description: http or https. Its host must not be on a private or internal
+            address.
+          maxLength: 2048
+        method:
+          $ref: '#/components/schemas/MethodEnum'
+        expected_status:
+          type: integer
+          maximum: 599
+          minimum: 100
+          description: The status a passing check answers. Ignored when `assertions`
+            is set.
+        timeout_s:
+          type: integer
+          maximum: 30
+          minimum: 1
+          description: Seconds a check may take in all. Less than `interval_s`.
+        interval_s:
+          type: integer
+          maximum: 86400
+          minimum: 10
+          description: Seconds between checks, up to a day.
+        assertions:
+          type: object
+          additionalProperties:
+            type: string
+          minProperties: 1
+          maxProperties: 20
+          example:
+            status: ok
+          nullable: true
+          description: 'JSON keys and the string each must equal. When set, a check
+            asks for JSON, ignores the status code and passes only if every key has
+            its value. null: judge by `expected_status`.'
+        is_public:
+          type: boolean
+          description: Shown on the organization's public status page.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        last_checked_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: null before the first check.
+        next_check_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: When the next check is due.
+        maintenance_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: 'While in the future, checks run but no incident opens or resolves
+            and no alert is sent. A time without an offset is UTC. null: no maintenance.'
+        latest_check:
+          allOf:
+          - $ref: '#/components/schemas/LatestCheck'
+          readOnly: true
+          nullable: true
+      required:
+      - assertions
+      - created_at
+      - expected_status
+      - id
+      - interval_s
+      - is_public
+      - last_checked_at
+      - latest_check
+      - maintenance_until
+      - method
+      - name
+      - next_check_at
+      - timeout_s
+      - url
+    MonitorAfterPage:
+      type: object
+      description: A page asked for with `after`.
+      properties:
+        next:
+          type: string
+          format: uri
+          nullable: true
+          description: null on the last page. Follow it until then.
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Monitor'
+      required:
+      - next
+      - results
+    MonitorListPage:
+      anyOf:
+      - $ref: '#/components/schemas/MonitorPage'
+      - $ref: '#/components/schemas/MonitorAfterPage'
+    MonitorPage:
+      type: object
+      description: A page asked for with `limit` and `offset`.
+      properties:
+        count:
+          type: integer
+          description: How many there are in all.
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Monitor'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    MonitorRequest:
+      type: object
+      description: A URL Pulse checks every `interval_s` seconds, assigned to one
+        member.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Unique in the organization.
+          maxLength: 100
+        url:
+          type: string
+          minLength: 1
+          description: http or https. Its host must not be on a private or internal
+            address.
+          maxLength: 2048
+        method:
+          $ref: '#/components/schemas/MethodEnum'
+        expected_status:
+          type: integer
+          maximum: 599
+          minimum: 100
+          description: The status a passing check answers. Ignored when `assertions`
+            is set.
+        timeout_s:
+          type: integer
+          maximum: 30
+          minimum: 1
+          description: Seconds a check may take in all. Less than `interval_s`.
+        interval_s:
+          type: integer
+          maximum: 86400
+          minimum: 10
+          description: Seconds between checks, up to a day.
+        assertions:
+          type: object
+          additionalProperties:
+            type: string
+          minProperties: 1
+          maxProperties: 20
+          example:
+            status: ok
+          nullable: true
+          description: 'JSON keys and the string each must equal. When set, a check
+            asks for JSON, ignores the status code and passes only if every key has
+            its value. null: judge by `expected_status`.'
+        is_public:
+          type: boolean
+          description: Shown on the organization's public status page.
+        maintenance_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: 'While in the future, checks run but no incident opens or resolves
+            and no alert is sent. A time without an offset is UTC. null: no maintenance.'
+      required:
+      - interval_s
+      - name
+      - timeout_s
+      - url
+    Organization:
+      type: object
+      description: 'The organization as you see it: your role, and when it was created.'
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        role:
+          allOf:
+          - $ref: '#/components/schemas/RoleEnum'
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - name
+      - role
+      - slug
+    PatchedMonitorRequest:
+      type: object
+      description: A URL Pulse checks every `interval_s` seconds, assigned to one
+        member.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Unique in the organization.
+          maxLength: 100
+        url:
+          type: string
+          minLength: 1
+          description: http or https. Its host must not be on a private or internal
+            address.
+          maxLength: 2048
+        method:
+          $ref: '#/components/schemas/MethodEnum'
+        expected_status:
+          type: integer
+          maximum: 599
+          minimum: 100
+          description: The status a passing check answers. Ignored when `assertions`
+            is set.
+        timeout_s:
+          type: integer
+          maximum: 30
+          minimum: 1
+          description: Seconds a check may take in all. Less than `interval_s`.
+        interval_s:
+          type: integer
+          maximum: 86400
+          minimum: 10
+          description: Seconds between checks, up to a day.
+        assertions:
+          type: object
+          additionalProperties:
+            type: string
+          minProperties: 1
+          maxProperties: 20
+          example:
+            status: ok
+          nullable: true
+          description: 'JSON keys and the string each must equal. When set, a check
+            asks for JSON, ignores the status code and passes only if every key has
+            its value. null: judge by `expected_status`.'
+        is_public:
+          type: boolean
+          description: Shown on the organization's public status page.
+        maintenance_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: 'While in the future, checks run but no incident opens or resolves
+            and no alert is sent. A time without an offset is UTC. null: no maintenance.'
+    Ready:
+      type: object
+      description: Whether the process and what it needs answer.
+      properties:
+        status:
+          allOf:
+          - $ref: '#/components/schemas/ReadyStatusEnum'
+          description: '`ok` with 200 when every check answered, otherwise `unavailable`
+            with 503.'
+        checks:
+          $ref: '#/components/schemas/ReadyChecks'
+      required:
+      - checks
+      - status
+    ReadyCheckEnum:
+      enum:
+      - ok
+      - failed
+      type: string
+    ReadyChecks:
+      type: object
+      description: Each dependency, and whether it answered.
+      properties:
+        database:
+          $ref: '#/components/schemas/ReadyCheckEnum'
+        redis:
+          $ref: '#/components/schemas/ReadyCheckEnum'
+      required:
+      - database
+      - redis
+    ReadyStatusEnum:
+      enum:
+      - ok
+      - unavailable
+      type: string
+    RoleEnum:
+      enum:
+      - owner
+      type: string
+    SignedUp:
+      type: object
+      description: The new account, and the organization it now owns.
+      properties:
+        id:
+          type: integer
+        email:
+          type: string
+          format: email
+        created_at:
+          type: string
+          format: date-time
+        organization:
+          $ref: '#/components/schemas/Membership'
+      required:
+      - created_at
+      - email
+      - id
+      - organization
+    SignupRequest:
+      type: object
+      description: |-
+        A new account and the organization it owns, created together. The password
+        needs at least 8 characters, not only digits, not a common one and not close to
+        the email.
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 254
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+        organization_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        slug:
+          type: string
+          minLength: 1
+          description: 3 to 40 lowercase letters, digits and single hyphens, starting
+            with a letter. In every URL of the organization; it never changes.
+          maxLength: 40
+      required:
+      - email
+      - organization_name
+      - password
+      - slug
+    StateEnum:
+      enum:
+      - up
+      - down
+      type: string
+    StatusIncident:
+      type: object
+      description: One of the monitor's latest incidents.
+      properties:
+        id:
+          type: integer
+        kind:
+          $ref: '#/components/schemas/KindEnum'
+        cause:
+          type: string
+        opened_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: null while it is open.
+      required:
+      - cause
+      - id
+      - kind
+      - opened_at
+      - resolved_at
+    StatusMonitor:
+      type: object
+      description: A public monitor, as the status page shows it.
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        state:
+          allOf:
+          - $ref: '#/components/schemas/StateEnum'
+          description: '`down` while an incident is open.'
+        uptime_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Over `window_days`. null when there was no check.
+        p95_latency_ms:
+          type: integer
+          nullable: true
+        incidents:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusIncident'
+          description: The latest three, newest first.
+      required:
+      - id
+      - incidents
+      - name
+      - p95_latency_ms
+      - state
+      - uptime_percent
+    StatusPage:
+      type: object
+      description: The organization's public status page.
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        window_days:
+          type: integer
+        monitors:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusMonitor'
+          description: The organization's public monitors, by name.
+      required:
+      - generated_at
+      - monitors
+      - window_days
+    Token:
+      type: object
+      description: 'An access token, to send as `Authorization: Bearer <access_token>`.'
+      properties:
+        access_token:
+          type: string
+          description: Send it as `Bearer <token>`.
+        token_type:
+          $ref: '#/components/schemas/TokenTypeEnum'
+        expires_in:
+          type: integer
+          description: Seconds the token is valid for.
+      required:
+      - access_token
+      - expires_in
+      - token_type
+    TokenTypeEnum:
+      enum:
+      - Bearer
+      type: string
+    Uptime:
+      type: object
+      description: The monitor's checks over the last `days` days.
+      properties:
+        days:
+          $ref: '#/components/schemas/DaysEnum'
+        uptime_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Two decimals. null when there was no check.
+        p95_latency_ms:
+          type: integer
+          nullable: true
+          description: null when there was no check.
+        checks:
+          type: integer
+      required:
+      - checks
+      - days
+      - p95_latency_ms
+      - uptime_percent
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: The `access_token` from `POST /login`.
+tags:
+- name: accounts
+  description: Signing up and logging in.
+- name: organizations
+  description: Your organizations.
+- name: monitors
+  description: What Pulse checks, and the results.
+- name: status
+  description: The public status API.
+- name: health
+  description: Whether Pulse itself is up.

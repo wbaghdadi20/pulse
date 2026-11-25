@@ -6,7 +6,7 @@ from rest_framework.response import Response
 from core.throttling import AuthRateThrottle
 from core.views import PublicAPIView
 
-from . import services
+from . import openapi, services
 from .authentication import KEYWORD
 from .serializers import CredentialsSerializer, SignedUpSerializer, SignupSerializer
 
@@ -14,6 +14,7 @@ from .serializers import CredentialsSerializer, SignedUpSerializer, SignupSerial
 class SignupView(PublicAPIView):
     throttle_classes = [AuthRateThrottle]
 
+    @openapi.signup
     def post(self, request: Request) -> Response:
         serializer = SignupSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -26,6 +27,7 @@ class SignupView(PublicAPIView):
 class LoginView(PublicAPIView):
     throttle_classes = [AuthRateThrottle]
 
+    @openapi.login
     def post(self, request: Request) -> Response:
         serializer = CredentialsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
