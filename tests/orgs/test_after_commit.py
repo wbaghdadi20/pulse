@@ -130,11 +130,22 @@ def ruff(source: str, path: str) -> str:
         "from django.db.transaction import on_commit\n\non_commit(print)\n",
         "import django.db.transaction\n\ndjango.db.transaction.on_commit(print)\n",
         "from django.db import connection\n\nconnection.on_commit(print)\n",
+        "from django.db.transaction import on_commit as later\n\nlater(print)\n",
     ],
-    ids=["attribute", "imported-name", "module-path", "connection"],
+    ids=["attribute", "imported-name", "module-path", "connection", "aliased"],
 )
 def test_ruff_fails_on_a_module_that_calls_transaction_on_commit(source):
     assert "TID251" in ruff(source, "monitors/anywhere.py")
+
+
+def test_ruff_lets_a_module_call_a_tasks_delay_on_commit():
+    source = (
+        "from monitors.tasks import send_alert\n\n"
+        "send_alert.delay_on_commit(7)\n"
+        "send_alert.apply_async_on_commit(args=(7,))\n"
+    )
+
+    assert "All checks passed!" in ruff(source, "monitors/anywhere.py")
 
 
 def test_the_helper_itself_may_call_it():
