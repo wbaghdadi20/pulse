@@ -38,17 +38,18 @@ info:
 
     ## Requests
 
-    Request bodies are JSON, sent with `Content-Type: application/json`. Write URLs as
-    they are here: `/t/acme/monitors/` ends with a slash, `/t/acme/status` does not. A
-    URL missing its slash answers a redirect, which loses the body of a `POST`.
+    Request bodies are JSON, sent with `Content-Type: application/json`. An endpoint
+    that takes a body answers `415` to a form or multipart one. Write URLs as they are
+    here: `/t/acme/monitors/` ends with a slash, `/t/acme/status` does not. A URL
+    missing its slash answers a redirect, which loses the body of a `POST`.
 
     ## Errors
 
     Every error answer is JSON:
 
     - `400`: one list of messages per field that was refused, all of them at once:
-      `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A body
-      that is not JSON at all is the one 400 in the other shape:
+      `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A JSON
+      body that does not parse is the one 400 in the other shape:
       `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
     - Every other error: `{"detail": "<message>"}`.
 
@@ -57,8 +58,10 @@ info:
 
     - `405` `{"detail": "Method \"PUT\" not allowed."}`, with the methods allowed in
       `Allow`.
-    - `415` `{"detail": "Unsupported media type \"text/plain\" in request."}`: a body
-      of a type Pulse does not read.
+    - `415`
+      `{"detail": "Unsupported media type \"application/x-www-form-urlencoded\" in request."}`:
+      on an endpoint that takes a body, one that is not JSON, such as a form (what
+      `curl -d` sends) or multipart.
     - `500` `{"detail": "Server error."}`: a fault in Pulse. The details are in Pulse's
       log only, under the answer's `X-Request-ID`.
 
