@@ -9,11 +9,16 @@ import os
 from typing import Any
 
 import django
-from celery.signals import setup_logging
+from celery.signals import import_modules, setup_logging
 from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
 from tenant_schemas_celery.app import CeleryApp
 
+from core.startup import check_settings_at_start
+
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+
+logger = logging.getLogger(__name__)
 
 
 class PulseApp(CeleryApp):  # type: ignore[misc]
@@ -30,6 +35,19 @@ class PulseApp(CeleryApp):  # type: ignore[misc]
 app = PulseApp("pulse", task_cls="orgs.worker:OrganizationTask")
 app.config_from_object("django.conf:settings", namespace="CELERY")
 app.autodiscover_tasks()
+
+
+@import_modules.connect(sender=app)
+def check_settings(**kwargs: Any) -> None:
+    """The worker and beat send this once as they start, after Celery's Django
+    fixup ran django.setup() and before either connects to the broker."""
+    try:
+        check_settings_at_start()
+    except ImproperlyConfigured as error:
+        # Logged through settings.LOGGING (django.setup() ran), then a plain exit:
+        # an exception would add the signal's traceback and Celery's to the message.
+        logger.critical("%s", error)
+        raise SystemExit(1) from None
 
 
 @setup_logging.connect
