@@ -46,11 +46,15 @@ CORS_ROUTES = {"status-page"}
 @dataclass(frozen=True)
 class Case:
     """What an active member of acme gets; `public`: everyone gets it. In `body`,
-    "{caller}" becomes the caller's name, for bodies that must differ per caller."""
+    "{caller}" becomes the caller's name, for bodies that must differ per caller.
+    `docs`: the API's documentation, whose examples are in acme's names; it holds
+    no data, so instead of no other organization's secrets every caller gets the
+    same bytes."""
 
     member: int
     body: dict[str, Any] | None = None
     public: bool = False
+    docs: bool = False
 
 
 TENANT_CASES: dict[tuple[str, str], Case] = {
@@ -102,6 +106,15 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("my-organizations", "get"): Case(200, public=True),
     ("my-organizations", "head"): Case(200, public=True),
     ("my-organizations", "options"): Case(200, public=True),
+    ("schema", "get"): Case(200, public=True, docs=True),
+    ("schema", "head"): Case(200, public=True, docs=True),
+    ("schema", "options"): Case(200, public=True, docs=True),
+    ("docs", "get"): Case(200, public=True, docs=True),
+    ("docs", "head"): Case(200, public=True, docs=True),
+    ("docs", "options"): Case(200, public=True, docs=True),
+    ("redoc", "get"): Case(200, public=True, docs=True),
+    ("redoc", "head"): Case(200, public=True, docs=True),
+    ("redoc", "options"): Case(200, public=True, docs=True),
 }
 
 
@@ -314,6 +327,7 @@ def problems_with(
     ]
     for name, method in sorted(allowed & set(cases)):
         case = cases[name, method]
+        first_body: bytes | None = None
         for caller in callers:
             response = call(
                 caller.client, method, paths[name], filled(case.body, caller.name)
@@ -332,6 +346,11 @@ def problems_with(
                 if comparable(response) != comparable(unknown):
                     problems.append(f"{gets}: not the same answer as for {nowhere}")
             # The status API shows its own organization to anyone, nothing else.
+            if case.docs:
+                first_body = first_body or response.content
+                if response.content != first_body:
+                    problems.append(f"{gets}: not the same bytes as for the member")
+                continue
             may_see = caller.slugs | ({slug} if case.public and slug else set())
             # A token is random text, and four letters of it could spell a slug.
             body = response.content.decode().replace(token_in(response), "")
