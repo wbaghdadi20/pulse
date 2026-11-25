@@ -8,6 +8,7 @@ from django.utils import timezone
 from .validators import validate_http_url
 
 MAX_TIMEOUT_S = 30
+MAX_INTERVAL_S = 86_400  # a day
 
 
 class Monitor(models.Model):
@@ -36,7 +37,9 @@ class Monitor(models.Model):
     timeout_s = models.PositiveSmallIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(MAX_TIMEOUT_S)]
     )
-    interval_s = models.PositiveIntegerField(validators=[MinValueValidator(10)])
+    interval_s = models.PositiveIntegerField(
+        validators=[MinValueValidator(10), MaxValueValidator(MAX_INTERVAL_S)]
+    )
     # Optional: {"<json key>": "<expected value>", ...}. When set, the check asks for
     # JSON, ignores the status code and judges the body by these keys only, so a
     # deep health check can be "up" while components we don't care about fail.
@@ -62,6 +65,12 @@ class Monitor(models.Model):
             models.CheckConstraint(
                 condition=Q(timeout_s__lt=F("interval_s")),
                 name="ck_monitor_timeout_below_interval",
+            ),
+            # Also a validator; here too for writers that skip the serializer, and
+            # as proof that no stored row is above it (docs/adr/0003).
+            models.CheckConstraint(
+                condition=Q(interval_s__lte=MAX_INTERVAL_S),
+                name="ck_monitor_interval_at_most_day",
             ),
         ]
 
