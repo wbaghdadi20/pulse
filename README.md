@@ -116,7 +116,8 @@ How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
    ```
 
    `url` is the address as Pulse's containers see it, so the service name
-   `shop`, not `localhost`. The fields and the other endpoints are under _API_.
+   `shop`, not `localhost`. The fields and the other endpoints are at
+   http://localhost:8100/docs (_API_).
 
 10. Open the status page, which needs no login:
 
@@ -208,140 +209,43 @@ the commands it runs, and they are the ones in the table above and in
 
 ## API
 
-Built with Django REST framework. Every endpoint is described, with its fields,
-errors and examples, at http://localhost:8100/docs (_API documentation_ below).
-The first six endpoints of the table are public, and so are the docs. Every
-other one needs `Authorization: Bearer <token>`: without a valid token it answers
-401. Endpoints about the person or the process are at the root (`/signup`,
-`/login`, `/me/...`); the organization itself and everything about its monitors
-are under `/t/<slug>/`, and run in that organization's schema. Every response
-carries an `X-Request-ID` header (see _Logs_), and every answer with a body is JSON
-except the live status page.
+Built with Django REST framework. Every endpoint is described in the OpenAPI
+schema, with its fields and limits, its answers and errors, and examples:
 
-**The response contract.** Every `/t/<slug>/` URL answers in this order:
+- http://localhost:8100/docs, to read it and try calls (_API documentation_
+  below);
+- [`docs/openapi.yaml`](docs/openapi.yaml), the same schema committed with the
+  code, to read without running Pulse or to generate a client.
 
-1. A slug that does not exist: 404 for everyone, with a token or without.
-2. The status API of an existing organization (`/t/<slug>/status`,
-   `/t/<slug>/status/live`): 200, no token needed (`OPTIONS /t/<slug>/status`, the
-   browser's preflight, is a 204).
-3. Any other endpoint with no token or an invalid one: 401.
-4. A valid token that is not an active member of the organization: 404.
-5. A member whose role does not allow the action: 403 (comes with roles, ticket 3).
+What holds for every endpoint is written once, at the top of `/docs`: the order
+in which a `/t/<slug>/` URL answers, the error shapes, the rate limits and the
+request ids. This section is only how to make a first call.
 
-The 404s of rows 1 and 4 are the same answer, `{"detail": "Not found."}`, with the
-same headers: a non-member cannot tell an organization they are not in from one
-that does not exist. Slugs are not secret, though: every organization's status
-page is public. Inside the organization, a monitor assigned to someone else is a
-404 too, the same as an id never used. `tests/orgs/test_every_route.py` calls
-every route with every method it allows as a member, as a member of another
-organization and as a person in no organization; a new endpoint fails it until it
-has a case there.
+**Getting started**: _Quick start_ above, steps 8 to 10, signs up, logs in, adds a
+monitor and reads the status page.
 
-| Method + URL                                | Does                                              | Success | Errors        |
-| ------------------------------------------- | ------------------------------------------------- | ------- | ------------- |
-| `GET /health`                               | liveness: the process answers                     | 200     |               |
-| `GET /ready`                                | readiness: Postgres and Redis answer too          | 200     | 503           |
-| `GET /t/<slug>/status`                      | the organization's public status page: state, 90-day uptime, p95, latest incidents of its public monitors. Any website's page may read it (_Status page_) | 200 | 404 |
-| `GET /t/<slug>/status/live`                 | the status page as HTML, for a browser: updates by itself | 200 | 404       |
-| `POST /signup`                              | create an account and its organization: `email`, `password`, `organization_name`, `slug`. Answers the account and `organization` (`slug`, `name`, `role`) | 201 | 400, 409, 429, 503 |
-| `POST /login`                               | exchange `email` and `password` for a token       | 200     | 400, 401, 429 |
-| `GET /me/organizations`                     | the organizations you are a member of, by name: `[{"slug", "name", "role"}]`, `[]` for none. Not paginated | 200 | 401 |
-| `GET /t/<slug>/`                            | your organization: `slug`, `name`, your `role`, `created_at` | 200 | 404 |
-| `POST /t/<slug>/monitors/`                  | create a monitor                                  | 201     | 400, 409      |
-| `GET /t/<slug>/monitors/?limit&offset` or `?after` | list monitors (paginated)                         | 200     | 400           |
-| `GET /t/<slug>/monitors/<id>/`              | get one monitor                                   | 200     | 404           |
-| `PATCH /t/<slug>/monitors/<id>/`            | change some fields (incl. `maintenance_until`)    | 200     | 400, 404, 409 |
-| `DELETE /t/<slug>/monitors/<id>/`           | delete a monitor                                  | 204     | 404           |
-| `POST /t/<slug>/monitors/<id>/check/`       | call the monitor's URL once and record the result | 200     | 404           |
-| `GET /t/<slug>/monitors/<id>/uptime/?days=7\|30\|90` | uptime %, p95 latency and check count             | 200     | 400, 404      |
-| `POST /t/<slug>/monitors/<id>/incidents/`   | open an incident by hand                          | 201     | 404, 409      |
-| `GET /schema`                               | the OpenAPI schema, YAML; `?format=json` for JSON. Public | 200 | 429      |
-| `GET /docs`                                 | the API's docs, Swagger UI: try calls from the page. Public | 200 | 429   |
-| `GET /redoc`                                | the same docs, ReDoc: one long page. Public       | 200     | 429           |
+**Authentication.** `/health`, `/ready`, `/signup`, `/login`, the status API and
+the docs need no token. Everything else needs `Authorization: Bearer <token>`,
+with the `access_token` that `POST /login` answers, valid for an hour; without
+it, or with an expired one, the answer is 401. In DRF terms, FastAPI's
+`get_current_user` dependency is an authentication class
+(`accounts.authentication.JWTAuthentication`) plus `IsAuthenticated` as the
+default permission ([ADR 0013](docs/adr/0013-authentication.md)).
 
-Example:
+**A minimal request**, with `$TOKEN` from _Quick start_ and the organization
+`my-team`:
 
 ```bash
-curl -X POST http://localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"name": "httpbin", "url": "https://httpbin.org/get", "timeout_s": 5, "interval_s": 30}'
+curl -s localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
 ```
 
-Conventions:
+It answers `{"count": 1, "next": null, "previous": null, "results": [...]}`, the
+organization's monitors. Request bodies are JSON (`-H 'Content-Type: application/json'`);
+a form, which is what `curl -d` sends without that header, answers 415.
 
-- **Login** returns `{"access_token": ..., "token_type": "Bearer", "expires_in": 3600}`.
-  A wrong password and an unknown email get the same 401. The ticket's FastAPI
-  dependency `get_current_user` is, in DRF, an authentication class
-  (`accounts.authentication.JWTAuthentication`) plus `IsAuthenticated` as the
-  default permission. [ADR 0013](docs/adr/0013-authentication.md).
-- **Organizations.** Signing up creates an organization with you as its owner
-  (`owner` is the only role so far). Its slug is in every URL of the
-  organization and never changes. One account can be a member of several
-  organizations. [ADR 0026](docs/adr/0026-schema-per-tenant.md).
-- **A monitor belongs to its organization and is assigned to whoever created
-  it.** The assignee is the caller's membership, from the token, never from the
-  body. Names are unique in the organization: a name a colleague uses is a 409
-  that does not say whose. [ADR 0014](docs/adr/0014-ownership.md).
-- **`is_public`** (default `false`) puts a monitor on its organization's status page.
-- **`timeout_s` must be less than `interval_s`.** A PATCH of one is compared with
-  the stored other. Otherwise the answer is a 400, under `timeout_s` whichever was
-  sent: `{"timeout_s": ["Must be less than interval_s (10 s)."]}`.
-  [ADR 0008](docs/adr/0008-one-check-per-interval.md).
-- **`interval_s` is 10 to 86,400 s (24 hours).** Above that the answer is a 400 on
-  `interval_s`, `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`,
-  together with any other field's error. A longer interval is more often a mistake
-  in units (600000 for 600) than a wish: an outage would be noticed after three of
-  them (_Choosing N and M_).
-- **Monitor URLs must be on a public address.** A host that resolves to a private,
-  loopback, link-local or otherwise internal address is refused with a 400 when
-  the monitor is created or edited, and a check of one that turns internal later
-  records `blocked`. Your own targets are the exception, by name:
-  `PULSE_ALLOWED_PRIVATE_HOSTS`. Redirects are not followed: a 3xx is the result.
-  [ADR 0015](docs/adr/0015-ssrf-guard.md).
-- **Rate limits** are per client address and per clock minute: 60 requests on the
-  API, 5 on `/login` and `/signup` together. Over the limit is a 429 with
-  `Retry-After`. `/health` and the status page are not limited. One count per
-  client, however many organizations it calls.
-  [ADR 0016](docs/adr/0016-rate-limiting.md).
-
-- **Invalid input returns 400** with one message per field. That is DRF's
-  convention (FastAPI uses 422).
-- **Errors are JSON**, whatever the `Accept` header asks for: `{"detail": ...}`,
-  or one message per field for a 400. That includes what Django answers before
-  or after DRF: an unknown path (404 `{"detail": "Not found."}`), an unhandled
-  error (500 `{"detail": "Server error."}`, its traceback only in the log), a host
-  not in `DJANGO_ALLOWED_HOSTS` (400), a refused CSRF token (403). There is no
-  browsable API: it answered browsers in HTML and cannot send a Bearer token.
-  With `DJANGO_DEBUG=true` (development), three answers are Django's HTML debug
-  pages instead: an unknown path (404, with the URL list), a refused request such
-  as a host not allowed (400) and an unhandled error (500), both with the
-  traceback. An unknown slug's 404 and a refused CSRF token's 403 are JSON either
-  way. [ADR 0002](docs/adr/0002-layering.md).
-- **URLs end with a slash** (`/t/<slug>/monitors/`), the Django convention. A `POST` without
-  the slash fails, because Django can't redirect a `POST` and keep its body.
-- **Pagination** uses `?limit=` (default 20, max 100) and `?offset=`. The response is
-  `{"count": <total>, "next": <url>, "previous": <url>, "results": [...]}`.
-- **Keyset pagination** is the alternative: `?after=<last id seen>` (`0` to start)
-  returns `{"next": <url>, "results": [...]}`, ordered by id. Follow `next` until
-  it is `null`. It is the better choice when the list is long or changing:
-  `OFFSET 499000` on a 500,000-row table reads 499,020 rows (68 ms) where
-  `WHERE id > 499000` reads 20 (0.07 ms), there is no `COUNT(*)`, and a row
-  deleted between two requests cannot make the next page skip one. Offset is the
-  better choice when a client needs the total or wants to jump to a page.
-  [ADR 0011](docs/adr/0011-keyset-pagination.md).
-- **"Check now" always returns 200.** A target that is down is a result, not an
-  error in Pulse. `error_type` is one of `timeout`, `connection_refused`, `dns`,
-  `wrong_status`, `assertion_failed`, `blocked` (the host is on an internal
-  address), or `error` (anything else, e.g. a TLS failure).
-  `timeout` covers both a target that goes silent and one that keeps sending but
-  has not finished within `timeout_s` in total
-  ([ADR 0010](docs/adr/0010-check-deadline.md)).
-- **JSON assertions** (optional field `assertions`): `{"<key>": "<expected value>"}`.
-  When set, the check sends `Accept: application/json`, ignores the status code and
-  passes only if every listed key has its expected value; otherwise `error_type` is
-  `assertion_failed`. Built for deep health checks that answer 500 because of a
-  component nobody cares about (see _shop_ below). Only flat string values, at
-  most 20 keys.
+With `DJANGO_DEBUG=true` (development), an unknown path, a refused request such as
+a host not allowed, and an unhandled error answer Django's HTML debug pages
+instead of JSON ([ADR 0002](docs/adr/0002-layering.md)).
 
 ### API documentation
 
