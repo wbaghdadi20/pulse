@@ -1,7 +1,7 @@
 from typing import Any
 
 from django.db import IntegrityError
-from django.db.models import Aggregate, FloatField
+from django.db.models import Aggregate, CharField, FloatField
 from django.db.models.expressions import Combinable
 
 
@@ -33,3 +33,8 @@ def violated_constraint(exc: IntegrityError) -> str | None:
     """
     diag = getattr(exc.__cause__, "diag", None)
     return getattr(diag, "constraint_name", None)
+
+
+class FixedCharField(CharField):  # type: ignore[type-arg]
+    def db_type(self, connection: Any) -> str:
+        return f"char({self.max_length})"
