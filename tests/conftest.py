@@ -6,7 +6,9 @@ rolled back afterwards, so each test starts from empty tables.
 
 Every test database also holds the template schema and two organizations, acme and
 globex, created once and committed. A test that uses the database runs inside acme's
-schema, and its clients call /t/acme/... (docs/adr/0026).
+schema, and its clients call /t/acme/... (docs/adr/0026). A test of the tick, the
+roll-up or migrate_all is marked `starts_in_public`: a worker and manage.py start
+there.
 """
 
 import fcntl
@@ -16,10 +18,12 @@ import socket
 import tempfile
 import threading
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import celery
 import httpx
 import psycopg
 import pytest
@@ -28,9 +32,10 @@ from django.apps import apps
 from django.conf import settings as django_settings
 from django.core.cache import cache, caches
 from django.core.management.color import no_style
-from django.db import connection
+from django.db import connection, models
 from django.test.utils import setup_databases, teardown_databases
 from django.urls import Resolver404, resolve
+from django_tenants.utils import schema_context
 from hypothesis import settings as hypothesis_settings
 from psycopg import sql
 from rest_framework.test import APIClient
@@ -42,7 +47,7 @@ from monitors.models import Monitor
 from orgs import middleware, slugs
 from orgs import services as orgs
 from orgs.models import Membership, Organization
-from orgs.tenancy import current_schema, in_organization
+from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
 
 # Property tests: a fast everyday profile, a thorough one for CI.
 # Select with HYPOTHESIS_PROFILE=ci pytest
@@ -183,9 +188,16 @@ def uses_database(request: pytest.FixtureRequest) -> bool:
 
 @pytest.fixture(autouse=True)
 def in_tenant(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Every test that touches the database runs inside acme's schema."""
+    """Every test that touches the database runs inside acme's schema, unless it is
+    marked `starts_in_public`."""
     if not uses_database(request):
         yield
+        return
+    if request.node.get_closest_marker("starts_in_public") is not None:
+        # Not in_public(): from public it would not come back there after a test
+        # that left the connection in another schema.
+        with schema_context(PUBLIC_SCHEMA):
+            yield
         return
     with request.getfixturevalue("acme"):
         yield
@@ -218,17 +230,51 @@ def empty_tenant_tables() -> None:
             cursor.execute(statement)
 
 
+def shared_models() -> list[type[models.Model]]:
+    """Every model with a table in public: those of the apps in SHARED_APPS, the
+    many-to-many tables included."""
+    return [
+        model
+        for config in apps.get_app_configs()
+        if config.name in django_settings.SHARED_APPS
+        for model in config.get_models(include_auto_created=True)
+        if model._meta.managed and not model._meta.proxy
+    ]
+
+
+def rows_in_public() -> dict[type[models.Model], set[Any]]:
+    with in_public():
+        return {
+            model: set(model._base_manager.values_list("pk", flat=True))
+            for model in shared_models()
+        }
+
+
+def clean_public(before: dict[type[models.Model], set[Any]]) -> list[str]:
+    """Delete the rows of public a test added; one line per table it changed."""
+    changed = []
+    after = rows_in_public()
+    with in_public():
+        for model, rows in after.items():
+            added, removed = rows - before[model], before[model] - rows
+            if added or removed:
+                changed.append(f"{model._meta.db_table}: +{added} -{removed}")
+            if added:
+                model._base_manager.filter(pk__in=added).delete()
+    return changed
+
+
 @pytest.fixture
 def committed(django_db_setup, django_db_blocker) -> Iterator[Organization]:
     """No test transaction, for a test that needs a second connection to see its rows.
 
-    Runs in acme, and may write acme's tables only: they are emptied afterwards, and
-    the test fails if it left anything behind in public.
+    Runs in acme, and may write acme's tables only: they are emptied afterwards. A
+    row the test left in any table of public is deleted, and the test fails; so it
+    does if it removed one.
     """
-    shared = (User, Membership, Organization)
     with django_db_blocker.unblock():
         assert on_test_database(), connection.settings_dict["NAME"]
-        before = [model.objects.count() for model in shared]
+        before = rows_in_public()
         org = organization("acme")
         with org:
             empty_tenant_tables()  # whatever an interrupted run left
@@ -236,7 +282,7 @@ def committed(django_db_setup, django_db_blocker) -> Iterator[Organization]:
                 yield org
             finally:
                 empty_tenant_tables()
-        assert [model.objects.count() for model in shared] == before
+        assert clean_public(before) == []
 
 
 @pytest.fixture
@@ -262,6 +308,33 @@ def template_being_migrated(settings) -> Iterator[None]:
     yield
     done.set()
     thread.join(10)
+
+
+@dataclass(frozen=True)
+class Published:
+    task: str
+    args: tuple[Any, ...]
+    headers: dict[str, Any]
+    options: dict[str, Any]
+
+    @property
+    def schema(self) -> Any:
+        """The _schema_name header: the schema the worker runs the task in."""
+        return self.headers.get("_schema_name")
+
+
+@pytest.fixture
+def published(monkeypatch: pytest.MonkeyPatch) -> list[Published]:
+    """Every message as it would reach the broker, headers included, instead of
+    sending it: below tenant-schemas-celery's CeleryApp, which adds the schema."""
+    sent: list[Published] = []
+
+    def send_task(self, name, args=None, kwargs=None, **options):
+        headers = options.pop("headers", None) or {}
+        sent.append(Published(name, tuple(args or ()), dict(headers), options))
+
+    monkeypatch.setattr(celery.Celery, "send_task", send_task)
+    return sent
 
 
 class TenantClient(APIClient):

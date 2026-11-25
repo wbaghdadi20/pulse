@@ -392,17 +392,21 @@ def test_counts_over_a_month_do_not_change_when_checks_are_rolled_up_and_deleted
 # --- through the API and the task ---------------------------------------------------
 
 
-def test_the_task_sums_up_then_deletes(monitor):
+@pytest.mark.starts_in_public
+def test_the_task_sums_up_then_deletes(acme):
     now = timezone.now()
-    add_check(monitor, now - timedelta(days=8))
-    add_check(monitor, now - timedelta(days=1))
+    with acme:
+        monitor = create_monitor()
+        add_check(monitor, now - timedelta(days=8))
+        add_check(monitor, now - timedelta(days=1))
 
-    add_check(monitor, now - timedelta(days=100))
+        add_check(monitor, now - timedelta(days=100))
 
     tasks.roll_up_checks()
 
-    assert CheckHour.objects.count() == 2  # the hour from 100 days ago is gone again
-    assert Check.objects.count() == 1
+    with acme:
+        assert CheckHour.objects.count() == 2  # the hour from 100 days ago is gone
+        assert Check.objects.count() == 1
 
 
 def test_uptime_over_30_days_outlives_the_raw_checks(api, monitor):
