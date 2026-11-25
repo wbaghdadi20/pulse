@@ -1,8 +1,9 @@
 # Security
 
-Six attacks on Pulse, each one tried against the running stack before it was fixed.
+Seven attacks on Pulse, each one tried against the running stack before it was fixed.
 The outputs are copied from those runs. Decisions and their alternatives are in
-ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiting.md).
+ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiting.md)
+and [0027](docs/adr/0027-cors-for-the-status-api.md).
 
 | # | Attack | Fixed by |
 | - | ------ | -------- |
@@ -12,6 +13,7 @@ ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiti
 | 4 | [Guessing passwords](#4-guessing-passwords) | 5 attempts a minute per address |
 | 5 | [Setting the owner from the body (mass assignment)](#5-setting-the-owner-from-the-body-mass-assignment) | nothing to fix; pinned by a test |
 | 6 | [SQL injection](#6-sql-injection) | bound parameters |
+| 7 | [Reading Pulse from another site (CORS)](#7-reading-pulse-from-another-site-cors) | nothing to fix; CORS on the public status API only, never credentials |
 
 ## 1. Using the API without logging in
 
@@ -313,6 +315,83 @@ formatted into the text; django-tenants quotes the ones in its SQL itself.
 and `tests/accounts/test_signup_organization.py`, sends
 `x"; DROP SCHEMA public CASCADE; --` and others through the service and `/signup`,
 and asserts that no query ran at all.
+
+## 7. Reading Pulse from another site (CORS)
+
+**Attack.** A page on `https://evil.example` runs a script in a visitor's browser
+that reads Pulse's answers: an organization's status API, `/t/acme/status`, or any
+other endpoint, with whatever the browser would send along.
+
+**What I tried.** `curl -D -` with `Origin: https://evil.example` on Acme's and
+Globex's status API, on the 304, on the preflight (`OPTIONS`) and, with Acme's
+token, on `/t/acme/monitors/` and `/t/acme/`. Then a headless Chromium on
+`http://localhost:18612` calling Pulse on `http://127.0.0.1:18611`: the status
+API, the same with `credentials: "include"`, and `/t/acme/monitors/` without a
+token and with Acme's.
+
+**What happened before.** No answer carried any CORS header, the preflight
+included (a 200 with DRF's description of the view), so no page on another site
+could read anything: the browser keeps the answer from the script. That was safe,
+and also meant a customer could not show its status on its own site.
+
+**What Pulse does now.** Only the status API answers other sites, and to every
+one of them the same way, because it holds only public data
+([ADR 0027](docs/adr/0027-cors-for-the-status-api.md)). Other headers left out:
+
+```
+Origin: https://evil.example                    ->  /t/acme/status
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag
+
+Origin: https://evil.example, If-None-Match     ->  /t/acme/status
+HTTP/1.1 304 Not Modified
+ETag: W/"99dcbeb4dcab3f1004565e8fe0c159c4"
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag
+
+Origin: https://evil.example                    ->  OPTIONS /t/acme/status
+HTTP/1.1 204 No Content
+Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+Access-Control-Allow-Headers: If-None-Match
+Access-Control-Max-Age: 600
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag
+
+Origin: https://evil.example (with acme's token) -> /t/acme/monitors/
+HTTP/1.1 200 OK
+Content-Type: application/json                     <- no Access-Control-* header
+```
+
+In the browser, the script read the status and its `ETag` (200, then 304 when it
+sent the `ETag` back), and was refused the rest. Chromium's console:
+
+```
+credentials: "include":
+Access to fetch at 'http://127.0.0.1:18611/t/acme/status' from origin 'http://localhost:18612' has been blocked by CORS policy: The value of the 'Access-Control-Allow-Origin' header in the response must not be the wildcard '*' when the request's credentials mode is 'include'.
+
+/t/acme/monitors/ without a token:
+Access to fetch at 'http://127.0.0.1:18611/t/acme/monitors/' from origin 'http://localhost:18612' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.
+
+/t/acme/monitors/ with Acme's token (the browser asks first with OPTIONS):
+Access to fetch at 'http://127.0.0.1:18611/t/acme/monitors/' from origin 'http://localhost:18612' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource.
+```
+
+- A site reads nothing curl cannot already read: the page holds only public
+  monitors, and no cookie or token goes with the request.
+- Never `Access-Control-Allow-Credentials`; browsers refuse `*` with credentials
+  anyway.
+- No other endpoint sends CORS headers; the rest need a token and are not meant
+  for browsers on other sites.
+- Any site can show any organization's status from a script. A server could
+  always do that, so a list of allowed sites would not have stopped it.
+
+**The test.** `tests/monitors/test_status_cors.py`: the same headers on the 200,
+the 304, HEAD and the preflight for no `Origin`, a customer's, another and `null`;
+no `Allow-Credentials`; no query for any of it; a JSON 404 without CORS for an
+unknown slug. `tests/orgs/test_every_route.py` sends an `Origin` on every route
+and method, as every caller, and fails if anything but the status API answers
+with an `Access-Control-` header, refused methods (405) included.
 
 ## Secrets
 
