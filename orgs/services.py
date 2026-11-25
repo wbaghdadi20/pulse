@@ -19,10 +19,10 @@ from django.core.management import call_command
 from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.migrations.loader import MigrationLoader
 from django.db.models import QuerySet
-from psycopg import errors, sql
+from psycopg import sql
 
 from accounts.models import User, session_is_open
-from core.db import violated_constraint
+from core.db import lock_not_granted, time_out_lock_waits, violated_constraint
 
 from . import lookup, schemas, slugs
 from .errors import (
@@ -82,14 +82,12 @@ def bounded_lock_waits() -> Iterator[None]:
     PULSE_SIGNUP_LOCK_TIMEOUT_MS raises OrganizationsBusy, a 503."""
     assert connection.in_atomic_block, "set_config(..., true) lasts one transaction"
     try:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT set_config('lock_timeout', %s, true)",
-                [f"{settings.PULSE_SIGNUP_LOCK_TIMEOUT_MS}ms"],
-            )
+        time_out_lock_waits(
+            connection, settings.PULSE_SIGNUP_LOCK_TIMEOUT_MS, transaction_only=True
+        )
         yield
     except OperationalError as exc:
-        if isinstance(exc.__cause__, errors.LockNotAvailable):
+        if lock_not_granted(exc):
             raise OrganizationsBusy from exc
         raise
 
