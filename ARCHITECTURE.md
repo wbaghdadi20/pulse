@@ -171,7 +171,7 @@ can be merged, and a version tag on `main` publishes that image.
 ```mermaid
 flowchart LR
     pr["<b>Pull request</b><br/>or push to main"]
-    ci["<b>CI</b><br/>[GitHub Actions: ci.yml]<br/>ruff, mypy, migrations check,<br/>pytest with Postgres and Redis<br/>as service containers,<br/>build the image and run it"]
+    ci["<b>CI</b><br/>[GitHub Actions: ci.yml]<br/>ruff, mypy, migrations check,<br/>API schema current,<br/>pytest with Postgres and Redis<br/>as service containers,<br/>build the image and run it"]
     tag["<b>Tag vX.Y.Z</b><br/>on main"]
     release["<b>Release</b><br/>[GitHub Actions: release.yml]<br/>CI again on the tagged commit,<br/>then build and push"]
     registry[("<b>ghcr.io/wbaghdadi20/pulse</b><br/>[Container registry]<br/>:vX.Y.Z and :latest")]
@@ -187,6 +187,8 @@ flowchart LR
 The `Dockerfile` has two targets: `runtime`, the published one, with only what
 runs, and `dev`, with the test and lint tools and the whole repository, which
 `compose.override.yaml` builds ([ADR 0019](docs/adr/0019-image-stages-and-requirements.md)).
+Both run `collectstatic` into `/static`, outside `/app`: the files the API's docs
+pages load, served by WhiteNoise from gunicorn.
 
 ### Stopping
 
@@ -216,6 +218,7 @@ flowchart TB
 
     subgraph around ["Around every request: Django middleware"]
         reqid["<b>core/middleware.py</b><br/>[Django middleware]<br/>Picks the request id, returns it in<br/>X-Request-ID, logs one line per request"]
+        whitenoise["<b>WhiteNoise</b><br/>[Django middleware]<br/>/static/: the files the docs pages load,<br/>answered before the rest of the app"]
         tenant["<b>orgs/middleware.py</b><br/>[Django middleware]<br/>/t/{slug}/ to the organization's schema<br/>(slug to schema cached per process), its<br/>URLconf, the slug for the logs; unknown<br/>slug 404; anything else public"]
     end
 
@@ -227,6 +230,8 @@ flowchart TB
 
     subgraph entry ["Entry points: no business rules"]
         coreviews["<b>core/views.py</b><br/>[PublicAPIView]<br/>GET /health, GET /ready"]
+        docs["<b>core/docs.py</b><br/>[drf-spectacular views]<br/>GET /schema, /docs (Swagger UI),<br/>/redoc: public, rate limited,<br/>the pages under a CSP"]
+        openapi["<b>core/openapi.py, each app's openapi.py</b><br/>[drf-spectacular]<br/>extend_schema on every view method;<br/>shared errors (core), the slug (orgs);<br/>the generator over config/urls_schema.py"]
         accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView]<br/>POST /signup, POST /login"]
         views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership as assignee, shape the response;<br/>CORS on the status API"]
         orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations, GET /t/{slug}/"]
@@ -263,7 +268,8 @@ flowchart TB
 
     http --> reqid
     reqid -. "sets the request id" .-> logs
-    reqid --> tenant
+    reqid --> whitenoise
+    whitenoise --> tenant
     tenant -. "sets the organization" .-> logs
     tenant --> orgmodels
     http --> authn
@@ -271,6 +277,8 @@ flowchart TB
     http --> throttling
     http --> coreviews
     coreviews --> readiness
+    http --> docs
+    docs --> openapi
     authn --> tokens
     authn --> accmodels
     authn --> orgservices
@@ -332,12 +340,19 @@ flowchart TB
 | The rate limit algorithm can change without touching views  | throttles are handed a `Limiter` function; `fixed_window` is the only one |
 | Every log line can be tied to the request or task it came from, and to its organization | one handler with `ContextFilter`; the middlewares, the task class, the loop over organizations and Celery's signals set what it reads, so no call site passes an id |
 | `/health` never depends on Postgres or Redis                | it calls nothing; `/ready` is where `core/readiness.py` is asked, and a test fails if `/health` runs a query |
+| Every endpoint is in the OpenAPI schema, with its errors and an example | `extend_schema` on every view method (missing on a plain `APIView`, it is a schema warning); CI regenerates `docs/openapi.yaml` and fails on a warning or a difference; `tests/core/test_openapi.py` walks the URLconfs and fails naming a route that is not in it, and fails for an operation without its summary, description, example or listed id (ADR 0028) |
 
 `core/` holds what any app could use (errors, pagination, the exception handler,
 database helpers, startup checks of settings, the public view base class, rate
-limiting, the logging setup, the request id middleware, `/health` and `/ready`). `accounts/` is users and tokens. `orgs/` is organizations, their
+limiting, the logging setup, the request id middleware, `/health` and `/ready`,
+and the API's documentation: `core/docs.py` serves it, `core/openapi.py` holds what
+every operation shares). Each app's `openapi.py` documents its own views;
+`orgs/openapi.py` also holds the `slug` parameter of every `/t/<slug>/` operation.
+`accounts/` is users and tokens. `orgs/` is organizations, their
 schemas and memberships, and the tenant middleware. `config/` is the project:
-settings, the public and the tenant URLs, the Celery app, typed environment readers.
+settings, the public and the tenant URLs, `config/urls_schema.py` (both, the tenant
+ones under `t/<slug>/`, used only to build the schema), the schema's description,
+the Celery app, typed environment readers.
 
 ## Data model
 
@@ -521,7 +536,11 @@ Django answers outside DRF's views (an unknown path, an unhandled error, a refus
 host or CSRF token) comes from `core/views.py`'s handlers, in JSON; with `DEBUG`
 on, the 400, 404 and 500 among them are Django's debug pages instead (README,
 Conventions). Every answer passes `RequestIDMiddleware` on the way out, so each
-has its `X-Request-ID` and its `request finished` line. `tests/orgs/test_every_route.py`
+has its `X-Request-ID` and its `request finished` line. A request for `/static/` is
+answered by WhiteNoise, right after `SecurityMiddleware`, before the tenant
+middleware and DRF: no query, no token, no rate limit, and still its own log line.
+`/schema`, `/docs` and `/redoc` are public DRF views outside `/t/`, with the
+per-address rate limit and no authentication (ADR 0028). `tests/orgs/test_every_route.py`
 calls every route and method, as three callers, from the URL configuration, and
 checks that each tenant view, once DRF's checks have run, has the connection in
 the request's schema.
@@ -908,6 +927,7 @@ table after them lists every record.
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed |
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
+| [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 
 ## Known limits
 
@@ -928,6 +948,8 @@ table after them lists every record.
 | The rate limit is a fixed window per client address | twice the limit across a minute boundary; many addresses get many counts | accepted: ADR 0016. A proxy in front is the next layer |
 | No web UI for the data | rows are read with `manage.py shell` or `psql` | accepted: ADR 0013 says how to bring the admin back |
 | Pulse cannot alert about its own Postgres | with it down nothing is queued or recorded, so a monitor on its own `/ready` stays silent. Redis carries the queue, so the same is expected there; only Postgres was measured | not scheduled: an outside watcher or a heartbeat, ADR 0018 |
+| `/schema` builds the schema on every call | about 20 ms per answer, and the docs are public | accepted: the per-address rate limit bounds it (ADR 0028) |
+| ReDoc always asks for its logo from `cdn.redoc.ly` | the CSP blocks it: nothing leaves Pulse's origin, and Chrome's console shows one CSP line on `/redoc` | accepted: no ReDoc option turns it off (ADR 0028) |
 | A release is rebuilt from the tag, not promoted from the CI build | the published image could differ from the one that was tested | not scheduled: ADR 0020 |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |
