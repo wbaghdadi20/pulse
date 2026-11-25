@@ -141,6 +141,26 @@ jobs:
           done
           exit 1
 
+      # The image's three start commands, each with a threshold out of its bound and
+      # no network at all: each must exit, naming the setting, before it needs
+      # Postgres or Redis (docs/adr/0032).
+      # A process that does start never exits: `timeout` stops it (exit 124), and
+      # Docker passes the signal on to the container.
+      - name: Image refuses a bad setting (API, worker, beat)
+        timeout-minutes: 5
+        run: |
+          image="docker run --rm --network none --env-file image.env --env PULSE_FAIL_THRESHOLD=8 pulse:ci"
+          for command in "" "celery -A config --quiet worker" "celery -A config --quiet beat --schedule /tmp/celerybeat-schedule"; do
+            status=0
+            output=$(timeout 60 $image $command 2>&1) || status=$?
+            if [ "$status" = 0 ] || [ "$status" = 124 ]; then
+              echo "$output"
+              echo "started with PULSE_FAIL_THRESHOLD=8 (exit $status): ${command:-the CMD of the image}"
+              exit 1
+            fi
+            echo "$output" | grep -F "(pulse.E014) PULSE_FAIL_THRESHOLD=8 is more checks"
+          done
+
       - name: Container logs
         if: always()
         run: |
