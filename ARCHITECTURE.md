@@ -173,7 +173,7 @@ flowchart LR
     pr["<b>Pull request</b><br/>or push to main"]
     ci["<b>CI</b><br/>[GitHub Actions: ci.yml]<br/>ruff, mypy, migrations check,<br/>API schema current,<br/>pytest with Postgres and Redis<br/>as service containers,<br/>build the image and run it"]
     tag["<b>Tag vX.Y.Z</b><br/>on main"]
-    release["<b>Release</b><br/>[GitHub Actions: release.yml]<br/>CI again on the tagged commit,<br/>then build and push"]
+    release["<b>Release</b><br/>[GitHub Actions: release.yml]<br/>CI again on the tagged commit,<br/>the tag is the API version,<br/>then build and push"]
     registry[("<b>ghcr.io/wbaghdadi20/pulse</b><br/>[Container registry]<br/>:vX.Y.Z and :latest")]
     run["<b>compose.release.yaml</b><br/>api, worker and beat<br/>from a published version"]
 
