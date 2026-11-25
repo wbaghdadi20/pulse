@@ -508,7 +508,11 @@ sequenceDiagram
 
 DRF runs authentication, then permissions, then throttles, then the view. `/login`
 has no authentication step, so its throttle is the first thing that runs. A
-request makes one statement more than before tenants, the `SET search_path`.
+request makes one statement more than before tenants, the `SET search_path`, and
+none when it asks the database nothing (a cached status page). In the load test
+a logged-in request took about 0.6 ms more inside Django, and the monitor list
+served 97% of the requests a second it did before tenants
+([LOADTEST.md](LOADTEST.md), _Organizations_).
 
 Every `/t/<slug>/` URL answers in one order: an unknown slug 404 (the middleware,
 before DRF); the status API 200 (no authentication at all); no token or an invalid
