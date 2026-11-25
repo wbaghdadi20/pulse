@@ -19,13 +19,13 @@ Who uses Pulse and what it talks to.
 flowchart TB
     operator["<b>Organization owner</b><br/>[Person]<br/>Signs up with an organization, logs in,<br/>manages the monitors assigned to them.<br/>One login, a membership in each organization"]
     oncall["<b>On-call engineer</b><br/>[Person]<br/>Reads alerts"]
-    visitor["<b>Visitor</b><br/>[Person]<br/>Reads an organization's public status page"]
+    visitor["<b>Visitor</b><br/>[Person]<br/>Reads an organization's public status page,<br/>on Pulse or on the organization's own site"]
     pulse["<b>Pulse</b><br/>[Software system]<br/>One Postgres schema per organization.<br/>Checks HTTP services on a schedule,<br/>records every result, opens and resolves<br/>incidents, sends signed alerts,<br/>serves a status page per organization"]
     targets["<b>Monitored services</b><br/>[External systems]<br/>flaky and shop today"]
     receiver["<b>Alert receiver</b><br/>[External system]<br/>catcher, standing in for<br/>Slack or PagerDuty"]
 
     operator -- "/signup, /login, then /t/{slug}/...<br/>[JSON over HTTP, bearer token]" --> pulse
-    visitor -- "GET /t/{slug}/status, no login:<br/>public monitors only [JSON over HTTP]" --> pulse
+    visitor -- "GET /t/{slug}/status, no login:<br/>public monitors only, CORS for the<br/>organization's status_origins [JSON over HTTP]" --> pulse
     pulse -- "checks, public addresses and<br/>allow-listed targets only<br/>[HTTP GET or HEAD]" --> targets
     pulse -- "incident opened or resolved<br/>[signed webhook, HTTP POST]" --> receiver
     oncall -- "reads alerts<br/>[HTTP]" --> receiver
@@ -228,7 +228,8 @@ flowchart TB
     subgraph entry ["Entry points: no business rules"]
         coreviews["<b>core/views.py</b><br/>[PublicAPIView]<br/>GET /health, GET /ready"]
         accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView]<br/>POST /signup, POST /login"]
-        views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership as assignee, shape the response"]
+        views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership as assignee, shape the response;<br/>CORS on the status API (with_cors)"]
+        orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations,<br/>GET and PATCH /t/{slug}/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 404, 409 and 503"]
         tasks["<b>monitors/tasks.py</b><br/>[Celery tasks, run in their schema]<br/>enqueue_due_checks (every organization),<br/>run_check, send_alert"]
@@ -236,7 +237,8 @@ flowchart TB
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
         accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login"]
-        orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked, schema<br/>cloned from the template, constraint names<br/>restored; active_membership, require_active_member"]
+        orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked, schema<br/>cloned from the template, constraint names<br/>restored; active_membership, require_active_member;<br/>change_status_origins, allows_origin"]
+        origins["<b>orgs/origins.py</b><br/>[Pure functions]<br/>An origin as a browser sends it, or why not"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed token"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
@@ -280,13 +282,17 @@ flowchart TB
     accservices --> accmodels
     accservices --> orgservices
     orgservices --> orgmodels
-    orgservices -. "raises SlugTaken, InvalidSlug,<br/>NotAnActiveMember, OrganizationsBusy" .-> handler
+    orgservices --> origins
+    orgservices -. "raises SlugTaken, InvalidSlug,<br/>NotAnActiveMember, OrganizationsBusy,<br/>InvalidStatusOrigins" .-> handler
+    http --> orgviews
+    orgviews --> orgservices
     accservices -. "raises EmailTaken,<br/>InvalidCredentials" .-> handler
     http --> views
     views --> serializers
     serializers --> ssrf
     views --> services
     views --> statuspage
+    views -- "allows_origin" --> orgservices
     services -. "raises MonitorNotFound,<br/>MonitorNameTaken, IncidentAlreadyOpen" .-> handler
     task --> tasks
     task -. "task id, and the request id<br/>from the message headers" .-> logs
@@ -363,6 +369,7 @@ erDiagram
         varchar slug UK "in every URL, never changes"
         varchar schema_name UK "org_ and the slug"
         timestamptz created_at
+        jsonb status_origins "default [], sites that may read the status API"
     }
     MEMBERSHIP {
         bigint id PK
@@ -677,7 +684,10 @@ sequenceDiagram
         P->>C: SET org_acme::1:status:page, expires in 15 s
     end
     P-->>V: page
-    V-->>Visitor: 200
+    opt the request carries Origin
+        V->>DB: does acme's status_origins hold it? (public.organizations)
+    end
+    V-->>Visitor: 200, or 304 for a matching If-None-Match,<br/>with CORS headers if the origin is listed
 
     Note over S,C: meanwhile, an incident opens or resolves,<br/>or a public monitor is created, changed, made private or deleted
     S->>DB: BEGIN, write, COMMIT
@@ -688,6 +698,14 @@ sequenceDiagram
 The page is the one place the monitors of every member of an organization are
 read together, and only those with `is_public` set. The cache key starts with the
 schema, so each organization has its own page and its own invalidation.
+
+CORS is added after the cache, per request (`monitors/views.py`, `with_cors`): a
+request whose `Origin` is in the organization's `status_origins` gets
+`Access-Control-Allow-Origin` with it, any other gets none, and every answer has
+`Vary: Origin`. The list is never cached, and is read only when a well-formed
+`Origin` is sent.
+`OPTIONS` is the browser's preflight, a 204. No other view sends CORS headers
+([ADR 0027](docs/adr/0027-cors-for-the-status-api.md)).
 
 ## State machines
 
@@ -888,6 +906,7 @@ table after them lists every record.
 | [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets |
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed |
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants |
+| [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: each organization's exact list, read on every request |
 
 ## Known limits
 
@@ -919,5 +938,4 @@ table after them lists every record.
 | The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; ticket 3 adds the lifecycle check |
 | No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | ticket 3: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: later |
 | A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | ticket 3: roles |
-| No CORS for the status API | a browser page on another origin cannot read `/t/<slug>/status` | subtask 1.5 |
 | `migrate_all`, the hourly roll-up, `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's own claim gives up after 1 s, but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | ticket 7: a lock timeout on the worker's connections, or the tick on its own queue |

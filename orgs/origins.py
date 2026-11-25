@@ -1,5 +1,6 @@
 """The websites allowed to read an organization's status API from a browser. Each is
-written exactly as a browser sends it in `Origin`, so matching is string equality."""
+written exactly as a browser sends it in `Origin`, so matching is string equality:
+docs/adr/0027-cors-for-the-status-api.md."""
 
 import ipaddress
 import json

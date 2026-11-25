@@ -1,8 +1,9 @@
 # Security
 
-Six attacks on Pulse, each one tried against the running stack before it was fixed.
+Seven attacks on Pulse, each one tried against the running stack before it was fixed.
 The outputs are copied from those runs. Decisions and their alternatives are in
-ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiting.md).
+ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiting.md)
+and [0027](docs/adr/0027-cors-for-the-status-api.md).
 
 | # | Attack | Fixed by |
 | - | ------ | -------- |
@@ -12,6 +13,7 @@ ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiti
 | 4 | [Guessing passwords](#4-guessing-passwords) | 5 attempts a minute per address |
 | 5 | [Setting the owner from the body (mass assignment)](#5-setting-the-owner-from-the-body-mass-assignment) | nothing to fix; pinned by a test |
 | 6 | [SQL injection](#6-sql-injection) | bound parameters |
+| 7 | [Reading a status page from another site (CORS)](#7-reading-a-status-page-from-another-site-cors) | an exact list per organization, no credentials |
 
 ## 1. Using the API without logging in
 
@@ -232,7 +234,8 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
 - `X-Forwarded-For` is ignored unless `PULSE_NUM_PROXIES` says a proxy is in front.
   DRF's default believes the header, which lets a client claim a new address on
   every request.
-- `/health`, `/ready` and `/t/<slug>/status` are not limited.
+- `/health`, `/ready` and `/t/<slug>/status` are not limited, with or without
+  `Origin`.
 
 After:
 
@@ -314,6 +317,66 @@ and `tests/accounts/test_signup_organization.py`, sends
 `x"; DROP SCHEMA public CASCADE; --` and others through the service and `/signup`,
 and asserts that no query ran at all.
 
+## 7. Reading a status page from another site (CORS)
+
+**Attack.** A page on `https://evil.example` runs a script in a visitor's browser
+that reads an organization's status API, `/t/acme/status`, or any other endpoint,
+with whatever the browser would send along.
+
+**What I tried.** `curl -D -` with `Origin: https://evil.example`, `Origin: null`
+(a sandboxed page or a local file) and the origin Acme lists, on Acme's and on
+Globex's status API, on the preflight (`OPTIONS`) and on `/t/acme/monitors/`.
+
+**What happened before.** No answer carried any CORS header, the preflight
+included (a 200 with DRF's description of the view), so no page on another site
+could read anything: the browser keeps the answer from the script. That was safe,
+and also meant a customer could not show its status on its own site.
+
+**The fix.** Each organization lists the sites allowed, `status_origins`, and only
+the status API answers them ([ADR 0027](docs/adr/0027-cors-for-the-status-api.md)):
+
+```
+Origin: http://localhost:3000 (listed by acme)  ->  /t/acme/status
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: http://localhost:3000
+Access-Control-Expose-Headers: ETag
+Vary: Origin
+
+Origin: https://evil.example                    ->  /t/acme/status
+HTTP/1.1 200 OK
+Vary: Origin                                       <- no Access-Control-Allow-Origin
+
+Origin: http://localhost:3000                   ->  /t/globex/status
+HTTP/1.1 200 OK
+Vary: Origin                                       <- acme's site, globex's page: none
+
+Origin: http://localhost:3000 (with acme's token) -> /t/acme/monitors/
+HTTP/1.1 200 OK
+Content-Type: application/json                     <- no Access-Control-* header
+```
+
+- No wildcard and no pattern: an exact origin, as a browser sends it. `null` can
+  never be listed, so it never matches.
+- Never `Access-Control-Allow-Credentials`: the browser sends no cookie or token
+  with these requests, and the page holds only public monitors. A listed site
+  reads nothing curl cannot already read.
+- No other endpoint sends CORS headers; the rest need a token and are not meant
+  for browsers.
+- The list is read on every request that carries `Origin`, never cached: an origin
+  removed is refused from the next request on. A browser may keep a preflight for
+  10 minutes (`Access-Control-Max-Age: 600`), but the GET after it is refused.
+- A change of the list is logged with the organization and the number of origins,
+  not their values: `status origins of acme changed: 2 listed`.
+
+**The test.** `tests/monitors/test_status_cors.py`: CORS on the 200, the 304 and
+the preflight for a listed origin; none for another, for `null`, for look-alikes
+(`https://acme.example.evil.example`, `http://` instead of `https://`, a trailing
+`/`), for another organization's origin, or for an unknown slug; a removed origin
+refused on the next request. `tests/orgs/test_every_route.py` sends a listed
+`Origin` on every route and method, as every caller, and fails if anything but the
+status API answers with an `Access-Control-` header. `tests/orgs/test_origins.py`
+and `tests/orgs/test_organization_details.py`: every form the list refuses.
+
 ## Secrets
 
 `.env` has never been committed. `git log -p --all | grep -iE "password|secret|token"`
@@ -347,6 +410,7 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are ticket 5's |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
+| `status_origins` has no cap on its length | an owner can list as many sites as the request body holds; each request with `Origin` is still one query, on the organization's row by its unique schema name. A cap is not scheduled |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve |

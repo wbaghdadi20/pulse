@@ -208,8 +208,8 @@ the commands it runs, and they are the ones in the table above and in
 Built with Django REST framework. The first six endpoints are public. Every
 other one needs `Authorization: Bearer <token>`: without a valid token it answers
 401. Endpoints about the person or the process are at the root (`/signup`,
-`/login`, `/me/...`); everything about monitors is an organization's, under
-`/t/<slug>/`, and runs in that organization's schema. Every response carries an
+`/login`, `/me/...`); the organization itself and everything about its monitors
+are under `/t/<slug>/`, and run in that organization's schema. Every response carries an
 `X-Request-ID` header (see _Logs_), and every answer is JSON except the live status
 page.
 
@@ -217,7 +217,8 @@ page.
 
 1. A slug that does not exist: 404 for everyone, with a token or without.
 2. The status API of an existing organization (`/t/<slug>/status`,
-   `/t/<slug>/status/live`): 200, no token needed.
+   `/t/<slug>/status/live`): 200, no token needed (`OPTIONS /t/<slug>/status`, the
+   browser's preflight, is a 204).
 3. Any other endpoint with no token or an invalid one: 401.
 4. A valid token that is not an active member of the organization: 404.
 5. A member whose role does not allow the action: 403 (comes with roles, ticket 3).
@@ -235,11 +236,13 @@ has a case there.
 | ------------------------------------------- | ------------------------------------------------- | ------- | ------------- |
 | `GET /health`                               | liveness: the process answers                     | 200     |               |
 | `GET /ready`                                | readiness: Postgres and Redis answer too          | 200     | 503           |
-| `GET /t/<slug>/status`                      | the organization's public status page: state, 90-day uptime, p95, latest incidents of its public monitors | 200 | 404 |
+| `GET /t/<slug>/status`                      | the organization's public status page: state, 90-day uptime, p95, latest incidents of its public monitors. CORS for its `status_origins` (_Status page_) | 200 | 404 |
 | `GET /t/<slug>/status/live`                 | the status page as HTML, for a browser: updates by itself | 200 | 404       |
 | `POST /signup`                              | create an account and its organization: `email`, `password`, `organization_name`, `slug`. Answers the account and `organization` (`slug`, `name`, `role`) | 201 | 400, 409, 429, 503 |
 | `POST /login`                               | exchange `email` and `password` for a token       | 200     | 400, 401, 429 |
 | `GET /me/organizations`                     | the organizations you are a member of, by name: `[{"slug", "name", "role"}]`, `[]` for none. Not paginated | 200 | 401 |
+| `GET /t/<slug>/`                            | your organization: `slug`, `name`, your `role`, `created_at`, `status_origins` | 200 | 404 |
+| `PATCH /t/<slug>/`                          | replace `status_origins`, the websites whose pages may read the status API (_Status page_). Any member: every member is an owner until roles come. `slug` and `name` cannot change | 200 | 400, 404 |
 | `POST /t/<slug>/monitors/`                  | create a monitor                                  | 201     | 400, 409      |
 | `GET /t/<slug>/monitors/?limit&offset` or `?after` | list monitors (paginated)                         | 200     | 400           |
 | `GET /t/<slug>/monitors/<id>/`              | get one monitor                                   | 200     | 404           |
@@ -387,12 +390,13 @@ Dynatrace baselining) learn *metric* baselines and need weeks of history. Source
 
 Idempotent means calling it twice leaves the system in the same state as calling it once.
 
-Monitor paths are under `/t/<slug>/`.
+These paths are under `/t/<slug>/`.
 
 | Endpoint                     | Idempotent? | Why                                                                                                                                                                        |
 | ---------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET` (all)                  | yes         | reads only, changes nothing                                                                                                                                                |
 | `PATCH /monitors/<id>/`      | yes         | it sets fields to values; setting `timeout_s` to 10 twice still leaves 10                                                                                                  |
+| `PATCH /` (the organization) | yes         | it replaces `status_origins` with the list sent                                                                                                                            |
 | `DELETE /monitors/<id>/`     | yes         | after the first call the monitor is gone, and a second call changes nothing. The _response_ differs (204, then 404), but idempotency is about the effect, not the response |
 | `POST /monitors/`            | no          | each call tries to create a new monitor (the second one gets 409 only because names are unique)                                                                            |
 | `POST /monitors/<id>/check/` | no          | each call makes a new request to the target and records a new result                                                                                                       |
@@ -837,6 +841,65 @@ status code: `304`. Without the header the same request prints `200`.
 
 Polling and not Server-Sent Events, because with sync gunicorn workers every open
 tab would hold a worker: [ADR 0025](docs/adr/0025-live-status-page.md).
+
+### On your own site: `status_origins` and CORS
+
+The status API has three kinds of client: the live page above, served by Pulse
+itself; programs such as curl or another server, which read it as they like; and
+a page on a customer's own site, say `https://acme.com`, whose script calls
+`/t/acme/status`. A browser hands the answer to that script only if Pulse says
+`https://acme.com` may read it, in `Access-Control-Allow-Origin`: that is CORS. Each
+organization lists those websites in `status_origins`, empty at first:
+
+```bash
+curl -X PATCH localhost:8100/t/my-team/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"status_origins": ["https://status.example.com", "http://localhost:3000"]}'
+```
+
+`PATCH` replaces the whole list; `[]` removes every origin. Each entry is exactly
+what a browser sends in its `Origin` header: `http` or `https`, the host, a port
+only if it is not the default one, in lowercase. Anything a browser never sends is
+refused with a 400 naming the first bad entry, and nothing is saved:
+`{"status_origins": ["https://status.example.com/: a path is not allowed, not even /"]}`.
+No wildcard, no path (not even a trailing `/`), no query, fragment or user info,
+no `:443` with https or `:80` with http, no duplicate. `GET /t/my-team/` shows the
+list.
+
+Then a script on `https://status.example.com` can do:
+
+```js
+const answer = await fetch("https://pulse.example.com/t/my-team/status");
+const page = await answer.json();  // the same JSON as with curl
+```
+
+The answer to a listed origin carries `Access-Control-Allow-Origin` with that
+origin and `Access-Control-Expose-Headers: ETag`, on a 200 and on a 304, so the
+script can read the `ETag` and send it back in `If-None-Match` as the live page
+does. Sending that header makes the browser ask first with `OPTIONS` (a
+preflight); the answer is a 204 that allows `GET`, `HEAD` and `OPTIONS` and the
+`If-None-Match` header, and the browser keeps it for 10 minutes. Any other origin,
+`null` included, gets the same page without these headers, and its browser keeps
+the answer from the script. Every answer of `/t/<slug>/status` carries
+`Vary: Origin`. No cookies or
+tokens are ever allowed (`Access-Control-Allow-Credentials` is never sent), and
+no other endpoint sends CORS headers.
+
+The list is read on every request that carries `Origin`: one query on the
+organization's row, after the `SET search_path` every request's first query pays.
+So an origin removed from it stops working on the next request. A request without
+`Origin`, or with one that could never be listed such as `null`, still costs no
+query while the page is cached. To see the headers:
+
+```bash
+curl -s -o /dev/null -D - -H 'Origin: http://localhost:3000' localhost:8100/t/my-team/status
+```
+
+`-D -` prints the answer's headers, `-o /dev/null` drops the body, and `-H` sends
+the `Origin` a browser would. With the list above the headers include
+`Access-Control-Allow-Origin: http://localhost:3000`; with another origin they do
+not. Why a list per organization and no wildcard:
+[ADR 0027](docs/adr/0027-cors-for-the-status-api.md).
 
 ### Benchmark
 
