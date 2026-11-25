@@ -6,11 +6,12 @@ there is no try/except here.
 """
 
 import secrets
+from typing import Any
 
 from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.shortcuts import render
-from django.utils.cache import get_conditional_response
+from django.utils.cache import get_conditional_response, patch_vary_headers
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -19,6 +20,8 @@ from rest_framework.views import APIView
 from accounts.authentication import current_membership
 from core.pagination import AfterIdPagination, DefaultPagination
 from core.views import PublicAPIView, get_only
+from orgs import services as orgs
+from orgs.tenancy import request_schema
 
 from . import services, status_page
 from .models import Monitor
@@ -26,6 +29,14 @@ from .serializers import IncidentSerializer, MonitorSerializer, UptimeQuerySeria
 
 # How often the live page asks. Most answers are a 304, so asking often is cheap.
 LIVE_POLL_SECONDS = 5
+
+# A listed origin's page may read the status and its ETag, and send If-None-Match.
+CORS_ANSWER = {"Access-Control-Expose-Headers": "ETag"}
+CORS_PREFLIGHT = {
+    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "Access-Control-Allow-Headers": "If-None-Match",
+    "Access-Control-Max-Age": "600",
+}
 
 
 def own_monitor(request: Request, pk: int) -> Monitor:
@@ -106,7 +117,8 @@ class MonitorIncidentListView(APIView):
 
 
 class StatusPageView(PublicAPIView):
-    """/status : public. 304 with no body when the caller's copy still holds."""
+    """/status : public. 304 with no body when the caller's copy still holds. A page
+    on one of the organization's status_origins may read it (CORS)."""
 
     def get(self, request: Request) -> HttpResponseBase:
         page, etag = status_page.get_status_page()
@@ -117,7 +129,37 @@ class StatusPageView(PublicAPIView):
         response["ETag"] = etag
         # A copy may be kept, but has to be checked with Pulse before each use.
         response["Cache-Control"] = "no-cache"
+        return with_cors(request, response, CORS_ANSWER)
+
+    # The override DRF's own stub makes: its Request, not Django's HttpRequest.
+    def options(self, request: Request, *args: Any, **kwargs: Any) -> Response:  # type: ignore[override]
+        """A browser's preflight, before a request that sends If-None-Match."""
+        return with_cors(
+            request, Response(status=status.HTTP_204_NO_CONTENT), CORS_PREFLIGHT
+        )
+
+    def finalize_response(
+        self, request: Request, response: Response, *args: Any, **kwargs: Any
+    ) -> Response:
+        # Every answer, errors too: whether a listed origin asked changes it, so
+        # shared caches keep them apart.
+        response = super().finalize_response(request, response, *args, **kwargs)
+        patch_vary_headers(response, ["Origin"])
         return response
+
+
+def with_cors[R: HttpResponseBase](
+    request: Request, response: R, headers: dict[str, str]
+) -> R:
+    """CORS headers if the Origin is one the organization lists; never credentials.
+    No Origin: nothing is read, so a cached page still costs no query."""
+    origin = request.headers.get("Origin")
+    schema = request_schema(request._request)
+    if origin and schema is not None and orgs.allows_origin(schema, origin):
+        response["Access-Control-Allow-Origin"] = origin
+        for name, value in headers.items():
+            response[name] = value
+    return response
 
 
 @get_only

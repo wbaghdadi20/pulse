@@ -135,6 +135,18 @@ def change_status_origins(org: Organization, origins: object) -> None:
     log.info("status origins of %s changed: %d listed", org.slug, len(listed))
 
 
+def allows_origin(schema: str, origin: str) -> bool:
+    """Whether the organization of this schema lists this origin, read afresh: a
+    removed one is refused from the next request on. One query, none for an origin
+    that could never be listed (null, or anything malformed)."""
+    if status_origins.problem(origin) is not None:
+        return False
+    listed = Organization.objects.filter(
+        schema_name=schema, status_origins__contains=[origin]
+    )
+    return bool(listed.exists())
+
+
 def memberships_of(user: User) -> QuerySet[Membership]:
     """The user's active memberships with their organizations, by name: one query."""
     return (
