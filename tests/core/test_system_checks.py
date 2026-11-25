@@ -122,4 +122,81 @@ def test_out_of_range_raw_check_days_is_reported(settings, value):
 @pytest.mark.parametrize("value", [1, 365])
 def test_raw_check_days_bounds_are_inclusive(settings, value):
     settings.PULSE_RAW_CHECK_DAYS = value
+    # Thresholds of one: at one day kept, the default 3 and 2 do not fit (E014).
+    settings.PULSE_FAIL_THRESHOLD = settings.PULSE_OK_THRESHOLD = 1
     assert pulse_errors() == []
+
+
+# --- thresholds that fit the raw checks kept ---------------------------------------
+# A threshold counts raw checks, and at the longest interval_s (a day) only
+# PULSE_RAW_CHECK_DAYS of them are kept (docs/adr/0004, amended 2026-11-25).
+
+THRESHOLDS = ["PULSE_FAIL_THRESHOLD", "PULSE_OK_THRESHOLD"]
+
+
+@pytest.mark.parametrize("name", THRESHOLDS)
+def test_a_threshold_above_the_days_kept_is_refused_naming_it(settings, name):
+    settings.PULSE_RAW_CHECK_DAYS = 7
+    setattr(settings, name, 8)
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E014"
+    assert error.msg.startswith(f"{name}=8 ")
+    assert "86400" in error.msg
+    assert "PULSE_RAW_CHECK_DAYS=7" in error.msg
+    assert (
+        error.hint == f"Set {name} to 7 or less, or PULSE_RAW_CHECK_DAYS to 8 or more."
+    )
+
+
+def test_the_message_says_what_each_threshold_would_never_do(settings):
+    settings.PULSE_RAW_CHECK_DAYS = 7
+    settings.PULSE_FAIL_THRESHOLD = 9
+    settings.PULSE_OK_THRESHOLD = 10
+
+    fail, ok = pulse_errors()
+
+    assert (fail.id, ok.id) == ("pulse.E014", "pulse.E014")
+    assert fail.msg.startswith("PULSE_FAIL_THRESHOLD=9 ")
+    assert "never open an incident" in fail.msg
+    assert ok.msg.startswith("PULSE_OK_THRESHOLD=10 ")
+    assert "never resolve" in ok.msg
+
+
+@pytest.mark.parametrize("name", THRESHOLDS)
+def test_a_threshold_equal_to_the_days_kept_is_accepted(settings, name):
+    settings.PULSE_RAW_CHECK_DAYS = 7
+    setattr(settings, name, 7)
+    assert pulse_errors() == []
+
+
+@pytest.mark.parametrize("days, highest", [(1, 1), (8, 8), (10, 10), (365, 10)])
+def test_keeping_more_days_lifts_the_bound(settings, days, highest):
+    settings.PULSE_RAW_CHECK_DAYS = days
+    for name in THRESHOLDS:
+        setattr(settings, name, highest)
+    assert pulse_errors() == []
+
+
+def test_with_one_day_kept_only_a_threshold_of_one_fits(settings):
+    settings.PULSE_RAW_CHECK_DAYS = 1
+    settings.PULSE_OK_THRESHOLD = 1
+    settings.PULSE_FAIL_THRESHOLD = 2
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E014"
+    assert error.hint == (
+        "Set PULSE_FAIL_THRESHOLD to 1 or less, or PULSE_RAW_CHECK_DAYS to 2 or more."
+    )
+
+
+def test_a_bad_value_gets_its_range_error_only(settings):
+    """11 is above the cap and 0 keeps nothing: one error each says so already."""
+    settings.PULSE_FAIL_THRESHOLD = 11
+    assert [e.id for e in pulse_errors()] == ["pulse.E001"]
+
+    settings.PULSE_FAIL_THRESHOLD = 3
+    settings.PULSE_RAW_CHECK_DAYS = 0
+    assert [e.id for e in pulse_errors()] == ["pulse.E011"]
