@@ -6,6 +6,7 @@ From the repo root:
 
 import itertools
 import random
+import time
 
 from locust import FastHttpUser, constant, task
 
@@ -27,16 +28,8 @@ class PulseUser(FastHttpUser):
         number = next(numbers) % ACCOUNTS
         # Each user is its own client address to the rate limiter (PULSE_NUM_PROXIES=1).
         self.visitor = {"X-Forwarded-For": f"10.0.0.{number + 1}"}
-        login = self.client.post(
-            "/login",
-            json={
-                "email": f"loadtest-{number:02}@example.com",
-                "password": PASSWORD,
-            },
-            headers=self.visitor,
-        )
-        token = login.json()["access_token"]
-        self.headers = {**self.visitor, "Authorization": f"Bearer {token}"}
+        self.email = f"loadtest-{number:02}@example.com"
+        self.log_in()
         monitors = self.client.get(f"{BASE}/monitors/", headers=self.headers).json()
         self.monitor_ids = [monitor["id"] for monitor in monitors["results"]]
 
@@ -45,15 +38,44 @@ class PulseUser(FastHttpUser):
         # The status page is public: asked for without a token, as a visitor would.
         self.client.get(f"{BASE}/status", headers=self.visitor)
 
+    def log_in(self) -> None:
+        login = self.client.post(
+            "/login",
+            json={"email": self.email, "password": PASSWORD},
+            headers=self.visitor,
+        )
+        self.keep(login.json())
+
+    def keep(self, tokens: dict) -> None:
+        self.refresh_token = tokens["refresh_token"]
+        self.renew_at = time.monotonic() + tokens["expires_in"] - 60
+        bearer = f"Bearer {tokens['access_token']}"
+        self.headers = {**self.visitor, "Authorization": bearer}
+
+    def signed_in(self) -> dict[str, str]:
+        # One user's tasks run one after another: it refreshes one at a time.
+        if time.monotonic() >= self.renew_at:
+            refreshed = self.client.post(
+                "/token/refresh",
+                json={"refresh_token": self.refresh_token},
+                headers=self.visitor,
+            )
+            # A refused refresh counts as a failure in the results; log in again.
+            if refreshed.status_code == 200:
+                self.keep(refreshed.json())
+            else:
+                self.log_in()
+        return self.headers
+
     @task(20)
     def list_monitors(self) -> None:
-        self.client.get(f"{BASE}/monitors/", headers=self.headers)
+        self.client.get(f"{BASE}/monitors/", headers=self.signed_in())
 
     @task(10)
     def uptime(self) -> None:
         monitor_id = random.choice(self.monitor_ids)
         self.client.get(
             f"{BASE}/monitors/{monitor_id}/uptime/?days=30",
-            headers=self.headers,
+            headers=self.signed_in(),
             name=f"{BASE}/monitors/[id]/uptime/?days=30",
         )

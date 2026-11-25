@@ -332,8 +332,18 @@ def test_no_log_line_holds_a_token(anon, account, caplog):
     body = log_in(anon)
     client = with_token(body["access_token"])
     client.get("/monitors/")
+    refreshed = anon.post("/token/refresh", {"refresh_token": body["refresh_token"]})
+    anon.post("/token/refresh", {"refresh_token": body["refresh_token"]})  # reuse
+    client.get("/monitors/")
 
-    secrets = [body["access_token"], body["refresh_token"]]
+    assert refreshed.status_code == 200
+    secrets = [
+        body["access_token"],
+        body["refresh_token"],
+        refreshed.json()["access_token"],
+        refreshed.json()["refresh_token"],
+    ]
+    assert "refresh token reused" in caplog.text
     for record in caplog.records:
         line = f"{record.getMessage()} {record.__dict__}"
         assert not [s for s in secrets if s in line], record.getMessage()

@@ -27,6 +27,7 @@ OPERATIONS = {
     ("get", "/ready"): "ready",
     ("post", "/signup"): "signup",
     ("post", "/login"): "login",
+    ("post", "/token/refresh"): "token_refresh",
     ("get", "/me/organizations"): "me_organizations_list",
     ("get", "/t/{slug}/"): "organization_retrieve",
     ("get", "/t/{slug}/monitors/"): "monitors_list",
@@ -46,6 +47,7 @@ ERRORS = {
     "ready": {"503"},
     "signup": {"400", "409", "429", "503"},
     "login": {"400", "401", "429"},
+    "token_refresh": {"400", "401", "429"},
     "me_organizations_list": {"401", "429"},
     "organization_retrieve": {"401", "404", "429"},
     "monitors_list": {"400", "401", "404", "429"},
@@ -58,7 +60,7 @@ ERRORS = {
     "monitors_incidents_create": {"400", "401", "404", "409", "429"},
     "status_retrieve": {"404"},
 }
-PUBLIC = {"health", "ready", "signup", "login", "status_retrieve"}
+PUBLIC = {"health", "ready", "signup", "login", "token_refresh", "status_retrieve"}
 TAGS = {"accounts", "organizations", "monitors", "status", "health"}
 # Not in the schema, and named in its description.
 NOT_DOCUMENTED = {"status-live", "schema", "docs"}
@@ -236,7 +238,7 @@ def test_token_operations_have_bearer_auth_and_a_401_and_public_ones_no_security
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "The `access_token` from `POST /login`.",
+        "description": "The `access_token` from `POST /login` or `POST /token/refresh`.",
     }
 
 

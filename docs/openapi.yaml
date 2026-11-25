@@ -11,8 +11,8 @@ info:
 
     Each organization has a slug, its short name in every URL: Acme's is `acme`. What
     belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
-    you or about Pulse itself is at the root: `/signup`, `/login`, `/me/organizations`,
-    `/health`, `/ready`.
+    you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
+    `/me/organizations`, `/health`, `/ready`.
 
     Every `/t/<slug>/` URL answers in this order:
 
@@ -29,9 +29,15 @@ info:
     ## Logging in
 
     1. `POST /signup` creates your account and your organization, with you as its owner.
-    2. `POST /login` with the same email and password answers an `access_token`, valid
-       for `expires_in` seconds (an hour unless the server is set otherwise).
-    3. Send it on every other call: `Authorization: Bearer <access_token>`.
+    2. `POST /login` with the same email and password opens a session and answers an
+       `access_token`, valid for `expires_in` seconds (15 minutes unless the server is
+       set otherwise), and a `refresh_token`.
+    3. Send the access token on every other call: `Authorization: Bearer <access_token>`.
+    4. Before it expires, `POST /token/refresh` with the refresh token answers new ones.
+       Each refresh token works once: keep the newest, and refresh one at a time. One
+       sent again ends the session, as a stolen copy would.
+    5. A session ends 30 days after its login, however often it is refreshed: then log
+       in again.
 
     On `/docs`: press **Authorize**, paste the `access_token` alone (without
     `Bearer`), and the calls you try from here send it. The page forgets it on reload.
@@ -264,8 +270,9 @@ paths:
       description: 'Opens a session of 30 days and answers its first tokens. Send
         the access token on every other call as `Authorization: Bearer <access_token>`;
         on `/docs`, paste it into Authorize. It is valid for `expires_in` seconds,
-        15 minutes unless the server is set otherwise: then log in again. The session
-        ends 30 days after this login.'
+        15 minutes unless the server is set otherwise. Before it expires, send the
+        refresh token to `POST /token/refresh` for new ones. The session ends 30 days
+        after this login however often it is refreshed: then log in again.'
       summary: 'Log in: tokens for an email and password'
       tags:
       - accounts
@@ -340,6 +347,87 @@ paths:
                   summary: throttled
           description: Over the limit of `/login` and `/signup` together. `Retry-After`
             says in how many seconds to try again.
+  /token/refresh:
+    post:
+      operationId: token_refresh
+      description: |-
+        Answers a new access token and a new refresh token, as `POST /login` does; the refresh token sent stops working. No access token is needed. The session still ends 30 days after its login, and `refresh_expires_in` counts down to it.
+
+        **Refresh one at a time, and keep only the newest refresh token.** A refresh token sent a second time is taken for a stolen copy: the session ends, for whoever holds its tokens, and the answer is 401. Two refreshes at once with the same token, or a lost answer refreshed again, do that too: log in again. A 401 here is always the same answer.
+      summary: 'Refresh: new tokens for a refresh token'
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            examples:
+              Acme:
+                value:
+                  refresh_token: r3fr...
+        required: true
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the tokens.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Token'
+              examples:
+                Acme:
+                  value:
+                    access_token: eyJ...
+                    token_type: Bearer
+                    expires_in: 900
+                    refresh_token: n3xt...
+                    refresh_expires_in: 2591100
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Missing:
+                  value:
+                    refresh_token:
+                    - This field is required.
+                  summary: missing
+          description: The refresh token is missing, blank, or too long to be one.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Refused:
+                  value:
+                    detail: Invalid or expired refresh token.
+                  summary: refused
+          description: 'Unknown, expired, used before, or of a session that ended:
+            one answer. A token used before also ends its session.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
   /me/organizations:
     get:
       operationId: me_organizations_list
@@ -2239,6 +2327,17 @@ components:
       - ok
       - unavailable
       type: string
+    RefreshRequest:
+      type: object
+      description: A refresh token from `POST /login` or the last `POST /token/refresh`.
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+          description: 'Works once: the answer holds the next one.'
+          maxLength: 128
+      required:
+      - refresh_token
     RoleEnum:
       enum:
       - owner
@@ -2377,7 +2476,7 @@ components:
       type: object
       description: |-
         An access token, to send as `Authorization: Bearer <access_token>`, and the
-        session's refresh token.
+        refresh token that gets the next one.
       properties:
         access_token:
           type: string
@@ -2389,11 +2488,11 @@ components:
           description: Seconds the access token is valid for.
         refresh_token:
           type: string
-          description: The session's refresh token.
+          description: Send it to `POST /token/refresh` for new tokens. It works once.
         refresh_expires_in:
           type: integer
           description: 'Seconds the refresh token is valid for: until 30 days after
-            the login.'
+            the login, however often it is refreshed.'
       required:
       - access_token
       - expires_in
@@ -2431,10 +2530,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: The `access_token` from `POST /login`.
+      description: The `access_token` from `POST /login` or `POST /token/refresh`.
 tags:
 - name: accounts
-  description: Signing up and logging in.
+  description: Signing up, logging in and refreshing tokens.
 - name: organizations
   description: Your organizations.
 - name: monitors

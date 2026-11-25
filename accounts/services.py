@@ -1,13 +1,15 @@
-"""Accounts and their sessions."""
+"""Accounts and their sessions. Why sessions rotate their refresh tokens and end a
+session on reuse: docs/adr/0030-sessions.md."""
 
 import ipaddress
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.contrib.auth import authenticate
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from core import logs
@@ -16,17 +18,20 @@ from orgs import services as orgs
 from orgs.models import Membership
 
 from . import tokens
-from .errors import EmailTaken, InvalidCredentials
+from .errors import EmailTaken, InvalidCredentials, InvalidRefreshToken
 from .models import (
     LABEL_MAX_LENGTH,
     AccountEvent,
     RefreshToken,
     Session,
     User,
+    session_is_open,
 )
 
 SESSION_LIFETIME = timedelta(days=30)
 REFRESH_TOKEN_LIFETIME = timedelta(days=30)
+
+log = logging.getLogger(__name__)
 
 
 def signup(email: str, password: str, organization_name: str, slug: str) -> Membership:
@@ -83,6 +88,88 @@ def start_session(
         record_event(user.pk, AccountEvent.Action.LOGIN, address, now)
     claims = tokens.Claims(user.pk, session.pk, tokens.epoch_seconds(now), "password")
     return _issued(claims, refresh_token, row.expires_at, now)
+
+
+# Claims the token: of two requests with it, the second finds used_at set once the
+# first commits, and updates nothing. The conditions on refresh_tokens are on the row
+# being updated, so Postgres checks them again on its newest version.
+_CLAIM = """
+UPDATE refresh_tokens AS t SET used_at = %(now)s
+FROM sessions AS s
+WHERE t.token_hash = %(hash)s AND t.used_at IS NULL AND t.expires_at > %(now)s
+  AND s.id = t.session_id AND s.revoked_at IS NULL AND s.expires_at > %(now)s
+RETURNING t.id, s.id, s.user_id, s.created_at, s.expires_at
+"""
+
+
+def refresh(
+    refresh_token: str, address: str | None = None, now: datetime | None = None
+) -> Issued:
+    """New tokens for a refresh token that is unused, unexpired and of an open
+    session; the old one stops working. A token used before ends its session, which
+    commits: never call this inside a transaction of the caller's."""
+    now = now or timezone.now()
+    digest = tokens.refresh_token_hash(refresh_token)
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(_CLAIM, {"now": now, "hash": digest})
+            claimed = cursor.fetchone()
+        if claimed is not None:
+            old_id, session_id, user_id, login_at, session_expires_at = claimed
+            return _rotate(
+                old_id, session_id, user_id, login_at, session_expires_at, now
+            )
+        reused = _end_session_of_reused(digest, address, now)
+    # After the commit: the session stays revoked although the answer is an error.
+    if reused is not None:
+        log.warning(
+            "refresh token reused: session revoked",
+            extra={"user_id": reused.user_id, "session_id": str(reused.pk)},
+        )
+    raise InvalidRefreshToken
+
+
+def _rotate(
+    old_id: int,
+    session_id: uuid.UUID,
+    user_id: int,
+    created_at: datetime,
+    expires_at: datetime,
+    now: datetime,
+) -> Issued:
+    # A revocation that committed since the claim read the session wins: no tokens.
+    touched = Session.objects.filter(session_is_open(session_id, now)).update(
+        last_used_at=now
+    )
+    if not touched:
+        raise InvalidRefreshToken
+    refresh_token, row = _new_refresh_token(session_id, expires_at, now)
+    RefreshToken.objects.filter(pk=old_id).update(replaced_by=row)
+    claims = tokens.Claims(
+        user_id, session_id, tokens.epoch_seconds(created_at), "refresh"
+    )
+    return _issued(claims, refresh_token, row.expires_at, now)
+
+
+def _end_session_of_reused(
+    digest: str, address: str | None, now: datetime
+) -> Session | None:
+    token = (
+        RefreshToken.objects.select_related("session")
+        .filter(token_hash=digest, used_at__isnull=False, expires_at__gt=now)
+        .first()
+    )
+    if token is None:
+        return None
+    # Two reuses at once revoke it once: the second finds revoked_at set.
+    revoked = Session.objects.filter(session_is_open(token.session_id, now)).update(
+        revoked_at=now
+    )
+    if not revoked:
+        return None
+    session = token.session
+    record_event(session.user_id, AccountEvent.Action.REFRESH_REUSED, address, now)
+    return session
 
 
 def _new_refresh_token(
