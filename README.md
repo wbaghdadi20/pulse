@@ -926,13 +926,17 @@ docker compose logs worker | grep "rolled up"
 It prints lines such as
 `rolled up 72 monitor hours, deleted 0 checks and 0 old hours`.
 
-To run it now and not at ten past: `celery call` puts one message on the queue
-and returns its id, and the worker picks it up within a second. The message can
-be sent from any container that has the code, so `{api|worker|beat}` all work
-(type one of them); the job itself always runs in `worker`.
+To run it now and not at ten past (`make rollup`): `celery call` puts one message
+on the queue and prints its id, and the worker picks it up within a second. The
+message can be sent from any container that has the code, so `{api|worker|beat}`
+all work (type one of them); the job itself always runs in `worker`. `celery call`
+sends from `public`, as beat does, which suits the jobs that run in `public` or
+visit every organization from there. It cannot name an organization, so a task
+for one organization, such as `run_check`, sent this way fails: its tables are not
+in `public`.
 
 ```bash
-docker compose exec worker celery -A config call monitors.tasks.roll_up_checks
+docker compose exec {api|worker|beat} celery -A config call monitors.tasks.roll_up_checks
 ```
 
 What a reader of the API sees:
