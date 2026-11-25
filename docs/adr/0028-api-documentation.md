@@ -161,3 +161,13 @@ operation, the examples, and the 21 real answers validated against the schema.
 
 When to revisit: a stale file reaching `main` despite the step (the step skipped or
 made optional), or developers asking for the warning check in `make test`.
+
+### `docs/openapi.yaml` collapsed in pull-request diffs
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Shown like any file | an API change is in front of the reviewer | 100 to 350 generated lines per endpoint change, read before the source that caused them |
+| **Collapsed (`.gitattributes`: `linguist-generated=true`)** | reviewers read `openapi.py` and the serializers first | the change is one click away, and easier to skip; the README asks reviewers to expand it when the contract changes |
+
+When to revisit: a contract change (a field, a status, an error) merged unnoticed
+because the file stayed collapsed.
