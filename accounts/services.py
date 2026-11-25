@@ -184,6 +184,16 @@ def _end_session_of_reused(
     return session
 
 
+def end_every_session(now: datetime | None = None) -> int:
+    """Revoke every open session: everyone logs in again. No account event: those
+    record what a person did. Returns how many ended."""
+    now = now or timezone.now()
+    ended = Session.objects.filter(revoked_at__isnull=True, expires_at__gt=now)
+    count = ended.update(revoked_at=now)
+    log.warning("every open session ended: %d", count)
+    return count
+
+
 def _new_refresh_token(
     session_id: uuid.UUID, session_expires_at: datetime, now: datetime
 ) -> tuple[str, RefreshToken]:

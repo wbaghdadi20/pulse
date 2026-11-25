@@ -48,7 +48,7 @@ define require_org
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down migrate seed test openapi logs psql explain status rollup \
+.PHONY: help up down migrate seed test openapi end-sessions logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo \
@@ -80,6 +80,9 @@ test: ## Run the tests. One file: make test ARGS=tests/monitors/test_retention.p
 
 openapi: ## Write docs/openapi.yaml from the code, after changing an endpoint. CI fails when it is stale
 	$(DEV) exec api python manage.py spectacular --file docs/openapi.yaml --validate --fail-on-warn
+
+end-sessions: ## End every session, everyone logs in again: after changing a leaked PULSE_JWT_SECRET, or a theft
+	$(DEV) exec api python manage.py end_sessions
 
 logs: ## Follow one service's log: make logs SERVICE=worker
 	$(DEV) logs -f $(SERVICE)
