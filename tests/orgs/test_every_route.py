@@ -120,6 +120,9 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     # The member's own session; to the others it is someone else's: 404.
     ("my-session", "delete"): Case(204),
     ("my-session", "options"): Case(200, public=True),
+    ("my-activity", "get"): Case(200, public=True),
+    ("my-activity", "head"): Case(200, public=True),
+    ("my-activity", "options"): Case(200, public=True),
     ("my-organizations", "get"): Case(200, public=True),
     ("my-organizations", "head"): Case(200, public=True),
     ("my-organizations", "options"): Case(200, public=True),

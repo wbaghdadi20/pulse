@@ -18,6 +18,7 @@ from drf_spectacular.utils import (
 )
 from rest_framework import serializers
 
+from .pagination import DefaultPagination
 from .serializers import HealthSerializer, ReadySerializer
 
 
@@ -191,6 +192,29 @@ RETRY_AFTER = OpenApiParameter(
     description="Seconds to wait before trying again.",
     response=[429, 503],
 )
+
+
+def limit_parameter(rows: str) -> OpenApiParameter:
+    """`limit` of a DefaultPagination list of `rows` ("Monitors")."""
+    default, most = DefaultPagination.default_limit, DefaultPagination.max_limit
+    return OpenApiParameter(
+        "limit",
+        int,
+        default=default,
+        description=(
+            f"{rows} per page, {default} unless given. Above {most} counts as "
+            f"{most}; 0, a negative number or not a number counts as {default}."
+        ),
+    )
+
+
+def offset_parameter(order: str) -> OpenApiParameter:
+    """`offset` of a DefaultPagination list in this `order` ("by id")."""
+    return OpenApiParameter(
+        "offset",
+        {"type": "integer", "minimum": 0},
+        description=f"How many to skip, {order}. Not a number counts as 0.",
+    )
 
 
 # What every operation that needs a token adds. orgs/openapi.py adds the slug and

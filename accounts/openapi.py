@@ -1,6 +1,6 @@
-"""The OpenAPI description of /signup, /login, /token/refresh, /reauth, /logout and
-/me/sessions, of the Bearer token the other endpoints need, and of the 403 of every
-action that needs a recent password."""
+"""The OpenAPI description of /signup, /login, /token/refresh, /reauth, /logout,
+/me/sessions and /me/activity, of the Bearer token the other endpoints need, and of
+the 403 of every action that needs a recent password."""
 
 from typing import Any
 
@@ -18,6 +18,7 @@ from core import openapi
 
 from .serializers import (
     AccessTokenSerializer,
+    AccountEventPageSerializer,
     CredentialsSerializer,
     PasswordSerializer,
     RefreshSerializer,
@@ -378,4 +379,50 @@ me_sessions_destroy = extend_schema(
             not_found="Not found.",
         ),
     },
+)
+
+ACTIVITY_LIMIT = openapi.limit_parameter("Events")
+ACTIVITY_OFFSET = openapi.offset_parameter("newest first")
+
+me_activity_list = extend_schema(
+    operation_id="me_activity_list",
+    summary="Your account's activity",
+    description=(
+        "What happened to your account, newest first, whichever organization you "
+        "were working in: logins, wrong passwords, logouts, confirmations of your "
+        "password, and refresh tokens sent twice, which ended a session. Each "
+        "with the address it came from and its request id. Only yours. A "
+        "`login_failed` you did not make means someone is guessing your password; "
+        "a `reauth_failed`, that someone holding one of your sessions is; a "
+        "`login` you did not make, that someone has it: find that session in "
+        "`GET /me/sessions` and end it. Follow `next` until it is null."
+    ),
+    tags=["accounts"],
+    parameters=[*openapi.TOKEN_PARAMETERS, ACTIVITY_LIMIT, ACTIVITY_OFFSET],
+    responses={200: AccountEventPageSerializer, **openapi.TOKEN_ERRORS},
+    examples=[
+        OpenApiExample(
+            "a wrong password, then a login",
+            response_only=True,
+            value={
+                "count": 2,
+                "next": None,
+                "previous": None,
+                "results": [
+                    {
+                        "action": "login",
+                        "address": "192.0.2.10",
+                        "request_id": "7f9d2c4e-1b3a-4e5f-8a6b-9c0d1e2f3a4b",
+                        "at": "2026-11-25T09:00:05Z",
+                    },
+                    {
+                        "action": "login_failed",
+                        "address": "192.0.2.10",
+                        "request_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+                        "at": "2026-11-25T09:00:00Z",
+                    },
+                ],
+            },
+        ),
+    ],
 )

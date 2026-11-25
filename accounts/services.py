@@ -334,6 +334,11 @@ def password_is_recent(claims: tokens.Claims, now: datetime | None = None) -> bo
     return age <= RECENT_PASSWORD.total_seconds()
 
 
+def activity(user_id: int) -> QuerySet[AccountEvent]:
+    """A person's account events, newest first, from every organization alike."""
+    return AccountEvent.objects.filter(user_id=user_id).order_by("-at", "-pk")
+
+
 def open_sessions(user_id: int, now: datetime | None = None) -> list[Session]:
     """A person's sessions neither revoked nor expired, most recently used first."""
     return list(_open_sessions_of(user_id, now or timezone.now()))

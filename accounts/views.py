@@ -8,6 +8,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.pagination import DefaultPagination
 from core.throttling import AuthRateThrottle, RateLimitThrottle, client_address
 from core.views import PublicAPIView
 
@@ -15,6 +16,7 @@ from . import openapi, services
 from .authentication import KEYWORD, Access, current_access, current_user
 from .permissions import sensitive
 from .serializers import (
+    AccountEventSerializer,
     CredentialsSerializer,
     PasswordSerializer,
     RefreshSerializer,
@@ -158,6 +160,19 @@ class MySessionView(APIView):
             current_user(request).pk, session_id, address=client_address(request)
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class MyActivityView(APIView):
+    """/me/activity : the caller's account events, newest first."""
+
+    @openapi.me_activity_list
+    def get(self, request: Request) -> Response:
+        paginator = DefaultPagination()
+        events = services.activity(current_user(request).pk)
+        page = paginator.paginate_queryset(events, request, view=self)
+        return paginator.get_paginated_response(
+            AccountEventSerializer(page, many=True).data
+        )
 
 
 def tokens_answer(issued: services.Issued) -> Response:
