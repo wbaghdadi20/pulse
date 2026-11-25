@@ -1,9 +1,5 @@
-"""
-WSGI config for config project.
+"""The API's WSGI application: gunicorn loads it in each of its worker processes.
 
-It exposes the WSGI callable as a module-level variable named ``application``.
-
-For more information on this file, see
 https://docs.djangoproject.com/en/6.1/howto/deployment/wsgi/
 """
 
@@ -11,6 +7,12 @@ import os
 
 from django.core.wsgi import get_wsgi_application
 
+from core.startup import check_settings_at_start
+
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 
 application = get_wsgi_application()
+
+# An error raises here: the worker fails to boot, and gunicorn stops instead of
+# starting another.
+check_settings_at_start()
