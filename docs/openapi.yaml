@@ -256,10 +256,12 @@ paths:
   /login:
     post:
       operationId: login
-      description: 'Answers an access token. Send it on every other call as `Authorization:
-        Bearer <access_token>`; on `/docs`, paste it into Authorize. It is valid for
-        `expires_in` seconds and cannot be renewed: log in again.'
-      summary: 'Log in: a token for an email and password'
+      description: 'Opens a session of 30 days and answers its first tokens. Send
+        the access token on every other call as `Authorization: Bearer <access_token>`;
+        on `/docs`, paste it into Authorize. It is valid for `expires_in` seconds,
+        15 minutes unless the server is set otherwise: then log in again. The session
+        ends 30 days after this login.'
+      summary: 'Log in: tokens for an email and password'
       tags:
       - accounts
       requestBody:
@@ -275,6 +277,11 @@ paths:
         required: true
       responses:
         '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the tokens.'
           content:
             application/json:
               schema:
@@ -284,7 +291,9 @@ paths:
                   value:
                     access_token: eyJ...
                     token_type: Bearer
-                    expires_in: 3600
+                    expires_in: 900
+                    refresh_token: r3fr...
+                    refresh_expires_in: 2592000
           description: ''
         '400':
           content:
@@ -2455,7 +2464,9 @@ components:
       - window_days
     Token:
       type: object
-      description: 'An access token, to send as `Authorization: Bearer <access_token>`.'
+      description: |-
+        An access token, to send as `Authorization: Bearer <access_token>`, and the
+        session's refresh token.
       properties:
         access_token:
           type: string
@@ -2464,10 +2475,19 @@ components:
           $ref: '#/components/schemas/TokenTypeEnum'
         expires_in:
           type: integer
-          description: Seconds the token is valid for.
+          description: Seconds the access token is valid for.
+        refresh_token:
+          type: string
+          description: The session's refresh token.
+        refresh_expires_in:
+          type: integer
+          description: 'Seconds the refresh token is valid for: until 30 days after
+            the login.'
       required:
       - access_token
       - expires_in
+      - refresh_expires_in
+      - refresh_token
       - token_type
     TokenTypeEnum:
       enum:

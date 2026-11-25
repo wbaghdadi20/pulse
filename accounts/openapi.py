@@ -95,19 +95,32 @@ signup = extend_schema(
     ],
 )
 
+# What a login answers, in an example: made-up tokens.
+TOKENS_EXAMPLE = {
+    "access_token": "eyJ...",
+    "token_type": "Bearer",
+    "expires_in": 900,
+    "refresh_token": "r3fr...",
+    "refresh_expires_in": 2592000,
+}
+NO_STORE = openapi.response_header(
+    "Cache-Control", "`no-store`: no cache keeps the tokens.", 200
+)
+
 login = extend_schema(
     operation_id="login",
-    summary="Log in: a token for an email and password",
+    summary="Log in: tokens for an email and password",
     description=(
-        "Answers an access token. Send it on every other call as "
-        "`Authorization: Bearer <access_token>`; on `/docs`, paste it into "
-        "Authorize. It is valid for `expires_in` seconds and cannot be renewed: "
-        "log in again."
+        "Opens a session of 30 days and answers its first tokens. Send the access "
+        "token on every other call as `Authorization: Bearer <access_token>`; on "
+        "`/docs`, paste it into Authorize. It is valid for `expires_in` seconds, 15 "
+        "minutes unless the server is set otherwise: then log in again. The "
+        "session ends 30 days after this login."
     ),
     tags=["accounts"],
     auth=[],
     request=CredentialsSerializer,
-    parameters=[openapi.RETRY_AFTER],
+    parameters=[NO_STORE, openapi.RETRY_AFTER],
     responses={
         200: TokenSerializer,
         400: openapi.field_errors(
@@ -133,11 +146,7 @@ login = extend_schema(
             "Acme",
             response_only=True,
             status_codes=[200],
-            value={
-                "access_token": "eyJ...",
-                "token_type": "Bearer",
-                "expires_in": 3600,
-            },
+            value=TOKENS_EXAMPLE,
         ),
     ],
 )

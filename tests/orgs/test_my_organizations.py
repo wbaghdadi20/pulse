@@ -4,18 +4,17 @@ the person, so outside /t/<slug>/."""
 import pytest
 from rest_framework.test import APIClient
 
-from accounts import tokens
 from accounts.models import User
 from orgs.models import Organization
 from orgs.tenancy import in_public
-from tests.conftest import membership_of
+from tests.conftest import membership_of, token_for
 
 pytestmark = pytest.mark.django_db
 
 
 def as_user(user: User) -> APIClient:
     client = APIClient()
-    client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}")
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(user)}")
     return client
 
 

@@ -80,7 +80,8 @@ def check_bounded_settings(
         MIN_JWT_TTL_SECONDS,
         MAX_JWT_TTL_SECONDS,
         id="pulse.E005",
-        hint="Set it in .env. A token cannot be revoked before it expires.",
+        hint="Set it in .env. An access token works until it expires or its "
+        "session ends.",
     )
     if len(settings.PULSE_JWT_SECRET) < MIN_JWT_SECRET_LENGTH:
         errors.append(

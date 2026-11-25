@@ -65,10 +65,18 @@ class SignedUpSerializer(serializers.ModelSerializer[Membership]):
         fields = ["id", "email", "created_at", "organization"]
 
 
-# Documents the dict LoginView builds; it shapes nothing.
+# Documents the dict accounts.views.tokens_answer builds; it shapes nothing.
 class TokenSerializer(serializers.Serializer[Any]):
-    """An access token, to send as `Authorization: Bearer <access_token>`."""
+    """An access token, to send as `Authorization: Bearer <access_token>`, and the
+    session's refresh token."""
 
     access_token = serializers.CharField(help_text="Send it as `Bearer <token>`.")
     token_type = serializers.ChoiceField(choices=["Bearer"])
-    expires_in = serializers.IntegerField(help_text="Seconds the token is valid for.")
+    expires_in = serializers.IntegerField(
+        help_text="Seconds the access token is valid for."
+    )
+    refresh_token = serializers.CharField(help_text="The session's refresh token.")
+    refresh_expires_in = serializers.IntegerField(
+        help_text="Seconds the refresh token is valid for: until 30 days after the "
+        "login."
+    )

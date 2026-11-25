@@ -24,7 +24,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework.views import APIView
 
-from accounts import tokens
+from accounts import services as accounts
 from accounts.models import User
 from monitors.models import Incident, Monitor
 from orgs import middleware
@@ -46,7 +46,8 @@ CORS_ROUTES = {"status-page"}
 @dataclass(frozen=True)
 class Case:
     """What an active member of acme gets; `public`: everyone gets it. In `body`,
-    "{caller}" becomes the caller's name, for bodies that must differ per caller.
+    "{caller}" becomes the caller's name, for bodies that must differ per caller, and
+    "{refresh}" their refresh token.
     `docs`: the API's documentation, whose examples are in acme's names; it holds
     no data, so instead of no other organization's secrets every caller gets the
     same bytes."""
@@ -137,27 +138,27 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {"pk": lambda rows: rows.monitor.pk}
 class Caller:
     name: str
     client: APIClient
+    refresh_token: str
     slugs: set[str]  # the organizations they are an active member of
 
 
-def account(email: str, *orgs: Organization) -> APIClient:
-    user = User.objects.create_user(email, password=PASSWORD)
+def caller(name: str, *orgs: Organization) -> Caller:
+    """A person logged in, a member of `orgs`. Each call is rolled back, so their
+    refresh token works in every one."""
+    user = User.objects.create_user(f"{name}@example.com", password=PASSWORD)
     for org in orgs:
         membership_of(user, org)
+    issued = accounts.start_session(user)
     client = APIClient()
     client.credentials(
-        HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}", HTTP_ORIGIN=ORIGIN
+        HTTP_AUTHORIZATION=f"Bearer {issued.access_token}", HTTP_ORIGIN=ORIGIN
     )
-    return client
+    return Caller(name, client, issued.refresh_token, {org.slug for org in orgs})
 
 
 @pytest.fixture
 def callers(acme, globex) -> list[Caller]:
-    return [
-        Caller("member", account("member@example.com", acme), {"acme"}),
-        Caller("other", account("other@example.com", globex), {"globex"}),
-        Caller("nobody", account("nobody@example.com"), set()),
-    ]
+    return [caller("member", acme), caller("other", globex), caller("nobody")]
 
 
 @pytest.fixture
@@ -272,18 +273,19 @@ def call(client: APIClient, method: str, path: str, body: Any = None) -> Any:
     return response
 
 
-def filled(body: dict[str, Any] | None, caller: str) -> dict[str, Any] | None:
+def filled(body: dict[str, Any] | None, caller: Caller) -> dict[str, Any] | None:
     if body is None:
         return None
-    return {
-        k: v.format(caller=caller) if isinstance(v, str) else v for k, v in body.items()
-    }
+    values = {"caller": caller.name, "refresh": caller.refresh_token}
+    return {k: v.format(**values) if isinstance(v, str) else v for k, v in body.items()}
 
 
-def token_in(response: Any) -> str:
+def tokens_in(response: Any) -> list[str]:
     is_json = response.headers.get("Content-Type") == "application/json"
     data = response.json() if is_json and response.content else None
-    return data.get("access_token", "") if isinstance(data, dict) else ""
+    if not isinstance(data, dict):
+        return []
+    return [data[key] for key in ("access_token", "refresh_token") if key in data]
 
 
 def comparable(response: Any) -> tuple[int, bytes, dict[str, str]]:
@@ -320,7 +322,7 @@ def problems_with(
         first_body: bytes | None = None
         for caller in callers:
             response = call(
-                caller.client, method, paths[name], filled(case.body, caller.name)
+                caller.client, method, paths[name], filled(case.body, caller)
             )
             gets = f"{name} {method.upper()} as {caller.name}"
             expected = case.member if case.public or caller.name == "member" else 404
@@ -337,7 +339,9 @@ def problems_with(
                 problems.append(f"{gets}: {response.json()}, not {NOT_FOUND}")
             elif expected == 404 and slug:
                 nowhere = paths[name].replace(f"/t/{slug}/", "/t/nosuch/", 1)
-                unknown = call(caller.client, method, nowhere, filled(case.body, ""))
+                unknown = call(
+                    caller.client, method, nowhere, filled(case.body, caller)
+                )
                 if comparable(response) != comparable(unknown):
                     problems.append(f"{gets}: not the same answer as for {nowhere}")
             # The status API shows its own organization to anyone, nothing else.
@@ -348,7 +352,9 @@ def problems_with(
                 continue
             may_see = caller.slugs | ({slug} if case.public and slug else set())
             # A token is random text, and four letters of it could spell a slug.
-            body = response.content.decode().replace(token_in(response), "")
+            body = response.content.decode()
+            for token in tokens_in(response):
+                body = body.replace(token, "")
             for owner, secrets in rows.secrets.items():
                 shown = sorted(s for s in secrets if s in body)
                 if owner not in may_see and shown:

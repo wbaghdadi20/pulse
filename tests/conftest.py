@@ -20,6 +20,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -43,7 +44,7 @@ from psycopg import sql
 from rest_framework.test import APIClient
 from tenant_schemas_celery.task import _shared_storage as tenant_cache
 
-from accounts import tokens
+from accounts import services as accounts
 from accounts.models import User
 from core import throttling
 from core.ratelimit import fixed_window
@@ -456,10 +457,16 @@ def assignee_problems() -> list[str]:
     return problems
 
 
+def token_for(user: User, now: datetime | None = None) -> str:
+    """The access token of a new session of this user, opened as a login would, without
+    the password: what a test sends in place of logging in."""
+    return accounts.start_session(user, now=now).access_token
+
+
 def client_for(user: User, slug: str = "acme") -> APIClient:
-    """A client that sends this user's token, issued directly instead of through /login."""
+    """A client that sends a token of a new session of this user."""
     client = TenantClient(slug)
-    client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}")
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(user)}")
     return client
 
 

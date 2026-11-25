@@ -9,9 +9,8 @@ from django.urls import URLPattern, URLResolver, get_resolver, reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from accounts import tokens
 from accounts.models import User
-from tests.conftest import TenantClient, client_for
+from tests.conftest import TenantClient, client_for, token_for
 
 pytestmark = pytest.mark.django_db
 
@@ -85,14 +84,14 @@ def test_a_valid_token_is_accepted(user):
 
 
 def test_the_scheme_is_matched_whatever_its_case(user):
-    client = with_header(f"bearer {tokens.issue(user.pk)}")
+    client = with_header(f"bearer {token_for(user)}")
 
     assert client.get("/monitors/").status_code == 200
 
 
 def test_an_expired_token_is_rejected(user, settings):
     issued = timezone.now() - timedelta(seconds=settings.PULSE_JWT_TTL_SECONDS + 1)
-    client = with_header(f"Bearer {tokens.issue(user.pk, now=issued)}")
+    client = with_header(f"Bearer {token_for(user, now=issued)}")
 
     assert client.get("/monitors/").status_code == 401
 

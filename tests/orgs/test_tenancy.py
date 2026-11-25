@@ -2,6 +2,7 @@
 
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from typing import Any
@@ -17,7 +18,7 @@ from rest_framework.request import Request
 from rest_framework.test import APIClient, APIRequestFactory
 
 from accounts import tokens
-from accounts.authentication import JWTAuthentication
+from accounts.authentication import Access, JWTAuthentication
 from accounts.models import User
 from core import views
 from monitors import locks, retention, services, tasks
@@ -34,6 +35,7 @@ from tests.conftest import (
     create_monitor,
     default_owner,
     membership_of,
+    token_for,
     use_public,
 )
 
@@ -125,13 +127,21 @@ def test_an_unknown_slug_is_not_remembered(api, django_assert_num_queries):
             assert api.get("/t/nope/monitors/").status_code == 404
 
 
-def authenticate(user: User, schema: str) -> tuple[Any, Any]:
-    """(request.user, request.auth) as the authentication leaves them."""
+def membership_seen(user: User, schema: str) -> tuple[Any, Any]:
+    """(request.user, the membership in request.auth) as the authentication leaves
+    them."""
     request = APIRequestFactory().get(
-        "/", HTTP_AUTHORIZATION=f"Bearer {tokens.issue(user.pk)}"
+        "/", HTTP_AUTHORIZATION=f"Bearer {token_for(user)}"
     )
     request.tenant_schema = schema  # type: ignore[attr-defined]
-    return JWTAuthentication().authenticate(Request(request)) or (None, None)
+    seen = JWTAuthentication().authenticate(Request(request))
+    return (seen[0], seen[1].membership) if seen else (None, None)
+
+
+def access(membership: Membership) -> Access:
+    """request.auth for this member: only the membership is read here."""
+    claims = tokens.Claims(0, uuid.uuid4(), 0, "password")
+    return Access(claims, membership)
 
 
 def test_a_member_of_both_organizations_is_in_each_with_that_ones_membership(
@@ -143,14 +153,14 @@ def test_a_member_of_both_organizations_is_in_each_with_that_ones_membership(
 
     assert client.get("/t/acme/monitors/").status_code == 200
     assert client.get("/t/globex/monitors/").status_code == 200
-    assert authenticate(alice.user, "org_acme") == (alice.user, alice)
-    assert authenticate(alice.user, "org_globex") == (alice.user, in_globex)
+    assert membership_seen(alice.user, "org_acme") == (alice.user, alice)
+    assert membership_seen(alice.user, "org_globex") == (alice.user, in_globex)
 
 
 def test_ismember_refuses_a_membership_of_another_organization(gina):
     request = Request(APIRequestFactory().get("/"))
     request._request.tenant_schema = "org_acme"  # type: ignore[attr-defined]
-    request.user, request.auth = gina.user, gina
+    request.user, request.auth = gina.user, access(gina)
 
     with pytest.raises(NotFound):
         IsMember().has_permission(request, view=None)  # type: ignore[arg-type]
@@ -159,7 +169,7 @@ def test_ismember_refuses_a_membership_of_another_organization(gina):
 def test_ismember_lets_a_member_of_this_organization_in(alice):
     request = Request(APIRequestFactory().get("/"))
     request._request.tenant_schema = "org_acme"  # type: ignore[attr-defined]
-    request.user, request.auth = alice.user, alice
+    request.user, request.auth = alice.user, access(alice)
 
     assert IsMember().has_permission(request, view=None)  # type: ignore[arg-type]
 

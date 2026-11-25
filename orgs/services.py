@@ -5,8 +5,10 @@ keeps up to date, inside the caller's transaction: why, docs/adr/0026.
 """
 
 import logging
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from functools import cache
 from typing import LiteralString, cast
 
@@ -19,7 +21,7 @@ from django.db.migrations.loader import MigrationLoader
 from django.db.models import QuerySet
 from psycopg import errors, sql
 
-from accounts.models import User
+from accounts.models import User, session_is_open
 from core.db import violated_constraint
 
 from . import origins as status_origins
@@ -112,13 +114,17 @@ def active_tenants() -> list[Organization]:
     return list(Organization.objects.exclude(schema_name=PUBLIC_SCHEMA).order_by("id"))
 
 
-def active_membership(user_id: int, schema: str) -> Membership | None:
+def active_membership(
+    user_id: int, schema: str, session_id: uuid.UUID, now: datetime
+) -> Membership | None:
     """The user's active membership in the organization of this schema, with the user
-    and the organization: one query. Ticket 3 adds `deleted_at IS NULL` here."""
+    and the organization, while the user's session `session_id` is open at `now`: one
+    query, the session joined. Ticket 3 adds `deleted_at IS NULL` here."""
     return (
         Membership.objects.active()
         .select_related("user", "organization")
         .filter(user_id=user_id, organization__schema_name=schema)
+        .filter(session_is_open(session_id, now, through="user__sessions__"))
         .first()
     )
 

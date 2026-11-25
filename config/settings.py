@@ -284,7 +284,7 @@ SPECTACULAR_SETTINGS = {
 # Signs the access tokens /login hands out. Not DJANGO_SECRET_KEY: rotating one
 # must not invalidate what the other protects.
 PULSE_JWT_SECRET = env_str("PULSE_JWT_SECRET")
-PULSE_JWT_TTL_SECONDS = env_int("PULSE_JWT_TTL_SECONDS", default=3600)
+PULSE_JWT_TTL_SECONDS = env_int("PULSE_JWT_TTL_SECONDS", default=900)
 
 
 # Pulse

@@ -8,9 +8,9 @@ from django.conf import settings
 from hypothesis import given
 from hypothesis import strategies as st
 
-from accounts import tokens
 from core.logs import request_id
 from core.middleware import ACCEPTABLE, id_for
+from tests.conftest import token_for
 
 # --- choosing the id ----------------------------------------------------------------
 
@@ -135,7 +135,7 @@ def test_the_request_line_says_what_was_asked_and_how_it_went(anon, logged):
 
 @pytest.mark.django_db
 def test_no_password_token_or_query_string_reaches_the_logs(anon, user, logged):
-    token = tokens.issue(user.pk)
+    token = token_for(user)
 
     anon.post(
         "/login?next=SECRET-IN-QUERY",
