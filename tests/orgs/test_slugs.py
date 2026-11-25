@@ -58,3 +58,13 @@ def test_no_slug_names_public_or_another_non_organization_schema():
     longest = slugs.schema_name("a" * slugs.MAX_LENGTH)
     assert longest.startswith("org_")
     assert len(longest.encode()) <= 63
+
+
+@pytest.mark.parametrize("slug", ["acme", "acme-eu", "a1-b2-c3"])
+def test_the_slug_comes_back_from_its_schema_name(slug):
+    assert slugs.slug_of(slugs.schema_name(slug)) == slug
+
+
+@pytest.mark.parametrize("schema", ["public", "tenant_template", "pg_catalog"])
+def test_a_schema_that_is_no_organizations_has_no_slug(schema):
+    assert slugs.slug_of(schema) is None

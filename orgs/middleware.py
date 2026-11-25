@@ -10,6 +10,7 @@ from django.http import HttpRequest, HttpResponse
 from django_tenants.urlresolvers import get_subfolder_urlconf
 from django_tenants.utils import schema_context
 
+from core import logs
 from core.views import not_found
 
 from . import slugs
@@ -77,6 +78,9 @@ class TenantMiddleware:
             return not_found(request)
         # Read by authentication and IsMember: which organization the request is for.
         request.tenant_schema = tenant.schema_name  # type: ignore[attr-defined]
+        # Until the request is over, Django's own lines after this middleware
+        # included: core.middleware clears it with the request id.
+        logs.organization.set(slug)
         request.urlconf = tenant.urlconf  # type: ignore[assignment]  # a module works too
         # Entered afresh, as on the new connection of every request in production;
         # afterwards the connection goes back to the schema it was in.
