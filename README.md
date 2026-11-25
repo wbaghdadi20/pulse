@@ -193,7 +193,7 @@ the commands it runs, and they are the ones in the table above and in
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
-| `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema (`ORG` defaults to `acme`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30` |
+| `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema (`ORG` defaults to `acme`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
 | `make status` | Prints `up` or `down` and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
 | `make rollup` | Queues the hourly roll-up of checks now (_Data retention_) |
 | `make demo-ready` | Checks what an outage demo needs: Pulse, `worker` and `beat`, the three `shop` containers, the catcher, every monitor on `acme`'s status page up (`make seed` puts them there). Each line is `ok`, or `FAIL` with the command that fixes it |
@@ -201,7 +201,7 @@ the commands it runs, and they are the ones in the table above and in
 | `make demo-fix` | Starts `shop-redis` again |
 | `make demo-watch` | Follows the worker's log, showing only failed checks and alerts sent. Ctrl+C stops it |
 | `make demo-alerts` | Lists the alerts the catcher received, newest first: time, event, monitor, downtime, start of the signature |
-| `make loadtest-up`, `make loadtest-seed`, `make loadtest`, `make loadtest-down` | The load test, in that order: [LOADTEST.md](LOADTEST.md), _Running it_. **`make loadtest-up` stops the checks until `make loadtest-down`** |
+| `make loadtest-up`, `make loadtest-seed`, `make loadtest`, `make loadtest-down` | The load test, in that order: [LOADTEST.md](LOADTEST.md), _Running it_. The seed puts everything in one organization, `loadtest`, and the users call `/t/loadtest/...`. **`make loadtest-up` stops the checks until `make loadtest-down`** |
 
 ## API
 
