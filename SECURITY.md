@@ -698,6 +698,48 @@ its integer id or its schema name.
 Redis that exist for one run. The release logs in to ghcr.io with the workflow's
 own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 
+### In the backups
+
+A dump holds every organization's data and every account's email and password
+hash ([ADR 0029](docs/adr/0029-backups.md)). The `backups` volume is mounted by the
+`backup` service only, whose user alone can open the directory (mode 0700), and
+each dump is mode 0600, written under that user's umask of 077 so no other
+process can read a half-written one. The service gets only the database's login
+from `.env`, not `PULSE_JWT_SECRET`, `DJANGO_SECRET_KEY` or `PULSE_WEBHOOK_SECRET`,
+and those keys are never in the database: a stolen dump cannot sign a token or an
+alert. Keep the keys apart from the dumps. Locally the dumps are on the same disk;
+the copy production keeps elsewhere needs the same protection as the database.
+
+### In a restore
+
+A restore must not hand an organization's data or access to someone else
+([docs/RESTORE.md](docs/RESTORE.md)):
+
+- One organization is named by its public id, never by its slug, which another
+  organization may hold since the dump. A plan comes first, and nothing is written
+  without `CONFIRM=yes`.
+- Nothing is overwritten or merged: the restore is refused when the schema exists,
+  when a row has the organization's id or public id but is another organization,
+  when another organization holds its slug, and, when its memberships come back
+  with it, when a member's email or account id belongs to another account now. So
+  an account that got a restored member's id after an older full restore does not
+  become the restored organization's owner.
+- With the organization's row still there, its memberships are left as they are:
+  a member removed since the dump stays removed. When the row comes back with its
+  memberships, the plan lists each one and the accounts that come back with the
+  dump's password; a full restore lists the memberships it gives back that were
+  removed since. Those people have access again until someone removes it.
+- Undoing a restore, or dropping the database kept from before one, says what it
+  would drop and acts only with `CONFIRM=yes` typed on the command line.
+- A dump is run as SQL by the database's owner when restored: only the service's
+  own dumps, and the copies kept with the same care, are restored.
+- Restored sequences move a million ids ahead, so a token of an account the
+  restore took away does not name the next account to sign up, unless more than a
+  million accounts signed up in between.
+- After a full restore, `make restore-clear-redis` empties the task queue, the
+  cache and the locks, so no task or cached page from after the dump reaches the
+  restored data.
+
 ## What is still open
 
 | Limit | Effect |
@@ -729,6 +771,8 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 | Limits are per address, and wrong passwords per email and per session | users behind one NAT share a count; an attacker with many addresses gets many counts on the API, but 10 wrong passwords a minute at `/login` on any one email, plus 10 a minute at `/reauth` on each session they hold |
 | No lockout per account | see below |
 | The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
+| Dumps are not encrypted by Pulse | whoever reads the `backups` volume, or the copy kept elsewhere, reads every organization's data and password hashes; encryption at rest is the storage's job |
+| A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed |
 
 ## Account lockout
 

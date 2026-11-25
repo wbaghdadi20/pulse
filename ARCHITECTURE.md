@@ -63,6 +63,7 @@ flowchart TB
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>incidents, alerts. The tick visits every one;<br/>the session cleanup runs in public"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships<br/>tenant_template, and one schema per<br/>organization: monitors, checks, incidents, alerts")]
+        backup["<b>backup</b><br/>[Container: Python, pg_dump 16]<br/>Dumps the whole database at 02:00 UTC,<br/>keeps a week of dumps in its own volume;<br/>the restores run in it"]
     end
 
     targets["<b>flaky, shop</b><br/>[External systems: FastAPI, Django]<br/>Monitored services"]
@@ -79,13 +80,14 @@ flowchart TB
     worker -- "the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     worker -- "scheduled checks<br/>[HTTP]" --> targets
     worker -- "signed alert<br/>[HTTP POST, HMAC-SHA256]" --> catcher
+    backup -- "pg_dump, pg_restore<br/>[SQL]" --> postgres
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
     classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
     classDef store fill:#438dd5,stroke:#2e6295,color:#ffffff
     classDef external fill:#6b6b6b,stroke:#4a4a4a,color:#ffffff
     class operator,visitor person
-    class api,beat,worker container
+    class api,beat,worker,backup container
     class redis,postgres store
     class targets,catcher external
 ```
@@ -97,6 +99,7 @@ flowchart TB
 | `beat`     | exactly one, two would queue everything twice | schedule file in `/tmp`       |
 | `redis`    | single instance                              | queued tasks, locks, the cached page and rate limit counters; no named volume, all of it can be lost |
 | `postgres` | single instance                              | the system of record (volume `pgdata`): `public`, the template schema, one schema per organization |
+| `backup`   | exactly one: two would dump twice             | the dumps (volume `backups`, mounted by nothing else), mode 0600 |
 
 `api` can queue a task as well as `worker`: "check now" runs the same service code,
 and if that check opens an incident, the alert is queued from the request.
@@ -107,7 +110,7 @@ session kept in Postgres, so any replica can answer any request. Only `api` chec
 
 ### Deployment: every service, and who talks to whom
 
-Ten services in two Compose projects. `flaky` and `catcher` are services of the
+Eleven services in two Compose projects. `flaky` and `catcher` are services of the
 `pulse` project for convenience, but Pulse treats them as outsiders. `shop` is a
 separate project, like a service another team operates.
 
@@ -121,6 +124,7 @@ flowchart LR
         postgres[("<b>postgres</b><br/>host port 127.0.0.1:5433")]
         flaky["<b>flaky</b><br/>host port 8200"]
         catcher["<b>catcher</b><br/>host port 8400"]
+        backup["<b>backup</b>"]
     end
 
     subgraph shopproj ["Compose project: shop (network shop_default)"]
@@ -137,6 +141,7 @@ flowchart LR
     api -- "check now" --> flaky
     worker -- "scheduled checks" --> flaky
     worker -- "signed alerts" --> catcher
+    backup -- "dumps, restores" --> postgres
     api -. "check now" .-> shop
     worker -. "scheduled checks" .-> shop
     shop -- "catalogue, /ht/" --> shopdb
@@ -153,7 +158,7 @@ points at `shop-db` or `shop-redis`.
 
 | Network         | Members                                                   | Purpose                                 |
 | --------------- | --------------------------------------------------------- | --------------------------------------- |
-| `pulse_default` | api, worker, beat, redis, postgres, flaky, catcher        | Pulse's own traffic                     |
+| `pulse_default` | api, worker, beat, redis, postgres, flaky, catcher, backup | Pulse's own traffic                    |
 | `pulse-targets` | api, worker, shop                                         | the only path from Pulse to shop        |
 | `shop_default`  | shop, shop-db, shop-redis                                 | shop's private dependencies             |
 
@@ -220,6 +225,7 @@ form, so PID 1 is the process itself and not a shell that would keep the signal.
 | `api`     | gunicorn takes no new request and answers those in flight, for up to 30 s | 35 s  |
 | `worker`  | Celery's warm shutdown: takes no new task, finishes the running ones    | 80 s, above the 75 s limit of a check |
 | `beat`    | exits; the tick it misses is caught by the next one                     | Docker's default, 10 s |
+| `backup`  | exits; a dump in progress is stopped and its partial file removed, and a slot missed while stopped is dumped at the next start | Docker's default, 10 s |
 
 What a kill costs instead: [ADR 0021](docs/adr/0021-early-ack-and-grace-period.md).
 
@@ -1079,6 +1085,7 @@ table after them lists every record.
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
+| [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone |
 | [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
@@ -1120,4 +1127,6 @@ table after them lists every record.
 | The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; the Roles and members task adds the lifecycle check |
 | No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | the Roles and members task: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: later |
 | A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | the Roles and members task: roles |
-| `migrate_all`, the hourly roll-up, `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's own claim gives up after 1 s, but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | the Reliability task: a lock timeout on the worker's connections, or the tick on its own queue |
+| `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's claim gives up after 1 s, `migrate_all` after 5 s and the roll-up after 1 s (ADR 0029), but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | the Reliability task: a lock timeout on the worker's connections, or the tick on its own queue |
+| Backups are daily `pg_dump`s on the same disk | a restore loses up to a day of writes; locally a lost disk takes the dumps too | accepted: production copies them elsewhere (README, _Backups_); WAL archiving is a research note (ADR 0029) |
+| A dump holds a lock on every table and sequence | 12 per organization and 186 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 4,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
