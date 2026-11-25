@@ -23,7 +23,7 @@ SECURITY_HEADERS = {
 
 def test_the_tests_run_with_debug_off():
     """With DEBUG on, Django answers some of these with its HTML debug pages
-    instead of the JSON ones tested here (README, API, Conventions)."""
+    instead of the JSON ones tested here (README, API; docs/adr/0002)."""
     assert settings.DEBUG is False
 
 
