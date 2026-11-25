@@ -1,4 +1,4 @@
-from core.errors import AuthenticationError, ConflictError
+from core.errors import AuthenticationError, ConflictError, NotFoundError
 
 
 class EmailTaken(ConflictError):
@@ -18,3 +18,10 @@ class InvalidRefreshToken(AuthenticationError):
 
     def __init__(self) -> None:
         super().__init__("Invalid or expired refresh token.")
+
+
+class NoSuchSession(NotFoundError):
+    """Unknown, ended, or someone else's: one answer, so ids say nothing."""
+
+    def __init__(self) -> None:
+        super().__init__("Not found.")

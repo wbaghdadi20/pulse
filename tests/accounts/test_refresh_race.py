@@ -1,5 +1,6 @@
-"""Refreshes at the same moment, each on its own connection and thread, so what they
-write is committed: no test transaction here, and the fixture deletes the account."""
+"""Refreshes at the same moment, and revocations seen from another connection, each
+on its own connection and thread, so what they write is committed: no test
+transaction here, and the fixture deletes the account."""
 
 import threading
 import time
@@ -164,6 +165,32 @@ def test_a_revocation_committed_elsewhere_ends_the_access_token_here(racer):
     joined(in_thread(call, []))
 
     assert statuses == [200, 401]
+
+
+def test_a_logout_committed_on_one_connection_ends_the_token_on_another(racer):
+    """As a second process sees it: logged out through one connection, the access
+    token and the refresh token are refused through another."""
+    login = services.start_session(racer)
+    answers: list[int] = []
+
+    def with_token(work: Callable[[APIClient], int]) -> Callable[[], None]:
+        def call() -> None:
+            client = APIClient()
+            client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.access_token}")
+            answers.append(work(client))
+
+        return call
+
+    organizations = with_token(lambda c: c.get("/me/organizations").status_code)
+    joined(in_thread(organizations, []))
+    joined(in_thread(with_token(lambda c: c.post("/logout").status_code), []))
+    joined(in_thread(organizations, []))
+    body = {"refresh_token": login.refresh_token}
+    joined(
+        in_thread(with_token(lambda c: c.post("/token/refresh", body).status_code), [])
+    )
+
+    assert answers == [200, 204, 401, 401]
 
 
 def test_a_reuse_ends_the_session_even_with_atomic_requests(racer, monkeypatch):
