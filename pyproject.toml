@@ -26,6 +26,10 @@ django_find_project = false
 markers = [
     "starts_in_public: the test starts in public, as a worker and manage.py do, not in acme",
 ]
+filterwarnings = [
+    # STATIC_ROOT, /static, is filled by collectstatic in the image only.
+    "ignore:No directory at. /static/:UserWarning",
+]
 
 [tool.coverage.run]
 source = ["accounts", "core", "monitors", "orgs"]
