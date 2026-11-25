@@ -17,6 +17,7 @@ import os
 import socket
 import tempfile
 import threading
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -344,6 +345,17 @@ def published(monkeypatch: pytest.MonkeyPatch) -> list[Published]:
 
     monkeypatch.setattr(celery.Celery, "send_task", send_task)
     return sent
+
+
+def as_the_worker(task: celery.Task[Any, Any], schema: str, *args: Any) -> Any:
+    """Run one message for `schema` the way the worker does, not in place: with
+    Redis, the message's headers arrive merged into the task's request."""
+    from celery.app.trace import build_tracer
+
+    run = build_tracer(task.name, task, eager=False, app=task.app)
+    task_id = str(uuid.uuid4())
+    request = {"id": task_id, "_schema_name": schema, "delivery_info": {}}
+    return run(task_id, list(args), {}, request)
 
 
 class TenantClient(APIClient):
