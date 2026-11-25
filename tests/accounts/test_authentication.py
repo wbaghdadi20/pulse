@@ -15,11 +15,10 @@ from tests.conftest import TenantClient, client_for
 
 pytestmark = pytest.mark.django_db
 
-# schema, docs and redoc: the API's documentation, public (docs/adr/0028).
+# schema and docs: the API's documentation, public (docs/adr/0028).
 PUBLIC = {"health", "ready", "status-page", "status-live", "signup", "login"} | {
     "schema",
     "docs",
-    "redoc",
 }
 METHODS = ["get", "post", "put", "patch", "delete"]
 

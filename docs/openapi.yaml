@@ -85,9 +85,8 @@ info:
     - `/t/<slug>/status/live`: the status page as HTML, for a browser.
     - `OPTIONS /t/<slug>/status`: a browser's CORS preflight; it answers `204`.
     - `HEAD` on every `GET` endpoint, and `OPTIONS` elsewhere: as HTTP defines them.
-    - These docs: `/schema` (this schema, YAML; `?format=json` for JSON), `/docs`
-      (Swagger UI) and `/redoc` (ReDoc). They need no token and count against the rate
-      limit.
+    - These docs: `/schema` (this schema, YAML; `?format=json` for JSON) and `/docs`
+      (Swagger UI). They need no token and count against the rate limit.
 paths:
   /health:
     get:

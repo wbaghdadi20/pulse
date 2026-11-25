@@ -61,7 +61,7 @@ ERRORS = {
 PUBLIC = {"health", "ready", "signup", "login", "status_retrieve"}
 TAGS = {"accounts", "organizations", "monitors", "status", "health"}
 # Not in the schema, and named in its description.
-NOT_DOCUMENTED = {"status-live", "schema", "docs", "redoc"}
+NOT_DOCUMENTED = {"status-live", "schema", "docs"}
 
 
 def generate(urlconf: str | None = None) -> dict[str, Any]:
