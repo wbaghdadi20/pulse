@@ -140,3 +140,24 @@ still read the other two.
 When to revisit: an endpoint that takes a file (an import, an avatar) or an inbound
 callback from a service that posts forms (Slack's interactive messages do). Add
 that parser on that view only (`parser_classes`), not to the default.
+
+### One check that `docs/openapi.yaml` is current
+
+CI's step "API schema is current" and a test in `tests/core/test_openapi.py` made the
+same comparison: the schema the code generates, without a warning, byte for byte
+against the committed file.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Both | the byte comparison and the warning check in `make test` too | one comparison in two places, to keep equal |
+| The test alone | caught by the suite | does not run `--validate`; the README and the CI table tell developers to fix the CI step |
+| **The CI step alone** | one place; it also validates the schema against the OpenAPI specification | locally, a schema warning or a difference in YAML formatting alone shows only after `make openapi` |
+
+The test is removed. What only the tests check stays: that a view without
+`extend_schema` is a warning (so the step can fail), that `/schema` serves the
+committed file (`tests/core/test_docs_routes.py`, compared as parsed YAML, so a
+stale file whose content differs still fails `make test`), every route and
+operation, the examples, and the 21 real answers validated against the schema.
+
+When to revisit: a stale file reaching `main` despite the step (the step skipped or
+made optional), or developers asking for the warning check in `make test`.
