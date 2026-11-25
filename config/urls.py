@@ -4,6 +4,7 @@ schema. The rest, about the person or the process, are in config/urls_public.py.
 from django.urls import include, path
 
 urlpatterns = [
+    path("", include("orgs.tenant_urls")),
     path("", include("monitors.urls")),
 ]
 

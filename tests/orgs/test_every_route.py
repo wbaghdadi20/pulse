@@ -49,6 +49,10 @@ class Case:
 
 
 TENANT_CASES: dict[tuple[str, str], Case] = {
+    ("organization", "get"): Case(200),
+    ("organization", "head"): Case(200),
+    ("organization", "options"): Case(200),
+    ("organization", "patch"): Case(200, {"status_origins": ["https://new.example"]}),
     ("monitor-list", "get"): Case(200),
     ("monitor-list", "head"): Case(200),
     ("monitor-list", "options"): Case(200),

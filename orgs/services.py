@@ -8,7 +8,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import cache
-from typing import LiteralString
+from typing import LiteralString, cast
 
 from django.apps import apps
 from django.conf import settings
@@ -22,9 +22,11 @@ from psycopg import errors, sql
 from accounts.models import User
 from core.db import violated_constraint
 
+from . import origins as status_origins
 from . import slugs
 from .errors import (
     InvalidSlug,
+    InvalidStatusOrigins,
     NotAnActiveMember,
     OrganizationsBusy,
     SlugTaken,
@@ -119,6 +121,18 @@ def active_membership(user_id: int, schema: str) -> Membership | None:
         .filter(user_id=user_id, organization__schema_name=schema)
         .first()
     )
+
+
+def change_status_origins(org: Organization, origins: object) -> None:
+    """Replace the organization's list, or refuse it whole, naming the first bad entry.
+    Logged with how many, not which: what a member types stays out of the log."""
+    problem = status_origins.first_problem(origins)
+    if problem is not None:
+        raise InvalidStatusOrigins(problem)
+    listed = cast(list[str], origins)  # first_problem found a list of strings
+    Organization.objects.filter(pk=org.pk).update(status_origins=listed)
+    org.status_origins = listed
+    log.info("status origins of %s changed: %d listed", org.slug, len(listed))
 
 
 def memberships_of(user: User) -> QuerySet[Membership]:

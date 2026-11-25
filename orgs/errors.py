@@ -12,6 +12,11 @@ class InvalidSlug(InvalidInputError):
         super().__init__(problem, field="slug")
 
 
+class InvalidStatusOrigins(InvalidInputError):
+    def __init__(self, problem: str) -> None:
+        super().__init__(problem, field="status_origins")
+
+
 class SlugChanged(Exception):
     """URLs and the schema's name are built from the slug, so it never changes."""
 
