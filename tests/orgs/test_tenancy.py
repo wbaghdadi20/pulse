@@ -10,6 +10,7 @@ import pytest
 from django.conf import settings
 from django.core.cache import cache
 from django.db import ProgrammingError, connection, transaction
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from rest_framework.request import Request
@@ -195,19 +196,38 @@ def test_a_public_path_runs_in_public_and_the_connection_comes_back(db, monkeypa
     assert current_schema() == "org_acme"
 
 
-def test_listing_monitors_takes_one_statement_more_than_before(
-    alice, django_assert_num_queries
+# main's statements for the load test's requests: the token's user, then COUNT and the
+# page, or the monitor and the aggregate (over 30 days also how far the roll-up got).
+# Nothing is rolled up here, as in the load test.
+LOAD_TEST_REQUESTS = [
+    pytest.param("/t/acme/monitors/", True, 3, id="monitor list"),
+    pytest.param("/t/acme/monitors/{pk}/uptime/", True, 3, id="uptime, 7 days"),
+    pytest.param(
+        "/t/acme/monitors/{pk}/uptime/?days=30", True, 4, id="uptime, 30 days"
+    ),
+    pytest.param("/t/acme/status", False, 0, id="cached status page"),
+]
+
+
+@pytest.mark.parametrize(("path", "logged_in", "before_tenants"), LOAD_TEST_REQUESTS)
+def test_a_request_takes_the_search_path_more_than_before_tenants_or_nothing(
+    alice, path, logged_in, before_tenants
 ):
-    """Before tenants: the token's user, COUNT, the page. Now first the SET search_path
-    that enters acme, and the user comes with the membership and organization."""
-    create_monitor(alice, name="a")
-    create_monitor(alice, name="b")
-    client = client_of(alice, "acme")
+    """With the slug known: the statements of before, after one SET search_path that
+    enters acme when the request reaches the database at all (docs/adr/0026)."""
+    monitor = create_monitor(alice, name="a", is_public=True)
+    client = client_of(alice, "acme") if logged_in else APIClient()
+    url = path.format(pk=monitor.pk)
+    client.get(url)  # the slug is now known to the process, the status page cached
 
-    with django_assert_num_queries(4):
-        response = client.get("/t/acme/monitors/")
+    with CaptureQueriesContext(connection) as queries:
+        assert client.get(url).status_code == 200
 
-    assert len(response.json()["results"]) == 2
+    statements = [query["sql"] for query in queries.captured_queries]
+    entered = 1 if before_tenants else 0  # nothing asks the database, nothing to enter
+    assert statements[:entered] == ['SET search_path = "org_acme","public"'] * entered
+    assert not [sql for sql in statements[entered:] if sql.startswith("SET")]
+    assert len(statements) == before_tenants + entered
 
 
 @pytest.fixture
