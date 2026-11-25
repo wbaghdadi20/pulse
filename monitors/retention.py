@@ -8,9 +8,11 @@ Why, and what it costs: docs/adr/0024-check-retention.md
 from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
-from django.db import connection
+from django.db import OperationalError, connection, transaction
 from django.db.models import Min
 from django.utils import timezone
+
+from core.db import lock_not_granted, time_out_lock_waits
 
 from .latency import BUCKET_SQL
 from .models import Check, CheckHour
@@ -22,6 +24,7 @@ SETTLE = timedelta(minutes=5)
 # One day more than the longest window anything reads: 90 days, on the status page
 # and the uptime endpoint. A test holds the two together.
 HOURS_KEPT = timedelta(days=91)
+ROLL_UP_LOCK_TIMEOUT_MS = 1000
 
 # One statement, so the sums never leave Postgres and are taken from one snapshot.
 # Run again over the same hours it replaces their rows with the same numbers.
@@ -44,6 +47,21 @@ ROLL_UP = f"""
         failures = EXCLUDED.failures,
         latency_buckets = EXCLUDED.latency_buckets
 """
+
+
+def hourly() -> tuple[int, int, int] | None:
+    """roll_up, prune and forget in one transaction. None: a lock was not granted
+    within ROLL_UP_LOCK_TIMEOUT_MS, and nothing changed."""
+    try:
+        with transaction.atomic():
+            time_out_lock_waits(
+                connection, ROLL_UP_LOCK_TIMEOUT_MS, transaction_only=True
+            )
+            return roll_up(), prune(), forget()
+    except OperationalError as exc:
+        if lock_not_granted(exc):
+            return None
+        raise
 
 
 def start_of_hour(moment: datetime) -> datetime:

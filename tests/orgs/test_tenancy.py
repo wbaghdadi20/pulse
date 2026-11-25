@@ -3,7 +3,7 @@
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import timedelta
 from typing import Any
 
@@ -26,6 +26,7 @@ from monitors.models import Check, CheckHour, Monitor
 from orgs import middleware
 from orgs.models import Membership, Organization
 from orgs.permissions import IsMember
+from orgs.services import _compose
 from orgs.tenancy import current_schema
 from tests.conftest import (
     MONITOR_PAYLOAD,
@@ -513,6 +514,78 @@ def test_one_organization_failing_does_not_stop_the_roll_up_for_the_others(
         tasks.roll_up_checks()
 
     assert rolled_in == [globex.schema_name]
+
+
+@pytest.fixture
+def acme_check_hours_locked() -> Iterator[Callable[[], None]]:
+    """Another connection holds acme's check_hours, as a migration's LOCK TABLE
+    does, until the function it gives is called (at most 10 s)."""
+    taken, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        try:
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute(
+                    _compose(
+                        "LOCK TABLE {}.check_hours IN ACCESS EXCLUSIVE MODE",
+                        schema_of("acme"),
+                    )
+                )
+                taken.set()
+                done.wait(10)
+        finally:
+            connection.close()
+
+    def release() -> None:
+        done.set()
+        thread.join(10)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    assert taken.wait(5)
+    yield release
+    release()
+
+
+@pytest.mark.starts_in_public
+def test_a_locked_organization_is_skipped_by_the_roll_up_and_caught_up_next_time(
+    acme, globex, acme_check_hours_locked, caplog
+):
+    two_hours_ago = timezone.now() - timedelta(hours=2)
+    for org in (acme, globex):
+        with org:
+            Check.objects.create(
+                monitor=create_monitor(None),
+                checked_at=two_hours_ago,
+                ok=True,
+                status_code=200,
+                latency_ms=10,
+            )
+    started = time.monotonic()
+
+    tasks.roll_up_checks()
+
+    assert time.monotonic() - started < 5, "the lock timeout, not the 10 s lock"
+    with globex:
+        assert CheckHour.objects.count() == 1
+    (skipped,) = [r for r in caplog.records if "skipped" in r.getMessage()]
+    assert skipped.levelname == "WARNING"
+    assert skipped.getMessage() == (
+        f"roll_up_checks skipped acme ({acme.public_id}): waited 1000 ms for a lock;"
+        " the next run catches up"
+    )
+    assert getattr(skipped, "organization", None) == "acme"
+    assert getattr(skipped, "organization_id", None) == str(acme.public_id)
+
+    acme_check_hours_locked()
+    tasks.roll_up_checks()
+
+    with acme:
+        assert CheckHour.objects.count() == 1
+
+
+def test_the_roll_up_waits_a_second_for_a_lock():
+    assert retention.ROLL_UP_LOCK_TIMEOUT_MS == 1000
 
 
 def test_check_locks_are_per_organization(globex, fake_check, redis_db):

@@ -12,7 +12,7 @@ from celery.utils.log import get_task_logger
 from django.conf import settings
 
 from core.system_checks import MAX_ALERT_ATTEMPTS
-from orgs.tenancy import current_schema, in_each_organization
+from orgs.tenancy import current_organization, current_schema, in_each_organization
 
 from . import alerting, locks, retention, services
 from .models import MAX_TIMEOUT_S, Alert, Monitor
@@ -84,10 +84,11 @@ def _check(monitor_id: int) -> None:
 def roll_up_checks() -> None:
     """Sum up the hours that are over, then delete the checks kept long enough.
     Beat calls this hourly. Safe to run twice, or twice at once: see retention.py."""
-    done = in_each_organization(
-        "roll_up_checks",
-        lambda: (retention.roll_up(), retention.prune(), retention.forget()),
-    )
+    done = [
+        counts
+        for counts in in_each_organization("roll_up_checks", _roll_up)
+        if counts is not None
+    ]
     rolled = sum(counts[0] for counts in done)
     checks = sum(counts[1] for counts in done)
     hours = sum(counts[2] for counts in done)
@@ -97,6 +98,20 @@ def roll_up_checks() -> None:
         checks,
         hours,
     )
+
+
+def _roll_up() -> tuple[int, int, int] | None:
+    counts = retention.hourly()
+    if counts is None:
+        org = current_organization()
+        log.warning(
+            "roll_up_checks skipped %s (%s): waited %d ms for a lock; the next run "
+            "catches up",
+            org.slug,
+            org.public_id,
+            retention.ROLL_UP_LOCK_TIMEOUT_MS,
+        )
+    return counts
 
 
 @shared_task(bind=True, max_retries=MAX_ALERT_ATTEMPTS - 1)
