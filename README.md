@@ -1205,13 +1205,17 @@ skipped with `roll_up_checks skipped <slug>: waited 1000 ms for a lock; the next
 run catches up` at `WARNING`, and the others are rolled up; the next run sums up
 every hour it missed, and no check is deleted before its hour is summed up.
 
-To run it now and not at ten past: `celery call` puts one message on the queue
-and returns its id, and the worker picks it up within a second. The message can
-be sent from any container that has the code, so `{api|worker|beat}` all work
-(type one of them); the job itself always runs in `worker`.
+To run it now and not at ten past (`make rollup`): `celery call` puts one message
+on the queue and prints its id, and the worker picks it up within a second. The
+message can be sent from any container that has the code, so `{api|worker|beat}`
+all work (type one of them); the job itself always runs in `worker`. `celery call`
+sends from `public`, as beat does, which suits the jobs that run in `public` or
+visit every organization from there. It cannot name an organization, so a task
+for one organization, such as `run_check`, sent this way fails: its tables are not
+in `public`.
 
 ```bash
-docker compose exec worker celery -A config call monitors.tasks.roll_up_checks
+docker compose exec {api|worker|beat} celery -A config call monitors.tasks.roll_up_checks
 ```
 
 What a reader of the API sees:
@@ -1238,13 +1242,12 @@ with its refresh tokens; account events stay. Beat queues the job every day at
 docker compose logs worker | grep "ended sessions"
 ```
 
-It prints lines such as `deleted 3 ended sessions`. To run it now: a Django
-shell in `api` or `worker` (type one of them) queues the task from `public`, and
-the worker runs it within a second. The shell first prints how many objects it
-imported, which can be ignored.
+It prints lines such as `deleted 3 ended sessions`. To run it now, as for the
+roll-up: `celery call` from `{api|worker|beat}` (type one of them) queues it from
+`public`, and the worker runs it within a second.
 
 ```bash
-docker compose exec {api|worker} python manage.py shell -c "from accounts.tasks import delete_ended_sessions; delete_ended_sessions.delay()"
+docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_ended_sessions
 ```
 
 Run twice, the second deletes nothing.
