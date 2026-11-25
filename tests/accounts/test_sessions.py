@@ -139,12 +139,14 @@ def test_login_writes_a_login_event_with_the_address_and_request_id(anon, accoun
     assert event.at == Session.objects.get(user=account).created_at
 
 
-def test_a_failed_login_opens_no_session_and_writes_nothing(anon, account):
+def test_a_failed_login_opens_no_session_and_writes_only_login_failed(anon, account):
     response = anon.post("/login", {"email": EMAIL, "password": "nope-nope-nope"})
 
     assert response.status_code == 401
     assert not Session.objects.exists()
-    assert not AccountEvent.objects.exists()
+    assert list(AccountEvent.objects.values_list("action", flat=True)) == [
+        "login_failed"
+    ]
 
 
 def test_each_login_is_a_session_of_its_own(anon, account, settings):

@@ -204,10 +204,16 @@ LOGGING = logging_config(PULSE_LOG_LEVEL)
 # Django REST framework
 # https://www.django-rest-framework.org/api-guide/settings/
 
-# Requests per minute from one client address: everywhere, and on /login and /signup.
+# Requests per minute from one client address: everywhere, and on /login, /reauth
+# and /signup.
 PULSE_RATE_LIMIT_PER_MINUTE = env_int("PULSE_RATE_LIMIT_PER_MINUTE", default=60)
 PULSE_AUTH_RATE_LIMIT_PER_MINUTE = env_int(
     "PULSE_AUTH_RATE_LIMIT_PER_MINUTE", default=5
+)
+# Wrong passwords per minute: on /login for one email, from every address together,
+# and on /reauth for one session.
+PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE = env_int(
+    "PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE", default=10
 )
 # How many proxies in front of Pulse add to X-Forwarded-For. 0: the header is
 # ignored and the connection's own address identifies the client. DRF's default

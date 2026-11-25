@@ -3,7 +3,9 @@ session on reuse, and what counts as a recent password: docs/adr/0030-sessions.m
 
 import ipaddress
 import logging
+import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -12,9 +14,11 @@ from django.contrib.auth import authenticate
 from django.db import IntegrityError, connection, transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 
-from core import logs
+from core import logs, ratelimit
 from core.db import violated_constraint
+from core.errors import TooManyAttemptsError
 from orgs import services as orgs
 from orgs.models import Membership
 
@@ -48,6 +52,8 @@ ENDED_SESSION_KEPT = timedelta(days=30)
 RECENT_PASSWORD = timedelta(minutes=5)
 
 log = logging.getLogger(__name__)
+# The clock of the per-email limit's minute; tests pin it.
+attempts_clock: Callable[[], float] = time.time
 
 
 def signup(email: str, password: str, organization_name: str, slug: str) -> Membership:
@@ -84,12 +90,61 @@ def login(
     """A new session for these credentials, and its first tokens.
 
     authenticate() hashes a password even when the email is unknown, so the two
-    failures take the same time as well as giving the same answer.
+    failures give the same answer in about the same time (an existing account's
+    adds the login_failed INSERT). Too many wrong passwords for the email this
+    minute: TooManyAttemptsError, before any check.
     """
-    user = authenticate(email=User.objects.normalize_email(email), password=password)
+    email = User.objects.normalize_email(email)
+    attempt = _password_attempt(_email_key(email))
+    user = authenticate(email=email, password=password)
     if user is None:
+        known = User.objects.filter(email=email).values_list("pk", flat=True).first()
+        if known is not None:
+            record_event(
+                known, AccountEvent.Action.LOGIN_FAILED, address, timezone.now()
+            )
         raise InvalidCredentials
+    _not_a_failure(attempt)
     return start_session(user, label, address)
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    key: str
+    at: float
+
+
+def _email_key(email: str) -> str:
+    """/login's count: one per email, every address together. Keyed with the secret
+    key, so the counters in Redis do not say whose they are."""
+    digest = salted_hmac(
+        "accounts.password-attempts", email, algorithm="sha256"
+    ).hexdigest()
+    return f"email:{digest}"
+
+
+def _session_key(session_id: uuid.UUID) -> str:
+    """/reauth's count: one per session, so nobody else's failures can stop its
+    owner confirming the password."""
+    return f"reauth:{session_id}"
+
+
+def _password_attempt(key: str) -> _Attempt:
+    """Count a password attempt under `key`, and refuse it once
+    PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE wrong ones were made this minute.
+    Counted before the check, so attempts at once cannot get past the limit."""
+    attempt = _Attempt(key, attempts_clock())
+    decision = ratelimit.fixed_window(
+        attempt.key, settings.PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE, attempt.at
+    )
+    if not decision.allowed:
+        raise TooManyAttemptsError(decision.retry_after)
+    return attempt
+
+
+def _not_a_failure(attempt: _Attempt) -> None:
+    """The password was right: only wrong ones count."""
+    ratelimit.give_back(attempt.key, attempt.at)
 
 
 def start_session(
@@ -244,11 +299,13 @@ def reauth(
 ) -> Reissued:
     """A new access token of the caller's session that counts as a recent password,
     for the user's own password; `reauth` is written and the session's last use moves.
-    A wrong one is a `reauth_failed` event."""
+    A wrong one is a `reauth_failed` event, counted per session."""
     now = now or timezone.now()
+    attempt = _password_attempt(_session_key(claims.session_id))
     if not user.check_password(password):
         record_event(user.pk, AccountEvent.Action.REAUTH_FAILED, address, now)
         raise InvalidPassword
+    _not_a_failure(attempt)
     with transaction.atomic():
         # An ending that committed since the token was checked wins: no token.
         touched = Session.objects.filter(
