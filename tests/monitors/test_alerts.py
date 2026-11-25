@@ -131,6 +131,7 @@ def test_the_payload_is_the_documented_contract(incident, webhook):
     (request,) = webhook.requests
     assert request.headers["content-type"] == "application/json"
     assert json.loads(request.content) == {
+        "organization": "acme",
         "alert_id": alert.pk,
         "event": "incident.resolved",
         "monitor": incident.monitor.name,
