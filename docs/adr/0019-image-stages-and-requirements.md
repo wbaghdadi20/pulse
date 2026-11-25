@@ -79,3 +79,14 @@ the image now holds static files.
   dependencies, and the same files as installed in `/venv`.
 - In development, with `DJANGO_DEBUG=true`, WhiteNoise reads the files from the
   installed packages instead, so a change to `core/static/` shows without a rebuild.
+
+## Amended 2026-11-25 (ReDoc removed)
+
+`collectstatic` also leaves out drf-spectacular-sidecar's ReDoc files
+(`--ignore 'drf_spectacular_sidecar/redoc/*'`): nothing serves ReDoc any more (ADR
+0028). `/static` is 6 MB instead of 11, and `runtime` 420 MB instead of 427. The
+files stay installed with the package, which ships both UIs and cannot be split.
+CI's "Image works" checks that ReDoc's bundle answers 404.
+
+When to revisit: ReDoc added back (drop the `--ignore`), or a sidecar release that
+ships each UI as its own package.
