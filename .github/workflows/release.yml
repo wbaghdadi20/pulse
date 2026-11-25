@@ -14,8 +14,28 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
+  # /docs on the image shows info.version: it must be the tag (README, Releases).
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: The tag is the API version in docs/openapi.yaml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python .github/release_version.py "$TAG"
+
   publish:
-    needs: ci
+    needs: [ci, version]
     runs-on: ubuntu-latest
     permissions:
       contents: read
