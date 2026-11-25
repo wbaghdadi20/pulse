@@ -451,6 +451,18 @@ names it by its slug, as in its URLs, never by a member's email.
 Redis that exist for one run. The release logs in to ghcr.io with the workflow's
 own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 
+### In the backups
+
+A dump holds every organization's data and every account's email and password
+hash ([ADR 0029](docs/adr/0029-backups.md)). The `backups` volume is mounted by the
+`backup` service only, whose user alone can open the directory (mode 0700), and
+each dump is mode 0600, written under that user's umask of 077 so no other
+process can read a half-written one. The service gets only the database's login
+from `.env`, not `PULSE_JWT_SECRET`, `DJANGO_SECRET_KEY` or `PULSE_WEBHOOK_SECRET`,
+and those keys are never in the database: a stolen dump cannot sign a token or an
+alert. Keep the keys apart from the dumps. Locally the dumps are on the same disk;
+the copy production keeps elsewhere needs the same protection as the database.
+
 ## What is still open
 
 | Limit | Effect |
@@ -474,6 +486,8 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 | Limits are per address | users behind one NAT share a count; an attacker with many addresses gets many counts |
 | No lockout per account | see below |
 | The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
+| Dumps are not encrypted by Pulse | whoever reads the `backups` volume, or the copy kept elsewhere, reads every organization's data and password hashes; encryption at rest is the storage's job |
+| A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed |
 
 ## Account lockout
 

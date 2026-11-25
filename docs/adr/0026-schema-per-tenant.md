@@ -186,9 +186,10 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
   `check_template` refuses every signup (it does not read `replaces`), and deleting
   them before every schema has recorded the squash makes `migrate_all` apply it
   again. `check_template` must learn replacements first.
-- `migrate_all`, the roll-up, `run_check` and requests have no `lock_timeout` yet:
-  a lock held on one organization's table makes them wait. Enough stuck checks fill
-  every worker process, and ticks then expire behind them (ticket 7).
+- `run_check` and requests have no `lock_timeout` yet: a lock held on one
+  organization's table makes them wait. Enough stuck checks fill every worker
+  process, and ticks then expire behind them. `migrate_all` (5 s) and the roll-up
+  (1 s, per organization) have one since the backups (ADR 0029).
 - Django's `transaction.on_commit` runs work in whatever schema the connection is
   in at commit; `orgs.tenancy.on_commit` runs it in the one it was called in, ruff's
   `TID251` bans Django's, and Celery's `delay_on_commit` goes through it. A task

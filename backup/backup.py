@@ -16,8 +16,8 @@
     python3 backup.py restore-tenant-undo SLUG that organization's restore taken back
 
 It reaches Postgres through libpq's variables (PGHOST, PGUSER, PGPASSWORD,
-PGDATABASE) and its tools: pg_dump, pg_restore, psql. Why:
-docs/adr/0029-backups.md.
+PGDATABASE) and its tools: pg_dump, pg_restore, psql. The steps to follow:
+docs/RESTORE.md. Why: docs/adr/0029-backups.md.
 """
 
 import fcntl
