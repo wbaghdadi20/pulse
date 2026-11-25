@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.db import IntegrityError, connection, transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from core import logs
@@ -35,6 +35,8 @@ SESSION_LIFETIME = timedelta(days=30)
 REFRESH_TOKEN_LIFETIME = timedelta(days=30)
 # Open sessions a person may have; a login beyond it ends the one unused longest.
 MAX_SESSIONS = 10
+# How long an ended session is kept before the daily task deletes it.
+ENDED_SESSION_KEPT = timedelta(days=30)
 
 log = logging.getLogger(__name__)
 
@@ -269,6 +271,18 @@ def log_out_everywhere(
         if ended:
             record_event(user_id, AccountEvent.Action.LOGOUT, address, now)
     return ended
+
+
+def delete_ended_sessions(now: datetime | None = None) -> int:
+    """Delete the sessions revoked or expired more than ENDED_SESSION_KEPT ago; their
+    refresh tokens go with them in the database. Returns how many."""
+    now = now or timezone.now()
+    before = now - ENDED_SESSION_KEPT
+    deleted, _ = Session.objects.filter(
+        Q(revoked_at__lt=before) | Q(expires_at__lt=before)
+    ).delete()
+    log.info("deleted %d ended sessions", deleted)
+    return deleted
 
 
 def end_every_session(now: datetime | None = None) -> int:

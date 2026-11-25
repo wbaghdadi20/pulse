@@ -353,4 +353,9 @@ CELERY_BEAT_SCHEDULE = {
         # Ten past every hour: the hour that just ended has settled by then.
         "schedule": crontab(minute="10"),
     },
+    "delete-ended-sessions": {
+        "task": "accounts.tasks.delete_ended_sessions",
+        # Every day at 03:00 UTC (CELERY_TIMEZONE).
+        "schedule": crontab(hour="3", minute="0"),
+    },
 }
