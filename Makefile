@@ -23,6 +23,8 @@ USERS    ?= 50
 RATE     ?= 5
 DURATION ?= 2m
 FILE     ?=
+# CONFIRM=yes makes a change a target only describes without it.
+CONFIRM  ?=
 DIR      ?=
 MONITOR  ?= 1
 DAYS     ?= 30
@@ -50,9 +52,25 @@ define require_loadtest_api
 	|| { echo "api is not running as it is load-tested. First: make loadtest-up"; exit 1; }
 endef
 
+define require_file
+@test -n "$(FILE)" || { echo "FILE=<dump> is needed: make backups lists them"; exit 1; }
+endef
+
+# CONFIRM=yes counts only when typed on the command line: an exported CONFIRM would
+# turn every plan into a change.
+define confirmed
+@test "$(origin CONFIRM)" != environment || { echo "CONFIRM is set in the environment: unset it, and type CONFIRM=yes on the command line"; exit 1; }
+@case '$(CONFIRM)' in ''|yes) ;; *) echo "CONFIRM=yes makes the change, and nothing else does"; exit 1;; esac
+endef
+
+define pulse_stopped
+@test -z "$$($(DEV) ps --quiet api worker beat)" || { echo "api, worker or beat is running: make down first"; exit 1; }
+endef
+
 .DEFAULT_GOAL := help
 .PHONY: help up down migrate migrate-orgs-back seed test openapi release-check end-sessions logs psql explain status rollup \
 	backup backups backup-export backup-import \
+	restore-check restore restore-undo restore-done \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down \
 	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
@@ -125,6 +143,24 @@ backup-export: ## Copy the dumps a folder of this machine lacks into it, for the
 backup-import: ## Copy one dump from elsewhere into the backups volume: make backup-import FILE=<path of a .dump>
 	@test -f "$(FILE)" || { echo "FILE=<path of a .dump on this machine> is needed"; exit 1; }
 	$(DEV) run --rm --no-deps --user root --volume "$(abspath $(dir $(FILE))):/import:ro" backup python3 backup.py import '/import/$(notdir $(FILE))'
+
+restore-check: ## Restore a dump into a new database, compare its rows with Pulse's, drop it: make restore-check FILE=<dump>
+	$(require_file)
+	$(BACKUP) check '$(FILE)'
+
+restore: ## Pulse stopped (make down): its database kept aside, the dump restored in its place: make restore FILE=<dump>. Undo: make restore-undo
+	$(require_file)
+	$(pulse_stopped)
+	$(BACKUP) restore '$(FILE)'
+
+restore-undo: ## Pulse stopped: what going back to the database from before make restore drops; CONFIRM=yes does it
+	$(confirmed)
+	$(pulse_stopped)
+	$(BACKUP) restore-undo $(if $(filter yes,$(CONFIRM)),--confirm)
+
+restore-done: ## What dropping the database from before make restore means; CONFIRM=yes drops it, for good
+	$(confirmed)
+	$(BACKUP) restore-done $(if $(filter yes,$(CONFIRM)),--confirm)
 
 demo-ready: ## Before the demo: is everything it needs running? Each line says ok, or what to run
 	@curl -fs -o /dev/null localhost:8100/ready \
