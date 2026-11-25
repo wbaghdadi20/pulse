@@ -1,36 +1,21 @@
-"""The API's documentation, served by Pulse: the schema, Swagger UI and ReDoc. Public,
-and every file they load is Pulse's own (docs/adr/0028)."""
+"""The API's documentation, served by Pulse: the schema and Swagger UI. Public, and
+every file the page loads is Pulse's own (docs/adr/0028)."""
 
 from typing import Any
 
-from drf_spectacular.views import (
-    SpectacularAPIView,
-    SpectacularRedocView,
-    SpectacularSwaggerSplitView,
-)
+from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerSplitView
 from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.renderers import JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-# The style elements ReDoc 2.5.4 adds as it loads: the empty ones styled-components
-# fills through the CSSOM, and perfect-scrollbar's stylesheet. Taken from Chrome's
-# console; a new drf-spectacular-sidecar needs them taken again (tests/core).
-REDOC_STYLE_HASHES = (
-    "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='",
-    "'sha256-QMIg+bpjm3JdElJ388KYke01izlUW0UoNOeKjpMxdgc='",
+# Scripts, styles, fonts and images from Pulse only; the page calls Pulse only.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; "
+    "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+    "worker-src 'none'; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'"
 )
-
-
-def content_security_policy(*style_sources: str, workers: str = "'none'") -> str:
-    """Scripts, styles, fonts and images from Pulse only; the page calls Pulse only."""
-    styles = " ".join(["'self'", *style_sources])
-    return (
-        f"default-src 'none'; script-src 'self'; style-src {styles}; "
-        "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
-        f"worker-src {workers}; base-uri 'none'; form-action 'none'; "
-        "frame-ancestors 'none'"
-    )
 
 
 class DocsView:
@@ -59,13 +44,11 @@ class SchemaView(DocsView, SpectacularAPIView):
 class PageView(DocsView):
     """A docs page: every answer, errors too, under the page's CSP."""
 
-    content_security_policy = content_security_policy()
-
     def finalize_response(
         self, request: Request, response: Response, *args: Any, **kwargs: Any
     ) -> Response:
         response = super().finalize_response(request, response, *args, **kwargs)
-        response["Content-Security-Policy"] = self.content_security_policy
+        response["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
         return response
 
 
@@ -75,13 +58,3 @@ class SwaggerView(PageView, SpectacularSwaggerSplitView):
 
     template_name = "core/swagger_ui.html"
     template_name_js = "core/swagger_ui.js"
-
-
-class RedocView(PageView, SpectacularRedocView):
-    """/redoc : ReDoc. It adds style elements as it loads, and searches in a worker
-    it starts from a blob: URL."""
-
-    template_name = "core/redoc.html"
-    content_security_policy = content_security_policy(
-        *REDOC_STYLE_HASHES, workers="blob:"
-    )

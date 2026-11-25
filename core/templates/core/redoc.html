@@ -1,9 +1,0 @@
-{% extends "drf_spectacular/redoc.html" %}
-{% load static %}
-{% comment %}drf-spectacular's page without Google Fonts, and its inline style in a file (the CSP allows neither).{% endcomment %}
-{% block head %}
-<title>{{ title }}</title>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="{% static 'core/redoc.css' %}">
-{% endblock head %}
