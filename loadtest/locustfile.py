@@ -11,6 +11,8 @@ from locust import FastHttpUser, constant, task
 
 ACCOUNTS = 50
 PASSWORD = "loadtest-only-not-a-secret"  # the one loadtest/seed.py gave every account
+SLUG = "loadtest"  # the organization loadtest/seed.py puts every account in
+BASE = f"/t/{SLUG}"
 
 numbers = itertools.count()
 
@@ -35,23 +37,23 @@ class PulseUser(FastHttpUser):
         )
         token = login.json()["access_token"]
         self.headers = {**self.visitor, "Authorization": f"Bearer {token}"}
-        monitors = self.client.get("/monitors/", headers=self.headers).json()
+        monitors = self.client.get(f"{BASE}/monitors/", headers=self.headers).json()
         self.monitor_ids = [monitor["id"] for monitor in monitors["results"]]
 
     @task(70)
     def status_page(self) -> None:
         # The status page is public: asked for without a token, as a visitor would.
-        self.client.get("/status", headers=self.visitor)
+        self.client.get(f"{BASE}/status", headers=self.visitor)
 
     @task(20)
     def list_monitors(self) -> None:
-        self.client.get("/monitors/", headers=self.headers)
+        self.client.get(f"{BASE}/monitors/", headers=self.headers)
 
     @task(10)
     def uptime(self) -> None:
         monitor_id = random.choice(self.monitor_ids)
         self.client.get(
-            f"/monitors/{monitor_id}/uptime/?days=30",
+            f"{BASE}/monitors/{monitor_id}/uptime/?days=30",
             headers=self.headers,
-            name="/monitors/[id]/uptime/?days=30",
+            name=f"{BASE}/monitors/[id]/uptime/?days=30",
         )
