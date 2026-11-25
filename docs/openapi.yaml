@@ -12,7 +12,8 @@ info:
     Each organization has a slug, its short name in every URL: Acme's is `acme`. What
     belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
     you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
-    `/reauth`, `/logout`, `/me/sessions`, `/me/organizations`, `/health`, `/ready`.
+    `/reauth`, `/logout`, `/me/sessions`, `/me/activity`, `/me/organizations`, `/health`,
+    `/ready`.
 
     Every `/t/<slug>/` URL answers in this order:
 
@@ -40,7 +41,8 @@ info:
        in again.
     6. `POST /logout` ends it sooner. `GET /me/sessions` lists your sessions, and
        `DELETE /me/sessions/<id>` ends one, for example a lost device's. You have at
-       most 10: an 11th login ends the one unused longest.
+       most 10: an 11th login ends the one unused longest. `GET /me/activity` lists
+       what happened to your account: logins, wrong passwords, logouts.
     7. Some actions need your password typed in the last 5 minutes, such as
        `POST /logout/all`. Within 5 minutes of a login or of a `POST /reauth` they
        work; after that, or with a token from a refresh, they answer
@@ -809,6 +811,98 @@ paths:
                   summary: not found
           description: 'No open session of yours has this id: unknown, ended (logged
             out or expired), or someone else''s, one answer.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /me/activity:
+    get:
+      operationId: me_activity_list
+      description: 'What happened to your account, newest first, whichever organization
+        you were working in: logins, wrong passwords, logouts, confirmations of your
+        password, and refresh tokens sent twice, which ended a session. Each with
+        the address it came from and its request id. Only yours. A `login_failed`
+        you did not make means someone is guessing your password; a `reauth_failed`,
+        that someone holding one of your sessions is; a `login` you did not make,
+        that someone has it: find that session in `GET /me/sessions` and end it, after
+        `POST /reauth` if your password was typed more than 5 minutes ago. Follow
+        `next` until it is null.'
+      summary: Your account's activity
+      parameters:
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Events per page, 20 unless given. Above 100 counts as 100; 0,
+          a negative number or not a number counts as 20.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+        description: How many to skip, newest first. Not a number counts as 0.
+      tags:
+      - accounts
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountEventPage'
+              examples:
+                AWrongPassword,ThenALogin:
+                  value:
+                    count: 2
+                    next: null
+                    previous: null
+                    results:
+                    - action: login
+                      address: 192.0.2.10
+                      request_id: 7f9d2c4e-1b3a-4e5f-8a6b-9c0d1e2f3a4b
+                      at: '2026-11-25T09:00:05Z'
+                    - action: login_failed
+                      address: 192.0.2.10
+                      request_id: 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+                      at: '2026-11-25T09:00:00Z'
+                  summary: a wrong password, then a login
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
         '429':
           headers:
             Retry-After:
@@ -2225,6 +2319,72 @@ components:
       - access_token
       - expires_in
       - token_type
+    AccountEvent:
+      type: object
+      description: Something that happened to your account.
+      properties:
+        action:
+          allOf:
+          - $ref: '#/components/schemas/ActionEnum'
+          readOnly: true
+          description: '`login`, `login_failed` (a wrong password on `/login`), `logout`
+            (one session or all), `refresh_reused` (a refresh token sent twice: the
+            session was ended), `reauth` (the password confirmed) or `reauth_failed`
+            (a wrong password on `/reauth`, from one of your sessions).'
+        address:
+          type: string
+          readOnly: true
+          nullable: true
+          description: The address it came from, as Pulse saw it (behind a proxy,
+            the one it reported); null if that was not an address.
+        request_id:
+          type: string
+          readOnly: true
+          description: The `X-Request-ID` of the request, to quote in a report. A
+            client may choose its own, so it proves nothing.
+        at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: When it happened.
+      required:
+      - action
+      - address
+      - at
+      - request_id
+    AccountEventPage:
+      type: object
+      description: A page of your account events, newest first.
+      properties:
+        count:
+          type: integer
+          description: How many there are in all.
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountEvent'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    ActionEnum:
+      enum:
+      - login
+      - login_failed
+      - logout
+      - refresh_reused
+      - reauth
+      - reauth_failed
+      type: string
     CheckResult:
       type: object
       description: One check of the monitor's URL.

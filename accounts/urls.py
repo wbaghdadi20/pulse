@@ -4,6 +4,7 @@ from .views import (
     LoginView,
     LogoutAllView,
     LogoutView,
+    MyActivityView,
     MySessionsView,
     MySessionView,
     ReauthView,
@@ -21,4 +22,5 @@ urlpatterns = [
     path("me/sessions", MySessionsView.as_view(), name="my-sessions"),
     # Not a UUID: 404, as any URL that does not exist.
     path("me/sessions/<uuid:session_id>", MySessionView.as_view(), name="my-session"),
+    path("me/activity", MyActivityView.as_view(), name="my-activity"),
 ]
