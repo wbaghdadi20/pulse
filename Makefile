@@ -14,6 +14,7 @@ LOCUST   := loadtest/.venv/bin/locust
 SERVICE  ?= api
 DB       ?=
 ARGS     ?=
+TAG      ?=
 WORKERS  ?= 4
 USERS    ?= 50
 RATE     ?= 5
@@ -47,7 +48,7 @@ define require_loadtest_api
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down migrate seed test openapi logs psql explain status rollup \
+.PHONY: help up down migrate seed test openapi release-check logs psql explain status rollup \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down \
 	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
@@ -78,6 +79,10 @@ test: ## Run the tests. One file: make test ARGS=tests/monitors/test_retention.p
 
 openapi: ## Write docs/openapi.yaml from the code, after changing an endpoint. CI fails when it is stale
 	$(DEV) exec api python manage.py spectacular --file docs/openapi.yaml --validate --fail-on-warn
+
+release-check: ## Before tagging: is TAG the API version in docs/openapi.yaml? make release-check TAG=v0.2.0
+	@test -n "$(TAG)" || { echo "Name the tag: make release-check TAG=v0.2.0"; exit 1; }
+	$(DEV) exec api python .github/release_version.py $(TAG)
 
 logs: ## Follow one service's log: make logs SERVICE=worker
 	$(DEV) logs -f $(SERVICE)
