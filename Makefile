@@ -24,6 +24,19 @@ DAYS     ?= 30
 # org_ and the slug with "_" for "-".
 ORG      ?= acme
 SCHEMA   := org_$(subst -,_,$(ORG))
+# The two commits loadtest-compare measures, its runs per side and its warm-up per run.
+BASE     ?= main
+HEAD     ?= HEAD
+RUNS     ?= 5
+WARMUP   ?= 30s
+# Each run first waits until the 1-minute load average has stayed under this for
+# two minutes.
+QUIET    ?= 3.5
+# Worked out once per make, so HEAD moving during a comparison does not change it.
+ifndef RESULTS
+RESULTS  := loadtest/results/$(shell git rev-parse --short=7 '$(BASE)^{commit}')-$(shell git rev-parse --short=7 '$(HEAD)^{commit}').json
+endif
+COMPARE  := python3 loadtest/compare.py
 
 # migrate and the seed run in whichever api container is up. If that is the
 # development one they would land in the development database, so the load-test
@@ -36,10 +49,12 @@ endef
 .DEFAULT_GOAL := help
 .PHONY: help up down migrate seed test logs psql explain status rollup \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
-	loadtest-up loadtest-seed loadtest loadtest-down
+	loadtest-up loadtest-seed loadtest loadtest-down \
+	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
+	loadtest-compare-continue loadtest-compare-report loadtest-compare-down
 
 help: ## List the targets
-	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  make %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  make %-26s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 up: ## Start Pulse and shop for development (also the way back from a load test)
 	@test -f .env || { echo "No .env yet: README, Quick start, steps 2 and 3"; exit 1; }
@@ -122,3 +137,24 @@ loadtest: $(LOCUST) ## Run the load test: make loadtest USERS=50 RATE=5 DURATION
 	$(LOCUST) -f loadtest/locustfile.py --headless -u $(USERS) -r $(RATE) -t $(DURATION) --host http://localhost:8100
 
 loadtest-down: up ## Back to the development stack
+
+# The comparison runs in projects of its own (loadtest/compose.compare.yaml), never
+# in the development stack or its databases.
+loadtest-compare: loadtest-compare-prepare loadtest-compare-continue ## Measure BASE against HEAD, all runs: make loadtest-compare BASE=main HEAD=HEAD RUNS=5. Undo: make loadtest-compare-down
+
+loadtest-compare-prepare: $(LOCUST) ## Build BASE and HEAD and seed a database for each, without measuring
+	$(COMPARE) prepare --base $(BASE) --head $(HEAD) --results $(RESULTS) --runs $(RUNS) --users $(USERS) --rate $(RATE) --warmup $(WARMUP) --duration $(DURATION) --workers $(WORKERS) --quiet $(QUIET)
+
+loadtest-compare-run: ## Only the next run of a prepared comparison: make loadtest-compare-run RESULTS=loadtest/results/<file>.json
+	$(COMPARE) run --results $(RESULTS)
+
+loadtest-compare-continue: ## The runs left, the report, then removing it all: make loadtest-compare-continue RESULTS=loadtest/results/<file>.json
+	$(COMPARE) run --all --results $(RESULTS)
+	$(COMPARE) report --results $(RESULTS)
+	$(COMPARE) down
+
+loadtest-compare-report: ## Every run and each side's mean, min and max: make loadtest-compare-report RESULTS=loadtest/results/<file>.json
+	$(COMPARE) report --results $(RESULTS)
+
+loadtest-compare-down: ## Remove the comparison's containers, databases and images
+	$(COMPARE) down
