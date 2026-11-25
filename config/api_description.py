@@ -1,0 +1,84 @@
+"""The OpenAPI schema's description (SPECTACULAR_SETTINGS["DESCRIPTION"]): what holds
+for every endpoint, written once. Markdown, shown at the top of /docs and /redoc."""
+
+API_DESCRIPTION = """
+Pulse is an uptime monitor. It calls your websites on a schedule, opens an incident
+when one stops answering, sends alerts and publishes a status page.
+
+## Organizations and URLs
+
+Each organization has a slug, its short name in every URL: Acme's is `acme`. What
+belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
+you or about Pulse itself is at the root: `/signup`, `/login`, `/me/organizations`,
+`/health`, `/ready`.
+
+Every `/t/<slug>/` URL answers in this order:
+
+1. A slug that does not exist: `404`, for everyone, with a token or without.
+2. The status API, `GET /t/<slug>/status`: `200`, no token needed.
+3. Any other endpoint without a token, or with an invalid or expired one: `401`.
+4. A valid token of someone who is not a member of the organization: `404`.
+
+The 404s of rows 1 and 4 are the same answer, status, body and headers: an
+organization you are not in cannot be told from one that does not exist. Inside an
+organization, a monitor assigned to another member answers the same `404` as an id
+that was never used.
+
+## Logging in
+
+1. `POST /signup` creates your account and your organization, with you as its owner.
+2. `POST /login` with the same email and password answers an `access_token`, valid
+   for `expires_in` seconds (an hour unless the server is set otherwise).
+3. Send it on every other call: `Authorization: Bearer <access_token>`.
+
+On `/docs`: press **Authorize**, paste the `access_token` alone (without
+`Bearer`), and the calls you try from here send it. The page forgets it on reload.
+
+## Requests
+
+Request bodies are JSON, sent with `Content-Type: application/json`. Write URLs as
+they are here: `/t/acme/monitors/` ends with a slash, `/t/acme/status` does not. A
+URL missing its slash answers a redirect, which loses the body of a `POST`.
+
+## Errors
+
+Every error answer is JSON:
+
+- `400`: one list of messages per field that was refused, all of them at once:
+  `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A body
+  that is not JSON at all is the one 400 in the other shape:
+  `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
+- Every other error: `{"detail": "<message>"}`.
+
+Each operation lists the errors it can answer. Three can come from any of them and
+are written only here:
+
+- `405` `{"detail": "Method \\"PUT\\" not allowed."}`, with the methods allowed in
+  `Allow`.
+- `415` `{"detail": "Unsupported media type \\"text/plain\\" in request."}`: a body
+  of a type Pulse does not read.
+- `500` `{"detail": "Server error."}`: a fault in Pulse. The details are in Pulse's
+  log only, under the answer's `X-Request-ID`.
+
+## Rate limits
+
+Per client address and per clock minute: 60 requests on the API, and 5 on `/login`
+and `/signup` together, counted apart. These are the defaults; a server may set
+others. Over the limit the answer is `429`
+`{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
+`Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
+
+## Request ids
+
+Every answer carries `X-Request-ID`, a random id that Pulse also writes on each log
+line of that request. Quote it when you report a problem.
+
+## Not described here
+
+- `/t/<slug>/status/live`: the status page as HTML, for a browser.
+- `OPTIONS /t/<slug>/status`: a browser's CORS preflight; it answers `204`.
+- `HEAD` on every `GET` endpoint, and `OPTIONS` elsewhere: as HTTP defines them.
+- These docs: `/schema` (this schema, YAML; `?format=json` for JSON), `/docs`
+  (Swagger UI) and `/redoc` (ReDoc). They need no token and count against the rate
+  limit.
+"""
