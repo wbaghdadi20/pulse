@@ -1,8 +1,8 @@
 # 3. Rules that can race are enforced by Postgres constraints
 
 - Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2), 2026-11-22 (a rule
-  over two fields of a row) and 2026-11-24 (a single-field range that is also a
-  constraint)
+  over two fields of a row), 2026-11-24 (a single-field range that is also a
+  constraint) and 2026-11-25 (roles)
 - Date: 2026-11-04 (D3), recorded 2026-11-10
 
 ## Context
@@ -53,7 +53,7 @@ organization's schema replaces `uq_monitor_owner_name` (ROLE-3,
 [ADR 0026](0026-schema-per-tenant.md)). Two more named constraints decide races
 the same way: `uq_organization_slug` (a slug taken at signup is a 409) and
 `uq_membership_user_organization`. A new organization's schema is cloned, and the
-clone renames UNIQUE constraints, so `orgs.services.restore_constraint_names`
+clone renames UNIQUE constraints, so `orgs.schemas.restore_constraint_names`
 gives them back the names this ADR relies on.
 
 ## Amendment, 2026-11-22: a rule over two fields of a row
@@ -140,3 +140,12 @@ constraint. Once there is, a change like this ships in two releases:
    first because Postgres checks a `NOT VALID` constraint on every UPDATE, and the
    claim updates all due monitors of an organization in one statement: one row
    above the bound would stop every check of its organization.
+
+## Amended 2026-11-25 (Roles and who may do what)
+
+Two more rules on `memberships` ([ADR 0031](0031-roles.md)):
+`uq_membership_one_owner`, a partial unique index on `(organization_id)` where
+`role = 'owner'`, so two requests can never both make an owner; and
+`ck_membership_role`, `role IN ('owner', 'admin', 'member')`. No API call sets a
+role from a body yet, so neither is mapped to an answer: a violation is a 500, a
+bug. The tickets that change roles map `uq_membership_one_owner` by name, as here.

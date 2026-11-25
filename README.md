@@ -122,8 +122,11 @@ How to bring the data back from a backup: [docs/RESTORE.md](docs/RESTORE.md).
    again with the first block.
 
    Or, instead of this step and the next, `make seed` creates two development
-   organizations with their owners, `acme` (with the `shop` monitors) and `globex`,
-   and prints how to log in as each (_Shortcuts_).
+   organizations, `acme` (with the `shop` monitors) and `globex`, each with an
+   owner, an admin and a member (`owner@acme.test`, `admin@acme.test`,
+   `member@acme.test`, the same for `globex`), and prints their passwords
+   (_Shortcuts_). Logged in as `member@acme.test`, the monitor list is empty: the
+   `shop` monitors are the owner's.
 
 9. Add a monitor. This one checks `shop` every 10 seconds and is shown on the
    status page:
@@ -262,13 +265,16 @@ page.
    browser's preflight, is a 204).
 3. Any other endpoint with no token or an invalid one: 401.
 4. A valid token that is not an active member of the organization: 404.
-5. A member whose role does not allow the action: 403 (comes with roles, ticket 3).
+5. A member whose role does not allow the action: 403
+   `{"detail": "Your role in this organization does not allow this.", "code": "role_not_allowed"}`
+   (Roles, below), before the body is read and before a recent password is asked for.
 
 The 404s of rows 1 and 4 are the same answer, `{"detail": "Not found."}`, with the
 same headers: a non-member cannot tell an organization they are not in from one
 that does not exist. Slugs are not secret, though: every organization's status
-page is public. Inside the organization, a monitor assigned to someone else is a
-404 too, the same as an id never used. `tests/orgs/test_every_route.py` calls
+page is public. Inside the organization, a monitor your role does not let you see
+(for a member, any monitor not assigned to them) is a 404 too, the same as an id
+never used. `tests/orgs/test_every_route.py` calls
 every route with every method it allows as a member, as a member of another
 organization and as a person in no organization; a new endpoint fails it until it
 has a case there.
@@ -290,9 +296,9 @@ has a case there.
 | `GET /me/activity?limit&offset`             | what happened to your account, newest first: `{"count", "next", "previous", "results": [{"action", "address", "request_id", "at"}]}` (paginated) | 200 | 401 |
 | `GET /me/organizations`                     | the organizations you are a member of, by name: `[{"slug", "name", "role"}]`, `[]` for none. Not paginated | 200 | 401 |
 | `GET /t/<slug>/`                            | your organization: `slug`, `name`, your `role`, `created_at`, `status_origins` | 200 | 404 |
-| `PATCH /t/<slug>/`                          | replace `status_origins`, the websites whose pages may read the status API (_Status page_). Any member: every member is an owner until roles come. `slug` and `name` cannot change | 200 | 400, 404 |
+| `PATCH /t/<slug>/`                          | replace `status_origins`, the websites whose pages may read the status API (_Status page_). Owner and admins; a member gets 403. `slug` and `name` cannot change | 200 | 400, 403, 404 |
 | `POST /t/<slug>/monitors/`                  | create a monitor                                  | 201     | 400, 409      |
-| `GET /t/<slug>/monitors/?limit&offset` or `?after` | list monitors (paginated)                         | 200     | 400           |
+| `GET /t/<slug>/monitors/?limit&offset` or `?after` | list the monitors you may see (paginated): all of them for an owner or admin, yours for a member. Each has `assignee`, `{"id", "email"}` or null | 200 | 400 |
 | `GET /t/<slug>/monitors/<id>/`              | get one monitor                                   | 200     | 404           |
 | `PATCH /t/<slug>/monitors/<id>/`            | change some fields (incl. `maintenance_until`)    | 200     | 400, 404, 409 |
 | `DELETE /t/<slug>/monitors/<id>/`           | delete a monitor                                  | 204     | 404           |
@@ -380,14 +386,32 @@ Conventions:
   secret stops that. Then run `make end-sessions` to end the sessions themselves:
   a secret rarely leaks alone, so tokens may have been taken too. Run it alone
   after a suspected theft of refresh tokens.
-- **Organizations.** Signing up creates an organization with you as its owner
-  (`owner` is the only role so far). Its slug is in every URL of the
-  organization and never changes. One account can be a member of several
-  organizations. [ADR 0026](docs/adr/0026-schema-per-tenant.md).
+- **Organizations.** Signing up creates an organization with you as its owner.
+  Its slug is in every URL of the organization and never changes. One account
+  can be a member of several organizations, with a different role in each.
+  [ADR 0026](docs/adr/0026-schema-per-tenant.md).
+- **Roles.** Each member of an organization is its `owner` (exactly one), an
+  `admin` or a `member`. The role is read from the database on every request,
+  never from the token: a change applies from the next request.
+  `orgs/policy.py` holds the whole table; an action a role may not do is a 403
+  `role_not_allowed`, a monitor it may not see a 404.
+  [ADR 0031](docs/adr/0031-roles.md).
+
+  | Who may | owner | admin | member |
+  | --- | --- | --- | --- |
+  | see, change, check, delete every monitor, unassigned ones included | yes | yes | only those assigned to them |
+  | create a monitor (assigned to themselves) | yes | yes | yes |
+  | change `status_origins` | yes | yes | no |
+  | assign monitors, see the member list, invite or remove members (to come) | yes | yes | no; a member may release a monitor assigned to them |
+  | invite, promote, demote or remove admins, transfer ownership, delete or restore the organization (to come) | yes | no | no |
+
+  Only the owner makes or removes admins: an admin who could would make a new
+  admin in two steps, an invite and a promotion.
 - **A monitor belongs to its organization and is assigned to whoever created
-  it.** The assignee is the caller's membership, from the token, never from the
-  body. Names are unique in the organization: a name a colleague uses is a 409
-  that does not say whose. [ADR 0014](docs/adr/0014-ownership.md).
+  it**, whatever their role. The assignee is the caller's membership, from the
+  token, never from the body; answers show it as `assignee`. Names are unique in
+  the organization: a name a colleague uses is a 409 that does not say whose.
+  [ADR 0014](docs/adr/0014-ownership.md).
 - **`is_public`** (default `false`) puts a monitor on its organization's status page.
 - **`timeout_s` must be less than `interval_s`.** A PATCH of one is compared with
   the stored other. Otherwise the answer is a 400, under `timeout_s` whichever was
@@ -602,7 +626,7 @@ These paths are under `/t/<slug>/`.
 Postgres, through the Django ORM, with one schema per organization
 ([ADR 0026](docs/adr/0026-schema-per-tenant.md)). `public` holds what is shared:
 `users`, `organizations` and `memberships` (who is in which organization, with
-which role). Each
+which role: `owner`, `admin` or `member`, one owner per organization). Each
 organization's schema, `org_` and its slug with `_` for `-` (`org_my_team`), holds
 its `monitors`, `checks` (one row per check result), `check_hours`, `incidents`
 (one row per outage; `resolved_at` is empty while it's open) and `alerts`. A new
@@ -751,7 +775,10 @@ checked_at)` index:
 | `prefetch_related` with a sliced queryset   | 2       | 435 ms |
 
 The third row is why counting queries is not enough: it reads every check to
-keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
+keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md). Each
+monitor's `assignee` (its membership and that person's email, both in `public`)
+comes in the same statement too, joined with `select_related`: the list is 4
+queries for 1 monitor and for 20 (`tests/monitors/test_roles.py`).
 
 ### Rules the database enforces
 
@@ -762,6 +789,8 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | A monitor's `interval_s` is at most 86,400 | `ck_monitor_interval_at_most_day` (check), also a validator: the API answers 400 before Postgres sees it | 500, a bug      |
 | One organization per slug     | `uq_organization_slug`, `uq_organization_schema_name` (unique)                           | 409             |
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
+| One owner per organization    | `uq_membership_one_owner`: partial unique index on `(organization_id)` `WHERE role = 'owner'` | no API call makes a second owner; it would be a 500, a bug |
+| A role is `owner`, `admin` or `member` | `ck_membership_role` (check)                                                    | no API call sets another; a 500, a bug |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
 
 The code never asks "is the name free?" or "is an incident already open?" before
@@ -1699,6 +1728,12 @@ variable's name. `tests/config/` covers them with Hypothesis.
   minutes, and the token came from a refresh, or from a login or a `/reauth`
   longer ago.
   `POST /reauth` with the password, then send it again with the new token.
+- **403 `role_not_allowed`**: your role in this organization does not allow the
+  action (Roles, under _API_). `GET /t/<slug>/` shows your `role`; confirming the
+  password does not change it. Only the owner can make you an admin.
+- **404 for a monitor id a colleague gave you**: as a member you reach only
+  the monitors assigned to you; any other, unassigned ones included, answers the
+  404 of an id that does not exist.
 - **`password authentication failed for user`**: Postgres only applies `POSTGRES_PASSWORD`
   when its data volume is first created. If you changed the password in `.env` later,
   reset the database with `docker compose down -v` (deletes all data), then
@@ -1925,7 +1960,12 @@ for every test so none looks a name up for real.
 Every test database holds the template schema and two organizations, `acme` and
 `globex`, created once. A test that uses the database runs inside `acme`'s schema,
 `user` is its owner, and the clients send any path the public URLs do not know to
-`/t/acme/...`. `with globex:` runs a block in the other one. A test of the tick,
+`/t/acme/...`. `with globex:` runs a block in the other one. `membership_of(person)`
+adds someone as the owner while the organization has none, as a member after;
+`membership_of(person, role=...)` says which. `assignee_problems()` and
+`owner_problems()` check every organization: each monitor's assignee is one of its
+active members, and each organization has exactly one owner with an account (acme
+and globex are skipped while no test has given them a member). A test of the tick,
 the roll-up or `migrate_all` is marked `starts_in_public`, as a worker and
 `manage.py` start there. `published` records every task message as it would reach
 the broker, its schema header included, and `as_the_worker` runs one message the

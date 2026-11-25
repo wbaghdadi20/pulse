@@ -44,7 +44,9 @@ it learns about them through the target's own deep health check.
 Trust boundaries: a person is whoever holds a valid token. Inside `/t/<slug>/`
 they reach an organization only as one of its members, and every query runs in
 that organization's schema, so another organization's rows are not there to be
-read. Inside it, a member sees the monitors assigned to them. A monitor's URL is untrusted input that Pulse itself will request,
+read. Inside it, what they may do is their role's (`owner`, `admin` or `member`,
+read from the database on every request): an owner or an admin reaches every
+monitor, a member the monitors assigned to them. A monitor's URL is untrusted input that Pulse itself will request,
 so the host is resolved and judged before every check ([SECURITY.md](SECURITY.md)).
 
 ## Level 2: containers
@@ -230,7 +232,7 @@ flowchart TB
 
     subgraph gate ["Before every view: DRF defaults from settings"]
         authn["<b>accounts/authentication.py</b><br/>[DRF authentication class]<br/>Bearer token to request.user and request.auth:<br/>the claims and, inside /t/{slug}/, the caller's<br/>membership with its organization; the session<br/>checked in the same query"]
-        perms["<b>Permissions</b><br/>[DRF permissions]<br/>IsAuthenticated (DRF's), or 401; then<br/>orgs/permissions.py IsMember:<br/>not a member of this organization, 404"]
+        perms["<b>Permissions</b><br/>[DRF permissions]<br/>IsAuthenticated (DRF's), or 401; then<br/>orgs/permissions.py IsMember:<br/>not a member of this organization, 404;<br/>where a view lists them, Allows(action),<br/>a role that may not, 403; RecentPassword"]
         throttling["<b>core/throttling.py</b><br/>[DRF throttles]<br/>Per client address: 429 with Retry-After"]
     end
 
@@ -239,8 +241,8 @@ flowchart TB
         docs["<b>core/docs.py</b><br/>[drf-spectacular views]<br/>GET /schema, /docs (Swagger UI),<br/>/redoc: public, rate limited,<br/>the pages under a CSP"]
         openapi["<b>core/openapi.py, each app's openapi.py</b><br/>[drf-spectacular]<br/>extend_schema on every view method;<br/>shared errors (core), the slug (orgs);<br/>the generator over config/urls_schema.py"]
         accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView, DRF APIView]<br/>POST /signup, POST /login,<br/>POST /token/refresh (public);<br/>POST /reauth, POST /logout, POST /logout/all,<br/>GET /me/sessions, DELETE /me/sessions/{id},<br/>GET /me/activity; RecentPassword (permissions.py)"]
-        views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership as assignee, shape the response;<br/>CORS on the status API (with_cors)"]
-        orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations,<br/>GET and PATCH /t/{slug}/"]
+        views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership as caller, shape the response;<br/>CORS on the status API (with_cors)"]
+        orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations,<br/>GET and PATCH /t/{slug}/;<br/>IsMember and Allows(action) (permissions.py)"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
         tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions, in public"]
@@ -248,12 +250,15 @@ flowchart TB
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
         accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session, logout and ending<br/>a session, activity, deleting ended ones"]
-        orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked, schema<br/>cloned from the template, constraint names<br/>restored; active_membership, require_active_member;<br/>change_status_origins, allows_origin"]
+        orgservices["<b>orgs/services.py</b><br/>Organizations: create_organization (slug<br/>checked, schema cloned), active_tenants,<br/>change_status_origins, allows_origin"]
+        orgschemas["<b>orgs/schemas.py</b><br/>The template: migrate_template,<br/>check_template, the two locks,<br/>restore_constraint_names"]
+        orgmembers["<b>orgs/members.py</b><br/>Memberships: add_member, active_membership,<br/>memberships_of, require_active_member"]
+        policy["<b>orgs/policy.py</b><br/>[Pure functions]<br/>The role table: Action, allows(role, action),<br/>require(membership, action)"]
         origins["<b>orgs/origins.py</b><br/>[Pure functions]<br/>An origin as a browser sends it, or why not"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
-        services["<b>monitors/services.py</b><br/>Business rules: CRUD scoped to the<br/>assignee, claim_due_monitors, check_monitor,<br/>evaluate_incidents, uptime, open and resolve"]
+        services["<b>monitors/services.py</b><br/>Business rules: CRUD scoped by the<br/>caller's role, claim_due_monitors, check_monitor,<br/>evaluate_incidents, uptime, open and resolve"]
         ssrf["<b>monitors/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address, return the one to call"]
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most seven<br/>queries from public monitors, cache it, invalidate it"]
         uptime["<b>monitors/uptime.py</b><br/>The uptime and p95 aggregates"]
@@ -288,7 +293,9 @@ flowchart TB
     docs --> openapi
     authn --> tokens
     authn --> accmodels
-    authn --> orgservices
+    authn -- "active_membership" --> orgmembers
+    orgmembers --> orgmodels
+    perms -- "Allows" --> policy
     throttling --> ratelimit
     ratelimit --> cache
     http --> accviews
@@ -296,11 +303,16 @@ flowchart TB
     accservices --> tokens
     accservices --> accmodels
     accservices --> orgservices
+    accservices -- "add_member" --> orgmembers
     orgservices --> orgmodels
     orgservices --> origins
-    orgservices -. "raises SlugTaken, InvalidSlug,<br/>NotAnActiveMember, OrganizationsBusy,<br/>InvalidStatusOrigins" .-> handler
+    orgservices --> orgschemas
+    orgservices -. "raises SlugTaken, InvalidSlug,<br/>OrganizationsBusy, InvalidStatusOrigins" .-> handler
+    orgmembers -. "raises NotAnActiveMember" .-> handler
+    policy -. "raises RoleNotAllowed" .-> handler
     http --> orgviews
     orgviews --> orgservices
+    orgviews --> orgmembers
     accservices -. "raises EmailTaken,<br/>InvalidCredentials, InvalidRefreshToken,<br/>NoSuchSession" .-> handler
     http --> views
     views --> serializers
@@ -319,7 +331,8 @@ flowchart TB
     services --> incidents
     services --> alerting
     services --> models
-    services -- "assignee" --> orgservices
+    services -- "require_active_member" --> orgmembers
+    services -- "allows" --> policy
     services --> db
     services --> uptime
     services -. "invalidate after commit" .-> statuspage
@@ -342,8 +355,9 @@ flowchart TB
 | Rules that two requests could break at once live in Postgres | named constraints; `violated_constraint` reads which one fired |
 | Every endpoint needs a token unless it says otherwise       | `IsAuthenticated` is DRF's default; only a `PublicAPIView` subclass is open, and a test holds the list |
 | A request sees one organization's rows, and only as its member | the middleware sets the schema from `/t/<slug>/`; `IsMember` answers 404 to anyone without an active membership there |
-| Inside it, a request reaches a monitor only as its assignee | `services.get_monitor(pk, assignee)`: the caller's membership is a required argument and part of the query |
-| A membership id stored in a tenant row is one of this organization's | no foreign key crosses schemas, so `orgs.services.require_active_member` is called by every service that sets one |
+| Inside it, a request reaches a monitor only as its role allows | `services.get_monitor(pk, caller)`: the caller's membership is a required argument; for a member, `assignee = caller` is part of the query |
+| Only the role table decides by role | `orgs/policy.py`; views place `Allows(action)` after `IsMember`, services call `allows` or `require`; a test covers each cell |
+| A membership id stored in a tenant row is one of this organization's | no foreign key crosses schemas, so `orgs.members.require_active_member` is called by every service that sets one |
 | A task runs in the schema it was queued from                | `tenant-schemas-celery` puts the schema in each message; without one a task runs in `public`, where tenant tables do not exist, and fails. A schema no organization has: `orgs/worker.py` fails the task before it runs, where the library alone would run it in `public` |
 | Work after a commit runs in the schema it was registered in | `orgs.tenancy.on_commit` notes the schema; ruff's `TID251` bans Django's `transaction.on_commit` and `connection.on_commit` everywhere else; the task class routes Celery's `delay_on_commit` and `apply_async_on_commit` through it |
 | A check connects only to an address that was judged         | `probe` calls `ssrf.safe_address` and requests the address it returns, never the name |
@@ -429,7 +443,7 @@ erDiagram
         bigint id PK
         bigint user_id FK "nullable, SET NULL"
         bigint organization_id FK
-        varchar role "owner"
+        varchar role "owner, admin or member; one owner"
         timestamptz created_at
     }
     MONITOR {
@@ -490,6 +504,7 @@ erDiagram
 | `users`     | `ck_user_email_lowercase` check `email = lower(email)`                       | one account per address whatever its case      |
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_schema_name` unique `(schema_name)` | one organization per URL and per schema; a taken slug is a 409 |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
+| `memberships` | `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'`; `ck_membership_role` check `role IN ('owner', 'admin', 'member')` | exactly one owner can exist, decided by Postgres; no other role can be stored |
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 10 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; indexes on `(session_id)` and `(replaced_by_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens, and the `SET NULL` of a deleted one's successor |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
@@ -569,8 +584,8 @@ sequenceDiagram
     A->>T: request.user, request.auth the claims and the membership
     T->>C: add rl:api:address:minute, INCR
     T->>V: get
-    V->>DB: monitors WHERE assignee_id = the membership, in org_acme only
-    V-->>Operator: 200, the monitors assigned to them
+    V->>DB: monitors JOIN memberships JOIN users (the assignee), in org_acme only; for a member also WHERE assignee_id = the membership
+    V-->>Operator: 200, every monitor for an owner or admin, a member's own for a member
 ```
 
 DRF runs authentication, then permissions, then throttles, then the view. `/login`
@@ -688,9 +703,9 @@ sequenceDiagram
     participant R as Redis
 
     Operator->>V: POST /t/acme/monitors/5/check/ with a token
-    V->>S: get_monitor(5, assignee = the caller's membership)
-    S->>DB: SELECT monitor WHERE id = 5 AND assignee_id = membership, in org_acme
-    Note over V,S: no such id, or assigned to someone else: MonitorNotFound, mapped to 404
+    V->>S: get_monitor(5, caller = the caller's membership)
+    S->>DB: SELECT monitor WHERE id = 5 (AND assignee_id = membership for a member), in org_acme
+    Note over V,S: no such id, or a member's request for a monitor not assigned to them: MonitorNotFound, mapped to 404
     V->>S: check_monitor(monitor)
     S->>P: probe(monitor)
     P->>P: ssrf.safe_address: resolve the host once, judge every address
@@ -1060,6 +1075,7 @@ table after them lists every record.
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 | [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone |
 | [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth` |
+| [0031](docs/adr/0031-roles.md) | Three roles, one table in `orgs/policy.py`, only the owner makes admins, 403 for an action and 404 for a monitor |
 
 ## Known limits
 
@@ -1093,9 +1109,8 @@ table after them lists every record.
 | Anyone can sign up, and each signup creates a schema that stays | only 5 signups a minute per address bound it; every organization adds to the catalog, to `migrate_all`, and about 1.35 ms to beat's tick (1 s budget: about 750 idle organizations) | ticket 5 (P2-5): limits |
 | A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request: unknown slugs are not remembered, so made-up ones cannot fill memory | later: a rate limit on unknown slugs |
 | Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
-| The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; ticket 3 adds the lifecycle check |
+| The assignee has no database constraint | a membership id is only as valid as the services that write it; an answer shows `assignee.email` only for a membership of this organization, `null` for a foreign one | accepted: `require_active_member` and its tests, ADR 0026; `assignee_problems` and `owner_problems` in the lifecycle tests (signup and the seed today) |
 | No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | ticket 3: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: later |
-| A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | ticket 3: roles |
 | `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's claim gives up after 1 s, `migrate_all` after 5 s and the roll-up after 1 s (ADR 0029), but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | not scheduled: a lock timeout on the worker's connections, or the tick on its own queue |
 | Backups are daily `pg_dump`s on the same disk | a restore loses up to a day of writes; locally a lost disk takes the dumps too | accepted: production copies them elsewhere (README, _Backups_); WAL archiving is a research note (ADR 0029) |
 | A dump holds a lock on every table and sequence | 12 per organization and 189 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 4,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |

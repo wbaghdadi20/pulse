@@ -1,6 +1,6 @@
 # 27. CORS for the status API: each organization's exact list, read on every request
 
-- Status: accepted
+- Status: accepted, amended 2026-11-25 (roles)
 - Date: 2026-11-24 (ticket 1, subtask 1.5)
 
 ## Context
@@ -84,5 +84,12 @@ request only if the answer allows that header.
   are added per request, after the cache.
 - An unknown slug is answered by the middleware, before any view: a JSON 404 with
   no CORS header, the same answer as before.
-- No cap on the number of origins: not scheduled. Admins changing the list and a
-  403 for members come with roles (ticket 3). A custom domain per customer: later.
+- No cap on the number of origins: not scheduled. A custom domain per customer:
+  later. Who may change the list: the amendment below.
+
+## Amended 2026-11-25 (Roles and who may do what)
+
+`PATCH /t/<slug>/` is for the owner and admins (`Action.CHANGE_STATUS_ORIGINS` in
+the role table, [ADR 0031](0031-roles.md)). A member gets 403 `role_not_allowed`
+before the body is read, and nothing is saved. Reading the organization stays open
+to every member.

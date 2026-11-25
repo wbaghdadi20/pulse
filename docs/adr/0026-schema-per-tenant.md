@@ -1,6 +1,6 @@
 # 26. One Postgres schema per organization, with django-tenants
 
-- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.6)
+- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.6) and 2026-11-25 (roles)
 - Date: 2026-11-19 (ticket 1, subtask 1.1, the spike), accepted 2026-11-20 (subtask 1.2)
 
 ## Context
@@ -57,13 +57,13 @@ For the reference from a tenant row (a monitor) to a person, decided in ticket 1
 - **A monitor is assigned to a membership**: `Monitor.assignee` is a
   `ForeignKey(Membership, null=True, on_delete=DO_NOTHING, db_constraint=False)`:
   joins work, Postgres enforces nothing. Every service that stores an assignee calls
-  `orgs.services.require_active_member`, which refuses a membership that is missing,
+  `orgs.members.require_active_member`, which refuses a membership that is missing,
   inactive (no account) or another organization's. `Membership.user` is `SET_NULL`.
 - **Monitor names are unique in the schema** (`uq_monitor_name`), so in the
   organization (ROLE-3): a monitor changes assignee, never organization.
 - **Requests**: `config/urls_public.py` holds `/health`, `/ready`, `/signup`,
   `/login`; `config/urls.py` the tenant URLs. The token's user comes with the
-  caller's active membership in one query (`orgs.services.active_membership`).
+  caller's active membership in one query (`orgs.members.active_membership`).
   `orgs.permissions.IsMember` answers 404 to a non-member, after the 401 for no token.
 - **Tasks**: with `tenant_schemas_celery.app.CeleryApp` a message carries the schema
   it was queued from and runs there. The tick and the roll-up visit each
@@ -239,3 +239,18 @@ against 4 with nothing rolled up, as in the load test, 7 against 6 once hours ar
 and a cached status page none, 0 against 0. Inside Django a logged-in request
 takes about 0.6 ms more. Both marks hold, so this decision stands; numbers
 and method in LOADTEST.md, _Organizations: what entering a schema costs_.
+
+## Amended 2026-11-25 (Roles and who may do what)
+
+`orgs/services.py` held the template and clone machinery and the memberships
+together; with the roles and members tickets adding invites, removal, transfer and
+deletion, it is split by subject. `orgs/schemas.py`: the template and cloning
+(`TEMPLATE_LOCK`, `CLONE_LOCK`, `migrate_template`, `check_template`,
+`template_is_current`, `restore_constraint_names`). `orgs/members.py`:
+`add_member`, `active_membership`, `memberships_of`, `require_active_member`, and
+the member services to come. `orgs/services.py` keeps the organizations:
+`check_slug`, `create_organization`, `bounded_lock_waits`, `active_tenants`, the
+status origins. `Organization.objects.active()`, every organization but the
+`public` row, is the one place that says which organizations are in use;
+`active_tenants()` and `in_each_organization` go through it. The names above in
+this record are the new ones. Roles themselves: [ADR 0031](0031-roles.md).

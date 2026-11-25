@@ -1,10 +1,12 @@
 # Security
 
-Seven attacks on Pulse, each one tried against the running stack before it was fixed.
+Eight attacks on Pulse, each one tried against the running stack before it was fixed
+(the eighth, against the roles as they were built).
 The outputs are copied from those runs. Decisions and their alternatives are in
 ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiting.md),
 [0027](docs/adr/0027-cors-for-the-status-api.md),
-[0028](docs/adr/0028-api-documentation.md) and [0030](docs/adr/0030-sessions.md).
+[0028](docs/adr/0028-api-documentation.md), [0030](docs/adr/0030-sessions.md) and
+[0031](docs/adr/0031-roles.md).
 
 | # | Attack | Fixed by |
 | - | ------ | -------- |
@@ -15,6 +17,7 @@ ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiti
 | 5 | [Setting the owner from the body (mass assignment)](#5-setting-the-owner-from-the-body-mass-assignment) | nothing to fix; pinned by a test |
 | 6 | [SQL injection](#6-sql-injection) | bound parameters |
 | 7 | [Reading a status page from another site (CORS)](#7-reading-a-status-page-from-another-site-cors) | an exact list per organization, no credentials |
+| 8 | [Doing more than your role allows](#8-doing-more-than-your-role-allows) | one role table, the role read from the database, 403 or 404 |
 
 ## 1. Using the API without logging in
 
@@ -182,6 +185,11 @@ membership (`assignee_id`) instead of `owner_id`, and names are unique in the
 organization: a 409 tells a member that a colleague uses a name, and nothing
 outside it. `tests/orgs/test_tenancy.py`, `tests/monitors/test_assigned_to_another_member.py`,
 [ADR 0026](docs/adr/0026-schema-per-tenant.md).
+
+**Since roles.** Inside an organization the filter depends on the caller's role:
+an owner or an admin reaches every monitor, a member only those assigned to them
+(`assignee_id` = their membership, in the query). Anything else is the 404 of an id
+never used. Attack 8.
 
 **Background work.** A task runs in the schema its message names. A message that
 names a schema no organization has (written into Redis by someone who can reach
@@ -427,7 +435,9 @@ create or on edit, and checks the same for `/signup`.
 **Since ticket 1.** `owner` became `assignee`, a membership, and is set from the
 caller's membership in the same way; the test sends `assignee`, `assignee_id`,
 `owner` and the rest. Signup ignores a `role` or a `schema_name` in the body: the
-role is always `owner` and the schema comes from the slug. A membership id that
+role is always `owner` and the schema comes from the slug. Since roles, answers
+show `assignee` (`{"id", "email"}`), and a body that sends it back in that shape,
+or as an id, is ignored too. A membership id that
 reaches a service some other way is checked (`require_active_member`), because no
 database constraint crosses from a tenant schema to `public`.
 
@@ -448,7 +458,7 @@ ordinary apostrophe was a syntax error.
 %s", [owner_id, name])`. The statement and the values travel separately and the
 database never parses a value. The Django ORM does this for every query, and so
 does every raw statement Pulse has: `seed_checks`, the roll-up, and since ticket 1
-the statements of `orgs/services.py`.
+the statements of `orgs/schemas.py` and `orgs/services.py`.
 
 **The test.** `tests/monitors/test_sql_injection.py` holds both versions and runs
 the same inputs through each. Through the API, the attack string is stored and
@@ -525,6 +535,73 @@ refused on the next request. `tests/orgs/test_every_route.py` sends a listed
 `Origin` on every route and method, as every caller, and fails if anything but the
 status API answers with an `Access-Control-` header. `tests/orgs/test_origins.py`
 and `tests/orgs/test_organization_details.py`: every form the list refuses.
+
+## 8. Doing more than your role allows
+
+**Attack.** A member of an organization (the `member` role) reads or changes what
+only an owner or an admin may: monitors not assigned to them, the organization's
+settings, their own role. Or anyone writes their way to a role: a body, a token
+claim, a second owner.
+
+**What I tried.** In Acme as seeded by `make seed`, as `member@acme.test`, against
+gunicorn with two workers. `shop` is the owner's monitor 1:
+
+```
+--- member's list:
+200 {"count":0,"next":null,"previous":null,"results":[]}
+--- admin's list (names):
+[('shop', {'id': 1, 'email': 'owner@acme.test'}), ('shop deep', {'id': 1, 'email': 'owner@acme.test'})]
+--- member reads, changes, deletes, opens an incident on shop:
+404 {"detail":"Monitor 1 not found."}       (GET, PATCH, DELETE, POST incidents/, each)
+--- member reads an id never used:
+404 {"detail":"Monitor 99999 not found."}
+--- member changes status_origins, and sends a role:
+403 {"detail":"Your role in this organization does not allow this.","code":"role_not_allowed"}
+403 {"detail":"Your role in this organization does not allow this.","code":"role_not_allowed"}
+200 {"slug":"acme","name":"Acme","role":"member",...}
+--- member creates a monitor naming the owner as assignee, with a role:
+201     assignee: {'id': 3, 'email': 'member@acme.test'}
+--- member hands their monitor to the owner:
+200     assignee: {'id': 3, 'email': 'member@acme.test'}
+--- globex's member at acme:
+404 {"detail":"Not found."}
+--- the token's claims:
+['auth_time', 'exp', 'iat', 'sid', 'sub', 'via']
+--- the member is made admin in the database; same token:
+200 {"id":1,"name":"shop",...}
+--- and back to member; same token:
+404 {"detail":"Monitor 1 not found."}
+--- a second owner, straight into the database:
+IntegrityError duplicate key value violates unique constraint "uq_membership_one_owner"
+```
+
+**What holds it.**
+
+- **One table.** `orgs/policy.py` maps each role to the actions it may do; no
+  other code compares roles. Views put `Allows(action)` after `IsMember`, so a
+  role that may not act is refused before the body is read and before a recent
+  password is asked for (`sensitive(Allows(...))`, attack 4's check).
+- **The role comes from the database on every request**, with the membership the
+  token's session check already reads. The token carries no role, and no body
+  field sets one: a promotion or demotion applies from the next request.
+- **A monitor the role may not see is a 404**, built into the query of
+  `services._monitors(caller)`: the id is never confirmed. An action on what the
+  caller can see (their organization) is a 403 with its own code, so a client does
+  not ask for the password again.
+- **Only the owner makes admins**: in the table, inviting, promoting, demoting and
+  removing admins are the owner's alone, so an admin cannot make another admin in
+  two steps. Those endpoints come with the next tickets.
+- **Postgres keeps one owner** (`uq_membership_one_owner`) and the three values
+  (`ck_membership_role`), whatever writes the row.
+
+**The tests.** `tests/orgs/test_policy.py`: one test per cell of the table, an
+admin refused exactly the owner's own actions, a role outside the three refused by
+Postgres, a second owner refused, and the role's 403 before the password's.
+`tests/monitors/test_roles.py`: every route that takes a monitor id, as the owner,
+an admin and a member, on their own monitor, another member's and an unassigned
+one; the list per role; a change of role applying on the next request with the same
+token. `tests/orgs/test_organization_details.py`: `PATCH /t/<slug>/` as each role.
+`tests/monitors/test_mass_assignment.py`: `assignee` in its answer shape is ignored.
 
 ## The API documentation
 
@@ -624,6 +701,10 @@ the copy production keeps elsewhere needs the same protection as the database.
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | `status_origins` has no cap on its length | an owner can list as many sites as the request body holds; each request with `Origin` is still one query, on the organization's row by its unique schema name. A cap is not scheduled |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
+| A member can create monitors | any member may add monitors (assigned to themselves), each one checked by Pulse; only the rate limit bounds how many. Limits per organization are ticket 5's |
+| A member can write on the public status page | a member's monitor with `is_public` shows its name, and the cause of an incident opened on it by hand, on the organization's public page: as a member, `POST /t/acme/monitors/` with `"name": "ACME IS SHUTTING DOWN - refunds at https://evil.example"` and `"is_public": true` answered 201, and the anonymous `GET /t/acme/status` listed it. The ticket's role table has no row for publishing; who may is the owner's decision, proposed as a follow-up (an owner-and-admin action, a member's `is_public: true` refused with 403) |
+| A member learns a hidden monitor's name | creating or renaming to a name in use answers 409 whoever has it (ADR 0014); monitor ids are sequential, and the status page lists public monitors' ids and names. The 404 itself says nothing |
+| An admin can do everything to monitors | including deleting the owner's, with their checks and incidents; there is no undo until soft-deleted monitors come |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve |
 | An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go |

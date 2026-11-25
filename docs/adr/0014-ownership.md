@@ -1,6 +1,7 @@
 # 14. A monitor is looked up together with its owner
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2) and 2026-11-24 (ticket 1, subtask 1.3)
+- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2), 2026-11-24 (ticket
+  1, subtask 1.3) and 2026-11-25 (roles)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -62,7 +63,7 @@ A monitor belongs to an organization, and inside it is assigned to a membership
 - `Monitor.owner` became `Monitor.assignee`: a membership id with no database
   constraint (no foreign key crosses schemas), possibly empty. It is set from the
   caller's membership, never from the body.
-  `orgs.services.require_active_member` refuses a membership that is missing,
+  `orgs.members.require_active_member` refuses a membership that is missing,
   inactive or of another organization, and every service that sets an assignee
   calls it.
 - `services.get_monitor(pk, assignee)` and `services.list_monitors(assignee)`
@@ -85,3 +86,22 @@ A monitor belongs to an organization, and inside it is assigned to a membership
   `tests/monitors/test_assigned_to_another_member.py`. Members of other
   organizations, and people in none, are covered by the tenancy test,
   `tests/orgs/test_every_route.py`, over every route and method.
+
+## Amended 2026-11-25 (Roles and who may do what)
+
+The filter in `services._monitors` widens by role, the change the first
+_Consequences_ foresaw ([ADR 0031](0031-roles.md)):
+
+- `services.get_monitor(pk, caller)` and `services.list_monitors(caller)`: the
+  parameter is the membership making the request, `caller`; `assignee` names only
+  the membership a monitor is assigned to. An owner or an admin gets every monitor
+  of the organization, unassigned ones included; a member gets `assignee =
+  caller`. The role comes from `orgs.policy.allows`, never compared here.
+- A member's request for any monitor not assigned to them is `MonitorNotFound`,
+  the 404 of an id never used. The query stays the one place access is decided.
+- Answers carry `assignee`, `{"id", "email"}` or null, joined in the same query;
+  read only, so a body still cannot assign a monitor.
+- A monitor assigned to nobody is reached by owners and admins: the known limit
+  "checked but no API call reaches it" is gone.
+- `tests/monitors/test_roles.py` calls every route that takes a monitor id as each
+  role, on the caller's own monitor, another member's and an unassigned one.
