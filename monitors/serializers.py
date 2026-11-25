@@ -7,8 +7,35 @@ from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
+from orgs.models import Membership
+from orgs.tenancy import current_schema
+
 from . import ssrf
 from .models import Check, Incident, Monitor
+
+
+class AssigneeSerializer(serializers.ModelSerializer[Membership]):
+    """Who the monitor is assigned to. null: nobody."""
+
+    email = serializers.EmailField(
+        source="user.email",
+        read_only=True,
+        allow_null=True,
+        help_text="null once their account is gone.",
+    )
+
+    class Meta:
+        model = Membership
+        fields = ["id", "email"]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {"id": {"help_text": "Their membership in this organization."}}
+
+    def to_representation(self, instance: Membership) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        # Never another organization's person, even if a foreign id got stored.
+        if instance.organization.schema_name != current_schema():
+            data["email"] = None
+        return data
 
 
 # The JSON object services._monitors() builds in SQL.
@@ -45,8 +72,12 @@ class AssertionsField(serializers.JSONField):
 
 # Fields, limits and the URL validator all come from the Monitor model.
 class MonitorSerializer(serializers.ModelSerializer[Monitor]):
-    """A URL Pulse checks every `interval_s` seconds, assigned to one member."""
+    """A URL Pulse checks every `interval_s` seconds, assigned to one member or to
+    nobody."""
 
+    # Read only: a body cannot assign a monitor. Loaded with the monitor
+    # (services._monitors), or the caller's own membership on a new one.
+    assignee = AssigneeSerializer(read_only=True, allow_null=True)
     # Absent on a monitor that was not loaded through services._monitors(), which
     # is only one just created: it has no checks, and allow_null renders null.
     latest_check = LatestCheckSerializer(read_only=True, allow_null=True)
@@ -78,6 +109,7 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "last_checked_at",
             "next_check_at",
             "maintenance_until",
+            "assignee",
             "latest_check",
         ]
         read_only_fields = ["id", "created_at", "last_checked_at", "next_check_at"]

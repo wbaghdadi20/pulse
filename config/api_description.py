@@ -22,8 +22,21 @@ Every `/t/<slug>/` URL answers in this order:
 
 The 404s of rows 1 and 4 are the same answer, status, body and headers: an
 organization you are not in cannot be told from one that does not exist. Inside an
-organization, a monitor assigned to another member answers the same `404` as an id
-that was never used.
+organization, a monitor your role does not let you see answers the same `404` as
+an id that was never used.
+
+## Roles
+
+Each member of an organization has one role there, read afresh on every request:
+`GET /me/organizations` and `GET /t/<slug>/` say which.
+
+- `owner`: one per organization, at first the person who created it. Everything.
+- `admin`: sees, changes, checks and deletes every monitor, unassigned ones
+  included.
+- `member`: sees, changes, checks and deletes the monitors assigned to them;
+  every other monitor answers `404`.
+
+A new monitor is assigned to whoever creates it.
 
 ## Logging in
 

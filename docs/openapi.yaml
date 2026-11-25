@@ -24,8 +24,21 @@ info:
 
     The 404s of rows 1 and 4 are the same answer, status, body and headers: an
     organization you are not in cannot be told from one that does not exist. Inside an
-    organization, a monitor assigned to another member answers the same `404` as an id
-    that was never used.
+    organization, a monitor your role does not let you see answers the same `404` as
+    an id that was never used.
+
+    ## Roles
+
+    Each member of an organization has one role there, read afresh on every request:
+    `GET /me/organizations` and `GET /t/<slug>/` say which.
+
+    - `owner`: one per organization, at first the person who created it. Everything.
+    - `admin`: sees, changes, checks and deletes every monitor, unassigned ones
+      included.
+    - `member`: sees, changes, checks and deletes the monitors assigned to them;
+      every other monitor answers `404`.
+
+    A new monitor is assigned to whoever creates it.
 
     ## Logging in
 
@@ -1296,11 +1309,13 @@ paths:
   /t/{slug}/monitors/:
     get:
       operationId: monitors_list
-      description: 'The monitors assigned to you in this organization, by id, each
-        with its latest check. Two kinds of page: without `after` (`limit` and `offset`,
-        or nothing) the answer has `count`, `next`, `previous` and `results`; with
-        `after`, only `next` and `results`. Follow `next` until it is null.'
-      summary: List your monitors
+      description: 'The monitors you may see in this organization, by id, each with
+        who it is assigned to and its latest check: every monitor, unassigned ones
+        included, for an owner or an admin; those assigned to you for a member. Two
+        kinds of page: without `after` (`limit` and `offset`, or nothing) the answer
+        has `count`, `next`, `previous` and `results`; with `after`, only `next` and
+        `results`. Follow `next` until it is null.'
+      summary: List monitors
       parameters:
       - in: path
         name: slug
@@ -1370,6 +1385,9 @@ paths:
                       last_checked_at: '2026-11-25T09:41:00Z'
                       next_check_at: '2026-11-25T09:42:00Z'
                       maintenance_until: null
+                      assignee:
+                        id: 3
+                        email: carol@acme.example
                       latest_check:
                         checked_at: '2026-11-25T09:41:00Z'
                         ok: true
@@ -1394,6 +1412,9 @@ paths:
                       last_checked_at: '2026-11-25T09:41:00Z'
                       next_check_at: '2026-11-25T09:42:00Z'
                       maintenance_until: null
+                      assignee:
+                        id: 3
+                        email: carol@acme.example
                       latest_check:
                         checked_at: '2026-11-25T09:41:00Z'
                         ok: true
@@ -1466,8 +1487,8 @@ paths:
     post:
       operationId: monitors_create
       description: Pulse checks it within about 10 seconds, then every `interval_s`.
-        It is assigned to you. Its URL's host must not be on a private or internal
-        address; a host that does not resolve yet is accepted.
+        It is assigned to you, whatever your role. Its URL's host must not be on a
+        private or internal address; a host that does not resolve yet is accepted.
       summary: Create a monitor
       parameters:
       - in: path
@@ -1527,6 +1548,9 @@ paths:
                     last_checked_at: null
                     next_check_at: '2026-11-25T09:42:00Z'
                     maintenance_until: null
+                    assignee:
+                      id: 3
+                      email: carol@acme.example
                     latest_check: null
                   summary: shop
           description: ''
@@ -1624,7 +1648,9 @@ paths:
   /t/{slug}/monitors/{id}/:
     get:
       operationId: monitors_retrieve
-      description: One of your monitors, with its latest check.
+      description: A monitor you may see, with who it is assigned to and its latest
+        check. An owner or an admin may see, change, check and delete every monitor
+        of the organization; a member, those assigned to them.
       summary: Get a monitor
       parameters:
       - in: path
@@ -1678,6 +1704,9 @@ paths:
                     last_checked_at: '2026-11-25T09:41:00Z'
                     next_check_at: '2026-11-25T09:42:00Z'
                     maintenance_until: null
+                    assignee:
+                      id: 3
+                      email: carol@acme.example
                     latest_check:
                       checked_at: '2026-11-25T09:41:00Z'
                       ok: true
@@ -1722,7 +1751,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            you are a member and it is not assigned to you: both answer the same.'
         '429':
           headers:
             Retry-After:
@@ -1813,6 +1842,9 @@ paths:
                     last_checked_at: '2026-11-25T09:41:00Z'
                     next_check_at: '2026-11-25T09:42:00Z'
                     maintenance_until: null
+                    assignee:
+                      id: 3
+                      email: carol@acme.example
                     latest_check:
                       checked_at: '2026-11-25T09:41:00Z'
                       ok: true
@@ -1887,7 +1919,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            you are a member and it is not assigned to you: both answer the same.'
         '409':
           content:
             application/json:
@@ -1990,7 +2022,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            you are a member and it is not assigned to you: both answer the same.'
         '429':
           headers:
             Retry-After:
@@ -2104,7 +2136,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            you are a member and it is not assigned to you: both answer the same.'
         '429':
           headers:
             Retry-After:
@@ -2232,7 +2264,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            you are a member and it is not assigned to you: both answer the same.'
         '429':
           headers:
             Retry-After:
@@ -2365,7 +2397,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            you are a member and it is not assigned to you: both answer the same.'
         '409':
           content:
             application/json:
@@ -2478,6 +2510,23 @@ components:
       - reauth
       - reauth_failed
       type: string
+    Assignee:
+      type: object
+      description: 'Who the monitor is assigned to. null: nobody.'
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: Their membership in this organization.
+        email:
+          type: string
+          format: email
+          readOnly: true
+          nullable: true
+          description: null once their account is gone.
+      required:
+      - email
+      - id
     CheckResult:
       type: object
       description: One check of the monitor's URL.
@@ -2674,8 +2723,9 @@ components:
       type: string
     Monitor:
       type: object
-      description: A URL Pulse checks every `interval_s` seconds, assigned to one
-        member.
+      description: |-
+        A URL Pulse checks every `interval_s` seconds, assigned to one member or to
+        nobody.
       properties:
         id:
           type: integer
@@ -2743,6 +2793,11 @@ components:
           nullable: true
           description: 'While in the future, checks run but no incident opens or resolves
             and no alert is sent. A time without an offset is UTC. null: no maintenance.'
+        assignee:
+          allOf:
+          - $ref: '#/components/schemas/Assignee'
+          readOnly: true
+          nullable: true
         latest_check:
           allOf:
           - $ref: '#/components/schemas/LatestCheck'
@@ -2750,6 +2805,7 @@ components:
           nullable: true
       required:
       - assertions
+      - assignee
       - created_at
       - expected_status
       - id
@@ -2809,8 +2865,9 @@ components:
       - results
     MonitorRequest:
       type: object
-      description: A URL Pulse checks every `interval_s` seconds, assigned to one
-        member.
+      description: |-
+        A URL Pulse checks every `interval_s` seconds, assigned to one member or to
+        nobody.
       properties:
         name:
           type: string
@@ -2914,8 +2971,9 @@ components:
       - password
     PatchedMonitorRequest:
       type: object
-      description: A URL Pulse checks every `interval_s` seconds, assigned to one
-        member.
+      description: |-
+        A URL Pulse checks every `interval_s` seconds, assigned to one member or to
+        nobody.
       properties:
         name:
           type: string

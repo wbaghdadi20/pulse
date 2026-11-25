@@ -1,7 +1,8 @@
 """Mass assignment: a body can carry fields its sender has no business setting.
 
 Nothing here needed a fix: a serializer only reads the fields it lists as writable,
-and `assignee` is not a field at all. These tests fail if that list ever grows by mistake.
+and `assignee` is read only: answers show it, bodies cannot set it. These tests fail
+if that list ever grows by mistake.
 """
 
 import pytest
@@ -10,7 +11,13 @@ from django.urls import reverse
 from accounts.models import User
 from monitors.models import Monitor
 from orgs.models import Membership
-from tests.conftest import MONITOR_PAYLOAD, client_for, create_monitor, membership_of
+from tests.conftest import (
+    MONITOR_PAYLOAD,
+    OWNER_EMAIL,
+    client_for,
+    create_monitor,
+    membership_of,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -35,6 +42,22 @@ def test_a_monitor_is_assigned_to_its_creator_whatever_the_body_says(
     assert response.status_code == 201
     assert Monitor.objects.get().assignee == membership
     assert not victim.monitors.exists()
+
+
+def test_the_assignee_as_answers_show_it_is_ignored_too(api, membership, victim):
+    """The shape of `assignee` in an answer, sent back in a body."""
+    assert victim.user
+    sent = {"id": victim.pk, "email": victim.user.email}
+
+    created = api.post(
+        "/monitors/", {**MONITOR_PAYLOAD, "assignee": sent}, format="json"
+    )
+    pk = created.json()["id"]
+    api.patch(f"/monitors/{pk}/", {"assignee": sent}, format="json")
+    api.patch(f"/monitors/{pk}/", {"assignee": None}, format="json")
+
+    assert created.json()["assignee"] == {"id": membership.pk, "email": OWNER_EMAIL}
+    assert Monitor.objects.get().assignee == membership
 
 
 @pytest.mark.parametrize("field", FIELDS)

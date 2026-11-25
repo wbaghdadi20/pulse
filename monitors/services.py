@@ -4,8 +4,9 @@ No HTTP in here: views and Celery tasks call the same functions.
 Convention: get_monitor() turns an id and the caller's membership into a monitor
 (or raises MonitorNotFound); every other function takes the monitor itself. It is
 the one place a request reaches a monitor through, so it is the one place the
-caller's access is checked. Everything here runs in the current organization's
-schema: other organizations' monitors are not in reach at all.
+caller's access is checked: _monitors(), by the caller's role. Everything here runs
+in the current organization's schema: other organizations' monitors are not in
+reach at all.
 """
 
 from datetime import datetime, timedelta
@@ -30,8 +31,10 @@ from django.db.models.lookups import GreaterThan
 from django.utils import timezone
 
 from core.db import violated_constraint
+from orgs import policy
 from orgs.members import require_active_member
 from orgs.models import Membership
+from orgs.policy import Action
 
 from . import alerting, incidents, status_page, uptime
 from .checks import CheckResult, probe
@@ -49,8 +52,9 @@ CLAIM_LOCK_TIMEOUT_MS = 1000
 
 
 def _monitors(caller: Membership) -> QuerySet[Monitor]:
-    """The monitors assigned to the caller, each with its newest check as
-    `latest_check`, in one query.
+    """The monitors the caller may see, each with its assignee's membership and
+    account and its newest check as `latest_check`, in one query. Every monitor of
+    the organization for an owner or admin; for a member, those assigned to them.
 
     A correlated subquery builds the check as a JSON object. With LIMIT 1 over the
     (monitor_id, checked_at) index it reads one index entry per monitor.
@@ -68,9 +72,12 @@ def _monitors(caller: Membership) -> QuerySet[Monitor]:
             )
         )[:1]
     )
-    return Monitor.objects.filter(assignee=caller).annotate(
-        latest_check=Subquery(newest_check)
+    monitors = Monitor.objects.select_related(
+        "assignee__user", "assignee__organization"
     )
+    if not policy.allows(caller.role, Action.MANAGE_EVERY_MONITOR):
+        monitors = monitors.filter(assignee=caller)
+    return monitors.annotate(latest_check=Subquery(newest_check))
 
 
 def list_monitors(caller: Membership) -> QuerySet[Monitor]:
@@ -79,7 +86,7 @@ def list_monitors(caller: Membership) -> QuerySet[Monitor]:
 
 
 def get_monitor(pk: int, caller: Membership) -> Monitor:
-    """A monitor assigned to someone else is "not found", exactly like one that does
+    """A monitor the caller may not see is "not found", exactly like one that does
     not exist: a different answer would confirm the id is in use."""
     try:
         return _monitors(caller).get(pk=pk)

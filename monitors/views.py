@@ -39,14 +39,14 @@ CORS_PREFLIGHT = {
 }
 
 
-def own_monitor(request: Request, pk: int) -> Monitor:
-    """The caller's monitor with this id. 404 if there is none, or it is assigned to
-    someone else."""
+def visible_monitor(request: Request, pk: int) -> Monitor:
+    """The monitor with this id, if the caller's role lets them see it: 404 if there
+    is none, or a member asks for one not assigned to them."""
     return services.get_monitor(pk, current_membership(request))
 
 
 class MonitorListView(APIView):
-    """/monitors/ : the monitors assigned to the caller."""
+    """/monitors/ : the monitors the caller may see."""
 
     @openapi.monitors_list
     def get(self, request: Request) -> Response:
@@ -74,11 +74,11 @@ class MonitorDetailView(APIView):
 
     @openapi.monitors_retrieve
     def get(self, request: Request, pk: int) -> Response:
-        return Response(MonitorSerializer(own_monitor(request, pk)).data)
+        return Response(MonitorSerializer(visible_monitor(request, pk)).data)
 
     @openapi.monitors_partial_update
     def patch(self, request: Request, pk: int) -> Response:
-        monitor = own_monitor(request, pk)  # 404 before validating the body
+        monitor = visible_monitor(request, pk)  # 404 before validating the body
         serializer = MonitorSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         monitor = services.update_monitor(monitor, serializer.validated_data)
@@ -86,7 +86,7 @@ class MonitorDetailView(APIView):
 
     @openapi.monitors_destroy
     def delete(self, request: Request, pk: int) -> Response:
-        services.delete_monitor(own_monitor(request, pk))
+        services.delete_monitor(visible_monitor(request, pk))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -96,7 +96,7 @@ class MonitorCheckView(APIView):
     @openapi.monitors_check
     def post(self, request: Request, pk: int) -> Response:
         # Always 200: a down target is a result, not an error in Pulse.
-        return Response(services.check_monitor(own_monitor(request, pk)))
+        return Response(services.check_monitor(visible_monitor(request, pk)))
 
 
 class MonitorUptimeView(APIView):
@@ -104,7 +104,7 @@ class MonitorUptimeView(APIView):
 
     @openapi.monitors_uptime
     def get(self, request: Request, pk: int) -> Response:
-        monitor = own_monitor(request, pk)
+        monitor = visible_monitor(request, pk)
         query = UptimeQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         return Response(services.get_uptime(monitor, query.validated_data["days"]))
@@ -115,7 +115,7 @@ class MonitorIncidentListView(APIView):
 
     @openapi.monitors_incidents_create
     def post(self, request: Request, pk: int) -> Response:
-        monitor = own_monitor(request, pk)
+        monitor = visible_monitor(request, pk)
         serializer = IncidentSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         incident = services.open_incident_for(monitor, **serializer.validated_data)

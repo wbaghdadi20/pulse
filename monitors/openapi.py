@@ -23,8 +23,8 @@ from .serializers import (
 )
 
 MONITOR_NOT_FOUND = openapi.error(
-    f"{SAME_404} Or no such monitor, or it is assigned to another member: both "
-    "answer the same.",
+    f"{SAME_404} Or no such monitor, or you are a member and it is not assigned to "
+    "you: both answer the same.",
     no_organization="Not found.",
     no_monitor="Monitor 5 not found.",
 )
@@ -53,6 +53,7 @@ SHOP = {
     "last_checked_at": "2026-11-25T09:41:00Z",
     "next_check_at": "2026-11-25T09:42:00Z",
     "maintenance_until": None,
+    "assignee": {"id": 3, "email": "carol@acme.example"},
     "latest_check": {
         "checked_at": "2026-11-25T09:41:00Z",
         "ok": True,
@@ -112,10 +113,12 @@ MONITOR_PAGE = PolymorphicProxySerializer(
 
 monitors_list = extend_schema(
     operation_id="monitors_list",
-    summary="List your monitors",
+    summary="List monitors",
     description=(
-        "The monitors assigned to you in this organization, by id, each with its "
-        "latest check. Two kinds of page: without `after` (`limit` and `offset`, "
+        "The monitors you may see in this organization, by id, each with who it "
+        "is assigned to and its latest check: every monitor, unassigned ones "
+        "included, for an owner or an admin; those assigned to you for a member. "
+        "Two kinds of page: without `after` (`limit` and `offset`, "
         "or nothing) the answer has `count`, `next`, `previous` and `results`; "
         "with `after`, only `next` and `results`. Follow `next` until it is null."
     ),
@@ -158,8 +161,8 @@ monitors_create = extend_schema(
     summary="Create a monitor",
     description=(
         "Pulse checks it within about 10 seconds, then every `interval_s`. It is "
-        "assigned to you. Its URL's host must not be on a private or internal "
-        "address; a host that does not resolve yet is accepted."
+        "assigned to you, whatever your role. Its URL's host must not be on a "
+        "private or internal address; a host that does not resolve yet is accepted."
     ),
     tags=["monitors"],
     parameters=TENANT_PARAMETERS,
@@ -184,7 +187,11 @@ monitors_create = extend_schema(
 monitors_retrieve = extend_schema(
     operation_id="monitors_retrieve",
     summary="Get a monitor",
-    description="One of your monitors, with its latest check.",
+    description=(
+        "A monitor you may see, with who it is assigned to and its latest check. "
+        "An owner or an admin may see, change, check and delete every monitor of "
+        "the organization; a member, those assigned to them."
+    ),
     tags=["monitors"],
     parameters=MONITOR_PARAMETERS,
     responses={200: MonitorSerializer, **MONITOR_ERRORS},

@@ -1,7 +1,8 @@
-"""A monitor exists only for the member it is assigned to. To any other member of the
-organization its id answers 404, the same as an id that was never used: 403 would
-confirm that the monitor is there. Members of other organizations, and people in
-none: the tenancy test, tests/orgs/test_every_route.py."""
+"""To a member (the role), a monitor exists only if it is assigned to them. Any other
+monitor's id answers 404, the same as an id that was never used: 403 would confirm
+that the monitor is there. Owners and admins, who see every monitor:
+tests/monitors/test_roles.py. Members of other organizations, and people in none:
+the tenancy test, tests/orgs/test_every_route.py."""
 
 import pytest
 from django.urls import reverse
@@ -100,17 +101,14 @@ def test_the_assignee_still_reaches_their_own_monitor(api, monitor, fake_check):
 
 
 @pytest.mark.parametrize("query", ["", "?after=0"], ids=["offset", "keyset"])
-def test_the_list_holds_only_the_callers_monitors(
-    api, intruder, monitor, other_user, query
-):
+def test_a_members_list_holds_only_their_monitors(intruder, monitor, other_user, query):
     create_monitor(membership_of(other_user), name="theirs")
+    create_monitor(None, name="nobody's")
 
-    mine = api.get(f"/monitors/{query}").json()
     theirs = intruder.get(f"/monitors/{query}").json()
 
-    assert [row["name"] for row in mine["results"]] == ["backend"]
     assert [row["name"] for row in theirs["results"]] == ["theirs"]
-    assert mine.get("count", 1) == 1  # the total does not count other people's either
+    assert theirs.get("count", 1) == 1  # the total does not count other monitors
 
 
 def test_a_name_a_colleague_uses_is_taken_and_the_answer_does_not_say_whose(

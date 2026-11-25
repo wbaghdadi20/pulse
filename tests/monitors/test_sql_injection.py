@@ -9,7 +9,8 @@ import pytest
 from django.db import ProgrammingError, connection, transaction
 
 from accounts.models import User
-from tests.conftest import create_monitor, membership_of
+from orgs.models import Membership
+from tests.conftest import client_for, create_monitor, membership_of
 
 pytestmark = pytest.mark.django_db
 
@@ -81,7 +82,11 @@ def test_with_bound_parameters_a_name_may_contain_anything(membership):
     assert find_by_name(membership.pk, EVERYTHING) == [EVERYTHING]
 
 
-def test_the_api_stores_and_returns_an_attack_string_as_a_plain_name(api, victim):
+def test_the_api_stores_and_returns_an_attack_string_as_a_plain_name(victim):
+    """As a member, who sees only their own monitors: the victim's stays unseen."""
+    attacker = User.objects.create_user("attacker@example.com")
+    membership_of(attacker, role=Membership.Role.MEMBER)
+    api = client_for(attacker)
     created = api.post(
         "/monitors/",
         {
