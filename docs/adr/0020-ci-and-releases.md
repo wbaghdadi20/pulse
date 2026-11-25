@@ -1,6 +1,6 @@
 # 20. Every pull request passes CI; a version tag publishes the image
 
-- Status: accepted, amended 2026-11-25 (API documentation)
+- Status: accepted, amended 2026-11-25 (API documentation, then the release check)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -75,3 +75,29 @@ author's machine, and "the version of Pulse" meant whatever `main` was that day.
   `/static/` from the runtime image: the files `collectstatic` put there, served by
   WhiteNoise. And it checks that Swagger UI's `oauth2-redirect.html` is not there
   (404).
+
+## Amended 2026-11-25 (the release checks the API version)
+
+`SPECTACULAR_SETTINGS["VERSION"]` is typed by hand and becomes `info.version` in
+`docs/openapi.yaml` and on `/docs`. Releases are tags. Nothing linked the two: a
+`v0.3.0` image could show "0.2.0" on its docs, and its users would think it old.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Typed by hand, and the release fails on a tag that is not `v` + `info.version`** | a forgotten bump cannot ship; the committed file stays what the image serves | one more step per release (set it, `make openapi`, merge, then tag); a forgotten one fails the release, which is redone |
+| Taken from the tag at build time (a build argument read into settings) | never typed | the committed file can only hold a placeholder (`dev`), so CI's diff and the "`/schema` is the committed file" test need an exception; local docs show `dev` |
+| A separate API version, bumped only when the API changes | the OpenAPI meaning of `info.version` (the document's version) | a second number to explain, and still typed by hand |
+
+- `release.yml` has a job `version` that runs `.github/release_version.py` with the
+  tag. It reads `docs/openapi.yaml` as YAML (no text search) and fails unless the
+  tag is `v` + `info.version`, exactly: a pre-release tag needs the same suffix in
+  the setting. `publish` needs `ci` and `version`, so nothing is pushed when it fails.
+- It compares with the committed file, not with the setting: CI on the same commit
+  already fails when the file is not what the settings generate.
+- `tests/test_release_version.py` checks the script: equal passes, any difference
+  fails naming both, and the committed file passes for its own version.
+
+When to revisit: releases cut often enough that the bump commit is a chore (more
+than about one a week), or images wanted for commits that are not releases (nightly
+or per-branch builds), whose docs would need a version of their own. Then build the
+version from the tag.
