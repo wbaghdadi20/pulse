@@ -151,7 +151,7 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 | --- | --- | --- |
 | Creating a tenant < 2 s | 0.16 s, either way | met |
 | Tick at 100 tenants < 1 s | 0.35 s in-process, 0.38 to 0.52 s on the worker | met |
-| Suite < 2x today, on the parallel run (_Amended 2026-11-24_) | in 1.2: parallel 1.2x to 1.6x, serial 1.8x. After its corrections: parallel 1.2x; serial 1.9x to 2.4x with 197 tests more (780 against 583), 1.4x to 1.8x per test. In 1.6: parallel 1.0x to 1.2x against this baseline, 2.1x against `main` timed the same day; serial 2.5x to 2.6x | met against this baseline; against `main` the same day, for the owner (_Amended 2026-11-24_) |
+| Suite < 2x today, on the parallel run (_Amended 2026-11-24_) | in 1.2: parallel 1.2x to 1.6x, serial 1.8x. After its corrections: parallel 1.2x; serial 1.9x to 2.4x with 197 tests more (780 against 583), 1.4x to 1.8x per test. In 1.6: parallel 1.0x to 1.2x against this baseline, 2.1x against `main` timed the same day; serial 2.5x to 2.6x | met: judged per test, 1.2x (_Amended 2026-11-24_) |
 | No test passes alone but fails in parallel | the same result in every run, serial and parallel | met |
 
 ## Consequences
@@ -204,8 +204,8 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 ## Amended 2026-11-24 (ticket 1, subtask 1.6)
 
 **The suite's threshold is measured on the parallel run**, `pytest -n auto`, as CI
-runs it: decided by the owner. The serial times are kept as information. Which
-baseline counts is for the owner to decide:
+runs it, and **judged per test**: both decided by the owner. The serial times are
+kept as information. Three comparisons:
 
 | Measured on 2026-11-24, one session | `main` at `2631053` (598 tests) | tenancy, subtask 1.6 (1025 tests) | Ratio |
 | --- | --- | --- | --- |
@@ -218,9 +218,15 @@ Against the spike's baseline in _Measurements_ (`main` at `215f96e`, 583 tests,
 measured on 2026-11-19), the parallel run is 1.0x to 1.2x and the serial run 2.5x to 2.6x.
 `main`'s serial time is the same as then (11.8 s against 11.97 s), but its parallel
 time is about half the spike's: the spike's parallel baseline does not reproduce
-today. So against the spike's baseline the threshold is met. Against `main` timed
-in the same session it is just missed, with 1.7 times as many tests, at 1.2x per
-test. Verdict: for the owner.
+today. So against the spike's baseline the threshold is met at 1.0x to 1.2x;
+against `main`'s total timed in the same session it is just missed at 2.1x, with
+1.7 times as many tests; per test it is 1.2x.
+
+Per test is the fair measure: the limit asks what tenancy costs the suite, and
+the total also counts the 427 tests written since for tenancy and other work, which
+a suite without tenancy would not have. Per test, each test pays for running
+inside an organization (its schema, the `SET search_path`, the fixtures): 1.2x,
+**met**.
 
 **The cost of a request, measured.** The load test against `main` before
 organizations, the same machine and session, two runs each, with all data in one
