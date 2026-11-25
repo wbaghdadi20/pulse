@@ -118,6 +118,8 @@ jobs:
           $request http://localhost:8000/docs > /dev/null
           $request http://localhost:8000/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui-bundle.js > /dev/null
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8000/static/drf_spectacular_sidecar/swagger-ui-dist/oauth2-redirect.html)" = 404
+          # ReDoc is not served, nor are its files (ADR 0028).
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8000/static/drf_spectacular_sidecar/redoc/bundles/redoc.standalone.js)" = 404
 
           for attempt in 1 2 3 4 5; do
             if $image --rm pulse:ci celery -A config inspect ping --timeout 5; then

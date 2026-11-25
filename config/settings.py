@@ -46,7 +46,7 @@ SHARED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.staticfiles",
     "rest_framework",
-    # The OpenAPI schema, and the Swagger UI and ReDoc files Pulse serves itself.
+    # The OpenAPI schema, and the Swagger UI files Pulse serves itself.
     "drf_spectacular",
     "drf_spectacular_sidecar",
     "core",
@@ -236,7 +236,7 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
-# The OpenAPI schema (/schema, /docs, /redoc and docs/openapi.yaml): docs/adr/0028.
+# The OpenAPI schema (/schema, /docs and docs/openapi.yaml): docs/adr/0028.
 SPECTACULAR_SETTINGS = {
     "TITLE": "Pulse API",
     # The next release, without its v. A tag that is not v + this fails the release
@@ -262,7 +262,6 @@ SPECTACULAR_SETTINGS = {
     # Served by Pulse from drf-spectacular-sidecar, not from a CDN.
     "SWAGGER_UI_DIST": "SIDECAR",
     "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
-    "REDOC_DIST": "SIDECAR",
     "POSTPROCESSING_HOOKS": [
         "drf_spectacular.hooks.postprocess_schema_enums",
         "core.openapi.responses_by_status",
