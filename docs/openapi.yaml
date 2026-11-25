@@ -1882,8 +1882,8 @@ components:
           maxLength: 100
         url:
           type: string
-          description: http or https. Its host must not be on a private or internal
-            address.
+          description: 'http or https. Its host must not be on a private or internal
+            address. Redirects are not followed: a check sees the 3xx.'
           maxLength: 2048
         method:
           $ref: '#/components/schemas/MethodEnum'
@@ -2016,8 +2016,8 @@ components:
         url:
           type: string
           minLength: 1
-          description: http or https. Its host must not be on a private or internal
-            address.
+          description: 'http or https. Its host must not be on a private or internal
+            address. Redirects are not followed: a check sees the 3xx.'
           maxLength: 2048
         method:
           $ref: '#/components/schemas/MethodEnum'
@@ -2097,8 +2097,8 @@ components:
         url:
           type: string
           minLength: 1
-          description: http or https. Its host must not be on a private or internal
-            address.
+          description: 'http or https. Its host must not be on a private or internal
+            address. Redirects are not followed: a check sees the 3xx.'
           maxLength: 2048
         method:
           $ref: '#/components/schemas/MethodEnum'

@@ -90,7 +90,7 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             # The rest: what the API's docs say of each field.
             "url": {
                 "help_text": "http or https. Its host must not be on a private or "
-                "internal address."
+                "internal address. Redirects are not followed: a check sees the 3xx."
             },
             "expected_status": {
                 "help_text": "The status a passing check answers. Ignored when "
