@@ -353,9 +353,42 @@ Both settings must be between 1 and 10, the cap Route 53 and ALB use. A larger N
 does not make detection safer: `decide()` needs N *consecutive* failures, so a
 target that flaps would never open an incident at all. The bound is enforced by a
 Django system check (`core/system_checks.py`, error id `pulse.E001`) that runs on
-`manage.py check`, `migrate` and `runserver`, so a bad `.env` fails at startup
-instead of silently muting a monitor. To detect slower, raise `interval_s` instead,
+`manage.py check`, `migrate_all` and `runserver`, so `make up`, which runs
+`migrate_all` first, stops on a bad `.env` instead of silently muting a monitor.
+gunicorn and the Celery processes do not run these checks: `docker compose up -d`
+after editing `.env` starts them with the bad value (ARCHITECTURE.md, Known
+limits). To detect slower, raise `interval_s` instead,
 up to 86,400 s.
+
+Both must also fit in the raw checks kept. `decide()` reads raw checks only, and
+those are kept `PULSE_RAW_CHECK_DAYS` days (7), so a monitor checked once a day
+never has more than seven or eight of them. With `PULSE_FAIL_THRESHOLD=10` such a
+monitor would never open an incident, and its status page would show `up` through
+the whole outage; with `PULSE_OK_THRESHOLD=10` its incident would never resolve.
+So the same startup check refuses a threshold when it × 86,400 s (the longest
+`interval_s`) is more than `PULSE_RAW_CHECK_DAYS` days (`pulse.E014`): with the
+default 7 days, each threshold is at most 7. The message names the setting and both ways out:
+
+```text
+?: (pulse.E014) PULSE_FAIL_THRESHOLD=8 is more checks than PULSE_RAW_CHECK_DAYS=7 days safely keep for a monitor checked every 86400 s (the longest interval_s): that monitor might never open an incident.
+	HINT: Set PULSE_FAIL_THRESHOLD to 7 or less, or PULSE_RAW_CHECK_DAYS to 8 or more.
+```
+
+8 is refused although it often works: eight daily checks span exactly seven days,
+and the hourly delete cuts at the top of the hour, so the oldest survives only
+when the newest check is on time. [ADR 0004](docs/adr/0004-incident-detection.md)
+has the timeline, the options and when to revisit them.
+
+**Reading time to detect.** Every monitor answer shows `time_to_detect_s` and
+`time_to_resolve_s`. `time_to_detect_s` is about the longest an outage goes
+unnoticed: the outage starts somewhere between two checks, so the incident opens
+between (N − 1) and N intervals after it began, plus the last check's own time (up
+to `timeout_s`) and up to 10 s waiting for the scheduler's tick. Acme's 10 s monitor
+answers 30: Acme hears within about half a minute. Globex's daily monitor answers
+259,200: an outage can go three days unnoticed. Pulse accepts that on purpose, the
+customer chose the interval, and the number makes the choice visible. To shorten
+it, lower `interval_s`. `time_to_resolve_s` reads the same way for the time an
+incident stays open after the URL is back.
 
 The values are a starting point, to be tuned from real incidents. `opened_at`,
 `resolved_at` and the check history give the signals; each one points at one knob:
@@ -941,7 +974,8 @@ What a reader of the API sees:
 - A 30- or 90-day window starts at the top of an hour.
 
 `PULSE_RAW_CHECK_DAYS` (default 7) is how long raw checks are kept; a window up
-to that long is always computed from them. Options, measurements and what it
+to that long is always computed from them. It must be at least both thresholds,
+which count raw checks (_Choosing N and M_). Options, measurements and what it
 costs: [ADR 0024](docs/adr/0024-check-retention.md).
 
 ## Logs
@@ -1285,9 +1319,9 @@ All settings come from environment variables in `.env` (never committed).
 | `POSTGRES_PASSWORD`    | Database password.                                                    |
 | `POSTGRES_HOST`        | Database host. `postgres` (the compose service name) inside Docker.   |
 | `POSTGRES_PORT`        | Database port inside the Docker network. Defaults to `5432`.          |
-| `PULSE_FAIL_THRESHOLD` | Failed checks in a row before an incident opens. 1–10, default `3`.   |
-| `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10, default `2`.     |
-| `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365, default `7`. |
+| `PULSE_FAIL_THRESHOLD` | Failed checks in a row before an incident opens. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `3`. |
+| `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |
+| `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365 and at least both thresholds, default `7`. |
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
 | `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Defaults to `http://catcher:8000/webhook`.   |
@@ -1332,6 +1366,15 @@ variable's name. `tests/config/` covers them with Hypothesis.
   `docker compose down -v`, then `docker compose run --rm api python manage.py migrate_all`
   (Quick start, step 4). `make up` runs the second command too. A kept test
   database is from before too: run the tests once with `--create-db`.
+- **`make up` stops at `migrate_all` with `(pulse.E014)`**: a threshold is more
+  than `PULSE_RAW_CHECK_DAYS`, so a monitor checked once a day might never reach it
+  (_Choosing N and M_). Follow the hint: lower the threshold in `.env`, or raise
+  `PULSE_RAW_CHECK_DAYS` (each extra day keeps one more day of raw check rows). A
+  `PULSE_RAW_CHECK_DAYS` of 1 or 2 is refused for the same reason with the default
+  thresholds, 3 and 2. To check the edited `.env` without starting anything:
+  `docker compose run --rm api python manage.py check` (`--rm` removes the
+  container afterwards; it prints `System check identified no issues` when the
+  values fit). Then `make up`.
 - **CI fails at "API schema is current"**: with a warning that names a view, that
   view's method has no `extend_schema`; document it in its app's `openapi.py`. With
   a diff, `docs/openapi.yaml` is not what the code generates: run `make openapi`
