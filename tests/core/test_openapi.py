@@ -64,7 +64,7 @@ ERRORS = {
     "me_activity_list": {"401", "429"},
     "me_organizations_list": {"401", "429"},
     "organization_retrieve": {"401", "404", "429"},
-    "organization_partial_update": {"400", "401", "404", "429"},
+    "organization_partial_update": {"400", "401", "403", "404", "429"},
     "monitors_list": {"400", "401", "404", "429"},
     "monitors_create": {"400", "401", "404", "409", "429"},
     "monitors_retrieve": {"401", "404", "429"},

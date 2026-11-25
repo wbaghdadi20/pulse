@@ -19,6 +19,7 @@ Every `/t/<slug>/` URL answers in this order:
 2. The status API, `GET /t/<slug>/status`: `200`, no token needed.
 3. Any other endpoint without a token, or with an invalid or expired one: `401`.
 4. A valid token of someone who is not a member of the organization: `404`.
+5. A role that does not allow the action: `403` `role_not_allowed` (_Roles_).
 
 The 404s of rows 1 and 4 are the same answer, status, body and headers: an
 organization you are not in cannot be told from one that does not exist. Inside an
@@ -32,11 +33,15 @@ Each member of an organization has one role there, read afresh on every request:
 
 - `owner`: one per organization, at first the person who created it. Everything.
 - `admin`: sees, changes, checks and deletes every monitor, unassigned ones
-  included.
+  included, and changes the organization's `status_origins`.
 - `member`: sees, changes, checks and deletes the monitors assigned to them;
   every other monitor answers `404`.
 
-A new monitor is assigned to whoever creates it.
+A new monitor is assigned to whoever creates it. An action your role does not
+allow answers `403`
+`{"detail": "Your role in this organization does not allow this.", "code": "role_not_allowed"}`,
+after rows 1 to 4 above and before the body is read or a recent password is asked
+for: confirming your password would not change it.
 
 ## Logging in
 
@@ -78,8 +83,9 @@ Every error answer is JSON:
   `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A body
   that is not JSON at all is the one 400 in the other shape:
   `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
-- A `403` a client can act on also has a `code`: `reauth_required` (confirm your
-  password with `POST /reauth`) or `invalid_password`.
+- A `403` has a `code` a client can act on: `role_not_allowed` (your role here may
+  not do this), `reauth_required` (confirm your password with `POST /reauth`) or
+  `invalid_password`.
 - Every other error: `{"detail": "<message>"}`.
 
 Each operation lists the errors it can answer. Three can come from any of them and

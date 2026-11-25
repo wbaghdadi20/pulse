@@ -7,6 +7,8 @@ from datetime import timedelta
 import pytest
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
@@ -17,8 +19,9 @@ from core.db import violated_constraint
 from orgs import policy
 from orgs.errors import RoleNotAllowed
 from orgs.models import Membership, Organization
-from orgs.permissions import Allows
+from orgs.permissions import Allows, IsMember
 from orgs.policy import Action
+from orgs.views import OrganizationView
 from tests.conftest import membership_of, owner_problems, token_for
 
 pytestmark = pytest.mark.django_db
@@ -186,3 +189,19 @@ def test_the_role_is_refused_before_the_password_is_asked_for(acme):
 def test_allows_is_one_class_per_action():
     assert Allows(Action.SEE_MEMBERS) is Allows(Action.SEE_MEMBERS)
     assert Allows(Action.SEE_MEMBERS) is not Allows(Action.REMOVE_MEMBER)
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "PATCH"])
+def test_the_organization_endpoint_checks_the_role_for_patch_only_after_the_defaults(
+    method,
+):
+    """What get_permissions picks per method, which a walk of permission_classes
+    cannot see."""
+    view = OrganizationView()
+    view.request = Request(APIRequestFactory().generic(method, "/t/acme/"))
+
+    classes = [type(permission) for permission in view.get_permissions()]
+
+    defaults = [IsAuthenticated, IsMember]
+    roles = [Allows(Action.CHANGE_STATUS_ORIGINS)] if method == "PATCH" else []
+    assert classes == defaults + roles

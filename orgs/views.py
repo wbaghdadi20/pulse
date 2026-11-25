@@ -1,5 +1,7 @@
 """HTTP layer only, as in monitors/views.py."""
 
+from typing import Any
+
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -7,7 +9,8 @@ from rest_framework.views import APIView
 from accounts.authentication import current_user
 
 from . import members, openapi, services
-from .permissions import current_membership
+from .permissions import Allows, current_membership
+from .policy import Action
 from .serializers import (
     MembershipSerializer,
     OrganizationChangeSerializer,
@@ -25,7 +28,14 @@ class MyOrganizationsView(APIView):
 
 
 class OrganizationView(APIView):
-    """/t/<slug>/ : the organization, as the calling member sees it."""
+    """/t/<slug>/ : the organization, as the calling member sees it. Changing it is
+    for the roles the table allows."""
+
+    def get_permissions(self) -> list[Any]:
+        permissions = list(super().get_permissions())
+        if self.request.method == "PATCH":
+            permissions.append(Allows(Action.CHANGE_STATUS_ORIGINS)())
+        return permissions
 
     @openapi.organization_retrieve
     def get(self, request: Request) -> Response:

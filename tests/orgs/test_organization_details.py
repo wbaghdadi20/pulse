@@ -7,7 +7,7 @@ import logging
 import pytest
 
 from accounts.models import User
-from orgs.models import Organization
+from orgs.models import Membership, Organization
 from tests.conftest import client_for, membership_of
 
 pytestmark = pytest.mark.django_db
@@ -64,6 +64,38 @@ def test_the_owner_replaces_the_list(api):
     assert response.json()["status_origins"] == LISTED
     assert origins_of("acme") == LISTED
     assert api.get("/t/acme/").json()["status_origins"] == LISTED
+
+
+@pytest.mark.parametrize("role", ["owner", "admin"])
+def test_the_owner_and_an_admin_may_change_the_list(acme, role):
+    person = User.objects.create_user(f"{role}@example.com")
+    membership_of(person, role=Membership.Role(role))
+
+    response = client_for(person).patch(
+        "/t/acme/", {"status_origins": LISTED}, format="json"
+    )
+
+    assert response.status_code == 200
+    assert (response.json()["role"], origins_of("acme")) == (role, LISTED)
+
+
+@pytest.mark.parametrize(
+    "body", [{"status_origins": LISTED}, {"status_origins": "not a list"}, {}]
+)
+def test_a_member_may_not_and_is_refused_before_the_body_is_read(api, acme, body):
+    Organization.objects.filter(pk=acme.pk).update(status_origins=["https::/a.com"])
+    carol = User.objects.create_user("carol@example.com")
+    membership_of(carol, role=Membership.Role.MEMBER)
+
+    response = client_for(carol).patch("/t/acme/", body, format="json")
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "Your role in this organization does not allow this.",
+        "code": "role_not_allowed",
+    }
+    assert origins_of("acme") == ["https::/a.com"]
+    assert client_for(carol).get("/t/acme/").json()["role"] == "member"
 
 
 def test_an_empty_list_removes_every_origin(api, acme):

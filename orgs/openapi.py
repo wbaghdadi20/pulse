@@ -35,6 +35,18 @@ SLUG = OpenApiParameter(
     examples=[OpenApiExample("acme", value="acme")],
 )
 
+# The 403 of every action a role may not do (orgs/policy.py). The body alone too,
+# for an action that also needs a recent password: one 403 with both examples.
+ROLE_NOT_ALLOWED_BODY = (
+    "Your role in this organization does not allow this.",
+    "role_not_allowed",
+)
+ROLE_NOT_ALLOWED = openapi.coded_error(
+    "Your role in this organization does not allow this action: `GET /t/<slug>/` "
+    "says which role you have.",
+    role_not_allowed=ROLE_NOT_ALLOWED_BODY,
+)
+
 # What every /t/<slug>/ operation that needs a token adds.
 TENANT_PARAMETERS = [SLUG, *openapi.TOKEN_PARAMETERS]
 TENANT_ERRORS = {**openapi.TOKEN_ERRORS, 404: NOT_FOUND}
@@ -89,7 +101,8 @@ organization_partial_update = extend_schema(
         "API from a browser: `[]` removes them all. A list with one bad entry is "
         "refused whole, naming the first one; nothing is saved. No wildcard, path, "
         "query, user info or default port. The slug and the name cannot change: "
-        "sent anyway, they are ignored. Any member may do this until roles come."
+        "sent anyway, they are ignored. For the owner and admins; a member gets "
+        "`403` before the body is read."
     ),
     tags=["organizations"],
     parameters=TENANT_PARAMETERS,
@@ -104,6 +117,7 @@ organization_partial_update = extend_schema(
                 ]
             },
         ),
+        403: ROLE_NOT_ALLOWED,
         **TENANT_ERRORS,
     },
     examples=[
