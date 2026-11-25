@@ -228,6 +228,10 @@ REST_FRAMEWORK = {
     # it cannot send a Bearer token anyway.
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_CONTENT_NEGOTIATION_CLASS": "core.negotiation.AlwaysJSON",
+    # JSON bodies only: a form or multipart body is a 415 (docs/adr/0028).
+    "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
+    # DRF's test client sends JSON unless a test asks for another format.
+    "TEST_REQUEST_DEFAULT_FORMAT": "json",
     "NUM_PROXIES": PULSE_NUM_PROXIES,
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
@@ -254,8 +258,6 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
     # Request bodies leave out the read-only fields (id, created_at).
     "COMPONENT_SPLIT_REQUEST": True,
-    # Bodies are documented as JSON, the one way clients are told to send them.
-    "PARSER_WHITELIST": ["rest_framework.parsers.JSONParser"],
     # Served by Pulse from drf-spectacular-sidecar, not from a CDN.
     "SWAGGER_UI_DIST": "SIDECAR",
     "SWAGGER_UI_FAVICON_HREF": "SIDECAR",

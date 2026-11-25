@@ -1,6 +1,6 @@
 # 28. API documentation generated from the code, committed, checked by CI, public, with no CDN
 
-- Status: accepted
+- Status: accepted, amended 2026-11-25 (after review)
 - Date: 2026-11-25 (API documentation)
 
 ## Context
@@ -104,8 +104,7 @@ still to come, and each needs documenting when it is built.
   'https://cdn.redoc.ly/redoc/logo-mini.svg' violates the following Content
   Security Policy directive: "img-src 'self' data:"`. Allowing that origin would
   silence the line and send every reader's address to Redocly.
-- The schema documents JSON request bodies only (`PARSER_WHITELIST`). The API still
-  accepts the form encodings DRF accepts by default.
+- Request bodies are JSON only, in the API and in the schema (amendment below).
 - `/static/` is served with WhiteNoise's defaults: no compression and no hashed
   file names, so a browser checks the files again after a minute.
 - Measured from the runtime image on a laptop,
@@ -114,3 +113,30 @@ still to come, and each needs documenting when it is built.
 - Not done: webhooks in the schema; a generated client; versioned URLs; checking the
   answers of the whole test suite against the schema (only the schema tests' own
   21 calls are).
+
+## Amended 2026-11-25 (after review)
+
+### Request bodies: JSON only
+
+DRF reads JSON, form-encoded and multipart bodies by default. The schema said JSON
+only, and the API description promised a 415 for any other body, while the API
+still read the other two.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| DRF's three parsers, the schema saying JSON (`PARSER_WHITELIST`) | `curl -d email=...` works | the docs and the API disagree; two more body formats to read and to test |
+| **`DEFAULT_PARSER_CLASSES` = JSON only** | the API does what the docs say, with no setting for the docs; less input to read | a form or multipart body answers 415: a client that sent one breaks |
+
+- No client of Pulse sends a form: the README's examples, the make targets, the CI
+  smoke test, the load test and the live status page send JSON or no body, and no
+  planned endpoint takes a form or a file.
+- A request without a body (`GET`, `DELETE`, "check now") is unchanged: DRF parses
+  only when a view reads the body.
+- `TEST_REQUEST_DEFAULT_FORMAT` is `json`, so DRF's test client sends what clients
+  must send; a test that wants another format names it.
+- `tests/core/test_request_bodies.py`: JSON read, malformed JSON 400, a form and a
+  multipart body 415 with nothing created, requests without a body as before.
+
+When to revisit: an endpoint that takes a file (an import, an avatar) or an inbound
+callback from a service that posts forms (Slack's interactive messages do). Add
+that parser on that view only (`parser_classes`), not to the default.
