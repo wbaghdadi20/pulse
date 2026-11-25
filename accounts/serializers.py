@@ -8,6 +8,7 @@ from orgs.models import NAME_MAX_LENGTH as MAX_ORGANIZATION_NAME_LENGTH
 from orgs.models import Membership
 from orgs.serializers import MembershipSerializer
 from orgs.slugs import MAX_LENGTH as MAX_SLUG_LENGTH
+from orgs.slugs import MIN_LENGTH as MIN_SLUG_LENGTH
 from orgs.slugs import validate_slug
 
 from .models import User
@@ -16,8 +17,9 @@ from .models import User
 MAX_PASSWORD_LENGTH = 128
 
 
+# No password rules on /login: they would describe the policy to whoever guesses.
 class CredentialsSerializer(serializers.Serializer[Any]):
-    """What /login accepts. No password rules here: they would describe the policy."""
+    """An account's email and password."""
 
     email = serializers.EmailField(max_length=254)
     password = serializers.CharField(
@@ -26,12 +28,19 @@ class CredentialsSerializer(serializers.Serializer[Any]):
 
 
 class SignupSerializer(CredentialsSerializer):
-    """An account and the organization it owns, created together."""
+    """A new account and the organization it owns, created together. The password
+    needs at least 8 characters, not only digits, not a common one and not close to
+    the email."""
 
     organization_name = serializers.CharField(max_length=MAX_ORGANIZATION_NAME_LENGTH)
     # In every URL of the organization, and its schema's name: never changes.
     slug = serializers.CharField(
-        max_length=MAX_SLUG_LENGTH, trim_whitespace=False, validators=[validate_slug]
+        max_length=MAX_SLUG_LENGTH,
+        trim_whitespace=False,
+        validators=[validate_slug],
+        help_text=f"{MIN_SLUG_LENGTH} to {MAX_SLUG_LENGTH} lowercase letters, "
+        "digits and single hyphens, starting with a letter. In every URL of the "
+        "organization; it never changes.",
     )
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
@@ -44,7 +53,7 @@ class SignupSerializer(CredentialsSerializer):
 
 
 class SignedUpSerializer(serializers.ModelSerializer[Membership]):
-    """What /signup answers: the account, and the organization it now owns."""
+    """The new account, and the organization it now owns."""
 
     id = serializers.IntegerField(source="user.id")
     email = serializers.EmailField(source="user.email")
@@ -54,3 +63,12 @@ class SignedUpSerializer(serializers.ModelSerializer[Membership]):
     class Meta:
         model = Membership
         fields = ["id", "email", "created_at", "organization"]
+
+
+# Documents the dict LoginView builds; it shapes nothing.
+class TokenSerializer(serializers.Serializer[Any]):
+    """An access token, to send as `Authorization: Bearer <access_token>`."""
+
+    access_token = serializers.CharField(help_text="Send it as `Bearer <token>`.")
+    token_type = serializers.ChoiceField(choices=["Bearer"])
+    expires_in = serializers.IntegerField(help_text="Seconds the token is valid for.")
