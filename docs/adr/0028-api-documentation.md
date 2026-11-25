@@ -1,6 +1,6 @@
 # 28. API documentation generated from the code, committed, checked by CI, public, with no CDN
 
-- Status: accepted, amended 2026-11-25 (after review)
+- Status: accepted, amended 2026-11-25 (after review; ReDoc removed)
 - Date: 2026-11-25 (API documentation)
 
 ## Context
@@ -171,3 +171,29 @@ made optional), or developers asking for the warning check in `make test`.
 
 When to revisit: a contract change (a field, a status, an error) merged unnoticed
 because the file stayed collapsed.
+
+### ReDoc removed
+
+`/redoc` served the same schema as one long page to read. Swagger UI at `/docs`
+shows the same operations, fields, errors and examples, and can try calls.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Keep ReDoc (the ticket's choice) | a reading layout, with search | two style hashes in its CSP that belong to one sidecar version, `worker-src blob:`, a version-pinned test, and one console error on every visit: its logo from `cdn.redoc.ly`, which no option turns off and the CSP blocks |
+| **Remove it** (the owner's decision) | one page, one CSP with no exception, no console error, 5 MB less in `/static` | no one-page reading view |
+
+Removed: `RedocView` and its route, its template and stylesheet,
+`REDOC_STYLE_HASHES` and the `worker-src blob:` exception, `REDOC_DIST`, the
+sidecar version pin (it existed for the hashes), and ReDoc's files from
+`collectstatic` (ADR 0019). `/redoc` answers the JSON 404 of any unknown path. The
+ReDoc consequences above, its CSP table and the logo line, no longer apply.
+
+Adding it back takes: a view (`PageView` plus drf-spectacular's
+`SpectacularRedocView`) and its route; `REDOC_DIST = "SIDECAR"`; its template with
+the inline style moved to a file; the CSP hashes taken again from Chrome's console
+for the installed sidecar version, with `worker-src blob:`, and a test pinning that
+version; dropping the `--ignore` of its files; the route in the tenancy test and
+in `PUBLIC` of the authentication test. About a day, mostly the browser check.
+
+When to revisit: a developer or client asks for a reading layout (a printable or
+searchable reference), or Swagger UI stops being enough for reading long schemas.
