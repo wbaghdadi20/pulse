@@ -1,0 +1,57 @@
+# One side of the load-test comparison (LOADTEST.md, Comparing two commits). Used on
+# its own, with a project name per side, by loadtest/compare.py:
+#
+#   COMPARE_IMAGE=pulse-compare:<commit> COMPARE_PORT=18101 \
+#     docker compose -p pulse-compare-base -f loadtest/compose.compare.yaml up -d --wait
+#
+# Both sides get the same Postgres, Redis and settings; only the api image differs.
+# Nothing here is shared with the development stack: no .env, no named volume, no
+# pulse-targets network, and api is published on its own port.
+services:
+  api:
+    image: ${COMPARE_IMAGE:?the image of one commit, built by loadtest/compare.py}
+    environment:
+      DJANGO_SECRET_KEY: loadtest-only-not-a-secret
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+      PULSE_LOG_LEVEL: INFO
+      POSTGRES_DB: pulse_loadtest
+      POSTGRES_USER: pulse
+      POSTGRES_PASSWORD: loadtest-only-not-a-secret
+      POSTGRES_HOST: postgres
+      PULSE_JWT_SECRET: loadtest-only-not-a-secret-but-32-characters-long
+      CELERY_BROKER_URL: redis://redis:6379/0
+      PULSE_REDIS_URL: redis://redis:6379/1
+      PULSE_WEBHOOK_SECRET: loadtest-only-not-a-secret
+      # As in compose.loadtest.yaml: each Locust user is its own client address.
+      PULSE_RATE_LIMIT_PER_MINUTE: "6000"
+      PULSE_NUM_PROXIES: "1"
+    ports:
+      - "127.0.0.1:${COMPARE_PORT:?the port api is published on}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: pulse_loadtest
+      POSTGRES_USER: pulse
+      POSTGRES_PASSWORD: loadtest-only-not-a-secret
+    # Kept in an anonymous volume, removed with the project (compare.py down).
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulse -d pulse_loadtest"]
+      interval: 2s
+      timeout: 5s
+      retries: 30

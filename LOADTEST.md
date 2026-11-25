@@ -497,6 +497,118 @@ What this test does not say:
 - Requests went through Docker's port forwarding on `localhost`, not a real
   network.
 
+## Comparing two commits
+
+The same load against two commits, one after the other, on one machine, so that a
+change can be measured against the commit before it. It does not use the development stack or its databases,
+`pulse_loadtest` included: each commit runs as its own Compose project,
+`pulse-compare-base` and `pulse-compare-head`, from `loadtest/compose.compare.yaml`,
+with its own Postgres, Redis and `api` on `127.0.0.1:18101` and `127.0.0.1:18102`.
+Both get the same settings and the same Postgres; only the `api` image differs.
+
+What `make loadtest-compare` does, through `loadtest/compare.py`:
+
+- **Builds each commit's `runtime` image from git** (`git archive` of the commit),
+  so uncommitted changes are not measured. `BASE` and `HEAD` are any git names
+  for a commit: a branch, a tag, a SHA.
+- **Prepares each side:** a new, empty Postgres; `manage.py migrate`, or
+  `migrate_all` from organizations on; that commit's own `loadtest/seed.py` (the
+  same 4,666,100 checks on both sides, in one organization from organizations
+  on); `vacuumdb --analyze`, so both index-only scans skip the table. Then it stops
+  that side.
+- **Runs one side at a time, alternating:** base, head, base, head, `RUNS` runs
+  each. Before a run the other side is stopped, so only one stack is ever loaded,
+  and it waits until the machine is quiet: for two minutes in a row, the 1-minute
+  load average under `QUIET`, 3.5 by default, and no other container above 10% of
+  a core (it gives up after 30 minutes). The gate is the same for both sides. 3.5 sits just above what this
+  machine shows with nothing of the comparison running (about 3: editors, other
+  sessions, idle CI runners of another project); on a machine with nothing else
+  on it, a lower `QUIET` gives steadier numbers. A run starts its side, starts 50 users at 5 a second (each logs in), waits a
+  30-second warm-up, then counts 2 minutes, then stops the side. Logins, ramp-up
+  and warm-up are not counted.
+- **Sets a pair aside when something else was busy:** through each run it samples
+  the CPU of every other container on the machine every few seconds. If one of
+  them went over 10% of a core, that run and its pair are kept in the file, marked
+  set aside, not counted, and the pair is run again.
+- **The load is mostly signed in:** `loadtest/locustfile_compare.py` sends 45%
+  monitor lists, 45% uptime over 30 days and 10% status pages, the same on both
+  sides (from organizations on, under `/t/loadtest`). Signed-in requests are what
+  entering a schema changes. `make loadtest` keeps D10's mix, 70% status pages.
+- **Writes everything to `loadtest/results/<base>-<head>.json`** (the two short
+  SHAs): both commits, the machine (CPU, RAM, kernel, Docker), Postgres's version
+  and memory settings, gunicorn's workers and Django's `CONN_MAX_AGE`, what each
+  seed made and how many organizations, the mix, users, warm-up and duration, and
+  for each run and endpoint: requests a second, p50, p95 and p99, failures, the
+  mean time inside Django from `api`'s request log, the load average when the wait
+  ended, at the start and at the end, and every running container's CPU just
+  before and right at the end.
+- **Prints a report:** the setup, every run, then each side's mean, lowest and
+  highest requests a second, and whether the difference between the means is
+  smaller than the larger run-to-run spread; the latency and the time inside
+  Django the same way. Locust keeps percentiles from 100 ms up only to the nearest
+  10 ms, so small differences show in the mean, not in p50.
+- **Refuses what would mix two comparisons:** `prepare` stops while another
+  comparison's containers exist, and a run stops if its database is not the one
+  prepared for that results file, if the Locust file, the Compose file or
+  `compare.py` changed since `prepare`, or if an endpoint got no requests. A run
+  with failed requests is kept: they are its error rate.
+
+The steps, typed in the repository's root folder:
+
+**1. Optional: stop what else uses the CPU,** for steadier numbers. Every other
+load on the machine (a test suite, a build) shows up in the runs as noise. Undo:
+`make up`.
+
+```bash
+make down
+```
+
+**2. Measure.** About 50 minutes for 5 runs a side, more on a busy machine. It
+prints each run as it ends and the report at the end. Locust is installed first
+if it is not yet. `BASE=main` and `HEAD=HEAD` are the defaults; `RUNS=5`,
+`USERS=50`, `RATE=5`, `WARMUP=30s`, `DURATION=2m`, `WORKERS=4` and `QUIET=3.5` are
+the others, the same for every run of both sides. Undo: `make
+loadtest-compare-down` (step 3).
+
+```bash
+make loadtest-compare BASE=main HEAD=HEAD
+```
+
+It refuses to start when its results file already exists: one file is one
+comparison. To measure the same two commits again, give it another name, such as
+`RESULTS=loadtest/results/<base>-<head>-2.json`.
+
+**3. Only if step 2 stopped halfway.** Either carry on where it stopped: the runs
+left, the report, then the clean-up. `<base>-<head>` is the file name step 2
+printed after `Prepared:`, such as `2631053-58732c3`.
+
+```bash
+make loadtest-compare-continue RESULTS=loadtest/results/<base>-<head>.json
+```
+
+Or give up on it: this removes both sides' containers, their databases and their
+images (step 2 does this itself when it finishes). Then delete the results file it
+left, `loadtest/results/<base>-<head>.json`, so that step 2 can start again.
+
+```bash
+make loadtest-compare-down
+```
+
+**The same in parts**, for a session that cannot wait 50 minutes in one go. Each
+target does one part of step 2, in this order:
+
+```bash
+make loadtest-compare-prepare BASE=main HEAD=HEAD
+make loadtest-compare-run RESULTS=loadtest/results/<base>-<head>.json
+make loadtest-compare-report RESULTS=loadtest/results/<base>-<head>.json
+make loadtest-compare-down
+```
+
+`loadtest-compare-prepare` prints the results file's name after `Prepared:`; type
+that name where `<base>-<head>` stands. `loadtest-compare-run` does the next run
+only (base or head, whichever is due); type it once per run, 10 times for 5 runs a
+side. `RESULTS` names the file, because `HEAD` may have moved since the first part.
+
 ## Organizations: what entering a schema costs
 
 Since organizations, a request under `/t/<slug>/` first sets Postgres's
