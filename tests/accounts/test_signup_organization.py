@@ -15,6 +15,7 @@ from accounts.models import User
 from orgs import members, schemas
 from orgs.errors import InvalidSlug, OrganizationsBusy, TemplateNotReady
 from orgs.models import Membership, Organization
+from tests.conftest import owner_problems
 from tests.orgs.test_slugs import HOSTILE
 
 pytestmark = pytest.mark.django_db
@@ -44,6 +45,7 @@ def test_signing_up_creates_an_organization_with_me_as_its_owner(anon):
     )
     assert (membership.role, membership.organization.slug) == ("owner", "initech")
     assert schema_exists("org_initech")
+    assert owner_problems() == []
 
 
 def test_the_new_owner_can_use_their_organization_straight_away(anon):
@@ -61,6 +63,7 @@ def test_the_new_owner_can_use_their_organization_straight_away(anon):
 
     assert created.status_code == 201
     assert anon.get("/t/initech/monitors/").json()["count"] == 1
+    assert owner_problems() == []
 
 
 @pytest.mark.parametrize("slug", ["acme", "globex"])

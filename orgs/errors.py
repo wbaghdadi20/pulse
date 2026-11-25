@@ -1,4 +1,9 @@
-from core.errors import ConflictError, InvalidInputError, UnavailableError
+from core.errors import (
+    ConflictError,
+    ForbiddenError,
+    InvalidInputError,
+    UnavailableError,
+)
 
 
 class SlugTaken(ConflictError):
@@ -19,6 +24,17 @@ class InvalidStatusOrigins(InvalidInputError):
 
 class SlugChanged(Exception):
     """URLs and the schema's name are built from the slug, so it never changes."""
+
+
+class RoleNotAllowed(ForbiddenError):
+    """The caller's role in this organization does not allow the action
+    (orgs/policy.py). Its code tells it apart from reauth_required: confirming the
+    password would not help."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Your role in this organization does not allow this.", "role_not_allowed"
+        )
 
 
 class NotAnActiveMember(InvalidInputError):

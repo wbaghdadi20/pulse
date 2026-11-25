@@ -29,7 +29,8 @@ uptime endpoint went from about 185 ms to about 100 ms.
 
 **The data.** A separate database, `pulse_loadtest`, filled by `loadtest/seed.py`:
 one organization, `loadtest`, created the way signup creates one; 50 accounts that
-are its members, with 10 monitors assigned to each, a check every 5 minutes for 30
+are its members (the `member` role, so each sees only its own monitors), with 10
+monitors assigned to each, and an owner with none, who never logs in; a check every 5 minutes for 30
 days (90 days for the 20 public monitors), 3 past incidents per public monitor.
 Before organizations the same rows belonged to 50 accounts in one schema; all in
 one organization, every table is as big as it was then. 4,666,100
@@ -94,7 +95,9 @@ It ends with `50 members of loadtest, 500 monitors (20 public), 4666100 checks, 
 or with `Already seeded.` A `pulse_loadtest` filled before organizations stops it
 with `Seeded before organizations: delete pulse_loadtest (LOADTEST.md, the last
 command of The same by hand), then seed again.` Delete it with that command, then
-run this step again.
+run this step again. One filled before roles has 50 owners in one organization, and
+its `migrate_all` stops at `orgs.0004_membership_roles` with `could not create unique
+index "uq_membership_one_owner"`: delete it the same way and run this step again.
 
 **3. Run the test.** Two minutes. The first time it installs Locust first.
 

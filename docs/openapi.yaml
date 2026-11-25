@@ -2659,6 +2659,10 @@ components:
           allOf:
           - $ref: '#/components/schemas/RoleEnum'
           readOnly: true
+          description: 'Yours there. `owner`: one per organization, may do everything.
+            `admin`: everything but inviting, promoting, demoting or removing admins,
+            transferring ownership, and deleting or restoring the organization. `member`:
+            creates monitors and reaches only those assigned to them.'
       required:
       - name
       - role
@@ -2876,6 +2880,10 @@ components:
           allOf:
           - $ref: '#/components/schemas/RoleEnum'
           readOnly: true
+          description: 'Yours there. `owner`: one per organization, may do everything.
+            `admin`: everything but inviting, promoting, demoting or removing admins,
+            transferring ownership, and deleting or restoring the organization. `member`:
+            creates monitors and reaches only those assigned to them.'
         created_at:
           type: string
           format: date-time
@@ -3020,6 +3028,8 @@ components:
     RoleEnum:
       enum:
       - owner
+      - admin
+      - member
       type: string
     Session:
       type: object

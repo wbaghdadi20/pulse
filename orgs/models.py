@@ -1,9 +1,10 @@
 """Organizations are the tenants: each row names a Postgres schema. These tables are
 shared, in public: the request needs them before it can enter a schema."""
 
-from typing import Any
+from typing import Any, TypeAlias
 
 from django.db import models
+from django.db.models import Q
 from django_tenants.models import TenantMixin
 
 from accounts.models import User
@@ -73,11 +74,18 @@ class MembershipQuerySet(models.QuerySet["Membership"]):
         return self.filter(user__isnull=False)
 
 
+class MembershipRole(models.TextChoices):
+    """Highest first. What each may do is orgs/policy.py's."""
+
+    OWNER = "owner"
+    ADMIN = "admin"
+    MEMBER = "member"
+
+
 class Membership(models.Model):
     """A person in an organization, with a role there."""
 
-    class Role(models.TextChoices):
-        OWNER = "owner"
+    Role: TypeAlias = MembershipRole
 
     # Nullable, SET_NULL: the membership, and what tenant rows say about it, outlive
     # a purged account.
@@ -103,6 +111,16 @@ class Membership(models.Model):
             # this one starts with user_id.
             models.UniqueConstraint(
                 fields=["user", "organization"], name="uq_membership_user_organization"
+            ),
+            models.CheckConstraint(
+                condition=Q(role__in=MembershipRole.values), name="ck_membership_role"
+            ),
+            # One owner, whatever else: an owner is never removed, ownership is
+            # transferred first (docs/adr/0031).
+            models.UniqueConstraint(
+                fields=["organization"],
+                condition=Q(role=MembershipRole.OWNER),
+                name="uq_membership_one_owner",
             ),
         ]
 

@@ -32,6 +32,15 @@ class MembershipSerializer(serializers.ModelSerializer[Membership]):
         model = Membership
         fields = ["slug", "name", "role"]
         read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            "role": {
+                "help_text": "Yours there. `owner`: one per organization, may do "
+                "everything. `admin`: everything but inviting, promoting, demoting "
+                "or removing admins, transferring ownership, and deleting or "
+                "restoring the organization. `member`: creates monitors and "
+                "reaches only those assigned to them."
+            }
+        }
 
 
 class OrganizationSerializer(MembershipSerializer):

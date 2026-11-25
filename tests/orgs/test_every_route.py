@@ -166,11 +166,12 @@ class Caller:
 
 
 def caller(name: str, *orgs: Organization) -> Caller:
-    """A person logged in, a member of `orgs`. Each call is rolled back, so their
-    refresh token works in every one."""
+    """A person logged in, the owner of `orgs`, whose role allows every route. Each
+    call is rolled back, so their refresh token works in every one. By role:
+    tests/monitors/test_roles.py and tests/orgs/test_policy.py."""
     user = User.objects.create_user(f"{name}@example.com", password=PASSWORD)
     for org in orgs:
-        membership_of(user, org)
+        membership_of(user, org, role=Membership.Role.OWNER)
     issued = accounts.start_session(user)
     client = APIClient()
     client.credentials(

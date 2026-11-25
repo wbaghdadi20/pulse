@@ -48,7 +48,7 @@ INSERT INTO organizations (schema_name, name, slug, status_origins)
     VALUES ('org_acme', 'Acme', 'acme', '["https://acme.example"]'),
            ('org_globex', 'Globex', 'globex', '[]');
 INSERT INTO memberships (role, user_id, organization_id)
-    VALUES ('owner', 1, 1), ('owner', 2, 2), ('owner', 3, 1), ('owner', 3, 2);
+    VALUES ('owner', 1, 1), ('owner', 2, 2), ('member', 3, 1), ('member', 3, 2);
 """
 
 TENANT = """

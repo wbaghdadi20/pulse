@@ -1,9 +1,11 @@
-from typing import TYPE_CHECKING
+from functools import cache
+from typing import TYPE_CHECKING, ClassVar
 
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
 
+from . import policy
 from .models import Membership
 from .tenancy import request_schema
 
@@ -36,3 +38,19 @@ def current_membership(request: Request) -> Membership:
     membership = getattr(request.auth, "membership", None)
     assert isinstance(membership, Membership)
     return membership
+
+
+class _Allows(BasePermission):
+    action: ClassVar[policy.Action]
+
+    def has_permission(self, request: Request, view: "APIView") -> bool:
+        policy.require(current_membership(request), self.action)
+        return True
+
+
+@cache
+def Allows(action: policy.Action) -> type[BasePermission]:
+    """The permission class for `action`, named like one since it is used as one:
+    403 role_not_allowed unless the caller's role allows it. After IsMember, where
+    `sensitive(Allows(...))` and the defaults put it."""
+    return type(f"Allows({action})", (_Allows,), {"action": action})

@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 from accounts.models import User
 from monitors import urls
 from monitors.models import Check, Incident, Monitor
+from orgs.models import Membership
 from tests.conftest import (
     MONITOR_PAYLOAD,
     client_for,
@@ -32,9 +33,9 @@ BY_ID = [
 
 @pytest.fixture
 def other_user() -> User:
-    """Another member of acme."""
+    """Another member of acme, with the member role."""
     user = User.objects.create_user("intruder@example.com")
-    membership_of(user)
+    membership_of(user, role=Membership.Role.MEMBER)
     return user
 
 
