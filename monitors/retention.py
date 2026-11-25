@@ -8,9 +8,10 @@ Why, and what it costs: docs/adr/0024-check-retention.md
 from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
-from django.db import connection
+from django.db import OperationalError, connection, transaction
 from django.db.models import Min
 from django.utils import timezone
+from psycopg import errors
 
 from .latency import BUCKET_SQL
 from .models import Check, CheckHour
@@ -22,6 +23,9 @@ SETTLE = timedelta(minutes=5)
 # One day more than the longest window anything reads: 90 days, on the status page
 # and the uptime endpoint. A test holds the two together.
 HOURS_KEPT = timedelta(days=91)
+# A lock held longer than this (a migration's LOCK TABLE, or another roll-up's rows)
+# skips the organization for the hour: the next run sums up everything it missed.
+ROLL_UP_LOCK_TIMEOUT_MS = 1000
 
 # One statement, so the sums never leave Postgres and are taken from one snapshot.
 # Run again over the same hours it replaces their rows with the same numbers.
@@ -44,6 +48,23 @@ ROLL_UP = f"""
         failures = EXCLUDED.failures,
         latency_buckets = EXCLUDED.latency_buckets
 """
+
+
+def hourly() -> tuple[int, int, int] | None:
+    """roll_up, prune and forget, in one transaction that waits at most
+    ROLL_UP_LOCK_TIMEOUT_MS for any lock. None: one was not granted, nothing changed."""
+    try:
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT set_config('lock_timeout', %s, true)",
+                    [f"{ROLL_UP_LOCK_TIMEOUT_MS}ms"],
+                )
+            return roll_up(), prune(), forget()
+    except OperationalError as exc:
+        if isinstance(exc.__cause__, errors.LockNotAvailable):
+            return None
+        raise
 
 
 def start_of_hour(moment: datetime) -> datetime:
