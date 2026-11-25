@@ -191,6 +191,7 @@ the commands it runs, and they are the ones in the table above and in
 | `make migrate` | `manage.py migrate_all` in the running `api` container: the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
 | `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`; it prints their passwords), and the `shop` and `shop deep` monitors, public, in `acme`. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
+| `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema (`ORG` defaults to `acme`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
@@ -205,7 +206,9 @@ the commands it runs, and they are the ones in the table above and in
 
 ## API
 
-Built with Django REST framework. The first six endpoints are public. Every
+Built with Django REST framework. Every endpoint is described, with its fields,
+errors and examples, at http://localhost:8100/docs (_API documentation_ below).
+The first six endpoints of the table are public, and so are the docs. Every
 other one needs `Authorization: Bearer <token>`: without a valid token it answers
 401. Endpoints about the person or the process are at the root (`/signup`,
 `/login`, `/me/...`); the organization itself and everything about its monitors
@@ -251,6 +254,9 @@ has a case there.
 | `POST /t/<slug>/monitors/<id>/check/`       | call the monitor's URL once and record the result | 200     | 404           |
 | `GET /t/<slug>/monitors/<id>/uptime/?days=7\|30\|90` | uptime %, p95 latency and check count             | 200     | 400, 404      |
 | `POST /t/<slug>/monitors/<id>/incidents/`   | open an incident by hand                          | 201     | 404, 409      |
+| `GET /schema`                               | the OpenAPI schema, YAML; `?format=json` for JSON. Public | 200 | 429      |
+| `GET /docs`                                 | the API's docs, Swagger UI: try calls from the page. Public | 200 | 429   |
+| `GET /redoc`                                | the same docs, ReDoc: one long page. Public       | 200     | 429           |
 
 Example:
 
@@ -335,6 +341,75 @@ Conventions:
   `assertion_failed`. Built for deep health checks that answer 500 because of a
   component nobody cares about (see _shop_ below). Only flat string values, at
   most 20 keys.
+
+### API documentation
+
+Pulse describes its own API, generated from the code
+([ADR 0028](docs/adr/0028-api-documentation.md)):
+
+| URL | What |
+| --- | --- |
+| http://localhost:8100/docs | Swagger UI: every endpoint, its fields and limits, its errors and examples, and a form to try it |
+| http://localhost:8100/redoc | ReDoc: the same, as one page to read and search |
+| http://localhost:8100/schema | the OpenAPI 3 schema itself, YAML. `?format=json` gives JSON |
+| `docs/openapi.yaml` | the same schema, committed: every API change shows in a pull request's diff |
+
+The three pages need no token: they describe routes and shapes, never data. They
+count against the rate limit, like the rest of the API. Every file they load is
+Pulse's own, served from `/static/`; nothing comes from a CDN.
+
+To try the calls that need a token, from `/docs`:
+
+1. Open `POST /login`, press **Try it out**, put your email and password in the
+   body, press **Execute**, and copy `access_token` from the answer (without the
+   quotes).
+2. Press **Authorize** at the top, paste the token, press **Authorize**, then
+   **Close**. A lock now shows closed on the endpoints that need it.
+3. Open `GET /t/{slug}/monitors/`, press **Try it out**, type your slug (`acme`),
+   press **Execute**. Every call from the page now sends
+   `Authorization: Bearer <token>`.
+
+The page forgets the token on reload. An expired token makes the calls answer 401;
+log in again and repeat step 2.
+
+**After changing an endpoint** (a route, a field, a status, an error), update its
+description in that app's `openapi.py` and write the schema again:
+
+```bash
+make openapi
+```
+
+**Adding an endpoint**, in order:
+
+1. In the app's `openapi.py`, an `extend_schema(...)` named after its operation id:
+   `monitors_create`, the tag, then the action (`list`, `retrieve`, `create`,
+   `partial_update`, `destroy`, or a verb). Copy a neighbour: summary,
+   description, parameters (`TENANT_PARAMETERS` from `orgs/openapi.py` under
+   `/t/<slug>/`), request, responses with every error it can answer, examples.
+2. That decorator on the view method: `@openapi.monitors_create`.
+3. In `tests/core/test_openapi.py`, its path and id in `OPERATIONS`, its errors in
+   `ERRORS`, and its id in `PUBLIC` if it needs no token.
+4. A case in `tests/orgs/test_every_route.py` (and, if public, in `PUBLIC` of
+   `tests/accounts/test_authentication.py`).
+5. `make openapi`, and commit `docs/openapi.yaml` with the change.
+
+It runs `docker compose exec api python manage.py spectacular --file docs/openapi.yaml --validate --fail-on-warn`:
+`spectacular` is drf-spectacular's command that generates the schema, `--file`
+where to write it, `--validate` checks it against the OpenAPI specification, and
+`--fail-on-warn` makes any warning an error, such as a view without its
+`extend_schema`. Commit `docs/openapi.yaml` with the change. CI runs the same
+command and fails when the committed file differs from what the code generates
+(_Continuous integration_). The warning comes only for a plain `APIView`; a view
+with a `serializer_class` is described without `extend_schema`, and it is
+`tests/core/test_openapi.py` that fails, because the operation has no summary,
+description or example, or an id it does not list. The schema's description holds what is true of every
+endpoint (the response contract, logging in, errors, rate limits): it is
+`config/api_description.py`.
+
+Not in the schema, and named in its description: `/t/<slug>/status/live` (an HTML
+page), the status API's `OPTIONS` preflight, `HEAD` and `OPTIONS` in general, and
+the three docs routes. The body of the alerts Pulse sends to receivers is described
+in _Alerts_ below, not in the schema.
 
 ### Incidents and flap protection
 
@@ -1370,6 +1445,18 @@ variable's name. `tests/config/` covers them with Hypothesis.
   `docker compose down -v`, then `docker compose run --rm api python manage.py migrate_all`
   (Quick start, step 4). `make up` runs the second command too. A kept test
   database is from before too: run the tests once with `--create-db`.
+- **CI fails at "API schema is current"**: with a warning that names a view, that
+  view's method has no `extend_schema`; document it in its app's `openapi.py`. With
+  a diff, `docs/openapi.yaml` is not what the code generates: run `make openapi`
+  and commit the file. The same shows locally in
+  `tests/core/test_openapi.py`.
+- **`/docs` or `/redoc` is a blank page**: the browser did not get their files from
+  `/static/`. With `DJANGO_DEBUG=true` (development) they are read from the
+  installed packages: `docker compose exec api pip show drf-spectacular-sidecar`
+  should print its version; if not, `make up` rebuilds the image with it. In the
+  runtime image they come from `/static`, filled when the image is built:
+  `docker build --tag pulse:runtime .`, then `docker run --rm pulse:runtime ls /static`
+  should list `drf_spectacular_sidecar` (`--rm` removes the container afterwards).
 - **Signup answers 503**: with `Retry-After: 5`, other signups were being created,
   or another with the same email had not finished, and this one waited longer than
   `PULSE_SIGNUP_LOCK_TIMEOUT_MS`; try again. With
@@ -1517,9 +1604,13 @@ One `Dockerfile`, two images
 | `dev`     | the same, plus `requirements-dev.txt` and the whole repository   | `compose.override.yaml`                   |
 
 A `builder` stage installs the runtime packages into `/venv`; `runtime` copies
-that one directory and the code onto a clean `python:3.14-slim`. Both run as the
-user `app`, not root (`docker compose exec api whoami`), and `api`, `worker` and
+that one directory and the code onto a clean `python:3.14-slim`, then
+`collectstatic` copies the files the docs pages load into `/static`, which
+WhiteNoise serves at `/static/` (outside `/app`, which the development containers
+mount over). Both run as the user `app`, not root (`docker compose exec api whoami`), and `api`, `worker` and
 `beat` are the same image started with different commands.
+
+When the stages were introduced (D9):
 
 | `docker images`                         | On disk | Compressed |
 | --------------------------------------- | ------- | ---------- |
@@ -1530,6 +1621,21 @@ user `app`, not root (`docker compose exec api whoami`), and `api`, `worker` and
 The saving is the test, type and lint tools (mypy alone is 61 MB) and the files
 that are no longer copied. Every dependency installs as a ready-made wheel, so the
 builder stage has no compiler to leave behind.
+
+The API docs (2026-11-25) made `runtime` 427 MB on disk, from 389 MB just before
+them, and `dev` 635 MB. The 38 MB are drf-spectacular and its dependencies, and
+Swagger UI's and ReDoc's files twice: once installed, and once (11 MB) collected
+into `/static`. Compressed, `runtime` went from 73.6 MB to 81.7 MB, measured with:
+
+```bash
+docker build --tag pulse:runtime .
+docker save pulse:runtime | gzip -1 | wc -c
+```
+
+The first builds the `runtime` stage (the last one, so no `--target`) and names it
+`pulse:runtime`. `docker save` writes that image as one archive to its output,
+`gzip -1` compresses it quickly (as a registry roughly does), and `wc -c` counts
+the bytes.
 
 A new dependency goes into one of two files, each pinned:
 
@@ -1554,9 +1660,10 @@ at the first failure:
 | Lint (ruff)                  | `ruff check .` and `ruff format --check .`                           |
 | Types (mypy)                 | `mypy`                                                               |
 | Migrations match the models  | `manage.py makemigrations --check --dry-run`                         |
+| API schema is current        | `manage.py spectacular --validate --fail-on-warn` into a temporary file, then `diff -u` with `docs/openapi.yaml`. Fails on a warning, an invalid schema or any difference: run `make openapi` and commit the file |
 | Tests (pytest)               | `pytest -n auto --cov`, with `HYPOTHESIS_PROFILE=ci`                 |
 | Image builds (docker build)  | `docker build .`                                                     |
-| Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, sign up with an organization, log in, list its monitors, ping the worker |
+| Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, sign up with an organization, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, ping the worker |
 
 Postgres and Redis run as service containers. The steps run on the runner itself,
 where those are on `localhost` and not under their Compose names; the workflow sets

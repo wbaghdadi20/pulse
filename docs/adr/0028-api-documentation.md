@@ -1,0 +1,116 @@
+# 28. API documentation generated from the code, committed, checked by CI, public, with no CDN
+
+- Status: accepted
+- Date: 2026-11-25 (API documentation)
+
+## Context
+
+The API was described only in the README: prose and curl examples. Field limits,
+error bodies and which calls need a token were spread over the README, the ADRs
+and the code, and nothing checked that they agreed. Most of phase 2's endpoints are
+still to come, and each needs documenting when it is built.
+
+## Options decided by the ticket
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **drf-spectacular** | OpenAPI 3 from the views and serializers; model validators become limits (`interval_s` 10 to 86,400); its `spectacular` command validates the schema and can fail on any warning | an annotation (`extend_schema`) on every view method, since Pulse's views are plain `APIView`s |
+| drf-yasg | the same idea | Swagger 2.0 only |
+| A hand-written YAML file | full control | nothing keeps it equal to the code |
+
+| Where the schema lives | Gives | Costs |
+| --- | --- | --- |
+| Served only | nothing to commit | an API change is invisible in a pull request's diff |
+| **Generated, committed as `docs/openapi.yaml`, and checked** | every API change shows in the diff; CI generates it again and fails on a difference | `make openapi` after changing an endpoint |
+
+| Who may read the docs | Gives | Costs |
+| --- | --- | --- |
+| Logged in only | routes hidden from strangers | an integrator cannot read them before having an account; Swagger UI's Authorize needs the page first; the same schema is in the repository anyway |
+| **Public** | anyone can read how to use the API | anyone can list the routes, as the repository already lets them |
+
+| Where Swagger UI's and ReDoc's files come from | Gives | Costs |
+| --- | --- | --- |
+| A CDN (jsDelivr, drf-spectacular's default) | nothing to serve | a script from another origin runs on the page where the Bearer token is typed; the pages need the internet |
+| **Pulse, from `drf-spectacular-sidecar`, served by WhiteNoise** | only Pulse's own scripts run on the page; works offline | two packages, `collectstatic` in the image build, 38 MB more in the image |
+
+## Options decided while building it
+
+| Making `manage.py spectacular` see `/t/{slug}/` | Gives | Costs |
+| --- | --- | --- |
+| `--urlconf config.urls_schema` in `make openapi` and CI | no code | the command as drf-spectacular documents it, typed by hand, describes the tenant routes without their prefix |
+| **A generator that defaults to `SERVE_URLCONF`** | `/schema`, `make openapi` and CI describe the same routes from one setting | a five-line class |
+
+| ReDoc under a CSP | Gives | Costs |
+| --- | --- | --- |
+| `style-src 'unsafe-inline'` | robust across ReDoc versions | any injected style applies on the page |
+| A nonce per answer, handed to ReDoc | narrow | covers styled-components only: perfect-scrollbar's stylesheet is added before ReDoc can be given the nonce |
+| **The two inline styles allowed by their hash, and `worker-src blob:`** | the narrowest policy under which it loads, measured in Chrome | the hashes belong to one sidecar version; a test pins it |
+| No ReDoc | no hashes, no logo request | the ticket asks for it |
+
+| Swagger UI's start-up script | Gives | Costs |
+| --- | --- | --- |
+| drf-spectacular's | no file of ours | it renders a CSRF token: a `csrftoken` cookie on `/docs?script`, and an `X-CSRFTOKEN` header on every POST from the page, for an API that uses no cookies |
+| **Pulse's own, eight lines** | no cookie, nothing but Swagger UI and its settings | a file to compare on a drf-spectacular upgrade; a test pins the version |
+
+| Building the schema | Gives | Costs |
+| --- | --- | --- |
+| **On every request to `/schema`** (drf-spectacular's way) | nothing to invalidate | about 20 ms per answer, bounded by the rate limit |
+| Kept in the process after the first | no cost after the first | one more piece of state per process; it matters only if `/schema` is called far more than 60 times a minute per address |
+
+## Decision
+
+- drf-spectacular builds the schema. `core/openapi.py` holds what every operation
+  shares: the error answers in Pulse's real shapes (`{"<field>": ["<message>"]}` for
+  a 400, `{"detail": "<message>"}` otherwise), the token's errors and headers, and
+  the generator. `orgs/openapi.py` adds the `slug` parameter and the 404 of every
+  `/t/<slug>/` operation. Each app's `openapi.py` documents its views; each view
+  method carries its decorator. The answers views build as dicts are described by
+  serializers that shape nothing.
+- Each operation lists the errors it can answer. 405, 415 and 500 can come from
+  any of them and are described once, in the API's description
+  (`config/api_description.py`).
+- `config/urls_schema.py` is the URLconf the schema is built from: the public routes,
+  and the tenant routes under `t/<slug>/`. Requests never use it.
+- `make openapi` writes `docs/openapi.yaml`; CI's step "API schema is current"
+  generates it again with `--validate --fail-on-warn` and diffs it. A plain
+  `APIView` without `extend_schema` is a warning there. A view with a
+  `serializer_class` is described without one, silently, so
+  `tests/core/test_openapi.py` is the second net: every operation has a summary,
+  a description, an example, its listed id and errors; every route and method is
+  in the schema; every example and 21 real answers are valid against it.
+- Postprocessing hooks shape the output for clients: answers in the order of their
+  status; a `oneOf` without a discriminator becomes `anyOf` (the two kinds of
+  monitor page overlap, and `oneOf` would call a limit/offset page invalid); every
+  field of a model that answers refer to is required, since Pulse always sends it;
+  models nothing refers to are dropped.
+- `/schema`, `/docs` and `/redoc` need no token and read none. They count against
+  the per-address rate limit. Errors and `OPTIONS` answer JSON, as elsewhere.
+- WhiteNoise serves `/static/` right after `SecurityMiddleware`, without
+  `Access-Control-Allow-Origin`, and `collectstatic` leaves out HTML files: a page
+  served from there would have none of the docs pages' CSP.
+- The pages' CSP lets in scripts, styles, fonts and images from Pulse only, lets
+  the page call Pulse only, and forbids framing; `/redoc` adds what the table above
+  says. drf-spectacular's templates are extended so their inline styles are files
+  and ReDoc's page loads no Google Fonts. `persistAuthorization` is off: a reload
+  forgets the token.
+- From here on, a pull request that adds or changes an endpoint updates its
+  annotations, examples and `docs/openapi.yaml` (README, _API documentation_).
+
+## Consequences
+
+- ReDoc 2.5.4 always loads its maker's logo from `https://cdn.redoc.ly`; no option
+  turns it off. The CSP blocks it, so nothing leaves Pulse's origin and the logo is
+  not shown, and Chrome's console shows one line for it: `Loading the image
+  'https://cdn.redoc.ly/redoc/logo-mini.svg' violates the following Content
+  Security Policy directive: "img-src 'self' data:"`. Allowing that origin would
+  silence the line and send every reader's address to Redocly.
+- The schema documents JSON request bodies only (`PARSER_WHITELIST`). The API still
+  accepts the form encodings DRF accepts by default.
+- `/static/` is served with WhiteNoise's defaults: no compression and no hashed
+  file names, so a browser checks the files again after a minute.
+- Measured from the runtime image on a laptop,
+  `curl -s -o /dev/null -w '%{time_total}' localhost:8100/schema` printed 0.017 to
+  0.020 s.
+- Not done: webhooks in the schema; a generated client; versioned URLs; checking the
+  answers of the whole test suite against the schema (only the schema tests' own
+  21 calls are).
