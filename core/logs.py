@@ -18,10 +18,15 @@ LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 # served at the same time each see their own.
 request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 
+# The slug of the organization being served or worked for, set by orgs: its
+# middleware, every task, each pass of a loop over organizations. None in public.
+# Cleared with the request id.
+organization: ContextVar[str | None] = ContextVar("organization", default=None)
+
 
 class ContextFilter(logging.Filter):
-    """Adds the current request's id and the running Celery task's id and name to
-    every record, whichever logger made it.
+    """Adds the current request's id, its organization, and the running Celery task's
+    id and name to every record, whichever logger made it.
 
     The request needs a variable of ours because Django keeps no "current request".
     Celery does keep a current task, so that one is read from Celery.
@@ -31,6 +36,9 @@ class ContextFilter(logging.Filter):
         current = request_id.get()
         if current is not None:
             record.request_id = current
+        slug = organization.get()
+        if slug is not None:
+            record.organization = slug
         # A task called as a plain function is "current" too, but has no id.
         if current_task and current_task.request.id:
             record.task_id = current_task.request.id
@@ -59,8 +67,10 @@ def take_request_id(task: Task[Any, Any], **kwargs: Any) -> None:
 
 @task_postrun.connect
 def clear_request_id(task: Task[Any, Any], **kwargs: Any) -> None:
+    """After Celery's own line about the task, which carries both too."""
     if not task.request.is_eager:
         request_id.set(None)
+        organization.set(None)
 
 
 def logging_config(level: str) -> dict[str, Any]:

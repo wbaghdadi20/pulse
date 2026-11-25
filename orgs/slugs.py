@@ -39,3 +39,11 @@ def schema_name(slug: str) -> str:
     if problem(slug) is not None:
         raise ValueError(f"not a valid slug: {slug!r}")
     return SCHEMA_PREFIX + slug.replace("-", "_")
+
+
+def slug_of(schema: str) -> str | None:
+    """The slug back from an organization's schema name, without a query; None for a
+    schema no slug gives (public, the template)."""
+    if not schema.startswith(SCHEMA_PREFIX):
+        return None
+    return schema.removeprefix(SCHEMA_PREFIX).replace("_", "-")
