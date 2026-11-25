@@ -1,5 +1,6 @@
-"""The OpenAPI description of /signup, /login, /token/refresh, /logout and
-/me/sessions, and of the Bearer token the other endpoints need."""
+"""The OpenAPI description of /signup, /login, /token/refresh, /reauth, /logout and
+/me/sessions, of the Bearer token the other endpoints need, and of the 403 of every
+action that needs a recent password."""
 
 from typing import Any
 
@@ -16,7 +17,9 @@ from drf_spectacular.utils import (
 from core import openapi
 
 from .serializers import (
+    AccessTokenSerializer,
     CredentialsSerializer,
+    PasswordSerializer,
     RefreshSerializer,
     SessionSerializer,
     SignedUpSerializer,
@@ -41,9 +44,17 @@ class BearerAuthentication(OpenApiAuthenticationExtension):
 
 
 AUTH_THROTTLED = openapi.error(
-    "Over the limit of `/login` and `/signup` together. `Retry-After` says in how "
-    "many seconds to try again.",
+    "Over the limit of `/login`, `/reauth` and `/signup` together. `Retry-After` "
+    "says in how many seconds to try again.",
     throttled="Request was throttled. Expected available in 42 seconds.",
+)
+# Every action that needs a recent password answers this 403 without one.
+REAUTH_REQUIRED = openapi.coded_error(
+    "This action needs your password typed in the last 5 minutes: at a login, or "
+    "with `POST /reauth`, which answers a token that does. A token from "
+    "`POST /token/refresh` never does. Confirm, then send the action again with "
+    "the new token.",
+    reauth_required=("Confirm your password.", "reauth_required"),
 )
 
 signup = extend_schema(
@@ -206,6 +217,50 @@ token_refresh = extend_schema(
     ],
 )
 
+reauth = extend_schema(
+    operation_id="reauth",
+    summary="Confirm your password: a token for sensitive actions",
+    description=(
+        "Answers a new access token of this session that allows, for 5 minutes, "
+        "the actions that answer 403 `reauth_required` without it, such as "
+        "`POST /logout/all`. A password login allows them for 5 minutes too; a "
+        "token from `POST /token/refresh` never does. The session, its refresh "
+        "token and its 30-day end do not change. Use the new token from now on; "
+        "the old one keeps working until it expires.\n\n"
+        "Limited per address with `/login`. Each wrong password is a "
+        "`reauth_failed` account event."
+    ),
+    tags=["accounts"],
+    request=PasswordSerializer,
+    parameters=[NO_STORE, *openapi.TOKEN_PARAMETERS],
+    responses={
+        200: AccessTokenSerializer,
+        400: openapi.field_errors(
+            "The password is missing, blank, or too long to be one.",
+            missing={"password": ["This field is required."]},
+        ),
+        401: openapi.UNAUTHORIZED,
+        403: openapi.coded_error(
+            "Not this account's password.",
+            invalid_password=("Wrong password.", "invalid_password"),
+        ),
+        429: AUTH_THROTTLED,
+    },
+    examples=[
+        OpenApiExample(
+            "Acme",
+            request_only=True,
+            value={"password": "a long passphrase only Acme knows"},
+        ),
+        OpenApiExample(
+            "Acme",
+            response_only=True,
+            status_codes=[200],
+            value={"access_token": "eyJ...", "token_type": "Bearer", "expires_in": 900},
+        ),
+    ],
+)
+
 logout = extend_schema(
     operation_id="logout",
     summary="Log out: end this session",
@@ -230,7 +285,9 @@ logout_all = extend_schema(
     description=(
         "Ends every session you have, this one included: every device and client "
         "has to log in again. Their access and refresh tokens stop working from "
-        "the next request on. Nobody else's session is touched. No request body."
+        "the next request on. Nobody else's session is touched. No request body.\n\n"
+        "Needs your password typed in the last 5 minutes: right after `POST "
+        "/login`, or confirm it with `POST /reauth`."
     ),
     tags=["accounts"],
     request=None,
@@ -238,6 +295,7 @@ logout_all = extend_schema(
     responses={
         204: OpenApiResponse(description="Every session ended. No body."),
         **openapi.TOKEN_ERRORS,
+        403: REAUTH_REQUIRED,
     },
 )
 
@@ -285,13 +343,18 @@ me_sessions_destroy = extend_schema(
     description=(
         "Ends the session: its access and refresh tokens stop working from the "
         "next request on. It may be the current one, which logs you out. For a "
-        "lost or stolen device: find it in `GET /me/sessions` and end it."
+        "lost or stolen device: find it in `GET /me/sessions` and end it.\n\n"
+        "Ending a session other than the current one needs your password typed "
+        "in the last 5 minutes: right after `POST /login`, or confirm it with "
+        "`POST /reauth`. Without it, any other id answers 403 `reauth_required`, "
+        "before it is looked up. Ending the current one needs only its token."
     ),
     tags=["accounts"],
     parameters=[SESSION_ID, *openapi.TOKEN_PARAMETERS],
     responses={
         204: OpenApiResponse(description="Ended. No body."),
         **openapi.TOKEN_ERRORS,
+        403: REAUTH_REQUIRED,
         404: openapi.error(
             "No open session of yours has this id: unknown, ended (logged out or "
             "expired), or someone else's, one answer.",

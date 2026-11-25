@@ -20,7 +20,7 @@ class InvalidToken(Exception):
 # Fixed on both sides. Reading the algorithm from the token would let its sender pick it.
 ALGORITHM = "HS256"
 REQUIRED = ["sub", "sid", "auth_time", "via", "iat", "exp"]
-# How the token was obtained: a password typed (login, and later /reauth) or a refresh.
+# How the token was obtained: a password typed (login or /reauth) or a refresh.
 Via = Literal["password", "refresh"]
 VIAS: tuple[Via, ...] = ("password", "refresh")
 
@@ -28,12 +28,14 @@ VIAS: tuple[Via, ...] = ("password", "refresh")
 @dataclass(frozen=True)
 class Claims:
     """What an access token says: whose it is, of which session, when that person
-    last logged in with their password, and how this token was obtained."""
+    last logged in with their password, how this token was obtained, and when they
+    last confirmed their password with /reauth, if this token came from it."""
 
     user_id: int
     session_id: uuid.UUID
     auth_time: int  # seconds since the epoch, as JWT dates are
     via: Via
+    reauth_time: int | None = None
 
 
 def issue(claims: Claims, now: datetime | None = None) -> str:
@@ -46,6 +48,8 @@ def issue(claims: Claims, now: datetime | None = None) -> str:
         "iat": now,
         "exp": now + timedelta(seconds=settings.PULSE_JWT_TTL_SECONDS),
     }
+    if claims.reauth_time is not None:
+        payload["reauth_time"] = claims.reauth_time
     return jwt.encode(payload, settings.PULSE_JWT_SECRET, algorithm=ALGORITHM)
 
 
@@ -69,7 +73,15 @@ def verify(token: str) -> Claims:
             raise InvalidToken
         if type(auth_time) is not int or not 0 < auth_time <= iat or via not in VIAS:
             raise InvalidToken
-        return Claims(int(sub), uuid.UUID(sid), auth_time, cast(Via, via))
+        # Only /reauth writes it: after the login, and never on a refresh's token.
+        reauth_time = payload.get("reauth_time")
+        if "reauth_time" in payload and (
+            type(reauth_time) is not int
+            or not auth_time <= reauth_time <= iat
+            or via != "password"
+        ):
+            raise InvalidToken
+        return Claims(int(sub), uuid.UUID(sid), auth_time, cast(Via, via), reauth_time)
     except (jwt.InvalidTokenError, ValueError, TypeError, AttributeError) as exc:
         raise InvalidToken from exc
 

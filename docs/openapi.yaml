@@ -12,7 +12,7 @@ info:
     Each organization has a slug, its short name in every URL: Acme's is `acme`. What
     belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
     you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
-    `/logout`, `/me/sessions`, `/me/organizations`, `/health`, `/ready`.
+    `/reauth`, `/logout`, `/me/sessions`, `/me/organizations`, `/health`, `/ready`.
 
     Every `/t/<slug>/` URL answers in this order:
 
@@ -41,6 +41,12 @@ info:
     6. `POST /logout` ends it sooner. `GET /me/sessions` lists your sessions, and
        `DELETE /me/sessions/<id>` ends one, for example a lost device's. You have at
        most 10: an 11th login ends the one unused longest.
+    7. Some actions need your password typed in the last 5 minutes, such as
+       `POST /logout/all`. Within 5 minutes of a login or of a `POST /reauth` they
+       work; after that, or with a token from a refresh, they answer
+       `403` `{"detail": "Confirm your password.", "code": "reauth_required"}`. Then
+       `POST /reauth` with your password answers an access token that allows them for
+       5 minutes, and you send the action again with it.
 
     On `/docs`: press **Authorize**, paste the `access_token` alone (without
     `Bearer`), and the calls you try from here send it. The page forgets it on reload.
@@ -59,6 +65,8 @@ info:
       `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A body
       that is not JSON at all is the one 400 in the other shape:
       `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
+    - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
+      password with `POST /reauth`) or `invalid_password`.
     - Every other error: `{"detail": "<message>"}`.
 
     Each operation lists the errors it can answer. Three can come from any of them and
@@ -73,9 +81,9 @@ info:
 
     ## Rate limits
 
-    Per client address and per clock minute: 60 requests on the API, and 5 on `/login`
-    and `/signup` together, counted apart. These are the defaults; a server may set
-    others. Over the limit the answer is `429`
+    Per client address and per clock minute: 60 requests on the API, and 5 on `/login`,
+    `/reauth` and `/signup` together, counted apart. These are the defaults; a
+    server may set others. Over a limit the answer is `429`
     `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
     `Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
 
@@ -239,8 +247,8 @@ paths:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the limit of `/login` and `/signup` together. `Retry-After`
-            says in how many seconds to try again.
+          description: Over the limit of `/login`, `/reauth` and `/signup` together.
+            `Retry-After` says in how many seconds to try again.
         '503':
           headers:
             Retry-After:
@@ -343,8 +351,8 @@ paths:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the limit of `/login` and `/signup` together. `Retry-After`
-            says in how many seconds to try again.
+          description: Over the limit of `/login`, `/reauth` and `/signup` together.
+            `Retry-After` says in how many seconds to try again.
   /token/refresh:
     post:
       operationId: token_refresh
@@ -426,6 +434,107 @@ paths:
                   summary: throttled
           description: Over the rate limit. `Retry-After` says in how many seconds
             to try again.
+  /reauth:
+    post:
+      operationId: reauth
+      description: |-
+        Answers a new access token of this session that allows, for 5 minutes, the actions that answer 403 `reauth_required` without it, such as `POST /logout/all`. A password login allows them for 5 minutes too; a token from `POST /token/refresh` never does. The session, its refresh token and its 30-day end do not change. Use the new token from now on; the old one keeps working until it expires.
+
+        Limited per address with `/login`. Each wrong password is a `reauth_failed` account event.
+      summary: 'Confirm your password: a token for sensitive actions'
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordRequest'
+            examples:
+              Acme:
+                value:
+                  password: a long passphrase only Acme knows
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the tokens.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessToken'
+              examples:
+                Acme:
+                  value:
+                    access_token: eyJ...
+                    token_type: Bearer
+                    expires_in: 900
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Missing:
+                  value:
+                    password:
+                    - This field is required.
+                  summary: missing
+          description: The password is missing, blank, or too long to be one.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, or an invalid or expired one.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                InvalidPassword:
+                  value:
+                    detail: Wrong password.
+                    code: invalid_password
+                  summary: invalid password
+          description: Not this account's password.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the limit of `/login`, `/reauth` and `/signup` together.
+            `Retry-After` says in how many seconds to try again.
   /logout:
     post:
       operationId: logout
@@ -481,9 +590,10 @@ paths:
   /logout/all:
     post:
       operationId: logout_all
-      description: 'Ends every session you have, this one included: every device and
-        client has to log in again. Their access and refresh tokens stop working from
-        the next request on. Nobody else''s session is touched. No request body.'
+      description: |-
+        Ends every session you have, this one included: every device and client has to log in again. Their access and refresh tokens stop working from the next request on. Nobody else's session is touched. No request body.
+
+        Needs your password typed in the last 5 minutes: right after `POST /login`, or confirm it with `POST /reauth`.
       summary: 'Log out everywhere: end every session'
       tags:
       - accounts
@@ -512,6 +622,21 @@ paths:
                     detail: Invalid or expired token.
                   summary: bad token
           description: No token, or an invalid or expired one.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+          description: 'This action needs your password typed in the last 5 minutes:
+            at a login, or with `POST /reauth`, which answers a token that does. A
+            token from `POST /token/refresh` never does. Confirm, then send the action
+            again with the new token.'
         '429':
           headers:
             Retry-After:
@@ -601,9 +726,10 @@ paths:
   /me/sessions/{session_id}:
     delete:
       operationId: me_sessions_destroy
-      description: 'Ends the session: its access and refresh tokens stop working from
-        the next request on. It may be the current one, which logs you out. For a
-        lost or stolen device: find it in `GET /me/sessions` and end it.'
+      description: |-
+        Ends the session: its access and refresh tokens stop working from the next request on. It may be the current one, which logs you out. For a lost or stolen device: find it in `GET /me/sessions` and end it.
+
+        Ending a session other than the current one needs your password typed in the last 5 minutes: right after `POST /login`, or confirm it with `POST /reauth`. Without it, any other id answers 403 `reauth_required`, before it is looked up. Ending the current one needs only its token.
       summary: End one of your sessions
       parameters:
       - in: path
@@ -640,6 +766,21 @@ paths:
                     detail: Invalid or expired token.
                   summary: bad token
           description: No token, or an invalid or expired one.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+          description: 'This action needs your password typed in the last 5 minutes:
+            at a login, or with `POST /reauth`, which answers a token that does. A
+            token from `POST /token/refresh` never does. Confirm, then send the action
+            again with the new token.'
         '404':
           content:
             application/json:
@@ -2157,6 +2298,22 @@ paths:
             to try again.
 components:
   schemas:
+    AccessToken:
+      type: object
+      description: 'An access token, to send as `Authorization: Bearer <access_token>`.'
+      properties:
+        access_token:
+          type: string
+          description: Send it as `Bearer <token>`.
+        token_type:
+          $ref: '#/components/schemas/TokenTypeEnum'
+        expires_in:
+          type: integer
+          description: Seconds the access token is valid for.
+      required:
+      - access_token
+      - expires_in
+      - token_type
     CheckResult:
       type: object
       description: One check of the monitor's URL.
@@ -2183,6 +2340,18 @@ components:
       - latency_ms
       - ok
       - status_code
+    CodedError:
+      type: object
+      description: 'A refusal a client can act on: `code` says which.'
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+          description: What to do about it, for a program.
+      required:
+      - code
+      - detail
     CredentialsRequest:
       type: object
       description: An account's email and password.
@@ -2560,6 +2729,17 @@ components:
       - role
       - slug
       - status_origins
+    PasswordRequest:
+      type: object
+      description: The caller's password, typed again.
+      properties:
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+      required:
+      - password
     PatchedMonitorRequest:
       type: object
       description: A URL Pulse checks every `interval_s` seconds, assigned to one

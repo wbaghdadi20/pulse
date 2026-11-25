@@ -37,6 +37,13 @@ class ErrorSerializer(serializers.Serializer[Any]):
     detail = serializers.CharField()
 
 
+class CodedErrorSerializer(serializers.Serializer[Any]):
+    """A refusal a client can act on: `code` says which."""
+
+    detail = serializers.CharField()
+    code = serializers.CharField(help_text="What to do about it, for a program.")
+
+
 class FieldErrorsSerializer(serializers.Serializer[Any]):
     """A 400: {"<field>": ["<message>", ...]}, one list per field refused."""
 
@@ -74,6 +81,13 @@ def error(description: str, **details: str) -> OpenApiResponse:
     """Any other error, {"detail": ...}, with a named example for each detail."""
     values = {name: {"detail": detail} for name, detail in details.items()}
     return OpenApiResponse(ErrorSerializer, description, examples(**values))
+
+
+def coded_error(description: str, **values: tuple[str, str]) -> OpenApiResponse:
+    """A refusal with a code, {"detail", "code"}: a named example for each (detail,
+    code)."""
+    bodies = {name: {"detail": d, "code": c} for name, (d, c) in values.items()}
+    return OpenApiResponse(CodedErrorSerializer, description, examples(**bodies))
 
 
 def responses_by_status(
@@ -177,6 +191,7 @@ RETRY_AFTER = OpenApiParameter(
     description="Seconds to wait before trying again.",
     response=[429, 503],
 )
+
 
 # What every operation that needs a token adds. orgs/openapi.py adds the slug and
 # the 404 of every /t/<slug>/ operation.

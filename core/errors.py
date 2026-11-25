@@ -22,6 +22,15 @@ class AuthenticationError(DomainError):
     """The caller did not prove who they are."""
 
 
+class ForbiddenError(DomainError):
+    """The caller is known and may not do this now. `code` tells a client why, so it
+    can act on it: ask for the password again, say."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class InvalidInputError(DomainError):
     """The input breaks a rule. `field` names the input it is about."""
 

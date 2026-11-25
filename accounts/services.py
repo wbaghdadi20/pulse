@@ -1,5 +1,5 @@
 """Accounts and their sessions. Why sessions rotate their refresh tokens and end a
-session on reuse: docs/adr/0030-sessions.md."""
+session on reuse, and what counts as a recent password: docs/adr/0030-sessions.md."""
 
 import ipaddress
 import logging
@@ -19,7 +19,14 @@ from orgs import services as orgs
 from orgs.models import Membership
 
 from . import tokens
-from .errors import EmailTaken, InvalidCredentials, InvalidRefreshToken, NoSuchSession
+from .errors import (
+    EmailTaken,
+    InvalidCredentials,
+    InvalidPassword,
+    InvalidRefreshToken,
+    NoSuchSession,
+    SessionEnded,
+)
 from .models import (
     LABEL_MAX_LENGTH,
     AccountEvent,
@@ -37,6 +44,8 @@ REFRESH_TOKEN_LIFETIME = timedelta(days=30)
 MAX_SESSIONS = 10
 # How long an ended session is kept before the daily task deletes it.
 ENDED_SESSION_KEPT = timedelta(days=30)
+# A password typed this long ago, at a login or /reauth, still allows a sensitive action.
+RECENT_PASSWORD = timedelta(minutes=5)
 
 log = logging.getLogger(__name__)
 
@@ -215,6 +224,57 @@ def _end_session_of_reused(
     session = token.session
     record_event(session.user_id, AccountEvent.Action.REFRESH_REUSED, address, now)
     return session
+
+
+@dataclass(frozen=True)
+class Reissued:
+    """What /reauth hands out: an access token of the same session, and the seconds it
+    is valid for. The session's refresh token stays as it was."""
+
+    access_token: str = field(repr=False)
+    expires_in: int
+
+
+def reauth(
+    user: User,
+    claims: tokens.Claims,
+    password: str,
+    address: str | None = None,
+    now: datetime | None = None,
+) -> Reissued:
+    """A new access token of the caller's session that counts as a recent password,
+    for the user's own password; `reauth` is written and the session's last use moves.
+    A wrong one is a `reauth_failed` event."""
+    now = now or timezone.now()
+    if not user.check_password(password):
+        record_event(user.pk, AccountEvent.Action.REAUTH_FAILED, address, now)
+        raise InvalidPassword
+    with transaction.atomic():
+        # An ending that committed since the token was checked wins: no token.
+        touched = Session.objects.filter(
+            session_is_open(claims.session_id, now), user_id=user.pk
+        ).update(last_used_at=now)
+        if not touched:
+            raise SessionEnded
+        record_event(user.pk, AccountEvent.Action.REAUTH, address, now)
+    confirmed = tokens.Claims(
+        user.pk,
+        claims.session_id,
+        claims.auth_time,
+        "password",
+        reauth_time=tokens.epoch_seconds(now),
+    )
+    return Reissued(tokens.issue(confirmed, now), settings.PULSE_JWT_TTL_SECONDS)
+
+
+def password_is_recent(claims: tokens.Claims, now: datetime | None = None) -> bool:
+    """The token came from a password, and that login or the last /reauth is at most
+    RECENT_PASSWORD old. A token from a refresh never is."""
+    if claims.via != "password":
+        return False
+    typed = max(claims.auth_time, claims.reauth_time or 0)
+    age = tokens.epoch_seconds(now or timezone.now()) - typed
+    return age <= RECENT_PASSWORD.total_seconds()
 
 
 def open_sessions(user_id: int, now: datetime | None = None) -> list[Session]:

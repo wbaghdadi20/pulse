@@ -133,6 +133,7 @@ class AccountEvent(models.Model):
         LOGOUT = "logout"
         REFRESH_REUSED = "refresh_reused"
         REAUTH = "reauth"
+        REAUTH_FAILED = "reauth_failed"
 
     # Indexed below with `at`.
     user = models.ForeignKey(

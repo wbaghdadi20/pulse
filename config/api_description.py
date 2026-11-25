@@ -10,7 +10,7 @@ when one stops answering, sends alerts and publishes a status page.
 Each organization has a slug, its short name in every URL: Acme's is `acme`. What
 belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
 you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
-`/logout`, `/me/sessions`, `/me/organizations`, `/health`, `/ready`.
+`/reauth`, `/logout`, `/me/sessions`, `/me/organizations`, `/health`, `/ready`.
 
 Every `/t/<slug>/` URL answers in this order:
 
@@ -39,6 +39,12 @@ that was never used.
 6. `POST /logout` ends it sooner. `GET /me/sessions` lists your sessions, and
    `DELETE /me/sessions/<id>` ends one, for example a lost device's. You have at
    most 10: an 11th login ends the one unused longest.
+7. Some actions need your password typed in the last 5 minutes, such as
+   `POST /logout/all`. Within 5 minutes of a login or of a `POST /reauth` they
+   work; after that, or with a token from a refresh, they answer
+   `403` `{"detail": "Confirm your password.", "code": "reauth_required"}`. Then
+   `POST /reauth` with your password answers an access token that allows them for
+   5 minutes, and you send the action again with it.
 
 On `/docs`: press **Authorize**, paste the `access_token` alone (without
 `Bearer`), and the calls you try from here send it. The page forgets it on reload.
@@ -57,6 +63,8 @@ Every error answer is JSON:
   `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A body
   that is not JSON at all is the one 400 in the other shape:
   `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
+- A `403` a client can act on also has a `code`: `reauth_required` (confirm your
+  password with `POST /reauth`) or `invalid_password`.
 - Every other error: `{"detail": "<message>"}`.
 
 Each operation lists the errors it can answer. Three can come from any of them and
@@ -71,9 +79,9 @@ are written only here:
 
 ## Rate limits
 
-Per client address and per clock minute: 60 requests on the API, and 5 on `/login`
-and `/signup` together, counted apart. These are the defaults; a server may set
-others. Over the limit the answer is `429`
+Per client address and per clock minute: 60 requests on the API, and 5 on `/login`,
+`/reauth` and `/signup` together, counted apart. These are the defaults; a
+server may set others. Over a limit the answer is `429`
 `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
 `Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
 

@@ -29,6 +29,7 @@ OPERATIONS = {
     ("post", "/signup"): "signup",
     ("post", "/login"): "login",
     ("post", "/token/refresh"): "token_refresh",
+    ("post", "/reauth"): "reauth",
     ("post", "/logout"): "logout",
     ("post", "/logout/all"): "logout_all",
     ("get", "/me/sessions"): "me_sessions_list",
@@ -55,9 +56,10 @@ ERRORS = {
     "login": {"400", "401", "429"},
     "token_refresh": {"400", "401", "429"},
     "logout": {"401", "429"},
-    "logout_all": {"401", "429"},
+    "reauth": {"400", "401", "403", "429"},
+    "logout_all": {"401", "403", "429"},
     "me_sessions_list": {"401", "429"},
-    "me_sessions_destroy": {"401", "404", "429"},
+    "me_sessions_destroy": {"401", "403", "404", "429"},
     "me_organizations_list": {"401", "429"},
     "organization_retrieve": {"401", "404", "429"},
     "organization_partial_update": {"400", "401", "404", "429"},
@@ -235,6 +237,8 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
             body = resolve(schema, content["schema"])
             if status == "400":
                 assert body["additionalProperties"]["type"] == "array", where
+            elif status == "403":
+                assert set(body["properties"]) == {"detail", "code"}, where
             elif operation["operationId"] != "ready":
                 assert set(body["properties"]) == {"detail"}, where
             assert content["examples"], where
