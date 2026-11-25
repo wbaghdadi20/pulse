@@ -1,14 +1,10 @@
 """A task runs in the schema its message names, and only if that schema is an
 organization's (docs/adr/0026). The messages are run as the worker runs them."""
 
-import uuid
 from datetime import datetime
-from typing import Any
 
 import httpx
 import pytest
-from celery import Task
-from celery.app.trace import build_tracer
 
 from config.celery import app
 from monitors import clients, tasks
@@ -18,18 +14,9 @@ from orgs.models import Organization
 from orgs.services import TEMPLATE_SCHEMA
 from orgs.tenancy import current_schema
 from orgs.worker import OrganizationTask
-from tests.conftest import create_monitor
+from tests.conftest import as_the_worker, create_monitor
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
-
-
-def as_the_worker(task: Task[Any, Any], schema: str, *args: Any) -> Any:
-    """Run one message the way the worker does, not in place: with Redis the
-    message's headers arrive merged into the task's request."""
-    run = build_tracer(task.name, task, eager=False, app=app)
-    task_id = str(uuid.uuid4())
-    request = {"id": task_id, "_schema_name": schema, "delivery_info": {}}
-    return run(task_id, list(args), {}, request)
 
 
 def due_everywhere(*orgs: Organization) -> dict[str, list[datetime]]:
