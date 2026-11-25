@@ -343,9 +343,10 @@ flowchart TB
 | Every endpoint is in the OpenAPI schema, with its errors and an example | `extend_schema` on every view method (missing on a plain `APIView`, it is a schema warning); CI regenerates `docs/openapi.yaml` and fails on a warning or a difference; `tests/core/test_openapi.py` walks the URLconfs and fails naming a route that is not in it, and fails for an operation without its summary, description, example or listed id (ADR 0028) |
 
 `core/` holds what any app could use (errors, pagination, the exception handler,
-database helpers, startup checks of settings, the public view base class, rate
-limiting, the logging setup, the request id middleware, `/health` and `/ready`,
-and the API's documentation: `core/docs.py` serves it, `core/openapi.py` holds what
+database helpers, startup checks of settings (which read the apps' limits, such
+as `MAX_INTERVAL_S`), the public view base class, rate limiting, the logging
+setup, the request id middleware, `/health` and `/ready`, and the API's
+documentation: `core/docs.py` serves it, `core/openapi.py` holds what
 every operation shares). Each app's `openapi.py` documents its own views;
 `orgs/openapi.py` also holds the `slug` parameter of every `/t/<slug>/` operation.
 `accounts/` is users and tokens. `orgs/` is organizations, their
@@ -833,18 +834,28 @@ table after them lists every record.
 - **Decision.** An incident opens after N failed checks in a row and resolves
   after M passing ones, N = 3 and M = 2, global settings bounded 1 to 10. The
   rule is a pure function over the last `max(N, M)` check rows, recomputed on
-  every check.
+  every check. Those rows are raw checks, kept `PULSE_RAW_CHECK_DAYS` days, so
+  Pulse refuses to start when N or M × 86,400 s (the longest `interval_s`) is
+  more than that (`pulse.E014`): at the default 7 days, N and M are at most 7.
+  Every monitor answer shows `time_to_detect_s` (N × `interval_s`) and
+  `time_to_resolve_s` (M × `interval_s`).
 - **Alternatives considered.** Alert on the first failure: about 80% of single
   failures are gone on a retry (Azure's figure). Counters stored on the monitor
   row: derived data that two checks finishing together can leave wrong for
   good. "M of the last N" instead of consecutive (CloudWatch), a duration
   instead of a count (Prometheus `for:`), thresholds per monitor, thresholds
-  learned from history: all need incident data Pulse does not have yet.
+  learned from history: all need incident data Pulse does not have yet. For
+  thresholds that a daily monitor's kept checks cannot reach: refusing such an
+  interval per monitor, keeping more raw checks, deriving N from the interval,
+  time-based confirmation with quick re-checks (the later ticket of that name;
+  ADR 0004, amendment of 2026-11-25).
 - **Consequences.** Better: one failed check does nothing, the rule is tested
   exhaustively (properties and mutation testing), and a crash between saving a
   check and judging it is repaired by the next check. Worse: detection takes
-  N × `interval_s`, 90 s at a 30 s interval; a target that fails every other
-  check never opens an incident, because the failures are never consecutive;
+  N × `interval_s`, 90 s at a 30 s interval and three days at a day, shown on
+  every monitor rather than refused; N and M above `PULSE_RAW_CHECK_DAYS` need
+  more raw checks kept, even with no daily monitor; a target that fails every
+  other check never opens an incident, because the failures are never consecutive;
   one N and M for every monitor, whatever it watches. 3 and 2 are HAProxy's
   `fall` and `rise` defaults, a convention and not something derived from
   Pulse's targets (README, _Choosing N and M_).
@@ -903,7 +914,7 @@ table after them lists every record.
 | [0001](docs/adr/0001-shared-http-clients.md) | One shared HTTP client per process, keep-alive off for checks |
 | [0002](docs/adr/0002-layering.md) | Thin views and tasks over a service layer, the ORM as the repository |
 | [0003](docs/adr/0003-database-enforced-rules.md) | Rules that can race are enforced by Postgres constraints |
-| [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks |
+| [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect |
 | [0005](docs/adr/0005-scheduling.md) | Celery with Redis, one beat tick that queues what is due |
 | [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
@@ -948,6 +959,7 @@ table after them lists every record.
 | The rate limit is a fixed window per client address | twice the limit across a minute boundary; many addresses get many counts | accepted: ADR 0016. A proxy in front is the next layer |
 | No web UI for the data | rows are read with `manage.py shell` or `psql` | accepted: ADR 0013 says how to bring the admin back |
 | Pulse cannot alert about its own Postgres | with it down nothing is queued or recorded, so a monitor on its own `/ready` stays silent. Redis carries the queue, so the same is expected there; only Postgres was measured | not scheduled: an outside watcher or a heartbeat, ADR 0018 |
+| The startup bounds on settings (`pulse.E0xx`, `core/system_checks.py`) are Django system checks | they run on `manage.py check`, `migrate_all` and `runserver`, not when gunicorn or a Celery process starts: after `docker compose up -d` with an edited `.env`, or in a release that migrates after the image is up, api and the workers run with the bad value until the next `migrate_all` reports it | later: the ticket "Settings checks run when the API and workers start" |
 | `/schema` builds the schema on every call | about 20 ms per answer, and the docs are public | accepted: the per-address rate limit bounds it (ADR 0028) |
 | A release is rebuilt from the tag, not promoted from the CI build | the published image could differ from the one that was tested | not scheduled: ADR 0020 |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
