@@ -45,6 +45,9 @@ SHARED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.staticfiles",
     "rest_framework",
+    # The OpenAPI schema, and the Swagger UI and ReDoc files Pulse serves itself.
+    "drf_spectacular",
+    "drf_spectacular_sidecar",
     "core",
     "accounts",
     "orgs",
@@ -74,6 +77,8 @@ MIDDLEWARE = [
     # Before the tenant middleware, so its 404 for an unknown slug gets what they add
     # to every answer (Content-Length included): it cannot be told from a view's 404.
     "django.middleware.security.SecurityMiddleware",
+    # Answers /static/ itself, before the rest of the app: the docs pages' files.
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django.middleware.common.CommonMiddleware",
     # Before anything that may query: it sets the schema.
@@ -171,6 +176,11 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = "static/"
+# Filled by collectstatic in the image. Outside /app, which the development
+# containers mount the repository over.
+STATIC_ROOT = Path("/static")
+# Not readable by scripts on other sites: only the docs pages load these files.
+WHITENOISE_ALLOW_ALL_ORIGINS = False
 
 
 # Email
