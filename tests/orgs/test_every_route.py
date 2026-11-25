@@ -112,9 +112,6 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("docs", "get"): Case(200, public=True, docs=True),
     ("docs", "head"): Case(200, public=True, docs=True),
     ("docs", "options"): Case(200, public=True, docs=True),
-    ("redoc", "get"): Case(200, public=True, docs=True),
-    ("redoc", "head"): Case(200, public=True, docs=True),
-    ("redoc", "options"): Case(200, public=True, docs=True),
 }
 
 
