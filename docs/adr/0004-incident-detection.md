@@ -1,7 +1,8 @@
 # 4. Incident detection is a pure function over the last checks
 
 - Status: accepted, amended 2026-11-25 (thresholds that fit the kept checks, and
-  each monitor's time to detect)
+  each monitor's time to detect); the refusal's trade-off edited 2026-11-25
+  (ADR 0032)
 - Date: 2026-11-05 (D4), recorded 2026-11-10
 
 ## Context
@@ -153,14 +154,10 @@ allows both a count and a day-long interval, has to bound the pair itself.
   monitor's answer changes with no migration. A client that cached them is stale until it reads
   again.
 - The refusal is a Django system check, like every other bound in
-  `core/system_checks.py`. It runs on `manage.py check`, `migrate_all` and
-  `runserver`, so `make up`, which runs `migrate_all` before starting anything,
-  stops on it. gunicorn and the Celery processes do not run system checks: after
-  editing `.env`, `docker compose up -d` recreates the containers with the new
-  values and runs no `migrate_all`, and a release whose `migrate_all` runs after the
-  image is up starts the same way. They run with the bad value until the next
-  `migrate_all` prints the error (ARCHITECTURE.md, Known limits). The later ticket "Settings
-  checks run when the API and workers start" closes that gap for every bound.
+  `core/system_checks.py`. `manage.py check`, `migrate_all` and `runserver` run it,
+  and so do the API, the worker and beat each time they start (ADR 0032): a value
+  edited into `.env` and picked up by `docker compose up -d`, or a release that
+  starts the image before its `migrate_all`, stops the process with this message.
 
 ### When to revisit
 
