@@ -37,6 +37,9 @@ class SignupView(PublicAPIView):
         )
 
 
+# Outside a request's transaction, as /token/refresh: a wrong password's
+# login_failed is written although the answer is a 401.
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
 class LoginView(PublicAPIView):
     throttle_classes = [AuthRateThrottle]
 
