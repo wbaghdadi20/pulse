@@ -20,6 +20,9 @@ class Organization(TenantMixin):  # type: ignore[misc]
     name = models.CharField(max_length=NAME_MAX_LENGTH)
     slug = models.CharField(max_length=MAX_LENGTH, validators=[validate_slug])
     created_at = models.DateTimeField(auto_now_add=True)
+    # The websites whose pages may read the status API (orgs/origins.py). Never
+    # cached: one removed stops working on the next request.
+    status_origins = models.JSONField(default=list, db_default=[], blank=True)
 
     # orgs.services.create_organization creates the schema, so that its error is
     # the one raised, not the library's cleanup failing after it.
