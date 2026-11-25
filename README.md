@@ -202,6 +202,7 @@ the commands it runs, and they are the ones in the table above and in
 | `make demo-watch` | Follows the worker's log, showing only failed checks and alerts sent. Ctrl+C stops it |
 | `make demo-alerts` | Lists the alerts the catcher received, newest first: time, event, monitor, downtime, start of the signature |
 | `make loadtest-up`, `make loadtest-seed`, `make loadtest`, `make loadtest-down` | The load test, in that order: [LOADTEST.md](LOADTEST.md), _Running it_. The seed puts everything in one organization, `loadtest`, and the users call `/t/loadtest/...`. **`make loadtest-up` stops the checks until `make loadtest-down`** |
+| `make loadtest-compare BASE=main HEAD=HEAD` | The same load against two commits, five runs each, alternating, in Compose projects of their own: [LOADTEST.md](LOADTEST.md), _Comparing two commits_. The results go to `loadtest/results/`. **If it stopped halfway: `make loadtest-compare-continue RESULTS=<its file>`, or undo with `make loadtest-compare-down`** |
 
 ## API
 
