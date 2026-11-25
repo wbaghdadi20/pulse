@@ -85,7 +85,9 @@ info:
     ## Rate limits
 
     Per client address and per clock minute: 60 requests on the API, and 5 on `/login`,
-    `/reauth` and `/signup` together, counted apart. These are the defaults; a
+    `/reauth` and `/signup` together, counted apart. And for wrong passwords: after 10 in
+    a minute on `/login` for one email, from any address, or on `/reauth` for one
+    session, even the right one waits for the next minute. These are the defaults; a
     server may set others. Over a limit the answer is `429`
     `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
     `Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
@@ -356,8 +358,10 @@ paths:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the limit of `/login`, `/reauth` and `/signup` together.
-            `Retry-After` says in how many seconds to try again.
+          description: 'Over the limit of `/login`, `/reauth` and `/signup` together
+            from this address, or too many wrong passwords for this email this minute,
+            from any address: then even the right one waits. `Retry-After` says in
+            how many seconds to try again, at the latest the next minute.'
   /token/refresh:
     post:
       operationId: token_refresh
@@ -445,7 +449,7 @@ paths:
       description: |-
         Answers a new access token of this session that allows, for 5 minutes, the actions that answer 403 `reauth_required` without it, such as `POST /logout/all`. A password login allows them for 5 minutes too; a token from `POST /token/refresh` never does. The session, its refresh token and its 30-day end do not change. Use the new token from now on; the old one keeps working until it expires.
 
-        Limited per address with `/login`. Each wrong password is a `reauth_failed` account event.
+        Limited per address with `/login`, and per session: after too many wrong passwords on this session in a minute, 429 until the minute ends, even with the right one. Wrong passwords on `/login` do not count here. Each wrong password is a `reauth_failed` account event.
       summary: 'Confirm your password: a token for sensitive actions'
       tags:
       - accounts
@@ -539,8 +543,10 @@ paths:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the limit of `/login`, `/reauth` and `/signup` together.
-            `Retry-After` says in how many seconds to try again.
+          description: 'Over the limit of `/login`, `/reauth` and `/signup` together
+            from this address, or too many wrong passwords for this session this minute:
+            then even the right one waits. `Retry-After` says in how many seconds
+            to try again, at the latest the next minute.'
   /logout:
     post:
       operationId: logout

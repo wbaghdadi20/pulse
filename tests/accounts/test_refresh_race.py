@@ -209,6 +209,27 @@ def test_a_reuse_ends_the_session_even_with_atomic_requests(racer, monkeypatch):
     assert sorted(actions) == ["login", "refresh_reused"]
 
 
+def test_a_wrong_password_is_recorded_even_with_atomic_requests(racer, monkeypatch):
+    """The same for /login's login_failed and /reauth's reauth_failed: both views are
+    left out of ATOMIC_REQUESTS, so the event commits although the answer is an error."""
+    racer.set_password("the racer's passphrase")
+    racer.save()
+    monkeypatch.setitem(connection.settings_dict, "ATOMIC_REQUESTS", True)
+    client = APIClient()
+    wrong = {"email": EMAIL, "password": "a guess"}
+    assert client.post("/login", wrong, format="json").status_code == 401
+    issued = services.start_session(racer)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {issued.access_token}")
+
+    assert (
+        client.post("/reauth", {"password": "a guess"}, format="json").status_code
+        == 403
+    )
+
+    actions = AccountEvent.objects.filter(user=racer).values_list("action", flat=True)
+    assert sorted(actions) == ["login", "login_failed", "reauth_failed"]
+
+
 def test_a_refresh_committed_before_a_revocation_keeps_its_tokens_until_then(racer):
     """The other order: the refresh wins, and the revocation then ends its tokens."""
     login = services.start_session(racer)

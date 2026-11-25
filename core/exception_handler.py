@@ -10,6 +10,7 @@ from core.errors import (
     ForbiddenError,
     InvalidInputError,
     NotFoundError,
+    TooManyAttemptsError,
     UnavailableError,
 )
 
@@ -47,6 +48,8 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
     elif isinstance(exc, InvalidInputError):
         # The shape of a serializer's 400: {"<field>": ["<message>"]}.
         exc = exceptions.ValidationError({exc.field: [str(exc)]})
+    elif isinstance(exc, TooManyAttemptsError):
+        exc = exceptions.Throttled(wait=exc.retry_after)
     elif isinstance(exc, UnavailableError):
         exc = Unavailable(str(exc), wait=exc.retry_after)
     response = drf_exception_handler(exc, context)
