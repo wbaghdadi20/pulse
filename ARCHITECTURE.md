@@ -534,8 +534,8 @@ active member 404 (`IsMember`). The two 404s are the same body and headers: DRF'
 middleware sits inside `CommonMiddleware`, so both get its `Content-Length`. What
 Django answers outside DRF's views (an unknown path, an unhandled error, a refused
 host or CSRF token) comes from `core/views.py`'s handlers, in JSON; with `DEBUG`
-on, the 400, 404 and 500 among them are Django's debug pages instead (README,
-Conventions). Every answer passes `RequestIDMiddleware` on the way out, so each
+on, the 400, 404 and 500 among them are Django's debug pages instead (README, API;
+ADR 0002). Every answer passes `RequestIDMiddleware` on the way out, so each
 has its `X-Request-ID` and its `request finished` line. A request for `/static/` is
 answered by WhiteNoise, right after `SecurityMiddleware`, before the tenant
 middleware and DRF: no query, no token, no rate limit, and still its own log line.
