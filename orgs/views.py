@@ -4,10 +4,10 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.authentication import current_user
+from accounts.authentication import current_membership, current_user
 
 from . import services
-from .serializers import MembershipSerializer
+from .serializers import MembershipSerializer, OrganizationSerializer
 
 
 class MyOrganizationsView(APIView):
@@ -16,3 +16,10 @@ class MyOrganizationsView(APIView):
     def get(self, request: Request) -> Response:
         memberships = services.memberships_of(current_user(request))
         return Response(MembershipSerializer(memberships, many=True).data)
+
+
+class OrganizationView(APIView):
+    """/t/<slug>/ : the organization, as the calling member sees it."""
+
+    def get(self, request: Request) -> Response:
+        return Response(OrganizationSerializer(current_membership(request)).data)
