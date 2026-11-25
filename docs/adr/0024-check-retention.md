@@ -1,6 +1,7 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2)
+- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2); the thresholds line
+  edited 2026-11-25 (ADR 0004's amendment of that day)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -97,10 +98,11 @@ Measured on a copy of the load-test database: 4,666,100 checks of 500 monitors.
   would fit, since rows arrive in time order, if that scan ever matters.
 - A single check older than a week cannot be looked at any more, only its
   hour's sums. A monitor not checked for a week shows no `latest_check`.
-- Incident detection reads the last N raw checks of a monitor. With the bounds
-  as they are (N at most 10, `interval_s` at most 86,400) that needs `interval_s`
-  under about 16 hours to stay inside a week of raw checks; at the maximum, an N
-  above 7 never opens an incident unless `PULSE_RAW_CHECK_DAYS` is raised.
+- Incident detection reads the last N raw checks of a monitor, and resolving the
+  last M. At the longest `interval_s`, a day, a week of raw checks holds seven
+  or eight of them, so Pulse refuses to start when N or M is more than
+  `PULSE_RAW_CHECK_DAYS` (`pulse.E014`, [ADR 0004](0004-incident-detection.md),
+  amendment of 2026-11-25).
 - A check saved more than five minutes after its hour ended is never summed
   up: it is counted for a week and then lost. A check's row is written when its
   probe finishes, and a probe is killed at 75 s.
