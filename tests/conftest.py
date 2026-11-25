@@ -103,8 +103,9 @@ def django_db_modify_db_settings(django_db_modify_db_settings_parallel_suffix) -
 def repair_kept_test_database() -> None:
     """Between runs a test database holds public, the template, acme and globex, and
     no account. A committing test cut short can leave more: an organization whose
-    schema is gone (migrating it fails), or one with its schema and its owner. Both
-    go, through a connection of its own: Django's is not on the test database yet."""
+    schema is gone (migrating it fails), or one with its schema and its owner and the
+    owner's sessions. All of it goes, through a connection of its own: Django's is not
+    on the test database yet."""
     db = connection.settings_dict
     name = connection.creation._get_test_db_name()  # type: ignore[attr-defined]
     assert name.startswith("test_"), name
@@ -143,6 +144,13 @@ def repair_kept_test_database() -> None:
                 sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
             )
         conn.execute("DELETE FROM memberships")
+        # Before the users they reference. Kept from before the migration that made
+        # them, the tables may not exist.
+        for table in ("refresh_tokens", "sessions", "account_events"):
+            if conn.execute(
+                "SELECT to_regclass(%s)", [f"public.{table}"]
+            ).fetchone() != (None,):
+                conn.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(table)))
         conn.execute("DELETE FROM users")
         conn.execute(
             "DELETE FROM organizations o WHERE o.schema_name <> ALL(%(keep)s)"
