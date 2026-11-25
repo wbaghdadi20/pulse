@@ -2,15 +2,29 @@ from typing import Any
 
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError, CommandParser
+from django.db import connection
+from django.db.backends.base.base import BaseDatabaseWrapper
+from django.db.backends.signals import connection_created
 from django_tenants.signals import schema_pre_migration
 
+from core.db import lock_not_granted, time_out_lock_waits
 from orgs import services
+
+MIGRATE_LOCK_TIMEOUT_MS = 5000
+
+
+def time_out_migration_lock_waits(
+    *, connection: BaseDatabaseWrapper, **kwargs: Any
+) -> None:
+    """A connection_created receiver: Django passes the new connection by name."""
+    time_out_lock_waits(connection, MIGRATE_LOCK_TIMEOUT_MS, transaction_only=False)
 
 
 class Command(BaseCommand):
     help = (
         "Migrate public, then the template new organizations are cloned from, then "
-        "every organization, oldest first. Stops at the first schema that fails."
+        "every organization, oldest first. Stops at the first schema that fails, "
+        f"or that waits more than {MIGRATE_LOCK_TIMEOUT_MS} ms for a lock."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -36,6 +50,9 @@ class Command(BaseCommand):
                 self.stdout.write(f"{schema_name}: {named[schema_name]}")
 
         schema_pre_migration.connect(note, weak=False)
+        connection_created.connect(time_out_migration_lock_waits, weak=False)
+        if connection.connection is not None:
+            time_out_migration_lock_waits(connection=connection)
         try:
             call_command(
                 "migrate_schemas",
@@ -59,8 +76,22 @@ class Command(BaseCommand):
             failed = started[-1] if started else "public"
             if failed in named:
                 failed = f"{failed}, {named[failed]},"
+            problem = (
+                f"a lock was not granted within {MIGRATE_LOCK_TIMEOUT_MS} ms (a "
+                "backup or a long transaction holds the table); run it again once "
+                "that is over"
+                if lock_not_granted(exc)
+                else str(exc)
+            )
             raise CommandError(
-                f"Migrating {failed} failed; the schemas after it were not migrated: {exc}"
+                f"Migrating {failed} failed; the schemas after it were not migrated: "
+                f"{problem}"
             ) from exc
         finally:
             schema_pre_migration.disconnect(note)
+            connection_created.disconnect(time_out_migration_lock_waits)
+            # A failed migration can leave the connection open: called in-process
+            # (tests, a shell), it must not keep the setting.
+            if connection.connection is not None and not connection.in_atomic_block:
+                with connection.cursor() as cursor:
+                    cursor.execute("RESET lock_timeout")

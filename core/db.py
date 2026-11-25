@@ -1,8 +1,10 @@
 from typing import Any
 
 from django.db import IntegrityError
+from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Aggregate, CharField, FloatField, QuerySet
 from django.db.models.expressions import Combinable
+from psycopg import errors
 
 
 class PercentileCont(Aggregate):
@@ -50,3 +52,26 @@ def delete_at_once(rows: QuerySet[Any]) -> int:
     delete() itself runs when nothing listens.
     """
     return rows._raw_delete(rows.db)
+
+
+def time_out_lock_waits(
+    connection: BaseDatabaseWrapper, timeout_ms: int, *, transaction_only: bool
+) -> None:
+    """From now on, a statement on this connection that waits longer than timeout_ms
+    for a lock fails: until the end of the transaction, or of the session."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('lock_timeout', %s, %s)",
+            [f"{timeout_ms}ms", transaction_only],
+        )
+
+
+def lock_not_granted(exc: BaseException) -> bool:
+    """Whether a lock_timeout ended it. Django wraps the driver's error, and a
+    management command wraps Django's."""
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, errors.LockNotAvailable):
+            return True
+        cause = cause.__cause__
+    return False
