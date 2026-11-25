@@ -230,7 +230,7 @@ flowchart TB
 
     subgraph entry ["Entry points: no business rules"]
         coreviews["<b>core/views.py</b><br/>[PublicAPIView]<br/>GET /health, GET /ready"]
-        docs["<b>core/docs.py</b><br/>[drf-spectacular views]<br/>GET /schema, /docs (Swagger UI),<br/>/redoc: public, rate limited,<br/>the pages under a CSP"]
+        docs["<b>core/docs.py</b><br/>[drf-spectacular views]<br/>GET /schema, /docs (Swagger UI):<br/>public, rate limited,<br/>the page under a CSP"]
         openapi["<b>core/openapi.py, each app's openapi.py</b><br/>[drf-spectacular]<br/>extend_schema on every view method;<br/>shared errors (core), the slug (orgs);<br/>the generator over config/urls_schema.py"]
         accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView]<br/>POST /signup, POST /login"]
         views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership as assignee, shape the response;<br/>CORS on the status API"]
@@ -539,7 +539,7 @@ ADR 0002). Every answer passes `RequestIDMiddleware` on the way out, so each
 has its `X-Request-ID` and its `request finished` line. A request for `/static/` is
 answered by WhiteNoise, right after `SecurityMiddleware`, before the tenant
 middleware and DRF: no query, no token, no rate limit, and still its own log line.
-`/schema`, `/docs` and `/redoc` are public DRF views outside `/t/`, with the
+`/schema` and `/docs` are public DRF views outside `/t/`, with the
 per-address rate limit and no authentication (ADR 0028). `tests/orgs/test_every_route.py`
 calls every route and method, as three callers, from the URL configuration, and
 checks that each tenant view, once DRF's checks have run, has the connection in
@@ -949,7 +949,6 @@ table after them lists every record.
 | No web UI for the data | rows are read with `manage.py shell` or `psql` | accepted: ADR 0013 says how to bring the admin back |
 | Pulse cannot alert about its own Postgres | with it down nothing is queued or recorded, so a monitor on its own `/ready` stays silent. Redis carries the queue, so the same is expected there; only Postgres was measured | not scheduled: an outside watcher or a heartbeat, ADR 0018 |
 | `/schema` builds the schema on every call | about 20 ms per answer, and the docs are public | accepted: the per-address rate limit bounds it (ADR 0028) |
-| ReDoc always asks for its logo from `cdn.redoc.ly` | the CSP blocks it: nothing leaves Pulse's origin, and Chrome's console shows one CSP line on `/redoc` | accepted: no ReDoc option turns it off (ADR 0028) |
 | A release is rebuilt from the tag, not promoted from the CI build | the published image could differ from the one that was tested | not scheduled: ADR 0020 |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |
