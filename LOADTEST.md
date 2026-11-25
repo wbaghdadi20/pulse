@@ -2,13 +2,16 @@
 
 How much load Pulse takes, what limited it, and what one fix changed.
 
-**Before organizations.** Everything below was measured, and `loadtest/seed.py`
-and `loadtest/locustfile.py` are written, for the single-schema Pulse of D9: they
-do not run against the organizations of ticket 1, whose monitors are under
-`/t/<slug>/`. Subtask 1.6 adapts them and measures again (NF-3: at least 90% of
-these requests a second).
+**Organizations.** The seed and the users now work in one organization,
+`loadtest`, under `/t/loadtest/`. Against `main` before organizations, measured
+the same day on the same machine, tenancy serves 97% of the requests a second on
+the monitor list, where the pass mark was 90%, and each logged-in request makes one
+SQL statement more (_Organizations: what entering a schema costs_, at the end).
+The result below and everything from _Baseline_ to the end of _What I would look
+at next_ was measured on D10, before organizations, with the URLs of then
+(`/status`, `/monitors/`).
 
-**Result.** With 50 concurrent users and 4 gunicorn workers Pulse served about
+**Result (D10, before organizations).** With 50 concurrent users and 4 gunicorn workers Pulse served about
 475 requests a second with no errors. The slowest endpoint was the uptime
 query: each request made Postgres read about 8,200 pages to aggregate 8,600
 rows. A covering index turned that into an index-only scan over about 50 pages.
@@ -25,8 +28,11 @@ uptime endpoint went from about 185 ms to about 100 ms.
 | Load | Locust 2.47, on the same machine, `-u 50 -r 5 -t 2m` against `http://localhost:8100` |
 
 **The data.** A separate database, `pulse_loadtest`, filled by `loadtest/seed.py`:
-50 accounts with 10 monitors each, a check every 5 minutes for 30 days (90 days
-for the 20 public monitors), 3 past incidents per public monitor. 4,666,100
+one organization, `loadtest`, created the way signup creates one; 50 accounts that
+are its members, with 10 monitors assigned to each, a check every 5 minutes for 30
+days (90 days for the 20 public monitors), 3 past incidents per public monitor.
+Before organizations the same rows belonged to 50 accounts in one schema; all in
+one organization, every table is as big as it was then. 4,666,100
 checks, 547 MB with the index. The checks are inserted in time order, so one
 monitor's rows are scattered among the others', as they are when Pulse writes
 them itself. Seeded monitor by monitor they would sit on neighbouring pages and
@@ -37,9 +43,9 @@ own account, then:
 
 | Share | Request | |
 | --- | --- | --- |
-| 70% | `GET /status` | public, sent without a token |
-| 20% | `GET /monitors/` | the account's 10 monitors |
-| 10% | `GET /monitors/<id>/uptime/?days=30` | one of its own monitors, picked at random |
+| 70% | `GET /t/loadtest/status` | public, sent without a token |
+| 20% | `GET /t/loadtest/monitors/` | the 10 monitors assigned to the account |
+| 10% | `GET /t/loadtest/monitors/<id>/uptime/?days=30` | one of those monitors, picked at random |
 
 There is no pause between requests: a user sends the next one when the last one
 is answered. Fifty users are fifty requests in flight, so requests per second
@@ -79,8 +85,11 @@ again, it finds the data and changes nothing.
 make loadtest-seed
 ```
 
-It ends with `50 accounts, 500 monitors (20 public), 4666100 checks, 120 incidents`,
-or with `Already seeded.`
+It ends with `50 members of loadtest, 500 monitors (20 public), 4666100 checks, 120 incidents`,
+or with `Already seeded.` A `pulse_loadtest` filled before organizations stops it
+with `Seeded before organizations: delete pulse_loadtest (LOADTEST.md, the last
+command of The same by hand), then seed again.` Delete it with that command, then
+run this step again.
 
 **3. Run the test.** Two minutes. The first time it installs Locust first.
 
@@ -103,12 +112,10 @@ make loadtest
 _Finding the bottleneck_ below says how to read it.
 
 ```bash
-make explain DB=pulse_loadtest MONITOR=123 DAYS=30
+make explain DB=pulse_loadtest ORG=loadtest MONITOR=123 DAYS=30
 ```
 
-Before organizations only: the load-test data has no organization schema, and
-`make explain` now looks in one (`ORG`). Subtask 1.6 seeds the load test into
-organizations and brings this step back.
+`ORG=loadtest` makes it look in that organization's schema, `org_loadtest`.
 
 **6. Always last: back to development.** This undoes step 1: `api` is the
 development server again, and `worker` and `beat` start.
@@ -170,12 +177,15 @@ not.
 docker compose exec postgres sh -c 'createdb -U "$POSTGRES_USER" pulse_loadtest'
 ```
 
-**4. Create the tables in it** (once). `manage.py migrate` runs inside the `api`
-container, which is the one container pointed at `pulse_loadtest`. Run from
-`worker` or `beat` it would migrate the development database.
+**4. Create the tables in it** (once). `manage.py migrate_all` runs inside the
+`api` container, which is the one container pointed at `pulse_loadtest`. It
+migrates the shared schema `public`, then creates and migrates the template schema
+the seed's organization is copied from. Plain `migrate` skips the template, and the
+seed would then fail.
+Run from `worker` or `beat` it would migrate the development database.
 
 ```bash
-docker compose -f compose.yaml -f loadtest/compose.loadtest.yaml exec api python manage.py migrate
+docker compose -f compose.yaml -f loadtest/compose.loadtest.yaml exec api python manage.py migrate_all
 ```
 
 **5. Fill it** (once, about 30 seconds). `python manage.py shell` is Django's
@@ -189,10 +199,12 @@ Again `api` only.
 docker compose -f compose.yaml -f loadtest/compose.loadtest.yaml exec -T api python manage.py shell < loadtest/seed.py
 ```
 
-It prints `50 accounts, 500 monitors (20 public), 4666100 checks, 120 incidents`.
+It prints `50 members of loadtest, 500 monitors (20 public), 4666100 checks, 120 incidents`.
 Run a second time it prints `Already seeded.` and changes nothing. Run against
 any database but `pulse_loadtest` it prints `Not the load-test database` and
-writes nothing.
+writes nothing. On a `pulse_loadtest` filled before organizations it prints
+`Seeded before organizations` and writes nothing: delete it (the last command
+below) and start again at step 3.
 
 **6. Install Locust** (once). It goes into its own virtualenv in `loadtest/.venv`,
 on your machine and not in a container.
@@ -227,8 +239,9 @@ WEB_CONCURRENCY=8 docker compose -f compose.yaml -f loadtest/compose.loadtest.ya
 ```
 
 **9. Look at a query plan.** This opens `psql` inside the `postgres` container on
-the load-test database. Paste a query after `EXPLAIN (ANALYZE, BUFFERS)`, and
-leave with `\q`.
+the load-test database. The monitors and checks are in the schema `org_loadtest`,
+so first type `SET search_path TO org_loadtest;`. Then paste a query after
+`EXPLAIN (ANALYZE, BUFFERS)`, and leave with `\q`.
 
 ```bash
 docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d pulse_loadtest'
@@ -302,8 +315,9 @@ The SQL each endpoint runs, counted with Django's `CaptureQueriesContext`:
 
 None of these grows with the number of monitors or checks. The list was an N+1
 once and was fixed on D3 ([ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md)).
-Tests hold all three numbers (`tests/monitors/test_latest_check.py`,
-`test_status_page.py`, `test_uptime_query.py`).
+Tests held all three numbers on D10 (`tests/monitors/test_latest_check.py`,
+`test_status_page.py`, `test_uptime_query.py`). Today's counts, with
+organizations: _Organizations: what entering a schema costs_.
 
 Timed alone on an idle database, the uptime request's three queries took 1 ms,
 under 1 ms and 7 ms. It is one query, not many.
@@ -482,3 +496,94 @@ What this test does not say:
   times the checks, or after a day.
 - Requests went through Docker's port forwarding on `localhost`, not a real
   network.
+
+## Organizations: what entering a schema costs
+
+Since organizations, a request under `/t/<slug>/` first sets Postgres's
+`search_path` to the organization's schema
+([ADR 0026](docs/adr/0026-schema-per-tenant.md)). That is one statement more per
+request. The pass marks, fixed before measuring: `GET /t/<slug>/monitors/` at
+least 90% of `main`'s requests a second, and at most one statement more per
+request.
+
+**How it was measured.** This is a description of how it was done, not a runbook.
+`main` at `2631053` and tenancy as merged with this section, on the same machine
+as _Setup_, one after the other on 2026-11-24. Everything as in _Setup_: the
+`runtime` image, 4 gunicorn workers, Postgres 16 with default settings, 50 users,
+`-r 5 -t 2m`, the same Locust. What differs from D10:
+
+- Each side ran in its own Compose project, with its own Postgres and Redis, so
+  that neither touched the development stack. A third Compose file, after
+  `compose.yaml` and `loadtest/compose.loadtest.yaml`, gave each side its own
+  project name, an env file made from `.env.example`, and its own port instead of
+  8100 (18101 for `main`, 18102 for tenancy). It also dropped the other published
+  ports and the shared `pulse-targets` network. The steps were those of _The same
+  by hand_ with that file added, and Locust's `--host` set to the side's port.
+- Both stacks stayed up for all runs. Checked just before each run, the side not
+  being tested used under 1% CPU, and no other container on the machine more than
+  7%.
+- Each side was seeded with its own `loadtest/seed.py` (`main`'s: 50 accounts; the
+  branch's: one organization). Autovacuum had visited `checks` on both after the
+  seed, and `VACUUM (ANALYZE)` of `checks` was run on both before the first run,
+  so both index-only scans skip the table.
+- A 15-second warm-up run on each side first, not counted. Then `main`, tenancy,
+  `main`, tenancy.
+
+| Endpoint | Requests/s, `main` | tenancy | tenancy against `main` | p50 (ms), `main` | tenancy | p95 (ms), `main` | tenancy | Errors |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `GET /monitors/` | 174 / 165 | 167 / 162 | **97%** | 62 / 64 | 65 / 66 | 81 / 91 | 82 / 86 | 0 |
+| `GET /monitors/<id>/uptime/?days=30` | 88 / 83 | 83 / 82 | 97% | 63 / 65 | 67 / 67 | 82 / 93 | 84 / 86 | 0 |
+| `GET /status` | 611 / 579 | 584 / 572 | 97% | 52 / 54 | 55 / 56 | 69 / 78 | 71 / 74 | 0 |
+| **All** | **874 / 827** | **834 / 816** | **97%** | 55 / 57 | 58 / 59 | 75 / 84 | 77 / 80 | **0** |
+
+The paths are `main`'s; tenancy's start with `/t/loadtest`. "Against `main`" is the
+sum of both runs against the sum of both. Run by run, the monitor list was at 96%
+(167 against 174) and 98% (162 against 165); the lowest tenancy run against the
+highest `main` run is 93%. 104,748 and 99,150 requests on `main`, 100,059 and
+97,861 on tenancy. Each run was a little slower than the one before it, whatever
+the side: the machine's load average went from 3.2 before the first to 5.9 before
+the last. Tenancy always ran right after `main`, so this counts against it: paired
+the other way (tenancy's first run against `main`'s second) the monitor list is at
+101%. 97% is, if anything, low.
+
+These numbers are higher than D10's 703 / 754 on the same machine: another day,
+and `main` has changed since. Only numbers from one session compare.
+
+| | `main` | tenancy |
+| --- | --- | --- |
+| `GET /monitors/` inside Django, mean | 10.4 / 11.0 ms | 11.2 / 11.5 ms |
+| uptime inside Django, mean | 11.8 / 12.4 ms | 12.5 / 12.8 ms |
+| `GET /status` inside Django, mean | 1.05 / 1.06 ms | 1.05 / 1.05 ms |
+| `api` CPU | 281% / 280% | 276% / 275% |
+| `postgres` CPU | 154% / 155% | 158% / 159% |
+
+A logged-in request takes about 0.6 ms more inside Django: the `SET`'s round trip,
+and the token's user now read with its membership and organization (one query
+with two joins, where `main` reads the user alone). The cached status page also
+goes through the tenant middleware and costs the same on both sides, so the
+middleware itself costs nothing measurable. For the client the status page's p50
+still rises by about 3 ms: it waits in line behind the logged-in requests.
+
+**Statements per request**, with the slug already known to the process (the first
+request for a slug in each gunicorn worker adds 2: a `SET` to `public`, and the
+look-up of the slug's schema there):
+
+| Request | `main` | tenancy |
+| --- | --- | --- |
+| `GET /monitors/` | 3: the token's user, COUNT, the page | 4: the `SET`, the user with the membership, COUNT, the page |
+| `GET /monitors/<id>/uptime/` (7 days) | 3: the user, the monitor, the aggregate | 4 |
+| `GET /monitors/<id>/uptime/?days=30` | 4: also how far the roll-up got, for a window longer than the raw checks' 7 days; 6 once hours are rolled up | 5; 7 once hours are rolled up |
+| `GET /status`, cached | 0 | 0 |
+
+`tests/orgs/test_tenancy.py` holds these: for each request it checks `main`'s
+statements, the `SET` first, and no other `SET`. The 30-day uptime made 3 on D10,
+before the roll-up existed (_Finding the bottleneck_, 2).
+
+**Verdict.** Both hold: 97% of `main`'s requests a second on the monitor list
+(the mark was 90%), and one statement more per logged-in request, none for the
+cached status page. Tenancy can go to `main`.
+
+Not measured here: data spread over many organizations (one organization holds
+everything, so the tables are as big as before), and kept database connections,
+where one connection serves many organizations and the `SET` is still needed
+(ticket 8).
