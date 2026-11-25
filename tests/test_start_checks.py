@@ -1,0 +1,239 @@
+"""The API, the worker and beat refuse to start with a setting out of its bounds.
+
+Each test starts the real process, with the command line the image (Dockerfile's
+CMD) or compose.yaml gives it, and nothing listening at the Postgres address: the
+settings checks must need neither Postgres nor Redis.
+"""
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import urllib.request
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+START_TIMEOUT_S = 60
+# Nothing listens on port 9 (discard) on a test machine: a connection is refused.
+NOWHERE = "127.0.0.1"
+
+PROCESSES = ["api", "worker", "beat"]
+# Processes that run the checks: gunicorn's two workers (gunicorn.conf.py's
+# default), the worker's and beat's main process.
+CHECKING_PROCESSES = {"api": 2, "worker": 1, "beat": 1}
+
+
+def image_command() -> list[str]:
+    (line,) = [
+        line
+        for line in (ROOT / "Dockerfile").read_text().splitlines()
+        if line.startswith("CMD ")
+    ]
+    command: list[str] = json.loads(line.removeprefix("CMD "))
+    return command
+
+
+def compose_command(service: str) -> list[str]:
+    services = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]
+    return shlex.split(services[service]["command"])
+
+
+def base_env(tmp_path: Path) -> dict[str, str]:
+    """A complete environment of its own, so the test machine's .env plays no part."""
+    return {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "DJANGO_SECRET_KEY": "start-checks-test",
+        "DJANGO_ALLOWED_HOSTS": "localhost",
+        "POSTGRES_DB": "pulse",
+        "POSTGRES_USER": "pulse",
+        "POSTGRES_PASSWORD": "pulse",
+        "POSTGRES_HOST": NOWHERE,
+        "POSTGRES_PORT": "9",
+        "CELERY_BROKER_URL": f"redis://{NOWHERE}:9/0",
+        "PULSE_REDIS_URL": f"redis://{NOWHERE}:9/1",
+        "PULSE_WEBHOOK_SECRET": "start-checks-test",
+        "PULSE_JWT_SECRET": "start-checks-test-0123456789abcdef0123456789abcdef",
+        "PULSE_LOG_LEVEL": "INFO",
+    }
+
+
+@dataclass
+class Start:
+    process: str
+    command: list[str]
+    env: dict[str, str]
+
+
+def start_for(process: str, tmp_path: Path) -> Start:
+    """The production command line, run with this interpreter."""
+    env = base_env(tmp_path)
+    if process == "api":
+        program, *args = image_command()
+        # Port 0: the system picks a free one, and gunicorn logs which.
+        args += ["--bind", "127.0.0.1:0"]
+        return Start(process, [sys.executable, "-m", program, *args], env)
+    program, *args = compose_command(process)
+    if process == "worker":
+        # A broker in the worker's own memory: "ready" without Redis, and one
+        # child process instead of one per CPU.
+        env["CELERY_BROKER_URL"] = "memory://"
+        args += ["--concurrency", "1"]
+    if process == "beat":
+        args[args.index("--schedule") + 1] = str(tmp_path / "celerybeat-schedule")
+    return Start(process, [sys.executable, "-m", program, *args], env)
+
+
+@dataclass
+class Outcome:
+    started: bool
+    returncode: int | None
+    output: str
+
+
+def api_answers(port: int) -> bool:
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/health", headers={"Host": "localhost"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=1) as answer:
+            return bool(answer.status == 200)
+    except OSError:
+        return False
+
+
+def api_port(output: str) -> int | None:
+    listening = re.search(r"Listening at: http://127\.0\.0\.1:(\d+)", output)
+    return int(listening[1]) if listening else None
+
+
+def started(process: str, output: str) -> bool:
+    if process == "api":
+        port = api_port(output)
+        return port is not None and api_answers(port)
+    if process == "worker":
+        return " ready." in output
+    return "beat: Starting..." in output
+
+
+@pytest.fixture
+def run(tmp_path: Path) -> Iterator[object]:
+    processes: list[subprocess.Popen[bytes]] = []
+
+    def run_process(process: str, **settings: str) -> Outcome:
+        start = start_for(process, tmp_path)
+        start.env.update(settings)
+        log = tmp_path / f"{process}.log"
+        with log.open("wb") as out:
+            proc = subprocess.Popen(
+                start.command,
+                cwd=ROOT,
+                env=start.env,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+            )
+        processes.append(proc)
+        deadline = time.monotonic() + START_TIMEOUT_S
+        while time.monotonic() < deadline:
+            returncode = proc.poll()
+            output = log.read_text(errors="replace")
+            if returncode is not None:
+                return Outcome(False, returncode, output)
+            if (
+                started(process, output)
+                and checks_ran(output) >= CHECKING_PROCESSES[process]
+            ):
+                if port := api_port(output):
+                    for _ in range(3):  # more requests: the checks do not run again
+                        assert api_answers(port)
+                stop(proc)
+                return Outcome(True, None, log.read_text(errors="replace"))
+            time.sleep(0.2)
+        stop(proc)
+        pytest.fail(
+            f"{process} neither started nor exited in {START_TIMEOUT_S} s:\n"
+            + log.read_text(errors="replace")
+        )
+
+    yield run_process
+    for proc in processes:
+        stop(proc)
+
+
+def stop(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def checks_ran(output: str) -> int:
+    return output.count("settings checked at start")
+
+
+@pytest.mark.parametrize("process", PROCESSES)
+def test_starts_with_the_default_settings(run, process):
+    outcome = run(process)
+
+    assert outcome.started, outcome.output
+    assert checks_ran(outcome.output) == CHECKING_PROCESSES[process], outcome.output
+
+
+@pytest.mark.parametrize("process", PROCESSES)
+def test_starts_with_both_thresholds_at_the_largest_allowed_value(run, process):
+    outcome = run(process, PULSE_FAIL_THRESHOLD="7", PULSE_OK_THRESHOLD="7")
+
+    assert outcome.started, outcome.output
+
+
+@pytest.mark.parametrize("process", PROCESSES)
+@pytest.mark.parametrize(
+    ("setting", "value", "message"),
+    [
+        (
+            "PULSE_FAIL_THRESHOLD",
+            "8",
+            "(pulse.E014) PULSE_FAIL_THRESHOLD=8 is more checks than "
+            "PULSE_RAW_CHECK_DAYS=7 days safely keep",
+        ),
+        (
+            "PULSE_OK_THRESHOLD",
+            "8",
+            "(pulse.E014) PULSE_OK_THRESHOLD=8 is more checks than "
+            "PULSE_RAW_CHECK_DAYS=7 days safely keep",
+        ),
+        (
+            "PULSE_FAIL_THRESHOLD",
+            "11",
+            "(pulse.E001) PULSE_FAIL_THRESHOLD=11 must be between 1 and 10.",
+        ),
+        (
+            "PULSE_ALERT_MAX_ATTEMPTS",
+            "0",
+            "(pulse.E002) PULSE_ALERT_MAX_ATTEMPTS=0 must be between 1 and 10.",
+        ),
+    ],
+    ids=["fail-threshold", "ok-threshold", "threshold-above-10", "alert-attempts"],
+)
+def test_refuses_to_start_with_a_setting_out_of_bounds(
+    run, process, setting, value, message
+):
+    # The worker too is given the unreachable Redis: it must stop before the broker.
+    outcome = run(
+        process, CELERY_BROKER_URL=f"redis://{NOWHERE}:9/0", **{setting: value}
+    )
+
+    assert not outcome.started, outcome.output
+    assert outcome.returncode != 0
+    assert message in outcome.output
