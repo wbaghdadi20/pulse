@@ -20,6 +20,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -44,6 +45,8 @@ from tenant_schemas_celery.task import _shared_storage as tenant_cache
 
 from accounts import tokens
 from accounts.models import User
+from core import throttling
+from core.ratelimit import fixed_window
 from monitors import clients, ssrf
 from monitors.models import Monitor
 from orgs import middleware, slugs
@@ -593,3 +596,14 @@ def _result(ok: bool = True, **overrides: Any) -> dict[str, Any]:
         "error_type": None if ok else "timeout",
     }
     return {**base, **overrides}
+
+
+@pytest.fixture
+def one_clock_minute(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every request of a test lands in the same rate-limit window. On the real
+    clock, a run that crosses a minute boundary starts the count again mid-test."""
+    monkeypatch.setattr(
+        throttling.RateLimitThrottle,
+        "limiter",
+        staticmethod(partial(fixed_window, now=1_800_000_030)),
+    )
