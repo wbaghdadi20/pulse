@@ -15,6 +15,7 @@ import pytest
 
 from monitors import alerting, clients, services, tasks
 from monitors.models import Alert, Incident
+from tests.conftest import Published
 
 pytestmark = pytest.mark.django_db
 
@@ -40,14 +41,9 @@ def webhook(monkeypatch) -> Receiver:
     return receiver
 
 
-@pytest.fixture
-def queued(monkeypatch) -> list[int]:
-    """Alert ids send_alert was queued with, instead of queueing them."""
-    ids: list[int] = []
-    monkeypatch.setattr(
-        tasks.send_alert, "apply_async", lambda args, headers: ids.append(args[0])
-    )
-    return ids
+def queued_alerts(published: list[Published]) -> list[int]:
+    """The alert ids send_alert was queued with."""
+    return [m.args[0] for m in published if m.task == tasks.send_alert.name]
 
 
 @pytest.fixture
@@ -64,7 +60,7 @@ def alert(incident) -> Alert:
 
 
 def test_opening_an_incident_records_and_queues_one_opened_alert(
-    monitor, queued, django_capture_on_commit_callbacks
+    monitor, published, django_capture_on_commit_callbacks
 ):
     with django_capture_on_commit_callbacks(execute=True):
         incident = services.open_incident_for(monitor)
@@ -72,20 +68,20 @@ def test_opening_an_incident_records_and_queues_one_opened_alert(
     alert = Alert.objects.get(incident=incident)
     assert alert.kind == Alert.Kind.OPENED
     assert alert.status == Alert.Status.PENDING
-    assert queued == [alert.pk]
+    assert queued_alerts(published) == [alert.pk]
 
 
 def test_resolving_an_incident_queues_a_resolved_alert(
-    incident, queued, django_capture_on_commit_callbacks
+    incident, published, django_capture_on_commit_callbacks
 ):
     with django_capture_on_commit_callbacks(execute=True):
         services.resolve_incident(incident)
 
     assert list(Alert.objects.values_list("kind", flat=True)) == ["resolved"]
-    assert len(queued) == 1
+    assert len(queued_alerts(published)) == 1
 
 
-def test_the_same_event_is_recorded_once(incident, queued):
+def test_the_same_event_is_recorded_once(incident, published):
     first = alerting.queue_alert(incident, Alert.Kind.OPENED)
     second = alerting.queue_alert(incident, Alert.Kind.OPENED)
 
@@ -94,10 +90,10 @@ def test_the_same_event_is_recorded_once(incident, queued):
     assert Alert.objects.filter(incident=incident).count() == 1
 
 
-def test_the_alert_is_queued_only_after_commit(incident, queued):
+def test_the_alert_is_queued_only_after_commit(incident, published):
     alerting.queue_alert(incident, Alert.Kind.OPENED)
 
-    assert queued == []  # the test transaction never commits
+    assert queued_alerts(published) == []  # the test transaction never commits
 
 
 # --- delivery ---------------------------------------------------------------------

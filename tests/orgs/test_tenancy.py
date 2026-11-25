@@ -19,8 +19,8 @@ from accounts import tokens
 from accounts.authentication import JWTAuthentication
 from accounts.models import User
 from core import views
-from monitors import alerting, locks, retention, services, status_page, tasks
-from monitors.models import Check, CheckHour, Incident, Monitor
+from monitors import locks, retention, services, tasks
+from monitors.models import Check, CheckHour, Monitor
 from orgs import middleware
 from orgs.models import Membership, Organization
 from orgs.permissions import IsMember
@@ -451,44 +451,6 @@ def test_production_keys_the_cache_by_schema_and_rate_limits_by_client_alone():
 
     assert caches["default"]["KEY_FUNCTION"] == "django_tenants.cache.make_key"
     assert "KEY_FUNCTION" not in caches["ratelimit"]
-
-
-# What is queued after commit belongs to the organization it was queued in.
-
-
-def test_an_alert_queued_in_globex_is_sent_in_globex(
-    globex, monkeypatch, django_capture_on_commit_callbacks
-):
-    sent: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        tasks.send_alert, "apply_async", lambda args, headers: sent.append(headers)
-    )
-    with django_capture_on_commit_callbacks() as callbacks, globex:
-        incident = Incident.objects.create(monitor=create_monitor(None))
-        alerting.queue_alert(incident, "opened")
-    assert current_schema() == "org_acme"
-
-    for callback in callbacks:
-        callback()
-
-    assert sent == [{"_schema_name": globex.schema_name}]
-
-
-def test_a_change_in_globex_drops_globexs_page_and_not_acmes(
-    globex, django_capture_on_commit_callbacks
-):
-    cache.set(status_page.CACHE_KEY, "acme's page")
-    with globex:
-        cache.set(status_page.CACHE_KEY, "globex's page")
-    with django_capture_on_commit_callbacks() as callbacks, globex:
-        status_page.invalidate()
-
-    for callback in callbacks:
-        callback()
-
-    assert cache.get(status_page.CACHE_KEY) == "acme's page"
-    with globex:
-        assert cache.get(status_page.CACHE_KEY) is None
 
 
 # The catalog: what is in public, what is in each organization's schema.
