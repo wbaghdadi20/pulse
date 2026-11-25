@@ -239,7 +239,10 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "0.2.0",
     "DESCRIPTION": API_DESCRIPTION,
     "TAGS": [
-        {"name": "accounts", "description": "Signing up and logging in."},
+        {
+            "name": "accounts",
+            "description": "Signing up, logging in and out, and your sessions.",
+        },
         {"name": "organizations", "description": "Your organizations."},
         {"name": "monitors", "description": "What Pulse checks, and the results."},
         {"name": "status", "description": "The public status API."},

@@ -10,7 +10,7 @@ when one stops answering, sends alerts and publishes a status page.
 Each organization has a slug, its short name in every URL: Acme's is `acme`. What
 belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
 you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
-`/me/organizations`, `/health`, `/ready`.
+`/logout`, `/me/sessions`, `/me/organizations`, `/health`, `/ready`.
 
 Every `/t/<slug>/` URL answers in this order:
 
@@ -36,6 +36,8 @@ that was never used.
    sent again ends the session, as a stolen copy would.
 5. A session ends 30 days after its login, however often it is refreshed: then log
    in again.
+6. `POST /logout` ends it sooner. `GET /me/sessions` lists your sessions, and
+   `DELETE /me/sessions/<id>` ends one, for example a lost device's.
 
 On `/docs`: press **Authorize**, paste the `access_token` alone (without
 `Bearer`), and the calls you try from here send it. The page forgets it on reload.

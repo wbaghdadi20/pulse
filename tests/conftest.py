@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 
 import celery
 import httpx
+import jwt
 import psycopg
 import pytest
 import redis
@@ -461,6 +462,12 @@ def token_for(user: User, now: datetime | None = None) -> str:
     """The access token of a new session of this user, opened as a login would, without
     the password: what a test sends in place of logging in."""
     return accounts.start_session(user, now=now).access_token
+
+
+def session_id_of(access_token: str) -> uuid.UUID:
+    """The `sid` of an access token, expired or not: which session it is."""
+    claims = jwt.decode(access_token, options={"verify_signature": False})
+    return uuid.UUID(claims["sid"])
 
 
 def client_for(user: User, slug: str = "acme") -> APIClient:

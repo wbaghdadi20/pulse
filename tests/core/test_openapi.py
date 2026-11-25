@@ -3,6 +3,7 @@ every route in it, every operation fully described, and the answers built as dic
 shaped as their documentation says. The routes that serve it: test_docs_routes.py."""
 
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,10 @@ OPERATIONS = {
     ("post", "/signup"): "signup",
     ("post", "/login"): "login",
     ("post", "/token/refresh"): "token_refresh",
+    ("post", "/logout"): "logout",
+    ("post", "/logout/all"): "logout_all",
+    ("get", "/me/sessions"): "me_sessions_list",
+    ("delete", "/me/sessions/{session_id}"): "me_sessions_destroy",
     ("get", "/me/organizations"): "me_organizations_list",
     ("get", "/t/{slug}/"): "organization_retrieve",
     ("patch", "/t/{slug}/"): "organization_partial_update",
@@ -49,6 +54,10 @@ ERRORS = {
     "signup": {"400", "409", "429", "503"},
     "login": {"400", "401", "429"},
     "token_refresh": {"400", "401", "429"},
+    "logout": {"401", "429"},
+    "logout_all": {"401", "429"},
+    "me_sessions_list": {"401", "429"},
+    "me_sessions_destroy": {"401", "404", "429"},
     "me_organizations_list": {"401", "429"},
     "organization_retrieve": {"401", "404", "429"},
     "organization_partial_update": {"400", "401", "404", "429"},
@@ -465,6 +474,12 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
             "/login",
         ),
         (api.get("/me/organizations"), "get", "/me/organizations"),
+        (api.get("/me/sessions"), "get", "/me/sessions"),
+        (
+            api.delete(f"/me/sessions/{uuid.uuid4()}"),
+            "delete",
+            "/me/sessions/{session_id}",
+        ),
         (api.get("/"), "get", "/t/{slug}/"),
         (api.get("/monitors/"), "get", "/t/{slug}/monitors/"),
         (api.get("/monitors/?after=0"), "get", "/t/{slug}/monitors/"),

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.db import IntegrityError, connection, transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from core import logs
@@ -18,7 +19,7 @@ from orgs import services as orgs
 from orgs.models import Membership
 
 from . import tokens
-from .errors import EmailTaken, InvalidCredentials, InvalidRefreshToken
+from .errors import EmailTaken, InvalidCredentials, InvalidRefreshToken, NoSuchSession
 from .models import (
     LABEL_MAX_LENGTH,
     AccountEvent,
@@ -182,6 +183,62 @@ def _end_session_of_reused(
     session = token.session
     record_event(session.user_id, AccountEvent.Action.REFRESH_REUSED, address, now)
     return session
+
+
+def open_sessions(user_id: int, now: datetime | None = None) -> list[Session]:
+    """A person's sessions neither revoked nor expired, most recently used first."""
+    return list(_open_sessions_of(user_id, now or timezone.now()))
+
+
+def _open_sessions_of(user_id: int, now: datetime) -> QuerySet[Session]:
+    return Session.objects.filter(
+        user_id=user_id, revoked_at__isnull=True, expires_at__gt=now
+    ).order_by("-last_used_at", "-created_at", "-pk")
+
+
+def log_out(
+    user_id: int,
+    session_id: uuid.UUID,
+    address: str | None = None,
+    now: datetime | None = None,
+) -> None:
+    """End the caller's own session and write `logout`. One already ended, by a
+    logout racing this one, is left as it was, and nothing is written."""
+    try:
+        end_session(user_id, session_id, address, now)
+    except NoSuchSession:
+        pass
+
+
+def end_session(
+    user_id: int,
+    session_id: uuid.UUID,
+    address: str | None = None,
+    now: datetime | None = None,
+) -> None:
+    """End one open session of this person and write `logout`. Raises NoSuchSession
+    for one that is unknown, ended or someone else's."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        ended = Session.objects.filter(
+            session_is_open(session_id, now), user_id=user_id
+        ).update(revoked_at=now)
+        if not ended:
+            raise NoSuchSession
+        record_event(user_id, AccountEvent.Action.LOGOUT, address, now)
+
+
+def log_out_everywhere(
+    user_id: int, address: str | None = None, now: datetime | None = None
+) -> int:
+    """End every open session of this person and write one `logout`. Returns how
+    many ended."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        ended = _open_sessions_of(user_id, now).update(revoked_at=now)
+        if ended:
+            record_event(user_id, AccountEvent.Action.LOGOUT, address, now)
+    return ended
 
 
 def end_every_session(now: datetime | None = None) -> int:

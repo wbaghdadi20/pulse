@@ -1,11 +1,13 @@
 """Every endpoint needs a valid token unless it is on the public list below. Tenant
 routes are called in acme, under /t/acme/."""
 
+import uuid
 from datetime import timedelta
 
 import pytest
 from django.conf import settings
 from django.urls import URLPattern, URLResolver, get_resolver, reverse
+from django.urls.converters import UUIDConverter
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -19,6 +21,8 @@ pytestmark = pytest.mark.django_db
 PUBLIC = {"health", "ready", "status-page", "status-live", "signup", "login"}
 PUBLIC |= {"token-refresh", "schema", "docs", "redoc"}
 METHODS = ["get", "post", "put", "patch", "delete"]
+# A value for each kind of path parameter; 1 for the others.
+SAMPLE = {UUIDConverter: uuid.UUID(int=1)}
 
 
 def routes() -> dict[str, str]:
@@ -37,7 +41,10 @@ def _routes(urlconf: str, patterns=None) -> dict[str, str]:
         if isinstance(entry, URLResolver):
             found |= _routes(urlconf, entry.url_patterns)
         elif isinstance(entry, URLPattern) and entry.name:
-            kwargs = dict.fromkeys(entry.pattern.converters, 1)
+            kwargs = {
+                name: SAMPLE.get(type(converter), 1)
+                for name, converter in entry.pattern.converters.items()
+            }
             found[entry.name] = reverse(entry.name, urlconf=urlconf, kwargs=kwargs)
     return found
 
