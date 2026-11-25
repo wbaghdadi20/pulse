@@ -216,7 +216,7 @@ flowchart TB
 
     subgraph around ["Around every request: Django middleware"]
         reqid["<b>core/middleware.py</b><br/>[Django middleware]<br/>Picks the request id, returns it in<br/>X-Request-ID, logs one line per request"]
-        tenant["<b>orgs/middleware.py</b><br/>[Django middleware]<br/>/t/{slug}/ to the organization's schema<br/>(slug to schema cached per process), its<br/>URLconf; unknown slug 404; anything else public"]
+        tenant["<b>orgs/middleware.py</b><br/>[Django middleware]<br/>/t/{slug}/ to the organization's schema<br/>(slug to schema cached per process), its<br/>URLconf, the slug for the logs; unknown<br/>slug 404; anything else public"]
     end
 
     subgraph gate ["Before every view: DRF defaults from settings"]
@@ -232,7 +232,7 @@ flowchart TB
         orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations,<br/>GET and PATCH /t/{slug}/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 404, 409 and 503"]
-        tasks["<b>monitors/tasks.py</b><br/>[Celery tasks, run in their schema]<br/>enqueue_due_checks (every organization),<br/>run_check, send_alert"]
+        tasks["<b>monitors/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert"]
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
@@ -259,12 +259,13 @@ flowchart TB
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
         cache["<b>Django cache framework</b><br/>[Redis backend]"]
         db["<b>core/db.py</b><br/>PercentileCont, violated_constraint"]
-        logs["<b>core/logs.py</b><br/>[logging, ContextVar, Celery signals]<br/>JSON on stdout; request id and task id<br/>added to every record"]
+        logs["<b>core/logs.py</b><br/>[logging, ContextVar, Celery signals]<br/>JSON on stdout; request id, organization<br/>and task id added to every record"]
     end
 
     http --> reqid
     reqid -. "sets the request id" .-> logs
     reqid --> tenant
+    tenant -. "sets the organization" .-> logs
     tenant --> orgmodels
     http --> authn
     http --> perms
@@ -295,7 +296,7 @@ flowchart TB
     views -- "allows_origin" --> orgservices
     services -. "raises MonitorNotFound,<br/>MonitorNameTaken, IncidentAlreadyOpen" .-> handler
     task --> tasks
-    task -. "task id, and the request id<br/>from the message headers" .-> logs
+    task -. "task id, the request id from the<br/>message headers, the organization<br/>from its schema" .-> logs
     tasks --> services
     tasks --> alerting
     tasks --> locks
@@ -328,10 +329,11 @@ flowchart TB
 | A request sees one organization's rows, and only as its member | the middleware sets the schema from `/t/<slug>/`; `IsMember` answers 404 to anyone without an active membership there |
 | Inside it, a request reaches a monitor only as its assignee | `services.get_monitor(pk, assignee)`: the caller's membership is a required argument and part of the query |
 | A membership id stored in a tenant row is one of this organization's | no foreign key crosses schemas, so `orgs.services.require_active_member` is called by every service that sets one |
-| A task runs in the schema it was queued from                | `tenant-schemas-celery` puts the schema in each message; without one a task runs in `public`, where tenant tables do not exist, and fails |
+| A task runs in the schema it was queued from                | `tenant-schemas-celery` puts the schema in each message; without one a task runs in `public`, where tenant tables do not exist, and fails. A schema no organization has: `orgs/worker.py` fails the task before it runs, where the library alone would run it in `public` |
+| Work after a commit runs in the schema it was registered in | `orgs.tenancy.on_commit` notes the schema; ruff's `TID251` bans Django's `transaction.on_commit` and `connection.on_commit` everywhere else; the task class routes Celery's `delay_on_commit` and `apply_async_on_commit` through it |
 | A check connects only to an address that was judged         | `probe` calls `ssrf.safe_address` and requests the address it returns, never the name |
 | The rate limit algorithm can change without touching views  | throttles are handed a `Limiter` function; `fixed_window` is the only one |
-| Every log line can be tied to the request or task it came from | one handler with `ContextFilter`; the middleware and Celery's signals set what it reads, so no call site passes an id |
+| Every log line can be tied to the request or task it came from, and to its organization | one handler with `ContextFilter`; the middlewares, the task class, the loop over organizations and Celery's signals set what it reads, so no call site passes an id |
 | `/health` never depends on Postgres or Redis                | it calls nothing; `/ready` is where `core/readiness.py` is asked, and a test fails if `/health` runs a query |
 
 `core/` holds what any app could use (errors, pagination, the exception handler,
@@ -634,8 +636,9 @@ sequenceDiagram
     A->>DB: INSERT alert, status pending
     Note over A,DB: a duplicate hits uq_alert_incident_kind and nothing is queued
     S->>DB: COMMIT
-    A->>R: on_commit, queue send_alert(alert_id)
-    R->>W: send_alert(alert_id)
+    A->>R: after commit, in the alert's schema: send_alert(alert_id), the schema in a header
+    R->>W: send_alert(alert_id), in the header's schema
+    Note over W: a schema no organization has: fails, logged, nothing sent
     W->>DB: SELECT alert with incident and monitor
     alt status is not pending
         Note over W: already sent or failed, stop
@@ -643,7 +646,7 @@ sequenceDiagram
         W->>DB: UPDATE attempts = attempts + 1
         Note over W: serialise once, sign those bytes with HMAC-SHA256
         W->>C: POST /webhook with X-Pulse-Signature
-        Note over C: an alert_id already stored is answered 200, not stored again
+        Note over C: an (organization, alert_id) already stored is answered 200, not stored again
         alt 2xx
             W->>DB: UPDATE status = sent, sent_at
         else error and attempts below the limit
@@ -654,11 +657,12 @@ sequenceDiagram
     end
 ```
 
-Delivery is at-least-once. Every attempt carries the same `alert_id` in the signed
-body, and the catcher stores each id once. `send_alert`'s message carries the
-schema the alert was written in, taken when the callback is registered, and runs
-there. Alert ids repeat across organizations, and until subtask 1.4 the catcher
-still deduplicates by `alert_id` alone (Known limits).
+Delivery is at-least-once. Every attempt carries the same `organization` (the
+slug) and `alert_id` in the signed body, and the catcher stores each pair once:
+alert ids repeat across organizations. `orgs.tenancy.on_commit` notes the schema
+the alert was written in and queues `send_alert` from there once the transaction
+commits, whichever schema the connection is in by then, so the message names it.
+A retry is queued from inside the task, in the same schema.
 
 ### Status page: `GET /t/<slug>/status`
 
@@ -932,8 +936,6 @@ table after them lists every record.
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |
 | Anyone can sign up, and each signup creates a schema that stays | only 5 signups a minute per address bound it; every organization adds to the catalog, to `migrate_all`, and about 1.35 ms to beat's tick (1 s budget: about 750 idle organizations) | ticket 5 (P2-5): limits |
 | A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request: unknown slugs are not remembered, so made-up ones cannot fill memory | later: a rate limit on unknown slugs |
-| The catcher deduplicates by `alert_id` alone | alert ids repeat across organizations, so Globex's alert 1 is dropped as a repeat of Acme's | subtask 1.4: by organization and `alert_id` |
-| Log lines carry the request id, not the organization | a line cannot be tied to its organization without the request | subtask 1.4 |
 | Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
 | The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; ticket 3 adds the lifecycle check |
 | No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | ticket 3: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: later |

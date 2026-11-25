@@ -115,6 +115,16 @@ organization: a 409 tells a member that a colleague uses a name, and nothing
 outside it. `tests/orgs/test_tenancy.py`, `tests/monitors/test_assigned_to_another_member.py`,
 [ADR 0026](docs/adr/0026-schema-per-tenant.md).
 
+**Background work.** A task runs in the schema its message names. A message that
+names a schema no organization has (written into Redis by someone who can reach
+it, or left from an organization that is gone) fails before the task runs, and is
+logged at ERROR with the task and the schema, where the library alone would run
+it in `public`, and there the tick and the roll-up visit every organization. Work
+registered to run after a commit runs in the schema it was registered in, not
+wherever the connection is at commit (`orgs.tenancy.on_commit`; ruff bans
+`transaction.on_commit` and `connection.on_commit` elsewhere). `tests/orgs/test_task_schemas.py`,
+`tests/orgs/test_after_commit.py`.
+
 **The response contract.** Every `/t/<slug>/` URL answers in one order: a slug
 that does not exist 404 for everyone; the status API of an existing organization
 200 without a token; anything else without a valid token 401; a valid token that
@@ -394,7 +404,8 @@ request headers (the `Authorization` token among them) and request bodies (the
 password on `/login` and `/signup`). The line per request has the path only;
 monitors are logged by id; httpx's line per outgoing request, which has the full
 URL, is off. `tests/core/test_request_id.py` checks that a password, a token and a
-query string sent to the API appear in no line.
+query string sent to the API appear in no line. A line written for an organization
+names it by its slug, as in its URLs, never by a member's email.
 
 `.github/workflows/ci.yml` contains values named like secrets
 (`DJANGO_SECRET_KEY: ci-only-not-a-secret`). They configure a database and a
