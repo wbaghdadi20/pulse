@@ -559,6 +559,9 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
         "auth_group",
         "auth_group_permissions",
         "users",
+        "sessions",
+        "refresh_tokens",
+        "account_events",
         "organizations",
         "memberships",
     }
