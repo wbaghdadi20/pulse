@@ -352,7 +352,7 @@ Pulse describes its own API, generated from the code
 | http://localhost:8100/docs | Swagger UI: every endpoint, its fields and limits, its errors and examples, and a form to try it |
 | http://localhost:8100/redoc | ReDoc: the same, as one page to read and search |
 | http://localhost:8100/schema | the OpenAPI 3 schema itself, YAML. `?format=json` gives JSON |
-| `docs/openapi.yaml` | the same schema, committed: every API change shows in a pull request's diff |
+| `docs/openapi.yaml` | the same schema, committed: every API change is in a pull request's diff, collapsed until a reviewer expands it |
 
 The three pages need no token: they describe routes and shapes, never data. They
 count against the rate limit, like the rest of the API. Every file they load is
@@ -405,6 +405,9 @@ with a `serializer_class` is described without `extend_schema`, and it is
 description or example, or an id it does not list. The schema's description holds what is true of every
 endpoint (the response contract, logging in, errors, rate limits): it is
 `config/api_description.py`.
+
+GitHub shows `docs/openapi.yaml` collapsed in a pull request's diff (`.gitattributes`
+marks it as generated). Reviewers expand it whenever the API contract changes.
 
 Not in the schema, and named in its description: `/t/<slug>/status/live` (an HTML
 page), the status API's `OPTIONS` preflight, `HEAD` and `OPTIONS` in general, and
