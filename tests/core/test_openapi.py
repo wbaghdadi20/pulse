@@ -1,6 +1,7 @@
-"""The OpenAPI schema: generated without a warning and equal to docs/openapi.yaml,
-every route in it, every operation fully described, and the answers built as dicts
-shaped as their documentation says. The routes that serve it: test_docs_routes.py."""
+"""The OpenAPI schema: every route in it, every operation fully described, and the
+answers built as dicts shaped as their documentation says. That it has no warning and
+equals docs/openapi.yaml is CI's step "API schema is current" (`make openapi`). The
+routes that serve it: test_docs_routes.py."""
 
 import re
 from pathlib import Path
@@ -10,7 +11,6 @@ import pytest
 from django.urls import URLPattern, URLResolver, get_resolver
 from django.utils import timezone
 from drf_spectacular.drainage import GENERATOR_STATS
-from drf_spectacular.renderers import OpenApiYamlRenderer
 from jsonschema import Draft202012Validator
 
 from accounts.models import User
@@ -90,16 +90,7 @@ def resolve(schema: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
     return node
 
 
-# --- generated, committed, current --------------------------------------------------
-
-
-def test_the_schema_has_no_warning_and_is_the_committed_file():
-    """What CI's "API schema is current" step checks, here too: run `make openapi`."""
-    GENERATOR_STATS.reset()
-    rendered = OpenApiYamlRenderer().render(generate(), renderer_context={})
-
-    assert not GENERATOR_STATS, "schema warnings: run `make openapi` to see them"
-    assert rendered.decode() == COMMITTED.read_text(), "run `make openapi`"
+# --- the warning CI's step fails on -------------------------------------------------
 
 
 def test_a_view_without_extend_schema_is_a_warning_naming_it():
