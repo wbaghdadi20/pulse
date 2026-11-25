@@ -1,0 +1,22 @@
+# The same Postgres major version as the postgres service: pg_dump refuses a newer
+# server, and its dumps are read by the same pg_restore.
+FROM postgres:16
+
+# Python for backup.py (standard library only), pytest for its own tests.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 python3-pytest \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTEST_ADDOPTS="-p no:cacheprovider"
+
+# The dumps' volume: a new named volume takes this owner and mode, so only the
+# postgres user (uid 999) can open it.
+RUN mkdir /backups && chown postgres:postgres /backups && chmod 700 /backups
+
+WORKDIR /app
+COPY backup.py test_backup.py ./
+
+USER postgres
+CMD ["python3", "backup.py", "serve"]
