@@ -4,6 +4,7 @@ orgs.tenancy.on_commit is the only way to register it: ruff bans the other."""
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from django.core.cache import cache
@@ -64,6 +65,26 @@ def test_an_alert_queued_in_globex_is_sent_in_globex(
 
     assert [(m.task, m.args, m.schema) for m in published] == [
         (tasks.send_alert.name, (alert.pk,), globex.schema_name)
+    ]
+
+
+def test_celerys_own_after_commit_methods_queue_from_the_schema_they_were_called_in(
+    globex, published, django_capture_on_commit_callbacks
+):
+    """Celery's Django task class has them, and they call Django's on_commit."""
+    send_alert: Any = tasks.send_alert  # typed as a plain Celery task
+    run_check: Any = tasks.run_check
+    with django_capture_on_commit_callbacks() as callbacks, globex:
+        send_alert.delay_on_commit(7)
+        run_check.apply_async_on_commit(args=(5,))
+    assert published == []
+
+    for callback in callbacks:
+        callback()
+
+    assert [(m.task, m.args, m.schema) for m in published] == [
+        (tasks.send_alert.name, (7,), globex.schema_name),
+        (tasks.run_check.name, (5,), globex.schema_name),
     ]
 
 
