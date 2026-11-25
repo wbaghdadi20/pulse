@@ -123,6 +123,7 @@ class AccountEvent(models.Model):
         LOGOUT = "logout"
         REFRESH_REUSED = "refresh_reused"
         REAUTH = "reauth"
+        REAUTH_FAILED = "reauth_failed"
 
     user = models.ForeignKey(
         User, on_delete=models.DB_CASCADE, related_name="events", db_index=False

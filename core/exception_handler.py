@@ -7,6 +7,7 @@ from rest_framework.views import exception_handler as drf_exception_handler
 from core.errors import (
     AuthenticationError,
     ConflictError,
+    ForbiddenError,
     InvalidInputError,
     NotFoundError,
     UnavailableError,
@@ -37,6 +38,8 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
         exc = Conflict(str(exc))
     elif isinstance(exc, AuthenticationError):
         exc = exceptions.AuthenticationFailed(str(exc))
+    elif isinstance(exc, ForbiddenError):
+        exc = exceptions.PermissionDenied({"detail": str(exc), "code": exc.code})
     elif isinstance(exc, InvalidInputError):
         # The shape of a serializer's 400: {"<field>": ["<message>"]}.
         exc = exceptions.ValidationError({exc.field: [str(exc)]})

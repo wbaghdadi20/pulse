@@ -1,4 +1,5 @@
 import uuid
+from typing import Any
 
 from django.db import transaction
 from django.utils.decorators import method_decorator
@@ -11,9 +12,11 @@ from core.throttling import AuthRateThrottle, RateLimitThrottle, client_address
 from core.views import PublicAPIView
 
 from . import openapi, services
-from .authentication import KEYWORD, current_access, current_user
+from .authentication import KEYWORD, Access, current_access, current_user
+from .permissions import sensitive
 from .serializers import (
     CredentialsSerializer,
+    PasswordSerializer,
     RefreshSerializer,
     SessionSerializer,
     SignedUpSerializer,
@@ -65,6 +68,33 @@ class RefreshView(PublicAPIView):
         return tokens_answer(issued)
 
 
+# As /login: a wrong password's reauth_failed is written although the answer is a 403.
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
+class ReauthView(APIView):
+    """/reauth : the password again, for an access token that counts as recent."""
+
+    throttle_classes = [AuthRateThrottle]
+
+    @openapi.reauth
+    def post(self, request: Request) -> Response:
+        serializer = PasswordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reissued = services.reauth(
+            current_user(request),
+            current_access(request).claims,
+            serializer.validated_data["password"],
+            address=client_address(request),
+        )
+        return Response(
+            {
+                "access_token": reissued.access_token,
+                "token_type": KEYWORD,
+                "expires_in": reissued.expires_in,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+
 class LogoutView(APIView):
     """/logout : end the session of the access token sent."""
 
@@ -80,6 +110,8 @@ class LogoutView(APIView):
 
 class LogoutAllView(APIView):
     """/logout/all : end every session of the caller, this one included."""
+
+    permission_classes = sensitive()
 
     @openapi.logout_all
     def post(self, request: Request) -> Response:
@@ -103,6 +135,16 @@ class MySessionsView(APIView):
 
 class MySessionView(APIView):
     """/me/sessions/<id> : one of the caller's sessions."""
+
+    def get_permissions(self) -> list[Any]:
+        # Other methods answer 405 as before.
+        access = self.request.auth
+        if self.request.method == "DELETE" and (
+            not isinstance(access, Access)
+            or self.kwargs.get("session_id") != access.claims.session_id
+        ):
+            return [permission() for permission in sensitive()]
+        return list(super().get_permissions())
 
     @openapi.me_sessions_destroy
     def delete(self, request: Request, session_id: uuid.UUID) -> Response:
