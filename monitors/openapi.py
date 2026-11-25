@@ -9,7 +9,6 @@ from drf_spectacular.utils import (
 )
 
 from core import openapi
-from core.pagination import DefaultPagination
 from orgs.openapi import SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .serializers import (
@@ -96,22 +95,8 @@ NAME_TAKEN = openapi.error(
     name_taken='A monitor named "shop" already exists.',
 )
 
-LIMIT = OpenApiParameter(
-    "limit",
-    int,
-    default=DefaultPagination.default_limit,
-    description=(
-        f"Monitors per page, {DefaultPagination.default_limit} unless given. "
-        f"Above {DefaultPagination.max_limit} counts as {DefaultPagination.max_limit}; "
-        f"0, a negative number or not a number counts as "
-        f"{DefaultPagination.default_limit}."
-    ),
-)
-OFFSET = OpenApiParameter(
-    "offset",
-    {"type": "integer", "minimum": 0},
-    description="How many to skip, by id. Not a number counts as 0.",
-)
+LIMIT = openapi.limit_parameter("Monitors")
+OFFSET = openapi.offset_parameter("by id")
 AFTER = OpenApiParameter(
     "after",
     {"type": "integer", "minimum": 0},

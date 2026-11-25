@@ -11,7 +11,7 @@ from orgs.slugs import MAX_LENGTH as MAX_SLUG_LENGTH
 from orgs.slugs import MIN_LENGTH as MIN_SLUG_LENGTH
 from orgs.slugs import validate_slug
 
-from .models import Session, User
+from .models import AccountEvent, Session, User
 
 # Hashing cost grows with the input, so a password has a ceiling as well as a floor.
 MAX_PASSWORD_LENGTH = 128
@@ -136,3 +136,40 @@ class SessionSerializer(serializers.ModelSerializer[Session]):
 
     def get_current(self, session: Session) -> bool:
         return bool(session.pk == self.context["current"])
+
+
+class AccountEventSerializer(serializers.ModelSerializer[AccountEvent]):
+    """Something that happened to your account."""
+
+    class Meta:
+        model = AccountEvent
+        fields = ["action", "address", "request_id", "at"]
+        read_only_fields = fields
+        extra_kwargs = {
+            "action": {
+                "help_text": "`login`, `login_failed` (a wrong password on "
+                "`/login`), `logout` (one session or all), `refresh_reused` (a "
+                "refresh token sent twice: the session was ended), `reauth` (the "
+                "password confirmed) or `reauth_failed` (a wrong password on "
+                "`/reauth`, from one of your sessions)."
+            },
+            "address": {
+                "help_text": "The address it came from, as Pulse saw it (behind a "
+                "proxy, the one it reported); null if that was not an address."
+            },
+            "request_id": {
+                "help_text": "The `X-Request-ID` of the request, to quote in a "
+                "report. A client may choose its own, so it proves nothing."
+            },
+            "at": {"help_text": "When it happened."},
+        }
+
+
+# DRF's LimitOffsetPagination.
+class AccountEventPageSerializer(serializers.Serializer[Any]):
+    """A page of your account events, newest first."""
+
+    count = serializers.IntegerField(help_text="How many there are in all.")
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = AccountEventSerializer(many=True)
