@@ -1483,8 +1483,8 @@ pip freeze            # copy the new lines into the file they belong to
 
 `requirements.txt` if the app imports it, `requirements-dev.txt` (which starts
 with `-r requirements.txt`) if only tests or tools do. The tests cannot notice a
-package on the wrong side, because they run with both installed; CI's last step
-runs the built image for that reason.
+package on the wrong side, because they run with both installed; CI's last steps
+run the built image for that reason.
 
 ### Continuous integration
 
@@ -1500,6 +1500,7 @@ at the first failure:
 | Tests (pytest)               | `pytest -n auto --cov`, with `HYPOTHESIS_PROFILE=ci`                 |
 | Image builds (docker build)  | `docker build .`                                                     |
 | Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, sign up with an organization, log in, list its monitors, ping the worker |
+| A task sent from the command line runs (celery call) | `celery -A config call monitors.tasks.roll_up_checks` from a new container of the image, then wait up to 30 s for the worker's `rolled up` line with the printed task id |
 
 Postgres and Redis run as service containers. The steps run on the runner itself,
 where those are on `localhost` and not under their Compose names; the workflow sets
