@@ -39,6 +39,7 @@ from django_tenants.utils import schema_context
 from hypothesis import settings as hypothesis_settings
 from psycopg import sql
 from rest_framework.test import APIClient
+from tenant_schemas_celery.task import _shared_storage as tenant_cache
 
 from accounts import tokens
 from accounts.models import User
@@ -209,6 +210,14 @@ def forget_organizations() -> Iterator[None]:
     memory of their slugs. acme and globex stay."""
     yield
     middleware.forget_for_tests(keep=TENANT_SLUGS)
+
+
+@pytest.fixture(autouse=True)
+def forget_tenants_tasks_looked_up() -> Iterator[None]:
+    """tenant-schemas-celery keeps each organization a task looked up for 60 s, in
+    the process; one made in a test goes with its transaction."""
+    yield
+    tenant_cache.clear()
 
 
 def use_public() -> None:
