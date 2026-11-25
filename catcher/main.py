@@ -1,7 +1,8 @@
 """catcher: Pulse's alert inbox. It stands in for Slack or PagerDuty.
 
     POST /webhook   store a signed alert; 401 if the signature is missing or wrong;
-                    an alert_id already stored is answered 200 and not stored again
+                    an organization's alert_id already stored is answered 200 and
+                    not stored again
     GET  /          everything received, newest first
 
 Pulse signs the exact bytes it sends with HMAC-SHA256 over a shared secret
@@ -24,11 +25,23 @@ SIGNATURE_HEADER = "X-Pulse-Signature"
 
 app = FastAPI(title="catcher")
 received: list[dict[str, Any]] = []
-seen: set[int] = set()
+seen: set[tuple[str, int]] = set()
 
 
 def signature_of(body: bytes) -> str:
     return hmac.new(SECRET, body, hashlib.sha256).hexdigest()
+
+
+def repeat_key(payload: Any) -> tuple[str, int] | None:
+    """What tells a repeat: each organization counts its alerts from 1, so the
+    alert_id alone does not. None, and the payload is stored every time."""
+    if not isinstance(payload, dict):
+        return None
+    organization, alert_id = payload.get("organization"), payload.get("alert_id")
+    # bool is a kind of int in Python, and true is no alert id.
+    if not isinstance(organization, str) or type(alert_id) is not int:
+        return None
+    return organization, alert_id
 
 
 @app.post("/webhook")
@@ -46,12 +59,12 @@ async def webhook(request: Request) -> dict[str, int | bool]:
         payload: Any = json.loads(body)
     except ValueError:
         payload = body.decode(errors="replace")
-    alert_id = payload.get("alert_id") if isinstance(payload, dict) else None
-    if isinstance(alert_id, int):
-        if alert_id in seen:
+    key = repeat_key(payload)
+    if key is not None:
+        if key in seen:
             # 200, not 409: any other answer would make Pulse retry again.
             return {"stored": len(received), "duplicate": True}
-        seen.add(alert_id)
+        seen.add(key)
     received.insert(
         0,
         {
