@@ -657,6 +657,8 @@ paths:
                       expected_status: 200
                       timeout_s: 5
                       interval_s: 60
+                      time_to_detect_s: 180
+                      time_to_resolve_s: 120
                       assertions: null
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
@@ -681,6 +683,8 @@ paths:
                       expected_status: 200
                       timeout_s: 5
                       interval_s: 60
+                      time_to_detect_s: 180
+                      time_to_resolve_s: 120
                       assertions: null
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
@@ -814,6 +818,8 @@ paths:
                     expected_status: 200
                     timeout_s: 5
                     interval_s: 60
+                    time_to_detect_s: 180
+                    time_to_resolve_s: 120
                     assertions: null
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
@@ -965,6 +971,8 @@ paths:
                     expected_status: 200
                     timeout_s: 5
                     interval_s: 60
+                    time_to_detect_s: 180
+                    time_to_resolve_s: 120
                     assertions: null
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
@@ -1100,6 +1108,8 @@ paths:
                     expected_status: 200
                     timeout_s: 5
                     interval_s: 300
+                    time_to_detect_s: 900
+                    time_to_resolve_s: 600
                     assertions: null
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
@@ -1902,6 +1912,18 @@ components:
           maximum: 86400
           minimum: 10
           description: Seconds between checks, up to a day.
+        time_to_detect_s:
+          type: integer
+          readOnly: true
+          description: 'About the longest an outage goes unnoticed: an incident opens
+            after `PULSE_FAIL_THRESHOLD` failed checks in a row (3 unless the operator
+            changed it), one every `interval_s`.'
+        time_to_resolve_s:
+          type: integer
+          readOnly: true
+          description: 'About how long the incident stays open once the URL is back:
+            it resolves after `PULSE_OK_THRESHOLD` passing checks in a row (2 unless
+            the operator changed it), one every `interval_s`.'
         assertions:
           type: object
           additionalProperties:
@@ -1956,6 +1978,8 @@ components:
       - method
       - name
       - next_check_at
+      - time_to_detect_s
+      - time_to_resolve_s
       - timeout_s
       - url
     MonitorAfterPage:
