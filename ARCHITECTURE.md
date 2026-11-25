@@ -24,7 +24,7 @@ flowchart TB
     targets["<b>Monitored services</b><br/>[External systems]<br/>flaky and shop today"]
     receiver["<b>Alert receiver</b><br/>[External system]<br/>catcher, standing in for<br/>Slack or PagerDuty"]
 
-    operator -- "/signup, /login, /token/refresh, then /t/{slug}/...<br/>[JSON over HTTP, bearer token]" --> pulse
+    operator -- "/signup, /login, /token/refresh, /logout, /me/...,<br/>then /t/{slug}/...<br/>[JSON over HTTP, bearer token]" --> pulse
     visitor -- "GET /t/{slug}/status, no login:<br/>public monitors only, CORS for the<br/>organization's status_origins [JSON over HTTP]" --> pulse
     pulse -- "checks, public addresses and<br/>allow-listed targets only<br/>[HTTP GET or HEAD]" --> targets
     pulse -- "incident opened or resolved<br/>[signed webhook, HTTP POST]" --> receiver
@@ -58,9 +58,9 @@ flowchart TB
     visitor["<b>Visitor</b><br/>[Person]"]
 
     subgraph pulse ["Pulse"]
-        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login, token refresh;<br/>under /t/{slug}/,<br/>in that organization's schema: monitors,<br/>check now, uptime, incidents, status page"]
-        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s and roll_up_checks every hour"]
-        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>incidents, alerts. The tick visits every one"]
+        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login, token refresh,<br/>logout, your sessions; under /t/{slug}/,<br/>in that organization's schema: monitors,<br/>check now, uptime, incidents, status page"]
+        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour<br/>and delete_ended_sessions at 03:00 UTC"]
+        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>incidents, alerts. The tick visits every one;<br/>the session cleanup runs in public"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships<br/>tenant_template, and one schema per<br/>organization: monitors, checks, incidents, alerts")]
         backup["<b>backup</b><br/>[Container: Python, pg_dump 16]<br/>Dumps the whole database at 02:00 UTC,<br/>keeps a week of dumps in its own volume;<br/>the restore targets run in it"]
@@ -75,7 +75,7 @@ flowchart TB
     api -- "public, then SET search_path to the<br/>organization's schema [SQL, psycopg]" --> postgres
     api -- "queues send_alert, the schema<br/>in a header [Redis protocol]" --> redis
     api -- "check now<br/>[HTTP]" --> targets
-    beat -- "queues enqueue_due_checks<br/>and roll_up_checks<br/>[Redis protocol]" --> redis
+    beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>delete_ended_sessions<br/>[Redis protocol]" --> redis
     worker -- "takes tasks, queues run_check and send_alert,<br/>locks a monitor while checking it,<br/>drops the cached page [Redis protocol]" --> redis
     worker -- "the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     worker -- "scheduled checks<br/>[HTTP]" --> targets
@@ -133,7 +133,7 @@ flowchart LR
         shopredis[("<b>shop-redis</b>")]
     end
 
-    beat -- "queues the 10 s tick<br/>and the hourly roll-up" --> redis
+    beat -- "queues the 10 s tick, the hourly<br/>roll-up and the daily session cleanup" --> redis
     api -- "reads and writes" --> postgres
     api -- "status page cache, rate limit counters,<br/>queues alerts" --> redis
     worker -- "reads and writes" --> postgres
@@ -238,16 +238,16 @@ flowchart TB
         coreviews["<b>core/views.py</b><br/>[PublicAPIView]<br/>GET /health, GET /ready"]
         docs["<b>core/docs.py</b><br/>[drf-spectacular views]<br/>GET /schema, /docs (Swagger UI),<br/>/redoc: public, rate limited,<br/>the pages under a CSP"]
         openapi["<b>core/openapi.py, each app's openapi.py</b><br/>[drf-spectacular]<br/>extend_schema on every view method;<br/>shared errors (core), the slug (orgs);<br/>the generator over config/urls_schema.py"]
-        accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView]<br/>POST /signup, POST /login,<br/>POST /token/refresh"]
+        accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView, DRF APIView]<br/>POST /signup, POST /login,<br/>POST /token/refresh (public);<br/>POST /logout, POST /logout/all,<br/>GET /me/sessions, DELETE /me/sessions/{id}"]
         views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership as assignee, shape the response;<br/>CORS on the status API (with_cors)"]
         orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations,<br/>GET and PATCH /t/{slug}/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 404, 409 and 503"]
-        tasks["<b>monitors/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert"]
+        tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions, in public"]
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
-        accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session), refresh (rotation, reuse ends it)"]
+        accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person), refresh<br/>(rotation, reuse ends it), logout and ending<br/>a session, deleting ended ones"]
         orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked, schema<br/>cloned from the template, constraint names<br/>restored; active_membership, require_active_member;<br/>change_status_origins, allows_origin"]
         origins["<b>orgs/origins.py</b><br/>[Pure functions]<br/>An origin as a browser sends it, or why not"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
@@ -301,7 +301,7 @@ flowchart TB
     orgservices -. "raises SlugTaken, InvalidSlug,<br/>NotAnActiveMember, OrganizationsBusy,<br/>InvalidStatusOrigins" .-> handler
     http --> orgviews
     orgviews --> orgservices
-    accservices -. "raises EmailTaken,<br/>InvalidCredentials" .-> handler
+    accservices -. "raises EmailTaken,<br/>InvalidCredentials, InvalidRefreshToken,<br/>NoSuchSession" .-> handler
     http --> views
     views --> serializers
     serializers --> ssrf
@@ -312,6 +312,7 @@ flowchart TB
     task --> tasks
     task -. "task id, the request id from the<br/>message headers, the organization<br/>from its schema" .-> logs
     tasks --> services
+    tasks --> accservices
     tasks --> alerting
     tasks --> locks
     services --> checks
@@ -411,7 +412,7 @@ erDiagram
     ACCOUNT_EVENT {
         bigint id PK
         bigint user_id FK "cascade"
-        varchar action "login, refresh_reused; more to come"
+        varchar action "login, logout, refresh_reused; more to come"
         inet address "nullable"
         varchar request_id
         timestamptz at
@@ -489,7 +490,7 @@ erDiagram
 | `users`     | `ck_user_email_lowercase` check `email = lower(email)`                       | one account per address whatever its case      |
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_schema_name` unique `(schema_name)` | one organization per URL and per schema; a taken slug is a 409 |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
-| `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions |
+| `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 10 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; indexes on `(session_id)` and `(replaced_by_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens, and the `SET NULL` of a deleted one's successor |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
 | `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
@@ -507,7 +508,9 @@ Nothing in `public` reaches into a tenant schema: deleting a user deletes their
 sessions, refresh tokens and account events (in the database: `ON DELETE
 CASCADE`, so an SQL `DELETE` does too), and would keep their memberships, with `user_id` set to null, and their monitors, still assigned to
 those memberships. No API call deletes an account (Known limits). Deleting a
-monitor cascades to its checks, hourly sums, incidents and alerts. A check is kept
+monitor cascades to its checks, hourly sums, incidents and alerts. A session is
+kept for 30 days after it ends, then deleted by a daily task with its refresh
+tokens; a person has at most 10 open. A check is kept
 for a week and its hour's sums for 91 days, so `checks` and `check_hours` depend on
 the number of monitors and not on how long Pulse has run
 ([ADR 0024](docs/adr/0024-check-retention.md)).
@@ -541,7 +544,7 @@ sequenceDiagram
         alt wrong password or unknown email
             S-->>Operator: 401, one message for both
         else match
-            S->>DB: one transaction: INSERT session (ends in 30 days), its first refresh token's sha256, the login event
+            S->>DB: one transaction: lock the user's row (FOR NO KEY UPDATE), end the open sessions beyond the 9 most recently used, INSERT session (ends in 30 days), its first refresh token's sha256, the login event
             S->>J: issue(sub, sid, auth_time the login, via password)
             J-->>Operator: 200, JWT of 15 minutes signed HS256, and the refresh token, Cache-Control no-store
         end
@@ -592,7 +595,14 @@ the request's schema.
 
 `GET /me/organizations` is outside `/t/`: the token's session with its user (the
 statement every authenticated request makes), then the user's active memberships
-with their organizations, by name, in one query.
+with their organizations, by name, in one query. `GET /me/sessions` is the same
+statement, then the user's open sessions in one query.
+
+A login takes `SELECT ... FROM users WHERE id = ? FOR NO KEY UPDATE` first in its
+transaction: logins of one person take turns. It then reads the person's open
+sessions, most recently used first, and ends any beyond the 9th, so the new one is
+the 10th: an 11th login ends the session unused longest. NO KEY leaves inserts that
+reference the person, such as another session's events, free to go on.
 
 ### Refresh: `POST /token/refresh`
 
@@ -625,6 +635,16 @@ are on the updated row itself: in a subquery, as Django's `update()` writes a
 filter across a join, the second would still match. A revocation that commits
 between the claim and the session's `UPDATE` wins: that `UPDATE` finds the session
 revoked, and the refresh answers 401. [ADR 0030](docs/adr/0030-sessions.md).
+
+### Logout and ending a session
+
+`POST /logout`, `POST /logout/all` and `DELETE /me/sessions/<id>` each run one
+`UPDATE sessions SET revoked_at = now` (the token's session; every open one of the
+caller; the one named, if it is the caller's and open) and `INSERT` one `logout`
+event, in one transaction. Nothing else is needed: the session check of every
+request, in every process, refuses the ended session's access token from its next
+request, and the refresh claim refuses its refresh token. An id that matched no
+open session of the caller is a 404.
 
 ### Check now: `POST /t/<slug>/monitors/<id>/check/`
 
@@ -1010,7 +1030,7 @@ table after them lists every record.
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: each organization's exact list, read on every request |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 | [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone |
-| [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session |
+| [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days |
 
 ## Known limits
 
@@ -1026,7 +1046,9 @@ table after them lists every record.
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |
 | An alert whose `send_alert` message is lost stays `pending` | broker down at commit, or a worker killed mid-task | not scheduled: a periodic sweep of old pending alerts |
 | One Redis for queue, locks, cache and rate limit counters | losing it stops checks, alerts and the status page, and the API answers 500 | separate instances in production |
-| One session cannot be ended on its own | a person cannot log out, and an operator can only end every session (`make end-sessions`); a stolen access token works until it expires (15 minutes by default) or its session ends; a stolen refresh token works until its owner next refreshes (the session then ends for both), or until the session's end, 30 days after the login, if the owner never does | "Logout and session list" |
+| A stolen session can keep ending its owner's new ones | ending the thief's session one by one may lose the race; logging in and calling `POST /logout/all` at once ends it for good | "Password check, guessing limits, activity": ending another session needs a recent password |
+| A stolen access token can end its owner's sessions | until a sensitive action asks for the password again, a 15-minute token can log its owner out everywhere, as it could end each session one by one | "Password check, guessing limits, activity": `/logout/all` needs a recent password |
+| A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), the owner ends it (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login | accepted: ADR 0030 |
 | A client that refreshes twice at once, or loses a refresh's answer, logs itself out | strict reuse detection cannot tell it from a theft | accepted: ADR 0030 |
 | Checks do not follow redirects | a URL that redirects records the 3xx | not scheduled: judge every hop, ADR 0015 |
 | The rate limit is a fixed window per client address | twice the limit across a minute boundary; many addresses get many counts | accepted: ADR 0016. A proxy in front is the next layer |

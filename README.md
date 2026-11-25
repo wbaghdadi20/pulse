@@ -159,6 +159,16 @@ How to bring the data back from a backup: [docs/RESTORE.md](docs/RESTORE.md).
     docker compose -f shop/compose.yaml start shop
     ```
 
+12. When you are done, log out. It ends this session: `$TOKEN` and `$REFRESH`
+    stop working, and the next session starts with the login of step 8:
+
+    ```bash
+    curl -i -X POST localhost:8100/logout -H "Authorization: Bearer $TOKEN"
+    ```
+
+    Expected: `HTTP/1.1 204 No Content`. `-i` prints the status line, since a 204
+    has no body.
+
 ## Services and ports
 
 | Service    | Description           | URL / port on your machine                 |
@@ -272,6 +282,10 @@ has a case there.
 | `POST /signup`                              | create an account and its organization: `email`, `password`, `organization_name`, `slug`. Answers the account and `organization` (`slug`, `name`, `role`) | 201 | 400, 409, 429, 503 |
 | `POST /login`                               | exchange `email` and `password` for an access token and a refresh token: a session of 30 days | 200 | 400, 401, 429 |
 | `POST /token/refresh`                       | exchange a refresh token, once, for new tokens of the same session. No access token needed | 200 | 400, 401, 429 |
+| `POST /logout`                              | end this session: its access and refresh tokens stop working | 204 | 401 |
+| `POST /logout/all`                          | end every session of yours, this one included     | 204     | 401           |
+| `GET /me/sessions`                          | your open sessions, most recently used first: `[{"id", "label", "created_at", "last_used_at", "expires_at", "current"}]`. Not paginated | 200 | 401 |
+| `DELETE /me/sessions/<id>`                  | end one of your sessions, the current one too     | 204     | 401, 404      |
 | `GET /me/organizations`                     | the organizations you are a member of, by name: `[{"slug", "name", "role"}]`, `[]` for none. Not paginated | 200 | 401 |
 | `GET /t/<slug>/`                            | your organization: `slug`, `name`, your `role`, `created_at`, `status_origins` | 200 | 404 |
 | `PATCH /t/<slug>/`                          | replace `status_origins`, the websites whose pages may read the status API (_Status page_). Any member: every member is an owner until roles come. `slug` and `name` cannot change | 200 | 400, 404 |
@@ -316,6 +330,22 @@ Conventions:
   twice at once, or that loses a refresh's answer and tries again with the old
   token: it must log in again. Every 401 of `/token/refresh` is the same
   `{"detail": "Invalid or expired refresh token."}`.
+- **Logging out, and your sessions.** `POST /logout` ends the session of the
+  access token sent; `POST /logout/all` ends every session of yours, this one
+  included. `GET /me/sessions` lists the open ones: one per login, labelled with
+  the User-Agent it was sent with, `current` for this token's. `DELETE
+  /me/sessions/<id>` ends one, which is how a lost laptop is cut off from your
+  phone. An id that is unknown, already ended or someone else's is the same 404.
+  An ended session's access and refresh tokens answer 401 from their next
+  request. Each of the three writes a `logout` account event. If a session you
+  ended comes back, or yours keep being ended, someone holds a session of yours
+  and is ending the others: log in and, with that login's token, call
+  `POST /logout/all` straight away, which ends theirs too.
+- **At most 10 sessions a person.** An 11th login ends the session unused longest
+  (the oldest `last_used_at`, which a login and a refresh set), rather than being
+  refused. Its tokens then answer 401, and the api logs
+  `session ended by the limit of 10` at INFO with the user id and session id.
+  [ADR 0030](docs/adr/0030-sessions.md).
 - **`make end-sessions`** ends every open session at once and prints how many.
   Every token of those sessions answers 401 from its next request, and everyone
   logs in again. No account event is written: those record what a person did; the
@@ -1166,6 +1196,28 @@ What a reader of the API sees:
 `PULSE_RAW_CHECK_DAYS` (default 7) is how long raw checks are kept; a window up
 to that long is always computed from them. Options, measurements and what it
 costs: [ADR 0024](docs/adr/0024-check-retention.md).
+
+### Ended sessions
+
+A session that was logged out, ended or expired is kept for 30 days, then deleted
+with its refresh tokens; account events stay. Beat queues the job every day at
+03:00 UTC (`accounts.tasks.delete_ended_sessions`), and a worker runs it, in
+`public`. Its one line per run, in the worker's log:
+
+```bash
+docker compose logs worker | grep "ended sessions"
+```
+
+It prints lines such as `deleted 3 ended sessions`. To run it now: a Django
+shell in `api` or `worker` (type one of them) queues the task from `public`, and
+the worker runs it within a second. The shell first prints how many objects it
+imported, which can be ignored.
+
+```bash
+docker compose exec {api|worker} python manage.py shell -c "from accounts.tasks import delete_ended_sessions; delete_ended_sessions.delay()"
+```
+
+Run twice, the second deletes nothing.
 
 ## Logs
 
