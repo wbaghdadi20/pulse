@@ -16,7 +16,8 @@ from orgs import services
 from orgs.models import Organization
 from orgs.services import _compose
 
-pytestmark = pytest.mark.django_db
+# As manage.py does.
+pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 

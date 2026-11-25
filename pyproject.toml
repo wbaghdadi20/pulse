@@ -16,6 +16,9 @@ addopts = "--reuse-db"
 # mutants/) test the original code instead of the mutated copy.
 pythonpath = ["."]
 django_find_project = false
+markers = [
+    "starts_in_public: the test starts in public, as a worker and manage.py do, not in acme",
+]
 
 [tool.coverage.run]
 source = ["accounts", "core", "monitors", "orgs"]
