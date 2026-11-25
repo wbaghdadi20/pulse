@@ -442,3 +442,38 @@ def made(directory: Path) -> str:
     dump = backup.dump(directory, 7)
     assert dump is not None
     return dump.path.name
+
+
+# Copies elsewhere
+
+
+def test_export_copies_the_dumps_a_folder_lacks_and_import_brings_one_back(
+    db, directory, tmp_path
+):
+    name = made(directory)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    assert backup.export(directory, elsewhere).startswith("1 copied")
+    assert backup.export(directory, elsewhere).startswith("0 copied")
+    copy = elsewhere / name
+    assert copy.read_bytes() == (directory / name).read_bytes()
+    assert copy.stat().st_mode & 0o777 == 0o600
+
+    (directory / name).unlink()  # the disk is lost
+    assert (
+        backup.import_dump(directory, copy) == f"{name} imported: make backups lists it"
+    )
+    assert backup.dumps(directory)[0].path.name == name
+    assert (directory / name).stat().st_mode & 0o777 == 0o600
+    with pytest.raises(backup.Refused, match="already in"):
+        backup.import_dump(directory, copy)
+
+
+def test_only_a_dump_of_this_database_is_imported(db, directory, tmp_path):
+    other = tmp_path / "pulse_loadtest-20261125T020000Z.dump"
+    other.write_bytes(b"x")
+
+    with pytest.raises(backup.Refused, match=f"is not a dump of {db}"):
+        backup.import_dump(directory, other)
+    assert backup.dumps(directory) == []

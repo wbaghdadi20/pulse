@@ -4,6 +4,8 @@
                                                every PULSE_BACKUP_INTERVAL_HOURS
     python3 backup.py dump                     one dump now
     python3 backup.py list                     the dumps, oldest first, with time and size
+    python3 backup.py export FOLDER            copy the dumps not yet there into FOLDER
+    python3 backup.py import FILE              copy one dump in from elsewhere
 
 It reaches Postgres through libpq's variables (PGHOST, PGUSER, PGPASSWORD,
 PGDATABASE) and its tools: pg_dump, pg_restore, psql. Why:
@@ -14,6 +16,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -305,6 +308,57 @@ def megabytes(size: int) -> str:
     return f"{size / 1_000_000:.1f} MB"
 
 
+# Copies elsewhere
+
+
+def copy_file(source: Path, target: Path, owner: int, group: int) -> None:
+    """Whole or not at all: under a temporary name, then renamed; mode 0600."""
+    partial = target.with_name(f".{target.name}.partial")
+    try:
+        shutil.copyfile(source, partial)
+        os.chown(partial, owner, group)
+        partial.chmod(0o600)
+        fsync(partial)
+        partial.rename(target)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def export(directory: Path, target: Path) -> str:
+    """Copy the dumps the target folder does not have yet into it, owned by the
+    folder's owner."""
+    if not target.is_dir():
+        raise Refused(f"No folder {target}")
+    folder = target.stat()
+    copied = []
+    with exclusive(directory):
+        for found in dumps(directory):
+            there = target / found.path.name
+            if there.exists() and there.stat().st_size == found.size:
+                continue
+            copy_file(found.path, there, folder.st_uid, folder.st_gid)
+            copied.append(found.path.name)
+    return f"{len(copied)} copied" + "".join(f"\n  {n}" for n in copied)
+
+
+def import_dump(directory: Path, source: Path) -> str:
+    """Copy one dump of this database into the directory, as if it had been made
+    here. Refused if one of that name is there."""
+    match = NAME.fullmatch(source.name)
+    if not match or match["database"] != database() or not source.is_file():
+        raise Refused(
+            f"{source.name} is not a dump of {database()} "
+            f"(named {database()}-<UTC time>.dump)"
+        )
+    target = directory / source.name
+    with exclusive(directory):
+        if target.exists():
+            raise Refused(f"{target.name} is already in {directory}")
+        owner = directory.stat()
+        copy_file(source, target, owner.st_uid, owner.st_gid)
+    return f"{target.name} imported: make backups lists it"
+
+
 # Talking to Postgres
 
 PSQL = ["psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "--no-password"]
@@ -409,6 +463,8 @@ def main(argv: Sequence[str], environ: Mapping[str, str] = os.environ) -> int:
 def run_command(command: str, args: Sequence[str]) -> str:
     commands: dict[str, tuple[int, Callable[..., str]]] = {
         "list": (0, lambda: listing(DIRECTORY)),
+        "export": (1, lambda folder: export(DIRECTORY, Path(folder))),
+        "import": (1, lambda file: import_dump(DIRECTORY, Path(file))),
     }
     if command not in commands or len(args) != commands[command][0]:
         raise Refused(f"usage: see the top of {__file__}")
