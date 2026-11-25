@@ -1,6 +1,6 @@
 # 26. One Postgres schema per organization, with django-tenants
 
-- Status: accepted
+- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.6)
 - Date: 2026-11-19 (ticket 1, subtask 1.1, the spike), accepted 2026-11-20 (subtask 1.2)
 
 ## Context
@@ -151,7 +151,7 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 | --- | --- | --- |
 | Creating a tenant < 2 s | 0.16 s, either way | met |
 | Tick at 100 tenants < 1 s | 0.35 s in-process, 0.38 to 0.52 s on the worker | met |
-| Suite < 2x today | in 1.2: parallel 1.2x to 1.6x, serial 1.8x. After its corrections: parallel 1.2x; serial 1.9x to 2.4x with 197 tests more (780 against 583), 1.4x to 1.8x per test | parallel met; serial missed in 3 of 6 runs, not yet decided whether that reopens anything |
+| Suite < 2x today, on the parallel run (_Amended 2026-11-24_) | in 1.2: parallel 1.2x to 1.6x, serial 1.8x. After its corrections: parallel 1.2x; serial 1.9x to 2.4x with 197 tests more (780 against 583), 1.4x to 1.8x per test. In 1.6: parallel 1.0x to 1.2x against this baseline, 2.1x against `main` timed the same day; serial 2.5x to 2.6x | met against this baseline; against `main` the same day, for the owner (_Amended 2026-11-24_) |
 | No test passes alone but fails in parallel | the same result in every run, serial and parallel | met |
 
 ## Consequences
@@ -195,6 +195,40 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
   whose schema is no organization's ran in `public` (the library's lookup fails in
   a signal receiver, which Celery only logs): `orgs.worker.OrganizationTask` fails it.
 - Tests run inside acme, the tick's, roll-up's and `migrate_all`'s in `public`;
-  see `tests/conftest.py`. The load test (LOADTEST.md) waits for subtask 1.6.
+  see `tests/conftest.py`.
+- The load test runs in one organization, `loadtest`; against `main` the monitor
+  list keeps 97% of its requests a second (LOADTEST.md, _Organizations_).
 - No incompatibility with Django 6.1.2 or Celery 5.7.0; tenant-schemas-celery's
   `datetime.utcnow()` warns on Python 3.14, once per test where a task loads its tenant.
+
+## Amended 2026-11-24 (ticket 1, subtask 1.6)
+
+**The suite's threshold is measured on the parallel run**, `pytest -n auto`, as CI
+runs it: decided by the owner. The serial times are kept as information. Which
+baseline counts is for the owner to decide:
+
+| Measured on 2026-11-24, one session | `main` at `2631053` (598 tests) | tenancy, subtask 1.6 (1025 tests) | Ratio |
+| --- | --- | --- | --- |
+| Parallel, test databases kept | 3.78, 3.78, 3.81, 4.63 s | 7.87, 8.13 s | 2.1x |
+| Parallel, new test databases | 4.48, 7.34 s | 10.96 s | 1.5x to 2.4x |
+| Serial | 11.79, 11.81 s | 29.89, 30.59 s | 2.5x to 2.6x |
+| Parallel, per test | 6.4 ms | 7.8 ms | 1.2x |
+
+Against the spike's baseline in _Measurements_ (`main` at `215f96e`, 583 tests,
+measured on 2026-11-19), the parallel run is 1.0x to 1.2x and the serial run 2.5x to 2.6x.
+`main`'s serial time is the same as then (11.8 s against 11.97 s), but its parallel
+time is about half the spike's: the spike's parallel baseline does not reproduce
+today. So against the spike's baseline the threshold is met. Against `main` timed
+in the same session it is just missed, with 1.7 times as many tests, at 1.2x per
+test. Verdict: for the owner.
+
+**The cost of a request, measured.** The load test against `main` before
+organizations, the same machine and session, two runs each, with all data in one
+organization so every table is as big as before: `GET /t/<slug>/monitors/` served
+97% of `main`'s requests a second (the pass mark was 90%), and every endpoint of
+the mix 97%. A logged-in request makes one statement more, the `SET search_path`
+(the monitor list 4 against 3, uptime over 7 days 4 against 3, over 30 days 5
+against 4 with nothing rolled up, as in the load test, 7 against 6 once hours are),
+and a cached status page none, 0 against 0. Inside Django a logged-in request
+takes about 0.6 ms more. Both marks hold, so this decision stands; numbers
+and method in LOADTEST.md, _Organizations: what entering a schema costs_.
