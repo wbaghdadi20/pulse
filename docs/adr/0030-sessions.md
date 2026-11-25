@@ -1,6 +1,7 @@
 # 30. Sessions: 30 days fixed, access tokens of 15 minutes, refresh tokens that work once
 
-- Status: accepted, amended 2026-11-25 (Logout and session list)
+- Status: accepted, amended 2026-11-25 (Logout and session list) and 2026-11-25
+  (Password check, guessing limits, activity)
 - Date: 2026-11-25 (Rotating sessions)
 
 ## Context
@@ -177,4 +178,85 @@ Known until "Password check, guessing limits, activity":
   password the thief cannot come back. That ticket closes the gap: ending a
   session other than one's own will need a password typed in the last 5 minutes,
   which a token from a refresh never carries, so a stolen session cannot end its
-  owner's new login while the new login can end it.
+  owner's new login while the new login can end it. (Both closed: see the
+  amendment below.)
+
+## Amended 2026-11-25 (Password check, guessing limits, activity)
+
+A sensitive action now needs the password typed in the last 5 minutes.
+
+- **Read from the access token**, like GitHub's "sudo mode": a password login or
+  an explicit confirmation covers 5 minutes of work, instead of the password sent
+  with each sensitive request. The token is signed, so the check needs no query.
+- **Two times, kept apart.** `auth_time` is the last login with the password (the
+  session's `created_at`); `reauth_time` is the last confirmation, a claim only
+  `POST /reauth` writes. A token is a recent password when its `via` is
+  `password` and the later of the two is at most 5 minutes old (in whole seconds,
+  as the claims are). A login's token counts for 5 minutes without any `/reauth`.
+- **What a refresh never carries.** A refresh changes neither time and writes no
+  `reauth_time`, and its tokens say `via: refresh`, so they never count, however
+  soon after the login or the confirmation. A stolen refresh token can never
+  inherit a recent password. `verify` refuses a token with `reauth_time` and
+  `via: refresh`, or a `reauth_time` before `auth_time` or after `iat`: Pulse never
+  issues one.
+- **`POST /reauth`** checks the caller's password with `check_password` and answers
+  a new access token of the same session: the login's `auth_time`, `reauth_time`
+  now, `via: password`. It writes a `reauth` event and moves `last_used_at`, only
+  while the session is still open (otherwise 401: an ending that committed
+  meanwhile wins). The refresh token does not change. A wrong password is 403
+  `invalid_password` and a `reauth_failed` event with the address, so the owner
+  sees someone holding one of their sessions guessing; it counts against that
+  session's limit of wrong passwords (ADR 0016). `/login` and `/reauth` are left
+  out of `ATOMIC_REQUESTS`, as `/token/refresh`, so a failure's event commits
+  although the answer is an error.
+- **One shared check**, in `accounts/permissions.py`, with one answer: 403
+  `{"detail": "Confirm your password.", "code": "reauth_required"}`.
+  - A view whose need is known from the request alone sets
+    `permission_classes = sensitive(*role_checks)`: the defaults
+    (`IsAuthenticated`, `IsMember`), its role checks, then `RecentPassword`. So a
+    missing token is a 401, a non-member a 404, a role that may not act gets that
+    role's 403, and only then the password is asked for. Without a token
+    `RecentPassword` answers 401 itself, wherever it is listed, and a test walks
+    every route to check each view that uses it lists it last after the defaults.
+  - A view whose need depends on the request, as ending another session, returns
+    `sensitive()`'s classes from `get_permissions` when it applies.
+  - A need that is known only after a lookup (removing an admin rather than a
+    member, say) calls `require_recent_password(request)` after the lookup and
+    before any change. The permission calls the same function; there is no other
+    check.
+- Applied here to `POST /logout/all`, and to `DELETE /me/sessions/<id>` when the id
+  is not the token's own session, checked before the lookup: without a recent
+  password any other id is the 403, real or not, and with one the 404 of an
+  unknown, ended or someone else's id is unchanged. Other methods on that URL
+  answer 405 as before. Ending one's own session and `POST /logout` need only the
+  token.
+- **Activity.** `GET /me/activity` lists the caller's account events, newest first,
+  with limit and offset. `/login` writes `login_failed` for a wrong password on an
+  existing account, nothing for an unknown email. Any valid token of the person
+  can read it, a refreshed one included: someone holding a stolen session sees
+  the addresses of the owner's logins. Events are never deleted yet, and
+  `login_failed` is the one an anonymous caller can cause, up to 10 a minute per
+  email; `request_id` is whatever `X-Request-ID` the client sent, if it sent one.
+
+| Where the recent-password check lives | Gives | Costs |
+| --- | --- | --- |
+| **A DRF permission, raising a domain error that the central handler turns into the 403** | declared on the view like any other permission; one place for the rule (`services.password_is_recent`) and the answer | a view whose need depends on the request (ending another session) picks its permissions in `get_permissions` |
+| A check called inside each view or service | any condition | each ticket would write its own call, and could forget it or place it after a lookup |
+| A second permission for "another session" | no `get_permissions` | two checks to keep alike, and a later ticket could copy the wrong one |
+
+| Ending another session | Gives | Costs |
+| --- | --- | --- |
+| **Needs a recent password; one's own does not** | a thief with a refreshed token can no longer end the owner's new login, while the owner's fresh login ends the thief's | after 5 minutes the owner confirms the password to end a lost device's session |
+| Only the token, as before | no confirmation | the race the amendment above documented |
+
+Both gaps the amendment above left are closed: a stolen access token can no
+longer log its owner out everywhere unless it is from a password login less than
+5 minutes old, and a thief holding a refreshed token cannot end the owner's new
+sessions, while the owner's new login, or a confirmation on any session of the
+owner's, can end the thief's. Wrong passwords elsewhere cannot stop that
+confirmation: `/reauth` counts them per session (ADR 0016), and only the limit
+per address, shared with `/login`, applies across sessions. What remains: a token
+from a password login, for the rest of its 5 minutes, can do any sensitive action;
+that is the window of the check itself. Someone failing at `/login` on the email
+can keep a fresh login waiting, minute by minute, so an owner with no open session
+left may not get in while that goes on.

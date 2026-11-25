@@ -282,10 +282,12 @@ has a case there.
 | `POST /signup`                              | create an account and its organization: `email`, `password`, `organization_name`, `slug`. Answers the account and `organization` (`slug`, `name`, `role`) | 201 | 400, 409, 429, 503 |
 | `POST /login`                               | exchange `email` and `password` for an access token and a refresh token: a session of 30 days | 200 | 400, 401, 429 |
 | `POST /token/refresh`                       | exchange a refresh token, once, for new tokens of the same session. No access token needed | 200 | 400, 401, 429 |
+| `POST /reauth`                              | confirm your `password`: an access token of this session that allows, for 5 minutes, the actions that need a recent password. `{"access_token", "token_type", "expires_in"}` | 200 | 400, 401, 403, 429 |
 | `POST /logout`                              | end this session: its access and refresh tokens stop working | 204 | 401 |
-| `POST /logout/all`                          | end every session of yours, this one included     | 204     | 401           |
+| `POST /logout/all`                          | end every session of yours, this one included. Needs a recent password | 204 | 401, 403 |
 | `GET /me/sessions`                          | your open sessions, most recently used first: `[{"id", "label", "created_at", "last_used_at", "expires_at", "current"}]`. Not paginated | 200 | 401 |
-| `DELETE /me/sessions/<id>`                  | end one of your sessions, the current one too     | 204     | 401, 404      |
+| `DELETE /me/sessions/<id>`                  | end one of your sessions, the current one too. Another than the current one needs a recent password | 204 | 401, 403, 404 |
+| `GET /me/activity?limit&offset`             | what happened to your account, newest first: `{"count", "next", "previous", "results": [{"action", "address", "request_id", "at"}]}` (paginated) | 200 | 401 |
 | `GET /me/organizations`                     | the organizations you are a member of, by name: `[{"slug", "name", "role"}]`, `[]` for none. Not paginated | 200 | 401 |
 | `GET /t/<slug>/`                            | your organization: `slug`, `name`, your `role`, `created_at`, `status_origins` | 200 | 404 |
 | `PATCH /t/<slug>/`                          | replace `status_origins`, the websites whose pages may read the status API (_Status page_). Any member: every member is an owner until roles come. `slug` and `name` cannot change | 200 | 400, 404 |
@@ -337,10 +339,33 @@ Conventions:
   /me/sessions/<id>` ends one, which is how a lost laptop is cut off from your
   phone. An id that is unknown, already ended or someone else's is the same 404.
   An ended session's access and refresh tokens answer 401 from their next
-  request. Each of the three writes a `logout` account event. If a session you
-  ended comes back, or yours keep being ended, someone holds a session of yours
-  and is ending the others: log in and, with that login's token, call
-  `POST /logout/all` straight away, which ends theirs too.
+  request. Each of the three writes a `logout` account event. `POST /logout/all`
+  and ending a session other than the current one need a recent password (next
+  point): a token from a refresh cannot end your other sessions, so a stolen
+  session cannot end your new login, while your new login can end it.
+- **A recent password.** Some actions need your password typed in the last 5
+  minutes: so far `POST /logout/all` and ending another of your sessions; later,
+  deleting an organization or changing its members. A password login allows them
+  for 5 minutes. A token from `/token/refresh` never does, however soon after the
+  login. Without one, the answer is 403
+  `{"detail": "Confirm your password.", "code": "reauth_required"}`; then
+  `POST /reauth` with `{"password": ...}` answers a new access token of the same
+  session that allows them for 5 minutes (a wrong password is 403
+  `{"detail": "Wrong password.", "code": "invalid_password"}`), and you send the
+  action again with it. For `DELETE /me/sessions/<id>` the check comes before
+  the lookup: without a recent password any other id is that 403, with one the
+  404 above. Each confirmation writes a `reauth` account event, each wrong
+  password a `reauth_failed` one.
+  [ADR 0030](docs/adr/0030-sessions.md).
+- **Your activity.** `GET /me/activity` lists your account events, newest first,
+  20 a page by default and at most 100 (`?limit`, `?offset`): `login`,
+  `login_failed` (a wrong password on `/login` for your email), `logout`,
+  `refresh_reused` (a refresh token sent twice, which ended its session),
+  `reauth` and `reauth_failed` (a wrong password on `/reauth`, from one of your
+  sessions), each with the address and the request id, whichever organization
+  you were in. An email without an account records nothing. Any token of yours
+  can read it, so someone holding a stolen session sees your addresses until you
+  end it.
 - **At most 10 sessions a person.** An 11th login ends the session unused longest
   (the oldest `last_used_at`, which a login and a refresh set), rather than being
   refused. Its tokens then answer 401, and the api logs
@@ -380,9 +405,14 @@ Conventions:
   `PULSE_ALLOWED_PRIVATE_HOSTS`. Redirects are not followed: a 3xx is the result.
   [ADR 0015](docs/adr/0015-ssrf-guard.md).
 - **Rate limits** are per client address and per clock minute: 60 requests on the
-  API, 5 on `/login` and `/signup` together. Over the limit is a 429 with
-  `Retry-After`. `/health` and the status page are not limited. One count per
-  client, however many organizations it calls.
+  API, 5 on `/login`, `/reauth` and `/signup` together. And for wrong passwords:
+  after 10 in a minute on `/login` for one email, from any number of addresses,
+  every login on it, the right password too, is a 429 until the minute ends;
+  after 10 on `/reauth` for one session, that session's `/reauth` is. Nothing
+  outlives the minute: the owner gets in a minute after the failures stop, and
+  their open sessions keep working and can still confirm the password. Over a
+  limit is a 429 with `Retry-After`. `/health` and the status page are not limited. One
+  count per client, however many organizations it calls.
   [ADR 0016](docs/adr/0016-rate-limiting.md).
 
 - **Invalid input returns 400** with one message per field. That is DRF's
@@ -1577,7 +1607,8 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login` or `/token/refresh`. 60–86400, default `900`. The session itself lasts 30 days, fixed. |
 | `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api`). Default: none. |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
-| `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login` and `/signup` together. 1–60, default `5`. |
+| `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together. 1–60, default `5`. |
+| `PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE` | Wrong passwords a minute on `/login` for one email, from every address together, and on `/reauth` for one session. Over it, even the right password waits for the next minute. 1–60, default `10`. |
 | `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. |
 
 Parsing is done by the typed readers in `config/env.py` (`env_str`, `env_bool`,
@@ -1658,7 +1689,16 @@ variable's name. `tests/config/` covers them with Hypothesis.
   revoked because one of its refresh tokens was sent twice (a `refresh token
   reused` warning in the api's log). Log in again.
 - **429 Too Many Requests**: the rate limit. `Retry-After` says how many seconds
-  are left in the minute.
+  are left in the minute. A 429 on `/login` with the right password, from an
+  address that has not tried 5 times: someone has made 10 wrong guesses at that
+  email this minute. `GET /me/activity`, once logged in, shows them as
+  `login_failed` with their addresses. On `/reauth`, a 429 is either 5 attempts
+  from this address this minute (with `/login` and `/signup`), or 10 wrong
+  passwords on this session (`reauth_failed` in the activity).
+- **403 `reauth_required`**: the action needs a password typed in the last 5
+  minutes, and the token came from a refresh, or from a login or a `/reauth`
+  longer ago.
+  `POST /reauth` with the password, then send it again with the new token.
 - **`password authentication failed for user`**: Postgres only applies `POSTGRES_PASSWORD`
   when its data volume is first created. If you changed the password in `.env` later,
   reset the database with `docker compose down -v` (deletes all data), then

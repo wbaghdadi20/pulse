@@ -1,6 +1,7 @@
 # 16. A fixed-window rate limit, counted in Redis, applied by DRF throttles
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2)
+- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2) and 2026-11-25
+  (Password check, guessing limits, activity)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -66,7 +67,9 @@ views change. `tests/core/test_rate_limit.py` swaps one in to show it.
 - The limit is per address. Users behind one NAT share a count; an attacker with
   many addresses, or an IPv6 /64, gets many counts.
 - There is no lockout per account. It would stop guessing from many addresses,
-  and it would let anyone who knows an email lock its owner out.
+  and it would let anyone who knows an email lock its owner out. (Since the
+  amendment of 2026-11-25, wrong passwords are slowed per email at `/login` and
+  per session at `/reauth`, and nothing is kept past the minute.)
 - DRF runs throttles after authentication. A request without a valid token to a
   protected endpoint is refused with 401 and not counted. That refusal costs a
   signature check and no query.
@@ -80,3 +83,51 @@ The default cache's keys now start with the organization's schema
 ([ADR 0026](0026-schema-per-tenant.md)). The counters use a cache alias of their
 own, `ratelimit`, on the same Redis without that prefix: a client has one count
 per minute however many organizations it calls (ticket 1, TEN-4).
+
+## Amended 2026-11-25 (Password check, guessing limits, activity)
+
+Many addresses could guess one account's password: each had its own count.
+
+- `/reauth` counts with `/login` and `/signup` under
+  `PULSE_AUTH_RATE_LIMIT_PER_MINUTE`, per address (`AuthRateThrottle`).
+- **Wrong passwords on `/login` also count per email**, from every address
+  together: `PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE`, default 10, 1 to 60
+  (`pulse.E013`). Over it, every login on that email is a 429 with `Retry-After`
+  until the clock minute ends, the right password included.
+- **Wrong passwords on `/reauth` count per session**, under the same number: the
+  key is the token's `sid`. Over it, that session's `/reauth` is a 429 until the
+  minute ends. They are not counted with `/login`'s (below).
+- **Slow down, never lock.** Both counts are the same fixed window: nothing
+  outlives the minute, so failures stop mattering a minute after they stop. The
+  owner's open sessions are not touched.
+- **Counted before the check, given back after a right one.** `fixed_window`
+  increments the counter before the password is checked, and `give_back`
+  decrements it when the password was right. Counting only after a failure would
+  let attempts sent at once all read the same count and all be checked; with the
+  increment first, at most the limit are, however many arrive together.
+- **An unknown email counts the same**, and its 429 is the same: otherwise the
+  limit would tell which emails have an account.
+- **The email key holds no email**: `rl:email:<HMAC-SHA256 of the lowercased email
+  with DJANGO_SECRET_KEY>:<minute>`. A plain sha256 of an email can be confirmed
+  by hashing a guessed email; with the key, a copy of Redis says nothing about who
+  was guessed at. Changing the key only restarts the counts. The session key,
+  `rl:reauth:<sid>:<minute>`, names a session id, which is no secret on its own.
+- The checks are in `accounts/services.py`, not throttles: a DRF throttle runs
+  before the view and cannot know whether the password was right.
+
+| Counting wrong passwords | Gives | Costs |
+| --- | --- | --- |
+| **Increment first, give back on a right password** | attempts at once cannot exceed the limit | a right password is counted until it is given back: more than 10 right logins of one email at the same instant can get a 429; Django's `incr` and `decr` are an `EXISTS` and an `INCRBY` each, and if the key expires between them `give_back` leaves a key of -1 without expiry, for a minute nobody reads again |
+| Count failures only, after the check | one command | 100 guesses sent together from 100 addresses all pass a count of 0 |
+| A lockout, or a growing delay kept past the minute | stops a slow guess | anyone can keep its owner out, for as long as they keep failing |
+
+| What `/reauth`'s wrong passwords count against | Gives | Costs |
+| --- | --- | --- |
+| **The session (`sid`)** | no failure anywhere else, at `/login` or on another session, can stop the owner confirming the password on their own session | a thief holding a session gets 10 guesses a minute there, on top of the 10 of `/login` |
+| The caller's email, with `/login`'s | 10 wrong passwords a minute in all, per account | anyone who knows the email and fails 10 times a minute at `/login` blocks the owner's `/reauth` and fresh login together, so the owner cannot end a thief's refreshed session for as long as it lasts (tried on the running stack) |
+| The caller's email, apart from `/login`'s | a login flood no longer blocks `/reauth` | a thief flooding `/reauth` on their stolen session blocks the owner's `/reauth` too |
+
+Known: someone who keeps failing at `/login` on a known email keeps every login on
+it waiting, minute by minute, for as long as they go on; the owner's open sessions
+keep working and can still confirm the password. Across a minute boundary up to
+twice the limit are checked, as for the limit per address.

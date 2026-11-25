@@ -11,7 +11,7 @@ ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiti
 | 1 | [Using the API without logging in](#1-using-the-api-without-logging-in) | a token on every endpoint |
 | 2 | [Reading and changing someone else's monitor (IDOR)](#2-reading-and-changing-someone-elses-monitor-idor) | every lookup filtered by owner |
 | 3 | [Making Pulse call internal addresses (SSRF)](#3-making-pulse-call-internal-addresses-ssrf) | resolve, judge the address, connect to it |
-| 4 | [Guessing passwords](#4-guessing-passwords) | 5 attempts a minute per address |
+| 4 | [Guessing passwords](#4-guessing-passwords) | 5 attempts a minute per address; 10 wrong passwords a minute per email, and per session on `/reauth` |
 | 5 | [Setting the owner from the body (mass assignment)](#5-setting-the-owner-from-the-body-mass-assignment) | nothing to fix; pinned by a test |
 | 6 | [SQL injection](#6-sql-injection) | bound parameters |
 | 7 | [Reading a status page from another site (CORS)](#7-reading-a-status-page-from-another-site-cors) | an exact list per organization, no credentials |
@@ -52,6 +52,22 @@ credentials at all.
   with the address it came from. Someone else's session id answers the same 404 as
   an unknown one, and no endpoint takes a user id: the person is always the
   token's.
+- **A token alone is not enough for a sensitive action.** `POST /logout/all`, and
+  ending a session other than one's own, need the password typed in the last 5
+  minutes: at a password login, or confirmed with `POST /reauth`. Otherwise the
+  answer is 403 `reauth_required`, before the session named in the URL is looked
+  up. A token from `/token/refresh` never counts, so someone holding a stolen
+  refresh token, or an access token older than 5 minutes, can end only the
+  session they hold, never the owner's new login, while the owner's new login, or
+  a `/reauth` on any of the owner's sessions, can end theirs. Wrong passwords
+  elsewhere do not block that `/reauth`: it counts them per session. One
+  permission, `accounts.permissions.RecentPassword`, makes the check for every
+  such action, the later tickets' included ([ADR 0030](docs/adr/0030-sessions.md)).
+- **Each person sees their own account's activity.** `GET /me/activity` lists
+  logins, wrong passwords on their email (`login_failed`) and on their sessions
+  (`reauth_failed`), logouts, reused refresh tokens and confirmations, each with
+  the address it came from. The address is stored for that view only, and never
+  logged with an email.
 - A person has at most 10 open sessions: the 11th login ends the one unused
   longest, logged at INFO with the user id and session id, so forgotten logins do
   not pile up. Logins of one person take turns on a lock of their row, taken only
@@ -75,7 +91,10 @@ credentials at all.
 - A missing, malformed, expired or forged token, one whose session ended, or one
   whose account was deleted, answers 401 with `WWW-Authenticate: Bearer`.
 - An unknown email and a wrong password get the same 401 and the same body, and
-  take the same time: Django hashes a password even when the email is unknown.
+  take about the same time: Django hashes a password even when the email is
+  unknown. A wrong password on an existing account also writes its `login_failed`
+  event, about a millisecond more (measured from outside: 48.9 ms against 48.1 ms,
+  medians of 48).
 
 **The test.** `tests/accounts/test_authentication.py` walks the URL configuration:
 every route answers 401 without a token for every method, and the routes that do
@@ -88,7 +107,12 @@ one refresh token from several connections at once: exactly one gets tokens, and
 the session ends once. `test_logout.py` and `test_session_list.py` cover logging
 out, ending a session, and that another person's session is a 404 and stays open;
 `test_session_limit.py` sends 12 logins of one person at once, on their own
-connections, and 10 sessions stay open.
+connections, and 10 sessions stay open. `test_recent_password.py` covers a login
+exactly 5 minutes and 5 minutes and a second old, a refresh a minute after the
+login, a confirmation that old, and a thief's refreshed token trying to end the
+owner's new session: 403, and the owner's session still refreshes.
+`test_reauth.py` covers `/reauth`, and `test_activity.py` that a person sees only
+their own events.
 
 ## 2. Reading and changing someone else's monitor (IDOR)
 
@@ -280,8 +304,8 @@ About 1,300 guesses a minute from one laptop, limited only by the cost of argon2
 increment in Redis (`core/ratelimit.py`), applied by DRF throttles
 (`core/throttling.py`):
 
-- `/login` and `/signup`: `PULSE_AUTH_RATE_LIMIT_PER_MINUTE`, default 5. Signup is
-  included because each one costs a password hash.
+- `/login`, `/reauth` and `/signup`: `PULSE_AUTH_RATE_LIMIT_PER_MINUTE`, default 5.
+  Signup is included because each one costs a password hash.
 - The rest of the API: `PULSE_RATE_LIMIT_PER_MINUTE`, default 60.
 - Over the limit: 429 with `Retry-After`, the seconds left in the minute. A blocked
   login never reaches the password check.
@@ -305,6 +329,77 @@ health during the block: 200
 **The test.** `tests/core/test_rate_limit.py`: the sixth login in a minute is a 429
 with `Retry-After`, a forged `X-Forwarded-For` does not reset the count, and the
 window arithmetic is tested with the clock passed in.
+
+### From many addresses
+
+**Attack.** The limit above is per address. With many addresses (a botnet, an
+IPv6 /64), each gets its own 5 a minute, all on one account.
+
+**What I tried.** Eleven wrong passwords for one account, each from its own
+address, within a minute, then the right one from a twelfth. Against the runtime
+image with `PULSE_NUM_PROXIES=1`, so `X-Forwarded-For` played the address.
+
+**What happened before.** No count saw more than one attempt:
+
+```
+401 401 401 401 401 401 401 401 401 401 401      <- eleven addresses, one each
+right password, 12th address: 200
+```
+
+**The fix.** Wrong passwords on `/login` also count per email, from every address
+together: `PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE`, default 10. Wrong passwords on
+`/reauth`, which needs a token, count per session under the same number.
+
+- Over it, every attempt on that email is a 429 with `Retry-After` until the
+  minute ends, the right password too: a guess that happens to be right gets
+  nothing.
+- Each attempt is counted before its password is checked, and a right password
+  takes its count back. Attempts sent at once therefore cannot get past the
+  limit: at most 10 are checked a minute, however many arrive together.
+- An email without an account is counted and refused the same way, so the 429
+  does not tell who has an account.
+- The counter's key is an HMAC of the email with `DJANGO_SECRET_KEY`: Redis holds
+  no email, and a guessed email cannot be confirmed against a copy of it.
+- **Slow down, never lock**: nothing outlives the minute, so the owner gets in a
+  minute after the failures stop. As long as someone keeps failing on the email,
+  every login on it waits, the owner's too; the owner's open sessions keep
+  working and can still confirm the password with `/reauth`, which counts per
+  session, so a flood at `/login` from other addresses cannot keep them from
+  ending a thief's session (from the owner's own address, the limit of 5 per
+  address applies to both).
+- A wrong password on `/login` for an existing account is a `login_failed`
+  account event, and on `/reauth` a `reauth_failed` one, with the address it came
+  from, which the owner sees in `GET /me/activity`.
+
+After:
+
+```
+401 401 401 401 401 401 401 401 401 401 429      <- eleven addresses, one each
+HTTP/1.1 429 Too Many Requests                   <- the right password, a twelfth address
+Retry-After: 58
+{"detail":"Request was throttled. Expected available in 58 seconds."}
+nobody@acme.example, eleven: 401 401 401 401 401 401 401 401 401 401 429
+the flood goes on; the owner's phone, logged in before, confirms and ends a thief's session:
+  owner's new login now: 429
+  owner's /reauth on the phone: ['access_token', 'expires_in', 'token_type']
+  owner ends the thief's session: 204
+  thief's token: 401
+the thief guesses with /reauth on their own session, eleven times:
+  403 403 403 403 403 403 403 403 403 403 429
+:1:rl:email:ca235ff9047c290cca07fb9f7b9357072d665287747deb5bcf0b66c9966801c9:29926919 = 13, ttl 57
+:1:rl:reauth:0d8d3fc2-4f77-48ea-ad74-c51af90770e2:29926919 = 11, ttl 58
+next minute, the right password: ['access_token', 'expires_in', 'refresh_expires_in', 'refresh_token', 'token_type']
+0 0 0 0 0 0 0 0 <- api log lines with either email, the password, a guess or a token
+```
+
+**The test.** `tests/accounts/test_guessing_limit.py`: eleven wrong logins from
+eleven addresses, the eleventh a 429, and the next minute the login works; the
+right password over the limit is a 429; another case of the email is the same
+count; an unknown email is limited the same and records nothing; 30 attempts at
+once let exactly 10 through; the eleventh wrong `/reauth` on a session is a 429,
+and neither a login flood on the email nor a thief's wrong `/reauth`s stop the
+owner confirming on their own session; the key in the cache holds no email; no
+log line holds an email or a password.
 
 ## 5. Setting the owner from the body (mass assignment)
 
@@ -482,7 +577,8 @@ first day. It is not in use.
 The logs are JSON on stdout and are read by whoever operates Pulse, so they must
 not become a second place where secrets live. Never logged: query strings,
 request headers (the `Authorization` token among them) and request bodies (the
-password on `/login` and `/signup`, the refresh token on `/token/refresh`). The
+password on `/login`, `/reauth` and `/signup`, the refresh token on
+`/token/refresh`). The
 line per request has the path only;
 monitors are logged by id; httpx's line per outgoing request, which has the full
 URL, is off. `tests/core/test_request_id.py` checks that a password, a token and a
@@ -512,9 +608,13 @@ the copy production keeps elsewhere needs the same protection as the database.
 
 | Limit | Effect |
 | ----- | ------ |
-| A stolen access token can log its owner out everywhere | `POST /logout/all` needs only the access token until "Password check, guessing limits, activity" asks for a recent password; it could already end every session one by one through `DELETE /me/sessions/<id>`. A stolen access token works until it expires (15 minutes by default) or its session is ended |
+| A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
-| A stolen session can keep ending its owner's new ones | a thief who keeps a stolen session alive can list the owner's sessions and `DELETE` each new one as it appears, so ending the thief's session one by one may lose the race. The escape: log in and call `POST /logout/all` with that login's token at once, which ends the thief's session too; without the password they cannot come back. "Password check, guessing limits, activity" closes it: ending a session other than one's own will need a password typed in the last 5 minutes, which a refreshed token never carries |
+| Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password; an owner with no open session left cannot log in while it goes on |
+| Any valid token can read its owner's activity | someone holding a stolen session, refreshed or not, sees the addresses the owner logged in from until that session ends |
+| Account events are never deleted | `login_failed`, which anyone can cause on a known email, up to 10 a minute, piles up in the owner's activity; deleting old events is later work |
+| An event's `request_id` is the client's if it sent one | it helps find the request in the logs; it proves nothing about who sent it |
+| A wrong password on an existing account takes a little longer | the `login_failed` insert, about a millisecond next to argon2; `/signup`'s 409 already tells who has an account |
 | A session's label is what its client sent | the User-Agent is the client's word, so a thief can name a session after the owner's own device; a session's `created_at` and `last_used_at` are Pulse's |
 | No API call deletes or deactivates an account | ticket 3 brings deactivation; deleting an account comes later |
 | A client that refreshes twice at once logs itself out | strict reuse detection cannot tell that from a theft; clients must refresh one at a time ([ADR 0030](docs/adr/0030-sessions.md)) |
@@ -533,7 +633,7 @@ the copy production keeps elsewhere needs the same protection as the database.
 | `/ready` is public | anyone can learn that Postgres or Redis is down, and each call opens a connection to both. The reason for a failure is logged, not returned |
 | A caller chooses its own request id | two requests can share one, and a caller can make its lines look like part of another request's. Only ids of 1 to 64 characters from `[A-Za-z0-9._-]` are accepted |
 | The fixed window resets on the minute | 5 attempts at :59 and 5 at :00 are all allowed: twice the limit across a boundary |
-| Limits are per address | users behind one NAT share a count; an attacker with many addresses gets many counts |
+| Limits are per address, and wrong passwords per email and per session | users behind one NAT share a count; an attacker with many addresses gets many counts on the API, but 10 wrong passwords a minute at `/login` on any one email, plus 10 a minute at `/reauth` on each session they hold |
 | No lockout per account | see below |
 | The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
 | Dumps are not encrypted by Pulse | whoever reads the `backups` volume, or the copy kept elsewhere, reads every organization's data and password hashes; encryption at rest is the storage's job |
@@ -544,6 +644,11 @@ the copy production keeps elsewhere needs the same protection as the database.
 Locking an account after too many failed logins stops guessing one account's
 password from many addresses, which a limit per address does not. The cost is a
 new attack: anyone who knows your email can lock you out by failing on purpose,
-as often as they like. Pulse limits per address only. Slowing down per account
-instead of locking it (a growing delay, or a second factor) avoids handing that
-switch to an attacker.
+as often as they like. Pulse slows down instead of locking: 10 wrong passwords a
+minute on an email at `/login` (or on a session at `/reauth`), then the rest of
+that minute refused, and nothing kept past it
+([ADR 0016](docs/adr/0016-rate-limiting.md)). Someone failing on purpose keeps
+your logins waiting for as long as they go on, and you get in a minute after
+they stop; your open sessions are not touched and can still confirm your
+password. A growing delay or a second factor would slow a patient attacker
+further; neither is built.
