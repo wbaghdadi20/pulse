@@ -477,3 +477,145 @@ def test_only_a_dump_of_this_database_is_imported(db, directory, tmp_path):
     with pytest.raises(backup.Refused, match=f"is not a dump of {db}"):
         backup.import_dump(directory, other)
     assert backup.dumps(directory) == []
+
+
+# Restores of the whole database
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../etc/passwd",
+        "notes.txt",
+        "pulse-x.dump",
+        "../backups/pulse-20261125T020000Z.dump",
+        "pulse_loadtest-20261125T020000Z.dump",
+        "pulse-20261126T020000Z.dump",
+    ],
+)
+def test_only_a_dump_of_this_database_in_the_directory_is_restored(
+    directory, monkeypatch, name
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    for there in (
+        "pulse-20261125T020000Z.dump",
+        "pulse_loadtest-20261125T020000Z.dump",
+    ):
+        (directory / there).write_bytes(b"x")
+
+    with pytest.raises(backup.Refused, match="make backups lists them"):
+        backup.dump_named(directory, name)
+
+
+def test_the_check_restores_into_a_new_database_and_compares_every_table(db, directory):
+    name = made(directory)
+    sql("INSERT INTO org_acme.checks (monitor_id, ok) VALUES (1, true);")
+
+    lines = backup.check(directory, name).splitlines()
+
+    assert lines[0].split() == ["table", f"{db}_restore_check", db]
+    rows = {line.split()[0]: line.split()[1:] for line in lines[1:-1]}
+    assert rows["public.users"] == ["3", "3"]
+    assert rows["org_globex.checks"] == ["12", "12"]
+    assert rows["org_acme.checks"] == ["30", "31", "differs"]
+    assert lines[-1] == "7 tables, 1 differ"
+    assert not backup.exists(f"{db}_restore_check"), "dropped when done"
+
+
+def test_a_full_restore_keeps_the_database_before_it_until_done(db, directory):
+    name = made(directory)
+    sql("DELETE FROM org_acme.checks; DELETE FROM org_globex.monitors;")
+
+    report = backup.restore(directory, name)
+
+    assert sql("SELECT count(*) FROM org_acme.checks") == "30"
+    assert sql("SELECT count(*) FROM org_globex.checks") == "12"
+    assert sql("SELECT count(*) FROM org_acme.checks", f"{db}_before_restore") == "0"
+    assert "org_acme.checks" in report and "differs" in report
+    assert sql("SELECT count(*) FROM pg_stats WHERE schemaname = 'org_acme'") != "0", (
+        "analyzed"
+    )
+    with pytest.raises(backup.Refused, match="make restore-undo"):
+        backup.restore(directory, name)
+
+    backup.restore_undo(directory)
+
+    assert sql("SELECT count(*) FROM org_acme.checks") == "0"
+    assert not backup.exists(f"{db}_before_restore")
+
+    backup.restore(directory, name)
+    backup.restore_done(directory)
+    next_check = (
+        "INSERT INTO org_acme.checks (monitor_id, ok) VALUES (1, true) RETURNING id"
+    )
+
+    assert sql("SELECT count(*) FROM org_acme.checks") == "30"
+    assert not backup.exists(f"{db}_before_restore")
+    assert sql(next_check) == str(30 + backup.ID_GAP + 1), "ids after the dump unused"
+    with pytest.raises(backup.Refused, match="no restore to undo"):
+        backup.restore_undo(directory)
+
+
+def test_a_full_restore_is_refused_while_pulse_is_connected(db, directory):
+    name = made(directory)
+    session = subprocess.Popen(["psql", "-X", "-q", "-c", "SELECT pg_sleep(30)"])
+    try:
+        deadline = time.monotonic() + 5
+        while backup.sessions(db) == 0 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        with pytest.raises(backup.Refused, match="stop Pulse first"):
+            backup.restore(directory, name)
+    finally:
+        session.kill()
+        session.wait()
+    assert not backup.exists(f"{db}_before_restore")
+
+
+def test_a_failed_full_restore_puts_the_database_back(db, directory):
+    name = made(directory)
+    broken = directory / name
+    broken.write_bytes(broken.read_bytes()[:2000])
+
+    with pytest.raises(backup.Refused):
+        backup.restore(directory, name)
+
+    assert sql("SELECT count(*) FROM org_acme.checks") == "30"
+    assert not backup.exists(f"{db}_before_restore")
+
+
+def test_an_interrupted_full_restore_puts_the_database_back(db, directory, monkeypatch):
+    """Ctrl+C, or SIGTERM (which main turns into SystemExit), halfway through."""
+    name = made(directory)
+    sql("DELETE FROM org_acme.checks;")
+    real = backup.restore_into
+
+    def interrupted(target: str, path: Path, *selection: str) -> None:
+        real(target, path, *selection)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(backup, "restore_into", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        backup.restore(directory, name)
+
+    assert sql("SELECT count(*) FROM org_acme.checks") == "0", "the database before"
+    assert not backup.exists(f"{db}_before_restore")
+
+
+def test_a_full_restore_killed_hard_leaves_no_database_and_the_undo_puts_it_back(
+    db, directory
+):
+    """Killed between the rename aside and the end (OOM, a reboot): Pulse's
+    database is missing rather than half restored."""
+    name = made(directory)
+    backup.rename(db, f"{db}_before_restore")
+    backup.create(f"{db}_restoring")
+
+    with pytest.raises(backup.Refused, match="make restore-undo"):
+        backup.restore(directory, name)
+    with pytest.raises(backup.Refused, match="make restore-undo to put"):
+        backup.restore_done(directory)
+    backup.restore_undo(directory)
+
+    assert sql("SELECT count(*) FROM org_acme.checks") == "30"
+    assert not backup.exists(f"{db}_restoring")

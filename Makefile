@@ -38,9 +38,15 @@ define require_loadtest_api
 	|| { echo "api is not running as it is load-tested. First: make loadtest-up"; exit 1; }
 endef
 
+define require_file
+@test -n "$(FILE)" || { echo "FILE=<dump> is needed: make backups lists them"; exit 1; }
+endef
+
+
 .DEFAULT_GOAL := help
 .PHONY: help up down migrate seed test openapi logs psql explain status rollup \
 	backup backups backup-export backup-import \
+	restore-check restore restore-undo restore-done \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down
 
@@ -100,6 +106,20 @@ backup-export: ## Copy the dumps a folder of this machine lacks into it, for the
 backup-import: ## Copy one dump from elsewhere into the backups volume: make backup-import FILE=<path of a .dump>
 	@test -f "$(FILE)" || { echo "FILE=<path of a .dump on this machine> is needed"; exit 1; }
 	$(DEV) run --rm --no-deps --user root --volume "$(abspath $(dir $(FILE))):/import:ro" backup python3 backup.py import '/import/$(notdir $(FILE))'
+
+restore-check: ## Restore a dump into a new database, compare its rows with Pulse's, drop it: make restore-check FILE=<dump>
+	$(require_file)
+	$(BACKUP) check '$(FILE)'
+
+restore: ## Pulse stopped (make down): its database kept aside, the dump restored in its place: make restore FILE=<dump>. Undo: make restore-undo
+	$(require_file)
+	$(BACKUP) restore '$(FILE)'
+
+restore-undo: ## Pulse stopped: back to the database from before make restore
+	$(BACKUP) restore-undo
+
+restore-done: ## Drop the database from before make restore; it cannot be undone after this
+	$(BACKUP) restore-done
 
 demo-ready: ## Before the demo: is everything it needs running? Each line says ok, or what to run
 	@curl -fs -o /dev/null localhost:8100/ready \
