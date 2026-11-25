@@ -62,6 +62,24 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         ),
     )
 
+    # Model properties: the server's thresholds times interval_s, never written.
+    time_to_detect_s = serializers.IntegerField(
+        read_only=True,
+        help_text=(
+            "About the longest an outage goes unnoticed: an incident opens after "
+            "`PULSE_FAIL_THRESHOLD` failed checks in a row (3 unless the operator "
+            "changed it), one every `interval_s`."
+        ),
+    )
+    time_to_resolve_s = serializers.IntegerField(
+        read_only=True,
+        help_text=(
+            "About how long the incident stays open once the URL is back: it "
+            "resolves after `PULSE_OK_THRESHOLD` passing checks in a row (2 unless "
+            "the operator changed it), one every `interval_s`."
+        ),
+    )
+
     class Meta:
         model = Monitor
         fields = [
@@ -72,6 +90,8 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "expected_status",
             "timeout_s",
             "interval_s",
+            "time_to_detect_s",
+            "time_to_resolve_s",
             "assertions",
             "is_public",
             "created_at",
