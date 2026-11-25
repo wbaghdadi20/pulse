@@ -1,4 +1,5 @@
-"""The response contract of every /t/<slug>/ URL, checked in this order (README):
+"""The response contract of every /t/<slug>/ URL, checked in this order (the API
+description, config/api_description.py):
 
 1. an unknown slug: 404 for everyone, token or not;
 2. the status API of an existing organization: 200 without a token;
