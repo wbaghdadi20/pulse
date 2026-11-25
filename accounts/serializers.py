@@ -29,6 +29,14 @@ class CredentialsSerializer(serializers.Serializer[Any]):
     )
 
 
+class PasswordSerializer(serializers.Serializer[Any]):
+    """The caller's password, typed again."""
+
+    password = serializers.CharField(
+        write_only=True, max_length=MAX_PASSWORD_LENGTH, trim_whitespace=False
+    )
+
+
 class SignupSerializer(CredentialsSerializer):
     """A new account and the organization it owns, created together. The password
     needs at least 8 characters, not only digits, not a common one and not close to
@@ -76,16 +84,22 @@ class RefreshSerializer(serializers.Serializer[Any]):
     )
 
 
-# Documents the dict accounts.views.tokens_answer builds; it shapes nothing.
-class TokenSerializer(serializers.Serializer[Any]):
-    """An access token, to send as `Authorization: Bearer <access_token>`, and the
-    refresh token that gets the next one."""
+# Documents the dict accounts.views.ReauthView builds; it shapes nothing.
+class AccessTokenSerializer(serializers.Serializer[Any]):
+    """An access token, to send as `Authorization: Bearer <access_token>`."""
 
     access_token = serializers.CharField(help_text="Send it as `Bearer <token>`.")
     token_type = serializers.ChoiceField(choices=["Bearer"])
     expires_in = serializers.IntegerField(
         help_text="Seconds the access token is valid for."
     )
+
+
+# Documents the dict accounts.views.tokens_answer builds; it shapes nothing.
+class TokenSerializer(AccessTokenSerializer):
+    """An access token, to send as `Authorization: Bearer <access_token>`, and the
+    refresh token that gets the next one."""
+
     refresh_token = serializers.CharField(
         help_text="Send it to `POST /token/refresh` for new tokens. It works once."
     )

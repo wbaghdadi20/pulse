@@ -36,8 +36,8 @@ class RateLimitThrottle(BaseThrottle):
 
 
 class AuthRateThrottle(RateLimitThrottle):
-    """The stricter limit on /login and /signup: each request there costs a password
-    hash, and /login is where passwords are guessed. Counted apart from the rest."""
+    """The stricter limit on /login, /reauth and /signup: each request there costs a
+    password hash, and passwords are guessed there. Counted apart from the rest."""
 
     scope = "auth"
     limit_setting = "PULSE_AUTH_RATE_LIMIT_PER_MINUTE"

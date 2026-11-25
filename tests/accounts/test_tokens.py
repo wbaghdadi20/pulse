@@ -156,6 +156,69 @@ def test_a_token_missing_or_with_a_wrong_claim_is_rejected(settings, overrides):
         tokens.verify(forged(settings, **overrides))
 
 
+def test_a_token_from_reauth_carries_its_confirmation_time(settings):
+    confirmed = tokens.Claims(7, SESSION, 1_700_000_000, "password", 1_700_000_600)
+
+    token = tokens.issue(confirmed)
+
+    assert tokens.verify(token) == confirmed
+    payload = jwt.decode(
+        token, settings.PULSE_JWT_SECRET, algorithms=[tokens.ALGORITHM]
+    )
+    assert payload["reauth_time"] == 1_700_000_600
+
+
+def signed_now(settings, **claims) -> str:
+    """A token with an integer iat of now, so reauth_time can be compared with it."""
+    now = int(timezone.now().timestamp())
+    payload = {
+        "sub": "7",
+        "sid": str(SESSION),
+        "auth_time": now - 600,
+        "via": "password",
+        "iat": now,
+        "exp": now + 300,
+        **claims,
+    }
+    return jwt.encode(payload, settings.PULSE_JWT_SECRET, algorithm=tokens.ALGORITHM)
+
+
+def test_a_reauth_time_between_the_login_and_the_token_is_accepted(settings):
+    now = int(timezone.now().timestamp())
+
+    assert tokens.verify(signed_now(settings, reauth_time=now)).reauth_time == now
+    assert tokens.verify(signed_now(settings, reauth_time=now - 600)).reauth_time
+
+
+@pytest.mark.parametrize(
+    "reauth_time",
+    [
+        None,  # present, but null
+        "1700000000",
+        1_700_000_000.5,
+        True,
+        "before the login",
+        "after the token",
+    ],
+)
+def test_a_wrong_reauth_time_is_rejected(settings, reauth_time):
+    now = int(timezone.now().timestamp())
+    value = {"before the login": now - 601, "after the token": now + 1}.get(
+        reauth_time, reauth_time
+    )
+
+    with pytest.raises(tokens.InvalidToken):
+        tokens.verify(signed_now(settings, reauth_time=value))
+
+
+def test_a_token_from_a_refresh_cannot_carry_a_reauth_time(settings):
+    """A refresh never issues one, so with it the token is not Pulse's."""
+    now = int(timezone.now().timestamp())
+
+    with pytest.raises(tokens.InvalidToken):
+        tokens.verify(signed_now(settings, via="refresh", reauth_time=now))
+
+
 @pytest.mark.parametrize("garbage", ["", "abc", "a.b.c", "Bearer x"])
 def test_garbage_is_rejected(garbage):
     with pytest.raises(tokens.InvalidToken):
