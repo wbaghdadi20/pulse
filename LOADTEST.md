@@ -3,10 +3,11 @@
 How much load Pulse takes, what limited it, and what one fix changed.
 
 **Organizations.** The seed and the users now work in one organization,
-`loadtest`, under `/t/loadtest/`. Against `main` before organizations, measured
-the same day on the same machine, tenancy serves 97% of the requests a second on
-the monitor list, where the pass mark was 90%, and each logged-in request makes one
-SQL statement more (_Organizations: what entering a schema costs_, at the end).
+`loadtest`, under `/t/loadtest/`. Against `main` before organizations, five runs a
+side on one machine with `make loadtest-compare`, tenancy serves 94% of the
+requests a second on the monitor list, where the pass mark was 90%, and each
+signed-in request makes one SQL statement more and takes about 0.75 ms more inside
+Django (_Organizations: what entering a schema costs_, at the end).
 The result below and everything from _Baseline_ to the end of _What I would look
 at next_ was measured on D10, before organizations, with the URLs of then
 (`/status`, `/monitors/`).
@@ -500,7 +501,8 @@ What this test does not say:
 ## Comparing two commits
 
 The same load against two commits, one after the other, on one machine, so that a
-change can be measured against the commit before it. It does not use the development stack or its databases,
+change can be measured against the commit before it. The cost of organizations in
+the next section was measured this way. It does not use the development stack or its databases,
 `pulse_loadtest` included: each commit runs as its own Compose project,
 `pulse-compare-base` and `pulse-compare-head`, from `loadtest/compose.compare.yaml`,
 with its own Postgres, Redis and `api` on `127.0.0.1:18101` and `127.0.0.1:18102`.
@@ -618,63 +620,98 @@ request. The pass marks, fixed before measuring: `GET /t/<slug>/monitors/` at
 least 90% of `main`'s requests a second, and at most one statement more per
 request.
 
-**How it was measured.** This is a description of how it was done, not a runbook.
-`main` at `2631053` and tenancy as merged with this section, on the same machine
-as _Setup_, one after the other on 2026-11-24. Everything as in _Setup_: the
-`runtime` image, 4 gunicorn workers, Postgres 16 with default settings, 50 users,
-`-r 5 -t 2m`, the same Locust. What differs from D10:
+**How it was measured:** `make loadtest-compare BASE=main HEAD=HEAD`
+(_Comparing two commits_, above), on 2026-11-25 between 16:50 and 19:50 local
+time. The raw numbers of every run, and the conditions, are in
+[`loadtest/results/2631053-9aa80e7.json`](loadtest/results/2631053-9aa80e7.json);
+`make loadtest-compare-report RESULTS=loadtest/results/2631053-9aa80e7.json`
+prints them as tables.
 
-- Each side ran in its own Compose project, with its own Postgres and Redis, so
-  that neither touched the development stack. A third Compose file, after
-  `compose.yaml` and `loadtest/compose.loadtest.yaml`, gave each side its own
-  project name, an env file made from `.env.example`, and its own port instead of
-  8100 (18101 for `main`, 18102 for tenancy). It also dropped the other published
-  ports and the shared `pulse-targets` network. The steps were those of _The same
-  by hand_ with that file added, and Locust's `--host` set to the side's port.
-- Both stacks stayed up for all runs. Checked just before each run, the side not
-  being tested used under 1% CPU, and no other container on the machine more than
-  7%.
-- Each side was seeded with its own `loadtest/seed.py` (`main`'s: 50 accounts; the
-  branch's: one organization). Autovacuum had visited `checks` on both after the
-  seed, and `VACUUM (ANALYZE)` of `checks` was run on both before the first run,
-  so both index-only scans skip the table.
-- A 15-second warm-up run on each side first, not counted. Then `main`, tenancy,
-  `main`, tenancy.
+| | |
+| --- | --- |
+| Commits | base `main` at `2631053`; head this branch at `9aa80e7`, the commit that added the comparison (its application code is that of `93dcc45`) |
+| Machine | AMD Ryzen 7 9700X, 8 cores, 16 threads, 23.5 GB, Docker 29.9 in WSL2 |
+| Database | Postgres 16.15, default settings (`shared_buffers` 128 MB, `max_connections` 100), its own per side; `vacuumdb --analyze` after the seed |
+| Workers | gunicorn 26.2, 4 sync workers, 1 thread each; Django's `CONN_MAX_AGE` 0, so a connection per request; Python 3.14, Django 6.1 |
+| Data | each side's own seed: 50 accounts, 500 monitors (20 public), 4,666,100 checks, 120 incidents; no organization on `main`, one (`loadtest`) on the branch |
+| Load | 50 users, started 5 a second, no pause; 45% monitor list, 45% uptime over 30 days, 10% status page; Locust 2.47 |
+| Each run | 30 s warm-up, then 2 minutes counted; 5 counted runs per side, base then head, the other side stopped |
+| Gate | before each run, the 1-minute load average under 3.5 for 2 minutes in a row and no other container above 10% of a core. With nothing of the comparison running this machine sits at about 3 (editors, other sessions, another project's CI runners). During counted runs the busiest other container peaked at 9% of a core at most |
 
-| Endpoint | Requests/s, `main` | tenancy | tenancy against `main` | p50 (ms), `main` | tenancy | p95 (ms), `main` | tenancy | Errors |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET /monitors/` | 174 / 165 | 167 / 162 | **97%** | 62 / 64 | 65 / 66 | 81 / 91 | 82 / 86 | 0 |
-| `GET /monitors/<id>/uptime/?days=30` | 88 / 83 | 83 / 82 | 97% | 63 / 65 | 67 / 67 | 82 / 93 | 84 / 86 | 0 |
-| `GET /status` | 611 / 579 | 584 / 572 | 97% | 52 / 54 | 55 / 56 | 69 / 78 | 71 / 74 | 0 |
-| **All** | **874 / 827** | **834 / 816** | **97%** | 55 / 57 | 58 / 59 | 75 / 84 | 77 / 80 | **0** |
+Four runs were set aside and their pairs run again: in three, other containers
+on the machine went up to 42 to 115% of a core during the run; the fourth was the
+base run of one of those pairs. They are in the results file, marked, and not in
+the numbers below. No request failed in any run, counted or set aside: 0 errors in
+214,815 requests on `main` and 202,356 on the branch.
 
-The paths are `main`'s; tenancy's start with `/t/loadtest`. "Against `main`" is the
-sum of both runs against the sum of both. Run by run, the monitor list was at 96%
-(167 against 174) and 98% (162 against 165); the lowest tenancy run against the
-highest `main` run is 93%. 104,748 and 99,150 requests on `main`, 100,059 and
-97,861 on tenancy. Each run was a little slower than the one before it, whatever
-the side: the machine's load average went from 3.2 before the first to 5.9 before
-the last. Tenancy always ran right after `main`, so this counts against it: paired
-the other way (tenancy's first run against `main`'s second) the monitor list is at
-101%. 97% is, if anything, low.
+**Every counted pair**, requests a second over all requests, in the order they
+ran:
 
-These numbers are higher than D10's 703 / 754 on the same machine: another day,
-and `main` has changed since. Only numbers from one session compare.
+| Pair | `main` | tenancy | tenancy against `main` | Monitor list: `main` | tenancy | against `main` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 366.3 | 340.4 | 92.9% | 163.1 | 152.8 | 93.7% |
+| 2 | 354.6 | 335.2 | 94.5% | 159.8 | 151.0 | 94.5% |
+| 3 | 362.8 | 341.1 | 94.0% | 161.8 | 153.5 | 94.9% |
+| 4 | 357.3 | 328.7 | 92.0% | 162.6 | 148.6 | 91.4% |
+| 5 | 349.2 | 341.1 | 97.7% | 156.8 | 152.6 | 97.3% |
 
-| | `main` | tenancy |
+**Over the five runs of each side:** mean, then lowest to highest, then the spread
+(highest minus lowest, as a share of the mean).
+
+| Endpoint | Requests/s, `main` | tenancy | tenancy against `main` | Difference of the means | Larger spread |
+| --- | --- | --- | --- | --- | --- |
+| `GET /monitors/` | 160.8 (156.8 to 163.1, 3.9%) | 151.7 (148.6 to 153.5, 3.2%) | **94.3%** | 9.1 | 6.3 |
+| `GET /monitors/<id>/uptime/?days=30` | 161.3 (157.4 to 167.1, 6.0%) | 152.1 (148.1 to 154.6, 4.3%) | 94.3% | 9.2 | 9.7 |
+| `GET /status` | 35.9 (34.8 to 37.3, 7.0%) | 33.5 (32.0 to 34.1, 6.3%) | 93.2% | 2.4 | 2.5 |
+| **All** | **358.0** (349.2 to 366.3, 4.8%) | **337.3** (328.7 to 341.1, 3.7%) | **94.2%** | 20.7 | 17.1 |
+
+The paths are `main`'s; tenancy's start with `/t/loadtest`. "Larger spread" is
+the larger of the two sides' highest minus lowest, in requests a second.
+
+| Over all requests, ms | `main` | tenancy |
 | --- | --- | --- |
-| `GET /monitors/` inside Django, mean | 10.4 / 11.0 ms | 11.2 / 11.5 ms |
-| uptime inside Django, mean | 11.8 / 12.4 ms | 12.5 / 12.8 ms |
-| `GET /status` inside Django, mean | 1.05 / 1.06 ms | 1.05 / 1.05 ms |
-| `api` CPU | 281% / 280% | 276% / 275% |
-| `postgres` CPU | 154% / 155% | 158% / 159% |
+| mean | 139.6 (136 to 143) | 148.2 (146 to 152) |
+| p50 | 132 (130 to 140) | 142 (140 to 150) |
+| p95 | 182 (160 to 230) | 180 (180 to 180) |
+| p99 | 218 (180 to 330) | 194 (190 to 200) |
 
-A logged-in request takes about 0.6 ms more inside Django: the `SET`'s round trip,
-and the token's user now read with its membership and organization (one query
-with two joins, where `main` reads the user alone). The cached status page also
-goes through the tenant middleware and costs the same on both sides, so the
-middleware itself costs nothing measurable. For the client the status page's p50
-still rises by about 3 ms: it waits in line behind the logged-in requests.
+Locust keeps percentiles from 100 ms up only to the nearest 10 ms, so the mean
+shows the difference better than p50. `main`'s higher p95 and p99 come from one
+run (its fifth, 230 and 330 ms); its other four were 160 to 180 ms and 180 to
+200 ms.
+
+| Inside Django, mean per request | `main` | tenancy | More |
+| --- | --- | --- | --- |
+| `GET /monitors/` | 10.64 ms (10.37 to 10.89) | 11.43 ms (11.30 to 11.70) | 0.79 ms |
+| uptime, 30 days | 12.01 ms (11.73 to 12.27) | 12.73 ms (12.60 to 13.02) | 0.72 ms |
+| `GET /status` (cached) | 1.45 ms (1.42 to 1.49) | 1.45 ms (1.39 to 1.51) | 0 |
+
+**What the numbers say.** Tenancy served 94% of `main`'s requests a second, over
+all requests and on the monitor list. That difference is larger than the
+run-to-run spread for the monitor list and for all requests together: every pair
+was below `main`, from 91.4% to 97.3% on the monitor list. So it is a measured
+cost, not noise. For the uptime request and the status page alone the difference
+is about as large as their spread.
+
+**Where the time goes.** Inside Django a signed-in request took about 0.75 ms more
+(0.79 ms for the list, 0.72 ms for uptime), and the cached status page, which goes
+through the same tenant middleware but asks the database nothing, took the same.
+The 4 workers are the limit (requests wait for a free one), so throughput follows
+the workers' time per request. Per 100 requests of the mix that time is 1,034 ms
+on `main` and 1,102 ms on tenancy, which predicts 93.8% of the throughput; 94.2%
+was measured. So the time inside Django accounts for the whole difference. Two
+things changed for a signed-in request: the `SET search_path` round trip, and the
+token's user now read with its membership and organization (one query with two
+joins, where `main` reads the user alone). These runs do not split the 0.75 ms
+between the two.
+
+**Against the first measurement.** The comparison made by hand for this pull
+request (two runs a side, both stacks up together, a 15-second warm-up, 70% status
+pages) found 97% and 0.6 ms. That mix was mostly cached status pages, which cost
+tenancy nothing, so it diluted the difference, and two runs with both stacks up
+could not show how much runs vary. The numbers above replace it.
+
+These numbers are not comparable with D10's: another mix, another day.
 
 **Statements per request**, with the slug already known to the process (the first
 request for a slug in each gunicorn worker adds 2: a `SET` to `public`, and the
@@ -691,9 +728,9 @@ look-up of the slug's schema there):
 statements, the `SET` first, and no other `SET`. The 30-day uptime made 3 on D10,
 before the roll-up existed (_Finding the bottleneck_, 2).
 
-**Verdict.** Both hold: 97% of `main`'s requests a second on the monitor list
-(the mark was 90%), and one statement more per logged-in request, none for the
-cached status page. Tenancy can go to `main`.
+**Verdict.** Both marks hold: 94% of `main`'s requests a second on the monitor
+list (the mark was 90%; the lowest pair was 91.4%), and one statement more per
+signed-in request, none for the cached status page. Tenancy can go to `main`.
 
 Not measured here: data spread over many organizations (one organization holds
 everything, so the tables are as big as before), and kept database connections,
