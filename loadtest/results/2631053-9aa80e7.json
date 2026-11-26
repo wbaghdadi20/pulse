@@ -1,0 +1,1118 @@
+{
+  "setup": {
+    "prepared": "2026-11-26T00:48:34+00:00",
+    "stamp": "2631053-9aa80e7.json 2026-11-26T00:48:34+00:00",
+    "tool": {
+      "commit": "9aa80e76b04244aba2ddf881b46dc43508420ffd",
+      "uncommitted_changes": false,
+      "sha256": {
+        "loadtest/locustfile_compare.py": "2805cf397d4f77b046c55eec6b1a3928bfdc25f6ff0653a04cbbcb9a528eea8b",
+        "loadtest/compose.compare.yaml": "0dd8987290a11ac3fa87a17dbee70d96b733759889a0cfd4ebeafff07bc63638",
+        "loadtest/compare.py": "b937612a78589f1d183721fe30d0c479057ad46d54b31561d7a718b295f3065e"
+      }
+    },
+    "machine": {
+      "cpu": "AMD Ryzen 7 9700X 8-Core Processor",
+      "logical_cpus": 16,
+      "ram_gb": 23.5,
+      "kernel": "6.18.58.1-microsoft-standard-WSL2",
+      "docker": "29.9.2"
+    },
+    "workload": {
+      "locustfile": "loadtest/locustfile_compare.py",
+      "locust": "2.47.0",
+      "mix": {
+        "monitor list": 45,
+        "uptime, 30 days": 45,
+        "status page": 10
+      },
+      "users": 50,
+      "spawn_rate": 5,
+      "warmup_s": 30,
+      "measured_s": 120,
+      "measured_from": "every user started and the warm-up over: no login, no ramp-up",
+      "workers": 4,
+      "quiet_load": 3.5,
+      "quiet_for_s": 120,
+      "set_aside_when_another_container_cpu_over_pct": 10.0,
+      "runs_per_side": 5,
+      "order": "base, head, base, head, ...; the other side stopped during a run"
+    },
+    "sides": {
+      "base": {
+        "ref": "main",
+        "commit": "26310533636224fe81d575f5c07c964ec75b332a",
+        "image": "pulse-compare:263105336362",
+        "prefix": "",
+        "port": 18101,
+        "migrate": "migrate",
+        "seed_said": "50 accounts, 500 monitors (20 public), 4666100 checks, 120 incidents",
+        "users": 50,
+        "monitors": 500,
+        "checks": 4666100,
+        "incidents": 120,
+        "organizations": 0,
+        "postgres": {
+          "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+          "shared_buffers": "128MB",
+          "max_connections": "100",
+          "work_mem": "4MB"
+        },
+        "app": {
+          "python": "3.14.10",
+          "django": "6.1.2",
+          "gunicorn": "26.2.0",
+          "gunicorn_workers": 4,
+          "gunicorn_worker_class": "sync",
+          "gunicorn_threads": 1,
+          "conn_max_age": 0,
+          "conn_health_checks": false
+        }
+      },
+      "head": {
+        "ref": "HEAD",
+        "commit": "9aa80e76b04244aba2ddf881b46dc43508420ffd",
+        "image": "pulse-compare:9aa80e76b042",
+        "prefix": "/t/loadtest",
+        "port": 18102,
+        "migrate": "migrate_all",
+        "seed_said": "50 members of loadtest, 500 monitors (20 public), 4666100 checks, 120 incidents",
+        "users": 50,
+        "monitors": 500,
+        "checks": 4666100,
+        "incidents": 120,
+        "organizations": 1,
+        "postgres": {
+          "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+          "shared_buffers": "128MB",
+          "max_connections": "100",
+          "work_mem": "4MB"
+        },
+        "app": {
+          "python": "3.14.10",
+          "django": "6.1.2",
+          "gunicorn": "26.2.0",
+          "gunicorn_workers": 4,
+          "gunicorn_worker_class": "sync",
+          "gunicorn_threads": 1,
+          "conn_max_age": 0,
+          "conn_health_checks": false
+        }
+      }
+    }
+  },
+  "runs": [
+    {
+      "run": 1,
+      "side": "base",
+      "commit": "26310533636224fe81d575f5c07c964ec75b332a",
+      "measured_from": "2026-11-26T01:00:53.317+00:00",
+      "measured_until": "2026-11-26T01:02:53.311+00:00",
+      "load_average_when_quiet": [
+        0.78,
+        1.53,
+        2.63
+      ],
+      "load_average_before": [
+        0.72,
+        1.51,
+        2.61
+      ],
+      "load_average_after": [
+        8.1,
+        4.36,
+        3.53
+      ],
+      "other_containers_peak_cpu_pct": [
+        109.33,
+        109.07,
+        101.87,
+        82.76
+      ],
+      "set_aside": "other containers busy during the run: 109%, 109%, 102%, 83% of a core",
+      "endpoints": {
+        "monitor list": {
+          "requests": 18199,
+          "failures": 0,
+          "requests_per_s": 151.7,
+          "mean_ms": 150.1,
+          "p50_ms": 150,
+          "p95_ms": 180,
+          "p99_ms": 200
+        },
+        "uptime, 30 days": {
+          "requests": 17759,
+          "failures": 0,
+          "requests_per_s": 148.0,
+          "mean_ms": 151.5,
+          "p50_ms": 150,
+          "p95_ms": 180,
+          "p99_ms": 200
+        },
+        "status page": {
+          "requests": 4106,
+          "failures": 0,
+          "requests_per_s": 34.2,
+          "mean_ms": 140.2,
+          "p50_ms": 140,
+          "p95_ms": 170,
+          "p99_ms": 200
+        },
+        "all": {
+          "requests": 40064,
+          "failures": 0,
+          "requests_per_s": 333.9,
+          "mean_ms": 149.7,
+          "p50_ms": 150,
+          "p95_ms": 180,
+          "p99_ms": 200
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 11.43,
+        "uptime, 30 days": 12.88,
+        "status page": 1.47
+      }
+    },
+    {
+      "run": 2,
+      "side": "base",
+      "commit": "26310533636224fe81d575f5c07c964ec75b332a",
+      "measured_from": "2026-11-26T01:33:10.668+00:00",
+      "measured_until": "2026-11-26T01:35:10.662+00:00",
+      "load_average_when_quiet": [
+        0.8,
+        2.25,
+        3.03
+      ],
+      "load_average_before": [
+        0.74,
+        2.21,
+        3.01
+      ],
+      "load_average_after": [
+        4.94,
+        3.55,
+        3.41
+      ],
+      "other_containers_peak_cpu_pct": [
+        7.61,
+        6.42,
+        0.05,
+        0.04
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 19571,
+          "failures": 0,
+          "requests_per_s": 163.1,
+          "mean_ms": 136.7,
+          "p50_ms": 130,
+          "p95_ms": 160,
+          "p99_ms": 170
+        },
+        "uptime, 30 days": {
+          "requests": 20056,
+          "failures": 0,
+          "requests_per_s": 167.1,
+          "mean_ms": 138.0,
+          "p50_ms": 130,
+          "p95_ms": 160,
+          "p99_ms": 180
+        },
+        "status page": {
+          "requests": 4331,
+          "failures": 0,
+          "requests_per_s": 36.1,
+          "mean_ms": 127.5,
+          "p50_ms": 120,
+          "p95_ms": 150,
+          "p99_ms": 170
+        },
+        "all": {
+          "requests": 43958,
+          "failures": 0,
+          "requests_per_s": 366.3,
+          "mean_ms": 136.4,
+          "p50_ms": 130,
+          "p95_ms": 160,
+          "p99_ms": 180
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 10.37,
+        "uptime, 30 days": 11.73,
+        "status page": 1.44
+      }
+    },
+    {
+      "run": 3,
+      "side": "head",
+      "commit": "9aa80e76b04244aba2ddf881b46dc43508420ffd",
+      "measured_from": "2026-11-26T01:40:18.354+00:00",
+      "measured_until": "2026-11-26T01:42:18.349+00:00",
+      "load_average_when_quiet": [
+        1.12,
+        2.14,
+        2.85
+      ],
+      "load_average_before": [
+        1.03,
+        2.09,
+        2.82
+      ],
+      "load_average_after": [
+        5.16,
+        3.45,
+        3.23
+      ],
+      "other_containers_peak_cpu_pct": [
+        7.81,
+        7.5,
+        0.1,
+        0.04
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 18340,
+          "failures": 0,
+          "requests_per_s": 152.8,
+          "mean_ms": 147.3,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 190
+        },
+        "uptime, 30 days": {
+          "requests": 18413,
+          "failures": 0,
+          "requests_per_s": 153.5,
+          "mean_ms": 148.5,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 190
+        },
+        "status page": {
+          "requests": 4093,
+          "failures": 0,
+          "requests_per_s": 34.1,
+          "mean_ms": 137.2,
+          "p50_ms": 130,
+          "p95_ms": 160,
+          "p99_ms": 180
+        },
+        "all": {
+          "requests": 40846,
+          "failures": 0,
+          "requests_per_s": 340.4,
+          "mean_ms": 146.8,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 190
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 11.35,
+        "uptime, 30 days": 12.63,
+        "status page": 1.39
+      }
+    },
+    {
+      "run": 4,
+      "side": "base",
+      "commit": "26310533636224fe81d575f5c07c964ec75b332a",
+      "measured_from": "2026-11-26T01:45:37.315+00:00",
+      "measured_until": "2026-11-26T01:47:37.310+00:00",
+      "load_average_when_quiet": [
+        0.99,
+        2.35,
+        2.84
+      ],
+      "load_average_before": [
+        0.99,
+        2.32,
+        2.83
+      ],
+      "load_average_after": [
+        5.98,
+        3.9,
+        3.35
+      ],
+      "other_containers_peak_cpu_pct": [
+        8.06,
+        8.01,
+        0.14,
+        0.04
+      ],
+      "set_aside": "its pair, run 5, was set aside",
+      "endpoints": {
+        "monitor list": {
+          "requests": 19866,
+          "failures": 0,
+          "requests_per_s": 165.6,
+          "mean_ms": 137.0,
+          "p50_ms": 130,
+          "p95_ms": 170,
+          "p99_ms": 180
+        },
+        "uptime, 30 days": {
+          "requests": 19588,
+          "failures": 0,
+          "requests_per_s": 163.2,
+          "mean_ms": 138.4,
+          "p50_ms": 130,
+          "p95_ms": 170,
+          "p99_ms": 180
+        },
+        "status page": {
+          "requests": 4454,
+          "failures": 0,
+          "requests_per_s": 37.1,
+          "mean_ms": 127.1,
+          "p50_ms": 120,
+          "p95_ms": 160,
+          "p99_ms": 170
+        },
+        "all": {
+          "requests": 43908,
+          "failures": 0,
+          "requests_per_s": 365.9,
+          "mean_ms": 136.6,
+          "p50_ms": 130,
+          "p95_ms": 170,
+          "p99_ms": 180
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 10.42,
+        "uptime, 30 days": 11.8,
+        "status page": 1.39
+      }
+    },
+    {
+      "run": 5,
+      "side": "head",
+      "commit": "9aa80e76b04244aba2ddf881b46dc43508420ffd",
+      "measured_from": "2026-11-26T01:50:57.796+00:00",
+      "measured_until": "2026-11-26T01:52:57.790+00:00",
+      "load_average_when_quiet": [
+        0.79,
+        2.45,
+        2.88
+      ],
+      "load_average_before": [
+        2.17,
+        2.7,
+        2.96
+      ],
+      "load_average_after": [
+        6.6,
+        4.72,
+        3.72
+      ],
+      "other_containers_peak_cpu_pct": [
+        41.91,
+        41.59,
+        7.5,
+        7.36,
+        0.07,
+        0.03,
+        0.0,
+        0.0
+      ],
+      "set_aside": "other containers busy during the run: 42%, 42% of a core",
+      "endpoints": {
+        "monitor list": {
+          "requests": 18296,
+          "failures": 0,
+          "requests_per_s": 152.5,
+          "mean_ms": 147.3,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 200
+        },
+        "uptime, 30 days": {
+          "requests": 18467,
+          "failures": 0,
+          "requests_per_s": 153.9,
+          "mean_ms": 148.6,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 200
+        },
+        "status page": {
+          "requests": 4066,
+          "failures": 0,
+          "requests_per_s": 33.9,
+          "mean_ms": 137.3,
+          "p50_ms": 130,
+          "p95_ms": 170,
+          "p99_ms": 190
+        },
+        "all": {
+          "requests": 40829,
+          "failures": 0,
+          "requests_per_s": 340.3,
+          "mean_ms": 146.9,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 200
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 11.33,
+        "uptime, 30 days": 12.65,
+        "status page": 1.45
+      }
+    },
+    {
+      "run": 6,
+      "side": "base",
+      "commit": "26310533636224fe81d575f5c07c964ec75b332a",
+      "measured_from": "2026-11-26T01:56:28.768+00:00",
+      "measured_until": "2026-11-26T01:58:28.762+00:00",
+      "load_average_when_quiet": [
+        1.18,
+        2.95,
+        3.19
+      ],
+      "load_average_before": [
+        1.08,
+        2.87,
+        3.16
+      ],
+      "load_average_after": [
+        4.08,
+        3.57,
+        3.39
+      ],
+      "other_containers_peak_cpu_pct": [
+        8.64,
+        7.53,
+        0.2,
+        0.04
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 19173,
+          "failures": 0,
+          "requests_per_s": 159.8,
+          "mean_ms": 141.1,
+          "p50_ms": 130,
+          "p95_ms": 180,
+          "p99_ms": 190
+        },
+        "uptime, 30 days": {
+          "requests": 19208,
+          "failures": 0,
+          "requests_per_s": 160.1,
+          "mean_ms": 142.7,
+          "p50_ms": 130,
+          "p95_ms": 180,
+          "p99_ms": 190
+        },
+        "status page": {
+          "requests": 4172,
+          "failures": 0,
+          "requests_per_s": 34.8,
+          "mean_ms": 131.8,
+          "p50_ms": 120,
+          "p95_ms": 170,
+          "p99_ms": 190
+        },
+        "all": {
+          "requests": 42553,
+          "failures": 0,
+          "requests_per_s": 354.6,
+          "mean_ms": 140.9,
+          "p50_ms": 130,
+          "p95_ms": 180,
+          "p99_ms": 190
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 10.74,
+        "uptime, 30 days": 12.11,
+        "status page": 1.45
+      }
+    },
+    {
+      "run": 7,
+      "side": "head",
+      "commit": "9aa80e76b04244aba2ddf881b46dc43508420ffd",
+      "measured_from": "2026-11-26T02:01:32.921+00:00",
+      "measured_until": "2026-11-26T02:03:32.915+00:00",
+      "load_average_when_quiet": [
+        1.23,
+        2.54,
+        3.03
+      ],
+      "load_average_before": [
+        1.13,
+        2.5,
+        3.01
+      ],
+      "load_average_after": [
+        6.25,
+        4.36,
+        3.65
+      ],
+      "other_containers_peak_cpu_pct": [
+        7.94,
+        7.83,
+        0.05,
+        0.05
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 18124,
+          "failures": 0,
+          "requests_per_s": 151.0,
+          "mean_ms": 149.5,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 200
+        },
+        "uptime, 30 days": {
+          "requests": 18100,
+          "failures": 0,
+          "requests_per_s": 150.8,
+          "mean_ms": 150.9,
+          "p50_ms": 150,
+          "p95_ms": 180,
+          "p99_ms": 200
+        },
+        "status page": {
+          "requests": 3996,
+          "failures": 0,
+          "requests_per_s": 33.3,
+          "mean_ms": 139.5,
+          "p50_ms": 130,
+          "p95_ms": 170,
+          "p99_ms": 210
+        },
+        "all": {
+          "requests": 40220,
+          "failures": 0,
+          "requests_per_s": 335.2,
+          "mean_ms": 149.1,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 200
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 11.48,
+        "uptime, 30 days": 12.79,
+        "status page": 1.51
+      }
+    },
+    {
+      "run": 8,
+      "side": "base",
+      "commit": "26310533636224fe81d575f5c07c964ec75b332a",
+      "measured_from": "2026-11-26T02:06:58.037+00:00",
+      "measured_until": "2026-11-26T02:08:58.031+00:00",
+      "load_average_when_quiet": [
+        1.19,
+        2.86,
+        3.18
+      ],
+      "load_average_before": [
+        1.26,
+        2.85,
+        3.18
+      ],
+      "load_average_after": [
+        6.49,
+        4.36,
+        3.69
+      ],
+      "other_containers_peak_cpu_pct": [
+        114.7,
+        114.67,
+        63.53,
+        9.5
+      ],
+      "set_aside": "other containers busy during the run: 115%, 115%, 64% of a core",
+      "endpoints": {
+        "monitor list": {
+          "requests": 17900,
+          "failures": 0,
+          "requests_per_s": 149.2,
+          "mean_ms": 149.8,
+          "p50_ms": 140,
+          "p95_ms": 190,
+          "p99_ms": 230
+        },
+        "uptime, 30 days": {
+          "requests": 18255,
+          "failures": 0,
+          "requests_per_s": 152.1,
+          "mean_ms": 151.5,
+          "p50_ms": 150,
+          "p95_ms": 190,
+          "p99_ms": 230
+        },
+        "status page": {
+          "requests": 3919,
+          "failures": 0,
+          "requests_per_s": 32.7,
+          "mean_ms": 140.0,
+          "p50_ms": 130,
+          "p95_ms": 180,
+          "p99_ms": 220
+        },
+        "all": {
+          "requests": 40074,
+          "failures": 0,
+          "requests_per_s": 334.0,
+          "mean_ms": 149.6,
+          "p50_ms": 140,
+          "p95_ms": 190,
+          "p99_ms": 230
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 11.37,
+        "uptime, 30 days": 12.85,
+        "status page": 1.5
+      }
+    },
+    {
+      "run": 9,
+      "side": "base",
+      "commit": "26310533636224fe81d575f5c07c964ec75b332a",
+      "measured_from": "2026-11-26T03:21:10.190+00:00",
+      "measured_until": "2026-11-26T03:23:10.183+00:00",
+      "load_average_when_quiet": [
+        0.92,
+        1.39,
+        1.83
+      ],
+      "load_average_before": [
+        0.84,
+        1.37,
+        1.82
+      ],
+      "load_average_after": [
+        6.97,
+        3.59,
+        2.59
+      ],
+      "other_containers_peak_cpu_pct": [
+        8.35,
+        7.97,
+        0.12,
+        0.05
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 19418,
+          "failures": 0,
+          "requests_per_s": 161.8,
+          "mean_ms": 138.1,
+          "p50_ms": 130,
+          "p95_ms": 170,
+          "p99_ms": 190
+        },
+        "uptime, 30 days": {
+          "requests": 19642,
+          "failures": 0,
+          "requests_per_s": 163.7,
+          "mean_ms": 139.5,
+          "p50_ms": 130,
+          "p95_ms": 170,
+          "p99_ms": 190
+        },
+        "status page": {
+          "requests": 4476,
+          "failures": 0,
+          "requests_per_s": 37.3,
+          "mean_ms": 128.4,
+          "p50_ms": 120,
+          "p95_ms": 160,
+          "p99_ms": 180
+        },
+        "all": {
+          "requests": 43536,
+          "failures": 0,
+          "requests_per_s": 362.8,
+          "mean_ms": 137.8,
+          "p50_ms": 130,
+          "p95_ms": 170,
+          "p99_ms": 190
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 10.52,
+        "uptime, 30 days": 11.89,
+        "status page": 1.42
+      }
+    },
+    {
+      "run": 10,
+      "side": "head",
+      "commit": "9aa80e76b04244aba2ddf881b46dc43508420ffd",
+      "measured_from": "2026-11-26T03:26:41.581+00:00",
+      "measured_until": "2026-11-26T03:28:41.576+00:00",
+      "load_average_when_quiet": [
+        0.71,
+        2.19,
+        2.21
+      ],
+      "load_average_before": [
+        0.65,
+        2.15,
+        2.2
+      ],
+      "load_average_after": [
+        5.35,
+        3.54,
+        2.71
+      ],
+      "other_containers_peak_cpu_pct": [
+        7.67,
+        7.55,
+        0.04,
+        0.04
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 18417,
+          "failures": 0,
+          "requests_per_s": 153.5,
+          "mean_ms": 146.9,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 190
+        },
+        "uptime, 30 days": {
+          "requests": 18420,
+          "failures": 0,
+          "requests_per_s": 153.5,
+          "mean_ms": 148.3,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 190
+        },
+        "status page": {
+          "requests": 4087,
+          "failures": 0,
+          "requests_per_s": 34.1,
+          "mean_ms": 137.0,
+          "p50_ms": 130,
+          "p95_ms": 170,
+          "p99_ms": 180
+        },
+        "all": {
+          "requests": 40924,
+          "failures": 0,
+          "requests_per_s": 341.1,
+          "mean_ms": 146.5,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 190
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 11.31,
+        "uptime, 30 days": 12.61,
+        "status page": 1.42
+      }
+    },
+    {
+      "run": 11,
+      "side": "base",
+      "commit": "26310533636224fe81d575f5c07c964ec75b332a",
+      "measured_from": "2026-11-26T03:31:57.668+00:00",
+      "measured_until": "2026-11-26T03:33:57.661+00:00",
+      "load_average_when_quiet": [
+        0.54,
+        2.22,
+        2.34
+      ],
+      "load_average_before": [
+        0.49,
+        2.18,
+        2.32
+      ],
+      "load_average_after": [
+        7.79,
+        4.28,
+        3.08
+      ],
+      "other_containers_peak_cpu_pct": [
+        8.3,
+        8.05,
+        0.05,
+        0.04
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 19512,
+          "failures": 0,
+          "requests_per_s": 162.6,
+          "mean_ms": 140.4,
+          "p50_ms": 140,
+          "p95_ms": 170,
+          "p99_ms": 200
+        },
+        "uptime, 30 days": {
+          "requests": 18988,
+          "failures": 0,
+          "requests_per_s": 158.2,
+          "mean_ms": 141.5,
+          "p50_ms": 140,
+          "p95_ms": 170,
+          "p99_ms": 200
+        },
+        "status page": {
+          "requests": 4368,
+          "failures": 0,
+          "requests_per_s": 36.4,
+          "mean_ms": 130.9,
+          "p50_ms": 130,
+          "p95_ms": 160,
+          "p99_ms": 210
+        },
+        "all": {
+          "requests": 42868,
+          "failures": 0,
+          "requests_per_s": 357.3,
+          "mean_ms": 139.9,
+          "p50_ms": 140,
+          "p95_ms": 170,
+          "p99_ms": 200
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 10.7,
+        "uptime, 30 days": 12.07,
+        "status page": 1.43
+      }
+    },
+    {
+      "run": 12,
+      "side": "head",
+      "commit": "9aa80e76b04244aba2ddf881b46dc43508420ffd",
+      "measured_from": "2026-11-26T03:37:41.096+00:00",
+      "measured_until": "2026-11-26T03:39:41.090+00:00",
+      "load_average_when_quiet": [
+        1.02,
+        2.63,
+        2.65
+      ],
+      "load_average_before": [
+        0.94,
+        2.59,
+        2.63
+      ],
+      "load_average_after": [
+        4.86,
+        3.76,
+        3.08
+      ],
+      "other_containers_peak_cpu_pct": [
+        8.97,
+        7.9,
+        0.11,
+        0.01
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 17830,
+          "failures": 0,
+          "requests_per_s": 148.6,
+          "mean_ms": 152.5,
+          "p50_ms": 150,
+          "p95_ms": 180,
+          "p99_ms": 200
+        },
+        "uptime, 30 days": {
+          "requests": 17766,
+          "failures": 0,
+          "requests_per_s": 148.1,
+          "mean_ms": 153.8,
+          "p50_ms": 150,
+          "p95_ms": 180,
+          "p99_ms": 200
+        },
+        "status page": {
+          "requests": 3845,
+          "failures": 0,
+          "requests_per_s": 32.0,
+          "mean_ms": 141.8,
+          "p50_ms": 140,
+          "p95_ms": 170,
+          "p99_ms": 190
+        },
+        "all": {
+          "requests": 39441,
+          "failures": 0,
+          "requests_per_s": 328.7,
+          "mean_ms": 152.0,
+          "p50_ms": 150,
+          "p95_ms": 180,
+          "p99_ms": 200
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 11.7,
+        "uptime, 30 days": 13.02,
+        "status page": 1.49
+      }
+    },
+    {
+      "run": 13,
+      "side": "base",
+      "commit": "26310533636224fe81d575f5c07c964ec75b332a",
+      "measured_from": "2026-11-26T03:42:51.189+00:00",
+      "measured_until": "2026-11-26T03:44:51.183+00:00",
+      "load_average_when_quiet": [
+        0.48,
+        2.35,
+        2.65
+      ],
+      "load_average_before": [
+        0.44,
+        2.31,
+        2.64
+      ],
+      "load_average_after": [
+        5.74,
+        4.04,
+        3.25
+      ],
+      "other_containers_peak_cpu_pct": [
+        7.8,
+        1.51,
+        0.07,
+        0.05
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 18820,
+          "failures": 0,
+          "requests_per_s": 156.8,
+          "mean_ms": 143.7,
+          "p50_ms": 130,
+          "p95_ms": 250,
+          "p99_ms": 340
+        },
+        "uptime, 30 days": {
+          "requests": 18882,
+          "failures": 0,
+          "requests_per_s": 157.4,
+          "mean_ms": 144.5,
+          "p50_ms": 130,
+          "p95_ms": 220,
+          "p99_ms": 340
+        },
+        "status page": {
+          "requests": 4198,
+          "failures": 0,
+          "requests_per_s": 35.0,
+          "mean_ms": 134.2,
+          "p50_ms": 120,
+          "p95_ms": 230,
+          "p99_ms": 320
+        },
+        "all": {
+          "requests": 41900,
+          "failures": 0,
+          "requests_per_s": 349.2,
+          "mean_ms": 143.1,
+          "p50_ms": 130,
+          "p95_ms": 230,
+          "p99_ms": 330
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 10.89,
+        "uptime, 30 days": 12.27,
+        "status page": 1.49
+      }
+    },
+    {
+      "run": 14,
+      "side": "head",
+      "commit": "9aa80e76b04244aba2ddf881b46dc43508420ffd",
+      "measured_from": "2026-11-26T03:48:13.286+00:00",
+      "measured_until": "2026-11-26T03:50:13.280+00:00",
+      "load_average_when_quiet": [
+        0.5,
+        2.43,
+        2.76
+      ],
+      "load_average_before": [
+        0.46,
+        2.39,
+        2.74
+      ],
+      "load_average_after": [
+        5.44,
+        3.78,
+        3.22
+      ],
+      "other_containers_peak_cpu_pct": [
+        8.61,
+        8.23,
+        0.04,
+        0.03
+      ],
+      "set_aside": "",
+      "endpoints": {
+        "monitor list": {
+          "requests": 18315,
+          "failures": 0,
+          "requests_per_s": 152.6,
+          "mean_ms": 146.9,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 190
+        },
+        "uptime, 30 days": {
+          "requests": 18550,
+          "failures": 0,
+          "requests_per_s": 154.6,
+          "mean_ms": 148.4,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 190
+        },
+        "status page": {
+          "requests": 4060,
+          "failures": 0,
+          "requests_per_s": 33.8,
+          "mean_ms": 136.5,
+          "p50_ms": 130,
+          "p95_ms": 160,
+          "p99_ms": 180
+        },
+        "all": {
+          "requests": 40925,
+          "failures": 0,
+          "requests_per_s": 341.1,
+          "mean_ms": 146.6,
+          "p50_ms": 140,
+          "p95_ms": 180,
+          "p99_ms": 190
+        }
+      },
+      "inside_django_mean_ms": {
+        "monitor list": 11.3,
+        "uptime, 30 days": 12.6,
+        "status page": 1.43
+      }
+    }
+  ]
+}
