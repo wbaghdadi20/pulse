@@ -197,7 +197,8 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 - Tests run inside acme, the tick's, roll-up's and `migrate_all`'s in `public`;
   see `tests/conftest.py`.
 - The load test runs in one organization, `loadtest`; against `main` the monitor
-  list keeps 97% of its requests a second (LOADTEST.md, _Organizations_).
+  list keeps 94% of its requests a second, five runs a side (_Amended
+  2026-11-25_; LOADTEST.md, _Organizations_).
 - No incompatibility with Django 6.1.2 or Celery 5.7.0; tenant-schemas-celery's
   `datetime.utcnow()` warns on Python 3.14, once per test where a task loads its tenant.
 
@@ -237,4 +238,41 @@ the mix 97%. A logged-in request makes one statement more, the `SET search_path`
 against 4 with nothing rolled up, as in the load test, 7 against 6 once hours are),
 and a cached status page none, 0 against 0. Inside Django a logged-in request
 takes about 0.6 ms more. Both marks hold, so this decision stands; numbers
-and method in LOADTEST.md, _Organizations: what entering a schema costs_.
+and method in LOADTEST.md, _Organizations: what entering a schema costs_. These
+two runs a side were measured again on 2026-11-25 (below), and those numbers
+replace them.
+
+## Amended 2026-11-25: the request's cost, measured again
+
+The first comparison could not be repeated: the Compose file it ran with was not
+in the repository, it had two runs a side with both stacks up at once, and 70% of
+its requests were cached status pages, which tenancy does not touch. It is now
+`make loadtest-compare` (LOADTEST.md, _Comparing two commits_): each commit in its
+own Compose project and database, five counted runs a side, alternating, one side
+stopped while the other runs, 90% signed-in requests, and every run's numbers and
+conditions kept in `loadtest/results/2631053-9aa80e7.json`.
+
+| `main` at `2631053` against tenancy, 2026-11-25 | `main` | tenancy | tenancy against `main` |
+| --- | --- | --- | --- |
+| Monitor list, requests/s, mean (lowest to highest) | 160.8 (156.8 to 163.1) | 151.7 (148.6 to 153.5) | 94.3%; each pair 91.4% to 97.3% |
+| All requests, requests/s | 358.0 (349.2 to 366.3) | 337.3 (328.7 to 341.1) | 94.2% |
+| Signed-in request inside Django, mean | 10.64 ms (list), 12.01 ms (uptime) | 11.43 ms, 12.73 ms | about 0.75 ms more |
+| Cached status page inside Django | 1.45 ms | 1.45 ms | the same |
+
+The difference is larger than the run-to-run spread, so it is a real cost and
+not noise. It is the time inside Django: the workers' time per 100 requests of the
+mix predicts 93.8% of `main`'s throughput, and 94.2% was measured. Both marks still
+hold, 94% against the 90% mark and one statement more, so this decision stands.
+
+Options for the number in this ADR: keep the first 97%, or replace it with this
+measurement. Replaced: it is the one that can be repeated, and its runs show how
+much the result varies. What it costs: the margin over the 90% mark is 4 points,
+not 7, and the lowest pair was 91.4%.
+
+**When to revisit:** if `make loadtest-compare` puts the monitor list under 90% of
+`main`'s requests a second, or a signed-in request's extra time inside Django
+goes past 1.5 ms, twice today's. The next measurement due is kept database connections
+(`CONN_MAX_AGE`, ticket 8): one connection then serves many organizations, so the
+`SET search_path` per request stays, while the cost of opening a connection goes.
+Measure it with `make loadtest-compare BASE=<the commit before> HEAD=<the commit
+with it>`.
