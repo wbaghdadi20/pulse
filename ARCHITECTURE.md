@@ -506,8 +506,8 @@ DRF runs authentication, then permissions, then throttles, then the view. `/logi
 has no authentication step, so its throttle is the first thing that runs. A
 request makes one statement more than before tenants, the `SET search_path`, and
 none when it asks the database nothing (a cached status page). In the load test
-a logged-in request took about 0.6 ms more inside Django, and the monitor list
-served 97% of the requests a second it did before tenants
+a signed-in request took about 0.75 ms more inside Django, and the monitor list
+served 94% of the requests a second it did before tenants, five runs a side
 ([LOADTEST.md](LOADTEST.md), _Organizations_).
 
 Every `/t/<slug>/` URL answers in one order: an unknown slug 404 (the middleware,
