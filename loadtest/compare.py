@@ -153,6 +153,12 @@ def counted(runs: list[dict]) -> list[dict]:
     return [r for r in runs if not r["set_aside"]]
 
 
+def pairs(runs: list[dict]) -> list[tuple[dict, dict]]:
+    """Counted runs as (base, head) pairs, in the order they ran."""
+    kept = counted(runs)
+    return [(kept[i], kept[i + 1]) for i in range(0, len(kept) - 1, 2)]
+
+
 def start(side: str, setup: dict) -> None:
     other = SIDES[1 - SIDES.index(side)]
     compose(other, setup, "stop")
@@ -522,7 +528,9 @@ def run(args: argparse.Namespace) -> None:
             watch.done.set()
             watch.join()
             endpoints = read_summary(Path(folder) / "summary.json")
-        busy = {n: v for n, v in watch.peaks.items() if v > OTHERS_BUSY_PCT}
+        # Peaks only, highest first: other containers' names are not this project's.
+        peaks = sorted(watch.peaks.values(), reverse=True)
+        busy = [f"{v:.0f}%" for v in peaks if v > OTHERS_BUSY_PCT]
         entry = {
             "run": number,
             "side": side,
@@ -532,8 +540,10 @@ def run(args: argparse.Namespace) -> None:
             "load_average_when_quiet": quiet,
             "load_average_before": [round(n, 2) for n in load],
             "load_average_after": [round(n, 2) for n in os.getloadavg()],
-            "other_containers_peak_cpu_pct": watch.peaks,
-            "set_aside": "" if not busy else f"busy during the run: {busy}",
+            "other_containers_peak_cpu_pct": peaks,
+            "set_aside": ""
+            if not busy
+            else f"other containers busy during the run: {', '.join(busy)} of a core",
             "endpoints": endpoints,
             "inside_django_mean_ms": inside_django(side, setup, began, ended),
         }
@@ -594,8 +604,12 @@ def report(args: argparse.Namespace) -> None:
         "Every run, requests/s (p50 / p95 / p99 ms), errors. A run set aside is "
         "listed, not counted:\n"
     )
-    say("| Run | Side | " + " | ".join(names) + " | Errors | Load: quiet, start, end |")
-    say("| --- | --- |" + " --- |" * (len(names) + 2))
+    say(
+        "| Run | Side | "
+        + " | ".join(names)
+        + " | Errors | Load: quiet, start, end | Busiest other container |"
+    )
+    say("| --- | --- |" + " --- |" * (len(names) + 3))
     for entry in every_run:
         cells = [
             f"{e['requests_per_s']:.1f} ({e['p50_ms']:.0f} / {e['p95_ms']:.0f} / {e['p99_ms']:.0f})"
@@ -611,8 +625,16 @@ def report(args: argparse.Namespace) -> None:
             f"| {entry['run']} | {sides[entry['side']]['ref']} "
             f"({entry['commit'][:7]}) | "
             + " | ".join(cells)
-            + f" | {errors} | {load} |"
+            + f" | {errors} | {load} | {max(entry['other_containers_peak_cpu_pct'], default=0):.0f}% |"
             + (f" set aside: {entry['set_aside']}" if entry["set_aside"] else "")
+        )
+    say("\nPairs, base then head, as they ran: requests/s over all requests\n")
+    say("| Pair | Runs | base | head | head / base |")
+    say("| --- | --- | --- | --- | --- |")
+    for number, (base, head) in enumerate(pairs(every_run), start=1):
+        b, h = (r["endpoints"]["all"]["requests_per_s"] for r in (base, head))
+        say(
+            f"| {number} | {base['run']}, {head['run']} | {b:.1f} | {h:.1f} | {100 * h / b:.1f}% |"
         )
     say(
         "\nRequests/s over the runs of each side: mean, min to max, spread (max - min, of the mean):\n"
