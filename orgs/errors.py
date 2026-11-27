@@ -13,11 +13,16 @@ class InvalidSlug(InvalidInputError):
 
 
 class SlugChanged(Exception):
-    """URLs and the schema's name are built from the slug, so it never changes."""
+    """Renaming an organization is not built yet (docs/adr/0033)."""
 
 
 class PublicIdChanged(Exception):
     pass
+
+
+class SchemaNameTaken(Exception):
+    """The schema name of a new organization's id is taken: the id sequence moved
+    back, or a stray schema. Not the slug's fault, so a 500, never a 409."""
 
 
 class NotAnActiveMember(InvalidInputError):

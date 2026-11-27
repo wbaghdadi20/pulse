@@ -6,41 +6,53 @@ import time
 import uuid
 
 import pytest
-from django.db import ProgrammingError, connection, transaction
+from django.db import IntegrityError, ProgrammingError, connection, transaction
+from django.test.utils import CaptureQueriesContext
 from django_tenants.clone import CloneSchema
-from django_tenants.utils import schema_exists
 
-from orgs import services
+from core.db import violated_constraint
+from orgs import lookup, schemas, services
 from orgs.errors import (
     InvalidSlug,
     OrganizationsBusy,
     PublicIdChanged,
+    SchemaNameTaken,
     SlugChanged,
     SlugTaken,
     TemplateNotReady,
 )
 from orgs.models import Organization
+from tests.conftest import organization_row, schemas_without_a_row
 from tests.orgs.test_slugs import HOSTILE
 
 pytestmark = pytest.mark.django_db
 
 
 def nothing_was_created(slug: str = "initech") -> bool:
-    return not Organization.objects.filter(slug=slug).exists() and not schema_exists(
-        f"org_{slug}"
+    return (
+        not Organization.objects.filter(slug=slug).exists()
+        and not schemas_without_a_row()
     )
 
 
-def test_an_organization_comes_with_its_schema(db):
+def next_id() -> int:
+    """The id the next organization gets. Taking it uses it up, as signup does."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT nextval(pg_get_serial_sequence('organizations', 'id'))")
+        (taken,) = cursor.fetchone()
+    return int(taken) + 1
+
+
+def test_an_organization_comes_with_its_schema_named_after_its_id(db):
     org = services.create_organization("Initech", "initech")
 
     assert (org.name, org.slug, org.schema_name) == (
         "Initech",
         "initech",
-        "org_initech",
+        f"org_{org.pk}",
     )
     with connection.cursor() as cursor:
-        cursor.execute("SELECT to_regclass('org_initech.monitors')")
+        cursor.execute("SELECT to_regclass(%s)", [f"{org.schema_name}.monitors"])
         assert cursor.fetchone()[0] is not None
 
 
@@ -55,28 +67,114 @@ def test_its_public_id_is_a_random_uuid(db):
     assert first.public_id.version == 4
 
 
+def test_a_row_whose_schema_is_not_named_after_its_id_is_refused(db):
+    with pytest.raises(IntegrityError) as refused, transaction.atomic():
+        Organization.objects.bulk_create(
+            [Organization(name="Initech", slug="initech", schema_name="org_initech")]
+        )
+
+    assert violated_constraint(refused.value) == "ck_organization_schema_name_is_id"
+
+
 @pytest.mark.parametrize("slug", ["acme", "globex"])
 def test_a_taken_slug_is_refused(slug):
     with pytest.raises(SlugTaken):
         services.create_organization("Again", slug)
 
 
-def test_a_slug_taken_by_a_row_the_schema_check_cannot_see_is_refused_too(db):
-    """As when another signup inserted it a moment ago: the constraint decides."""
-    Organization.objects.bulk_create(
-        [Organization(name="Initech", slug="initech", schema_name="org_other")]
-    )
+@pytest.mark.parametrize("slug", ["acme", "globex"])
+def test_a_taken_slug_is_refused_without_waiting_for_the_clone_lock(
+    slug, template_being_migrated
+):
+    """Waiting, it would give up with OrganizationsBusy instead."""
+    with pytest.raises(SlugTaken):
+        services.create_organization("Again", slug)
+
+
+def test_a_slug_taken_a_moment_ago_by_another_signup_is_refused_by_the_constraint(
+    monkeypatch,
+):
+    """The other signup inserted it after this one asked: uq_organization_slug."""
+    organization_row("Initech", "initech")
+    monkeypatch.setattr(lookup, "slug_is_held", lambda slug: False)
 
     with pytest.raises(SlugTaken):
         services.create_organization("Initech", "initech")
 
 
-def test_a_slug_is_taken_whatever_wrote_the_existing_schema(db):
-    with connection.cursor() as cursor:
-        cursor.execute("CREATE SCHEMA org_leftover")
+def test_a_signup_asks_two_statements_more_than_before(db):
+    """Whether the slug is held, before any lock; then the id, before the row."""
+    with CaptureQueriesContext(connection) as queries:
+        services.create_organization("Initech", "initech")
 
-    with pytest.raises(SlugTaken):
-        services.create_organization("Leftover", "leftover")
+    statements = [query["sql"] for query in queries.captured_queries]
+    held = [n for n, sql in enumerate(statements) if '"slug" = ' in sql]
+    ids = [
+        n
+        for n, sql in enumerate(statements)
+        if sql.startswith("SELECT nextval(pg_get_serial_sequence")
+    ]
+    lock = next(n for n, sql in enumerate(statements) if "pg_advisory_xact_lock" in sql)
+    insert = next(
+        n for n, sql in enumerate(statements) if sql.startswith('INSERT INTO "organ')
+    )
+    assert len(held) == len(ids) == 1
+    assert held[0] < lock < ids[0] < insert
+
+
+def test_a_schema_left_under_the_next_ids_name_is_not_a_taken_slug(db, caplog):
+    """It means ids and schemas disagree: a 500 and an ERROR line, never a 409."""
+    stray = schemas.schema_name(next_id())
+    with connection.cursor() as cursor:
+        cursor.execute(f"CREATE SCHEMA {stray}")
+
+    with pytest.raises(SchemaNameTaken):
+        services.create_organization("Initech", "initech")
+
+    (line,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert stray in line.getMessage()
+    assert not Organization.objects.filter(slug="initech").exists()
+
+
+def test_an_id_handed_out_again_is_not_a_taken_slug_either(db, caplog):
+    """The sequence moved back: the next id's schema name is an organization's."""
+    newest = services.create_organization("Initech", "initech")
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT setval(pg_get_serial_sequence('organizations', 'id'), %s, false)",
+            [newest.pk],
+        )
+
+    with pytest.raises(SchemaNameTaken):
+        services.create_organization("Umbrella", "umbrella")
+
+    assert any(
+        newest.schema_name in r.getMessage()
+        for r in caplog.records
+        if r.levelname == "ERROR"
+    )
+
+
+def test_a_failed_signups_id_is_never_given_again(monkeypatch):
+    taken: list[int] = []
+    real = schemas.schema_name
+
+    def noted(organization_id: int) -> str:
+        taken.append(organization_id)
+        return real(organization_id)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("clone failed")
+
+    monkeypatch.setattr(schemas, "schema_name", noted)
+    monkeypatch.setattr(CloneSchema, "clone_schema", broken)
+    with pytest.raises(RuntimeError, match="clone failed"):
+        services.create_organization("Initech", "initech")
+    monkeypatch.undo()
+
+    org = services.create_organization("Initech", "initech")
+
+    assert org.pk > taken[0]
 
 
 def test_the_schema_failing_to_be_created_leaves_no_organization(monkeypatch):
@@ -198,3 +296,7 @@ def test_a_public_id_never_changes_on_the_instance_that_created_it_either(db):
 
     with pytest.raises(PublicIdChanged):
         org.save()
+
+
+def test_an_organization_prints_as_its_slug_and_public_id(acme):
+    assert str(acme) == f"acme ({acme.public_id})"

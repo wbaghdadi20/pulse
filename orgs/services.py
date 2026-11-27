@@ -22,11 +22,12 @@ from psycopg import errors, sql
 from accounts.models import User
 from core.db import violated_constraint
 
-from . import slugs
+from . import lookup, schemas, slugs
 from .errors import (
     InvalidSlug,
     NotAnActiveMember,
     OrganizationsBusy,
+    SchemaNameTaken,
     SlugTaken,
     TemplateNotReady,
 )
@@ -34,7 +35,7 @@ from .models import Membership, Organization
 from .tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
 
 TEMPLATE_SCHEMA: str = settings.TENANT_BASE_SCHEMA
-SLUG_CONSTRAINTS = {"uq_organization_slug", "uq_organization_schema_name"}
+SLUG_CONSTRAINTS = {"uq_organization_slug"}
 # Held exclusively while the template is migrated and shared by every clone, so the
 # template is never copied while a migration of it is running.
 TEMPLATE_LOCK = 7_011_984
@@ -46,7 +47,7 @@ log = logging.getLogger(__name__)
 
 
 def check_slug(slug: str) -> None:
-    """Refuse a slug before it reaches any SQL: it becomes a schema name."""
+    """Refuse a slug before it reaches any SQL."""
     problem = slugs.problem(slug)
     if problem is not None:
         raise InvalidSlug(problem)
@@ -56,14 +57,21 @@ def create_organization(name: str, slug: str) -> Organization:
     """The row and its schema cloned from the template. In the caller's transaction
     if there is one: a later failure there takes the schema back too."""
     check_slug(slug)
-    with in_public(), transaction.atomic(), bounded_lock_waits():
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_xact_lock_shared(%s)", [TEMPLATE_LOCK])
-            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CLONE_LOCK])
-        check_template()
-        org = _insert(name, slug)
-        org.create_schema(verbosity=0)
-        restore_constraint_names(org.schema_name)
+    with in_public():
+        # Most taken slugs answer here, without waiting for the clone lock; a race
+        # still meets uq_organization_slug.
+        if lookup.slug_is_held(slug):
+            raise SlugTaken(slug)
+        with transaction.atomic(), bounded_lock_waits():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock_shared(%s)", [TEMPLATE_LOCK]
+                )
+                cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CLONE_LOCK])
+            check_template()
+            org = _insert(name, slug)
+            org.create_schema(verbosity=0)
+            restore_constraint_names(org.schema_name)
     return org
 
 
@@ -86,19 +94,37 @@ def bounded_lock_waits() -> Iterator[None]:
 
 
 def _insert(name: str, slug: str) -> Organization:
-    org = Organization(name=name, slug=slug, schema_name=slugs.schema_name(slug))
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT nextval(pg_get_serial_sequence('organizations', 'id'))")
+        (organization_id,) = cursor.fetchone()
+    org = Organization(
+        id=organization_id,
+        name=name,
+        slug=slug,
+        schema_name=schemas.schema_name(organization_id),
+    )
     try:
         with transaction.atomic():
-            org.save(verbosity=0)
+            # The id is set, so without force_insert Django would try an UPDATE first.
+            org.save(force_insert=True, verbosity=0)
     except ValidationError as exc:
         # django-tenants checks the schema name before it inserts: taken by an
-        # organization, or a schema of that name exists. Races reach the constraint.
-        raise SlugTaken(slug) from exc
+        # organization, or a schema of that name exists.
+        raise _schema_name_taken(org, exc) from exc
     except IntegrityError as exc:
-        if violated_constraint(exc) in SLUG_CONSTRAINTS:
+        constraint = violated_constraint(exc)
+        if constraint in SLUG_CONSTRAINTS:
             raise SlugTaken(slug) from exc
+        if constraint == "uq_organization_schema_name":
+            raise _schema_name_taken(org, exc) from exc
         raise
     return org
+
+
+def _schema_name_taken(org: Organization, cause: Exception) -> SchemaNameTaken:
+    problem = f"the schema {org.schema_name} of the new id is taken: {cause}"
+    log.error("organization %s not created: %s", org.slug, problem)
+    return SchemaNameTaken(problem)
 
 
 def add_member(org: Organization, user: User, role: Membership.Role) -> Membership:

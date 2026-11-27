@@ -120,7 +120,7 @@ def test_send_alert_posts_a_signed_payload_and_marks_the_row_sent(
     assert alert.sent_at is not None
 
 
-def test_the_payload_is_the_documented_contract(incident, webhook):
+def test_the_payload_is_the_documented_contract(acme, incident, webhook):
     """Every key the catcher (and a future Slack integration) can rely on, pinned."""
     resolved_at = incident.opened_at + timedelta(seconds=74)
     services.resolve_incident(incident, now=resolved_at)
@@ -131,6 +131,7 @@ def test_the_payload_is_the_documented_contract(incident, webhook):
     (request,) = webhook.requests
     assert request.headers["content-type"] == "application/json"
     assert json.loads(request.content) == {
+        "organization_id": str(acme.public_id),
         "organization": "acme",
         "alert_id": alert.pk,
         "event": "incident.resolved",

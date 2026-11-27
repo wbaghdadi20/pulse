@@ -13,7 +13,7 @@ from monitors import alerting, status_page, tasks
 from monitors.models import Incident
 from orgs import tenancy
 from orgs.tenancy import current_schema
-from tests.conftest import create_monitor
+from tests.conftest import create_monitor, schema_of
 
 pytestmark = pytest.mark.django_db
 
@@ -32,7 +32,7 @@ def test_the_work_runs_once_the_transaction_commits_and_not_before(
     for callback in callbacks:
         callback()
 
-    assert ran == ["org_acme"]
+    assert ran == [schema_of("acme")]
 
 
 def test_the_work_runs_in_the_schema_it_was_registered_in(
@@ -42,13 +42,13 @@ def test_the_work_runs_in_the_schema_it_was_registered_in(
     ran: list[str] = []
     with django_capture_on_commit_callbacks() as callbacks, globex:
         tenancy.on_commit(lambda: ran.append(current_schema()))
-    assert current_schema() == "org_acme"
+    assert current_schema() == schema_of("acme")
 
     for callback in callbacks:
         callback()
 
-    assert ran == ["org_globex"]
-    assert current_schema() == "org_acme", "and the connection comes back"
+    assert ran == [schema_of("globex")]
+    assert current_schema() == schema_of("acme"), "and the connection comes back"
 
 
 def test_an_alert_queued_in_globex_is_sent_in_globex(
@@ -58,7 +58,7 @@ def test_an_alert_queued_in_globex_is_sent_in_globex(
         incident = Incident.objects.create(monitor=create_monitor(None))
         alert = alerting.queue_alert(incident, "opened")
     assert alert is not None
-    assert current_schema() == "org_acme"
+    assert current_schema() == schema_of("acme")
 
     for callback in callbacks:
         callback()

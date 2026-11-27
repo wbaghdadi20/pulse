@@ -106,5 +106,5 @@ def test_signup_only_reads_what_it_asks_for(anon):
     assert not hasattr(user, "is_staff")
     membership = Membership.objects.select_related("organization").get(user=user)
     assert membership.role == "owner"
-    assert membership.organization.schema_name == "org_initech"
+    assert membership.organization.schema_name == f"org_{membership.organization_id}"
     assert str(membership.organization.public_id) != FORGED_ID

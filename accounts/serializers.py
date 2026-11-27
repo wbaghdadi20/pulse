@@ -33,7 +33,6 @@ class SignupSerializer(CredentialsSerializer):
     the email."""
 
     organization_name = serializers.CharField(max_length=MAX_ORGANIZATION_NAME_LENGTH)
-    # In every URL of the organization, and its schema's name: never changes.
     slug = serializers.CharField(
         max_length=MAX_SLUG_LENGTH,
         trim_whitespace=False,

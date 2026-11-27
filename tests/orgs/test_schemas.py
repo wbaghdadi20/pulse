@@ -56,6 +56,7 @@ def test_constraint_names_are_restored_after_the_clone():
     assert services.restore_constraint_names(org.schema_name) == 0, "already done"
     with connection.cursor() as cursor:
         cursor.execute(
-            "ALTER TABLE org_renamed.monitors RENAME CONSTRAINT uq_monitor_name TO x"
+            f"ALTER TABLE {org.schema_name}.monitors"
+            " RENAME CONSTRAINT uq_monitor_name TO x"
         )
     assert services.restore_constraint_names(org.schema_name) == 1

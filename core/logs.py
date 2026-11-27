@@ -5,6 +5,7 @@ Why JSON on stdout, and what each process needed: docs/adr/0017-json-logs-and-re
 
 import logging
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 from celery import Task, current_task
@@ -18,10 +19,21 @@ LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 # served at the same time each see their own.
 request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 
-# The slug of the organization being served or worked for, set by orgs: its
-# middleware, every task, each pass of a loop over organizations. None in public.
-# Cleared with the request id.
-organization: ContextVar[str | None] = ContextVar("organization", default=None)
+
+@dataclass(frozen=True)
+class ServedOrganization:
+    public_id: str
+    slug: str
+    # Not logged: lines name an organization by its public id and slug only.
+    schema_name: str
+
+
+# The organization being served or worked for, set by orgs: its middleware, every
+# task, each pass of a loop over organizations. None in public. Cleared with the
+# request id.
+organization: ContextVar[ServedOrganization | None] = ContextVar(
+    "organization", default=None
+)
 
 
 class ContextFilter(logging.Filter):
@@ -36,9 +48,10 @@ class ContextFilter(logging.Filter):
         current = request_id.get()
         if current is not None:
             record.request_id = current
-        slug = organization.get()
-        if slug is not None:
-            record.organization = slug
+        served = organization.get()
+        if served is not None:
+            record.organization_id = served.public_id
+            record.organization = served.slug
         # A task called as a plain function is "current" too, but has no id.
         if current_task and current_task.request.id:
             record.task_id = current_task.request.id

@@ -20,9 +20,13 @@ class Command(BaseCommand):
         verbosity = options["verbosity"]
         interactive = options["interactive"]
         started: list[str] = []
+        # Filled once public is migrated: before, the table may lack public_id.
+        named: dict[str, str] = {}
 
         def note(schema_name: str, **kwargs: Any) -> None:
             started.append(schema_name)
+            if schema_name in named and verbosity:
+                self.stdout.write(f"{schema_name}: {named[schema_name]}")
 
         schema_pre_migration.connect(note, weak=False)
         try:
@@ -31,6 +35,10 @@ class Command(BaseCommand):
                 shared=True,
                 interactive=interactive,
                 verbosity=verbosity,
+            )
+            named.update(
+                (org.schema_name, f"{org.slug} ({org.public_id})")
+                for org in services.active_tenants()
             )
             started.append(services.TEMPLATE_SCHEMA)  # its CREATE SCHEMA comes first
             services.migrate_template(verbosity=verbosity)
@@ -42,6 +50,8 @@ class Command(BaseCommand):
             )
         except Exception as exc:
             failed = started[-1] if started else "public"
+            if failed in named:
+                failed = f"{failed}, {named[failed]},"
             raise CommandError(
                 f"Migrating {failed} failed; the schemas after it were not migrated: {exc}"
             ) from exc

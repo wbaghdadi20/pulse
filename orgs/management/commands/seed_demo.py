@@ -7,8 +7,8 @@ from django.db import transaction
 from accounts.models import User
 from monitors import services as monitors
 from monitors.models import Monitor
-from orgs import services
-from orgs.models import Membership, Organization
+from orgs import lookup, services
+from orgs.models import Membership
 
 # Development only: these accounts and passwords are in the repository.
 ORGANIZATIONS = [
@@ -62,9 +62,7 @@ class Command(BaseCommand):
         user = User.objects.filter(email=email).first() or User.objects.create_user(
             email, password
         )
-        org = Organization.objects.filter(slug=slug).first()
-        if org is None:
-            org = services.create_organization(name, slug)
+        org = lookup.routable(slug) or services.create_organization(name, slug)
         existing = Membership.objects.filter(user=user, organization=org).first()
         return existing or services.add_member(org, user, Membership.Role.OWNER)
 

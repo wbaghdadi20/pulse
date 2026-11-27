@@ -66,7 +66,7 @@ def test_the_seed_creates_organizations_that_do_not_exist_yet(settings, monkeypa
         user__email="owner@initech.test", role="owner"
     )
     assert owner.organization.slug == "initech"
-    assert schema_exists("org_initech")
+    assert schema_exists(owner.organization.schema_name)
     with owner.organization:
         assert sorted(Monitor.objects.values_list("name", "assignee_id")) == [
             ("shop", owner.pk),

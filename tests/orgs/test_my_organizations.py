@@ -8,7 +8,7 @@ from accounts import tokens
 from accounts.models import User
 from orgs.models import Organization
 from orgs.tenancy import in_public
-from tests.conftest import membership_of
+from tests.conftest import membership_of, organization_row
 
 pytestmark = pytest.mark.django_db
 
@@ -31,9 +31,7 @@ def answer(org: Organization) -> dict[str, str]:
 def test_a_member_of_several_organizations_gets_them_all_by_name(acme, globex):
     # The newest first by name: neither id nor creation order gives this order.
     with in_public():  # a row only: no schema is needed to be a member
-        newest = Organization.objects.create(
-            name="Aardvark", slug="aardvark", schema_name="org_aardvark"
-        )
+        newest = organization_row("Aardvark", "aardvark")
     walid = User.objects.create_user("walid@example.com")
     for org in (globex, newest, acme):
         membership_of(walid, org)
@@ -41,7 +39,11 @@ def test_a_member_of_several_organizations_gets_them_all_by_name(acme, globex):
     response = as_user(walid).get("/me/organizations")
 
     assert response.status_code == 200
-    assert response.json() == [answer(newest), answer(acme), answer(globex)]
+    assert response.json() == [
+        answer(newest),
+        answer(acme),
+        answer(globex),
+    ]
 
 
 def test_only_the_callers_own_organizations(acme, globex):

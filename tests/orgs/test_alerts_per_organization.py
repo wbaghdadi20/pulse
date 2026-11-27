@@ -1,15 +1,17 @@
 """Each organization counts its alerts from 1, so a receiver tells two alerts apart
-by organization and alert id: every payload names its organization."""
+by organization_id and alert_id: every payload names its organization, by its public
+id and, for people, its slug."""
 
 import json
 
 import httpx
 import pytest
 
-from monitors import clients, tasks
+from monitors import alerting, clients, tasks
 from monitors.models import Alert, Incident
 from orgs import services as orgs
 from orgs.models import Organization
+from orgs.tenancy import identity_of, logged_as
 from tests.conftest import as_the_worker, create_monitor
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
@@ -47,19 +49,45 @@ def test_alerts_with_equal_ids_in_acme_and_globex_say_which_is_which(
             alert_in(org, alert_id)
             as_the_worker(tasks.send_alert, org.schema_name, alert_id)
 
-    assert [(body["organization"], body["alert_id"]) for body in received] == [
-        ("acme", 1),
-        ("acme", 2),
-        ("globex", 1),
-        ("globex", 2),
+    named = [
+        (body["organization_id"], body["organization"], body["alert_id"])
+        for body in received
+    ]
+    assert named == [
+        (str(acme.public_id), "acme", 1),
+        (str(acme.public_id), "acme", 2),
+        (str(globex.public_id), "globex", 1),
+        (str(globex.public_id), "globex", 2),
     ]
 
 
 def test_a_slug_with_a_hyphen_is_in_the_payload_as_it_is(received):
     org = orgs.create_organization("Acme EU", "acme-eu")
-    assert org.schema_name == "org_acme_eu"
     alert = alert_in(org, 1)
 
     as_the_worker(tasks.send_alert, org.schema_name, alert.pk)
 
-    assert [body["organization"] for body in received] == ["acme-eu"]
+    assert [(b["organization_id"], b["organization"]) for b in received] == [
+        (str(org.public_id), "acme-eu")
+    ]
+
+
+def test_a_payload_is_never_built_for_another_organization_than_the_schemas(
+    acme, globex
+):
+    """As if a caller entered acme's schema with globex's identity still set."""
+    alert = alert_in(acme, 1)
+
+    with acme, logged_as(identity_of(globex)), pytest.raises(RuntimeError):
+        alerting.payload_for(alert)
+
+
+def test_no_payload_carries_the_integer_id_or_the_schema(acme, received):
+    alert = alert_in(acme, 1)
+
+    as_the_worker(tasks.send_alert, acme.schema_name, alert.pk)
+
+    (body,) = received
+    assert acme.schema_name not in json.dumps(body)
+    named = {value for key, value in body.items() if key.startswith("organization")}
+    assert named == {str(acme.public_id), "acme"}

@@ -1,6 +1,7 @@
 """make migrate: public, the template, then every organization, stopping at the
 first schema that fails and naming it (TEN-5)."""
 
+import io
 import re
 import threading
 from pathlib import Path
@@ -13,8 +14,8 @@ from django.db.migrations.loader import MigrationLoader
 from django_tenants.signals import schema_pre_migration
 
 from orgs import services
-from orgs.models import Organization
 from orgs.services import _compose
+from tests.conftest import organization_row
 
 # As manage.py does.
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
@@ -22,14 +23,10 @@ pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
 ROOT = Path(__file__).resolve().parent.parent.parent
 
 
-def test_migrating_stops_at_the_organization_that_fails_and_names_it():
-    broken, after = Organization.objects.bulk_create(
-        [
-            # A row whose schema is gone: migrating it fails.
-            Organization(name="Broken", slug="broken", schema_name="org_broken"),
-            Organization(name="After", slug="after", schema_name="org_after"),
-        ]
-    )
+def test_migrating_stops_at_the_organization_that_fails_and_names_it(acme, globex):
+    # Rows whose schemas are gone: migrating the first fails.
+    broken = organization_row("Broken", "broken")
+    after = organization_row("After", "after")
     started: list[str] = []
 
     def note(schema_name: str, **kwargs: object) -> None:
@@ -37,15 +34,29 @@ def test_migrating_stops_at_the_organization_that_fails_and_names_it():
 
     schema_pre_migration.connect(note, weak=False)
     try:
-        with pytest.raises(CommandError, match="Migrating org_broken failed"):
+        with pytest.raises(CommandError) as failed:
             call_command("migrate_all", "--no-input", verbosity=0)
     finally:
         schema_pre_migration.disconnect(note)
 
+    assert str(failed.value).startswith(
+        f"Migrating {broken.schema_name}, broken ({broken.public_id}), failed;"
+    )
     assert started[:2] == ["public", services.TEMPLATE_SCHEMA]
-    assert "org_acme" in started and "org_globex" in started
-    assert started[-1] == "org_broken"
+    assert acme.schema_name in started and globex.schema_name in started
+    assert started[-1] == broken.schema_name
     assert after.schema_name not in started
+
+
+def test_each_organization_is_printed_with_its_slug_and_public_id(acme, globex):
+    """Schemas are named after ids: the lines say whose they are."""
+    out = io.StringIO()
+
+    call_command("migrate_all", "--no-input", verbosity=1, stdout=out)
+
+    lines = out.getvalue().splitlines()
+    for org in (acme, globex):
+        assert f"{org.schema_name}: {org.slug} ({org.public_id})" in lines
 
 
 def last_monitors_migration(schema: str) -> str:
