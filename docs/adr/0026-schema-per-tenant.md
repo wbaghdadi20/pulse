@@ -91,7 +91,8 @@ With these changes to the library's defaults:
    `migrate_template` and shared by clones, keeps them apart. `NODATA` copies no row.
 4. **Pulse's own middleware** (`orgs.middleware.TenantMiddleware`): slug to schema
    name cached in the process, nothing else (not the organization's id: a slug
-   freed by a deletion must not let its old members in), the URLconf built once per
+   freed by a deletion must not let its old members in; replaced by _Amended
+   2026-11-27_, where the schema name holds the id), the URLconf built once per
    slug, nothing read outside `/t/`. A slug that cannot be one is a 404 without a
    query; its 404 is a non-member's, headers included (after `CommonMiddleware`).
 5. **`TENANT_LIMIT_SET_CALLS = True`** (or every query has its own `SET`) and
@@ -288,8 +289,8 @@ supersedes this ADR on the slug:
   signup takes the id from the sequence before it inserts the row. A schema-name
   clash is a 500, logged at ERROR: it means ids and schemas disagree, not that the
   slug is taken. A taken slug is still a 409, answered before the clone lock.
-- **Middleware, item 4**: the process now keeps, per slug, the organization's id,
-  public id, schema name and URLconf, read through `orgs.lookup.routable`, for at
+- **Middleware, item 4**: the process now keeps, per slug, the organization's
+  public id, slug, schema name (which holds its id) and URLconf, read through `orgs.lookup.routable`, for at
   most 300 s (`SLUG_CACHE_SECONDS`). The reason given for not caching the id ("a
   slug freed by a deletion must not let its old members in") is answered another
   way: access is decided by the caller's membership, found by schema name, and a
