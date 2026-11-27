@@ -30,7 +30,13 @@ from monitors.models import Incident, Monitor
 from orgs import middleware
 from orgs.models import Membership, Organization
 from orgs.tenancy import current_schema, request_schema
-from tests.conftest import MONITOR_PAYLOAD, create_monitor, membership_of, schema_of
+from tests.conftest import (
+    MONITOR_PAYLOAD,
+    create_monitor,
+    membership_of,
+    postgres_schema,
+    schema_of,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -183,12 +189,12 @@ def no_rate_limits(settings) -> None:
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 100_000
 
 
-Seen = list[tuple[str, str | None, str]]
+Seen = list[tuple[str, str | None, str, str]]
 
 
 class RecordSchemas:
     """Test middleware, last: for a view outside DRF, just before it runs, the
-    schema the middleware set for the request and the connection's."""
+    schema the middleware set for the request, the connection's, and Postgres's own."""
 
     seen: Seen = []
 
@@ -200,7 +206,14 @@ class RecordSchemas:
 
     def process_view(self, request: HttpRequest, view: Any, *args: Any) -> None:
         if not hasattr(view, "cls"):  # DRF's views record after their checks
-            self.seen.append((request.path, request_schema(request), current_schema()))
+            self.seen.append(
+                (
+                    request.path,
+                    request_schema(request),
+                    current_schema(),
+                    postgres_schema(),
+                )
+            )
 
 
 @pytest.fixture(autouse=True)
@@ -214,7 +227,12 @@ def schemas_seen(settings, monkeypatch) -> Iterator[Seen]:
     def initial(self, request, *args, **kwargs):
         real(self, request, *args, **kwargs)
         RecordSchemas.seen.append(
-            (request.path, request_schema(request._request), current_schema())
+            (
+                request.path,
+                request_schema(request._request),
+                current_schema(),
+                postgres_schema(),
+            )
         )
 
     monkeypatch.setattr(APIView, "initial", initial)
@@ -370,9 +388,7 @@ def test_every_tenant_route_and_method_follows_the_contract(
     assert problems == []
     paths, _ = routes(django_settings.ROOT_URLCONF, rows, "/t/acme")
     assert {seen[0] for seen in schemas_seen} == set(paths.values()), "every view ran"
-    assert {(seen[1], seen[2]) for seen in schemas_seen} == {
-        (schema_of("acme"), schema_of("acme"))
-    }
+    assert {seen[1:] for seen in schemas_seen} == {(schema_of("acme"),) * 3}
 
 
 def test_every_public_route_shows_no_other_organization(
@@ -384,7 +400,7 @@ def test_every_public_route_shows_no_other_organization(
         )
 
     assert problems == []
-    assert {(seen[1], seen[2]) for seen in schemas_seen} == {(None, "public")}
+    assert {seen[1:] for seen in schemas_seen} == {(None, "public", "public")}
 
 
 # The test itself: a route that forgets IsMember fails it.
