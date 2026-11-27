@@ -172,6 +172,14 @@ def require_active_member(membership_id: int) -> None:
         raise NotAnActiveMember(membership_id)
 
 
+def has_tables_from_before_organizations() -> bool:
+    """v0.1.0 kept monitors in public; since organizations, only their schemas do."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT to_regclass('public.monitors') IS NOT NULL")
+        found: bool = cursor.fetchone()[0]
+    return found
+
+
 # The template
 
 

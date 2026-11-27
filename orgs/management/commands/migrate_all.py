@@ -17,6 +17,13 @@ class Command(BaseCommand):
         parser.add_argument("--no-input", action="store_false", dest="interactive")
 
     def handle(self, *args: Any, **options: Any) -> None:
+        if services.has_tables_from_before_organizations():
+            raise CommandError(
+                "This database is from before organizations (public.monitors exists): "
+                "migrating it would leave its monitors and accounts outside every "
+                "organization. Nothing was migrated. Keep v0.1.0 on it, or recreate it "
+                "(README, Releases, Upgrading from v0.1.0)."
+            )
         verbosity = options["verbosity"]
         interactive = options["interactive"]
         started: list[str] = []

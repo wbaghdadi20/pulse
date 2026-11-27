@@ -151,3 +151,28 @@ def test_migrating_the_template_holds_its_lock_the_whole_time(monkeypatch):
         thread.join(10)
 
     assert held == 1
+
+
+def test_a_database_from_before_organizations_is_refused_before_anything_runs(
+    monkeypatch,
+):
+    """v0.1.0's monitors are in public: migrating would leave them, and every account,
+    with no organization, and exit 0."""
+    with connection.cursor() as cursor:
+        cursor.execute("CREATE TABLE public.monitors (id bigint PRIMARY KEY)")
+    ran: list[str] = []
+    monkeypatch.setattr(
+        "orgs.management.commands.migrate_all.call_command",
+        lambda name, **kwargs: ran.append(name),
+    )
+
+    with pytest.raises(CommandError) as refused:
+        call_command("migrate_all", "--no-input", verbosity=0)
+
+    assert "from before organizations" in str(refused.value)
+    assert "README, Releases" in str(refused.value)
+    assert ran == []
+
+
+def test_a_database_with_organizations_has_no_monitors_table_in_public(acme):
+    assert not services.has_tables_from_before_organizations()
