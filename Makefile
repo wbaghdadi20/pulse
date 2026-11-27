@@ -46,7 +46,7 @@ define require_loadtest_api
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down migrate seed test openapi release-check logs psql explain status rollup \
+.PHONY: help up down migrate migrate-orgs-back seed test openapi release-check logs psql explain status rollup \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down \
 	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
@@ -68,6 +68,10 @@ down: ## Stop Pulse and shop (database data is kept)
 
 migrate: ## Apply migrations to public, the template schema and every organization
 	$(DEV) exec api python manage.py migrate_all
+
+migrate-orgs-back: ## With every process stopped, undo the orgs migrations after TO: make migrate-orgs-back TO=0005. Undo: make up
+	@test -n "$(TO)" || { echo "Name the migration to go back to: make migrate-orgs-back TO=0005"; exit 1; }
+	$(DEV) run --rm api python manage.py migrate orgs $(TO)
 
 seed: ## Create the development organizations acme and globex, and shop's monitors in acme
 	$(DEV) exec api python manage.py seed_demo
