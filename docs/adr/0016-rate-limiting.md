@@ -80,3 +80,5 @@ The default cache's keys now start with the organization's schema
 ([ADR 0026](0026-schema-per-tenant.md)). The counters use a cache alias of their
 own, `ratelimit`, on the same Redis without that prefix: a client has one count
 per minute however many organizations it calls.
+
+When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
