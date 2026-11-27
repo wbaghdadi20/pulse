@@ -21,8 +21,8 @@ class Command(BaseCommand):
             raise CommandError(
                 "This database is from before organizations (public.monitors exists): "
                 "migrating it would leave its monitors and accounts outside every "
-                "organization. Nothing was migrated. Keep v0.1.0 on it, or recreate it "
-                "(README, Releases, Upgrading from v0.1.0)."
+                "organization. migrate_all changed nothing. Keep v0.1.0 on it, or recreate "
+                "it (README, Releases, First install, or upgrading from v0.1.0)."
             )
         verbosity = options["verbosity"]
         interactive = options["interactive"]
