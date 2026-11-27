@@ -163,7 +163,8 @@ allows both a count and a day-long interval, has to bound the pair itself.
 
 The numbers below are starting points, to be set by whoever owns alerting. Each
 signal comes with how to measure it. SQL runs in `make psql`, after
-`SET search_path TO org_acme;` for the organization looked at.
+`SELECT set_config('search_path', schema_name, false) FROM organizations WHERE slug = 'acme';`
+for the organization looked at: its schema is named after its id (ADR 0033).
 
 - **Customers ask for long intervals with fast alerts**: a request to alert within
   minutes on an hourly or daily check, or many monitors that wait long. Count the

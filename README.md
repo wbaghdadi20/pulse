@@ -98,8 +98,9 @@ How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
    ```
 
    The slug is in every URL of the organization and never changes: 3 to 40
-   lowercase letters, digits and single hyphens, starting with a letter. The token
-   is valid for an hour. The examples below assume `$TOKEN` is set and use the
+   lowercase letters, digits and single hyphens, starting with a letter. The
+   answer's `organization.organization_id` is the organization's public id: keep
+   it next to the slug (_API_, _Scripts_). The token is valid for an hour. The examples below assume `$TOKEN` is set and use the
    organization `my-team`.
 
    Or, instead of this step and the next, `make seed` creates two development
@@ -190,13 +191,14 @@ the commands it runs, and they are the ones in the table above and in
 | `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`. Needs `.env` (Quick start, steps 2 and 3) |
 | `make down` | Stops Pulse and `shop`. Database data is kept |
 | `make migrate` | `manage.py migrate_all` in the running `api` container: the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
+| `make migrate-orgs-back TO=0005` | With every process stopped (`make down` first), `manage.py migrate orgs <TO>` in a one-off `api` container: undoes the migrations of `orgs` after `TO`. Only for going back to before schemas were named after ids (_Troubleshooting_). Undo: `make up` |
 | `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`; it prints their passwords), and the `shop` and `shop deep` monitors, public, in `acme`. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
-| `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema (`ORG` defaults to `acme`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
+| `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
 | `make status` | Prints `up` or `down` and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
 | `make rollup` | Queues the hourly roll-up of checks now (_Data retention_) |
 | `make demo-ready` | Checks what an outage demo needs: Pulse, `worker` and `beat`, the three `shop` containers, the catcher, every monitor on `acme`'s status page up (`make seed` puts them there). Each line is `ok`, or `FAIL` with the command that fixes it |
@@ -240,7 +242,14 @@ curl -s localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" | p
 ```
 
 It answers `{"count": 1, "next": null, "previous": null, "results": [...]}`, the
-organization's monitors. Request bodies are JSON (`-H 'Content-Type: application/json'`);
+organization's monitors.
+
+**Scripts.** A script that keeps a slug should keep the organization's public id
+with it, the `organization_id` of `GET /me/organizations` or `GET /t/<slug>/`, and
+compare the one `GET /t/<slug>/` answers with it before it acts. The public id is
+never given to another organization; once purging is built, the slug of an
+organization that is gone may be, and a script holding only the slug would then act
+on the new one ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)). Request bodies are JSON (`-H 'Content-Type: application/json'`);
 a form, which is what `curl -d` sends without that header, answers 415.
 
 With `DJANGO_DEBUG=true` (development), an unknown path, a refused request such as
@@ -429,15 +438,19 @@ Postgres, through the Django ORM, with one schema per organization
 ([ADR 0026](docs/adr/0026-schema-per-tenant.md)). `public` holds what is shared:
 `users`, `organizations` and `memberships` (who is in which organization, with
 which role). Each
-organization's schema, `org_` and its slug with `_` for `-` (`org_my_team`), holds
+organization's schema, `org_` and the organization's integer id (for example
+`org_17`), holds
 its `monitors`, `checks` (one row per check result), `check_hours`, `incidents`
 (one row per outage; `resolved_at` is empty while it's open) and `alerts`. A new
 organization's schema is a copy of `tenant_template`, which `migrate_all` keeps
 migrated.
 
-In `psql`, an organization's tables are found once its schema is on the search
-path: `SET search_path TO org_my_team;` (`\dn` lists the schemas). The SQL below
-assumes it.
+The integer id stays inside the database: everything Pulse shows or sends names
+an organization by its public id (`organization_id`, a random UUID) and its slug
+([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)). In `psql`,
+this finds the schema by the slug, prints it and puts it on the search path:
+`SELECT set_config('search_path', schema_name, false) FROM organizations WHERE slug = 'my-team';`
+(`\dn` lists the schemas). The SQL below assumes it.
 
 | Command (prefix with `docker compose exec api`) | What it does                                                                                                  |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -535,7 +548,9 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | Monitor names are unique in an organization | `uq_monitor_name` (unique on `name`, in each organization's schema)        | 409             |
 | A monitor's `timeout_s` is less than its `interval_s` | `ck_monitor_timeout_below_interval` (check)                      | 400             |
 | A monitor's `interval_s` is at most 86,400 | `ck_monitor_interval_at_most_day` (check), also a validator: the API answers 400 before Postgres sees it | 500, a bug      |
-| One organization per slug     | `uq_organization_slug`, `uq_organization_schema_name` (unique)                           | 409             |
+| One organization per slug     | `uq_organization_slug` (unique)                                                          | 409             |
+| An organization's schema is named after its id, and is no other's | `ck_organization_schema_name_is_id` (check: `org_` and the id, or `public`), `uq_organization_schema_name` (unique) | 500, logged at ERROR: ids and schemas disagree |
+| One public id per organization | `uq_organization_public_id` (unique)                                                    | 500             |
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
 
@@ -615,7 +630,7 @@ twice). Three layers make that harmless:
    stops if its status is no longer `pending`. Running it twice sends once.
 3. **The receiver stores each alert once.** When an attempt times out, Pulse cannot
    tell a request that was lost from an answer that was lost, so it sends again:
-   delivery is at-least-once. Every attempt carries the same `organization` and
+   delivery is at-least-once. Every attempt carries the same `organization_id` and
    `alert_id` inside the signed body, and the catcher answers a pair it already
    stored with 200 without storing it again. Both, because each organization counts
    its alerts from 1: Acme's alert 1 and Globex's alert 1 are two alerts.
@@ -645,15 +660,25 @@ is a 401 and nothing is stored.
 Payload, for example:
 
 ```json
-{"organization": "acme", "alert_id": 52, "event": "incident.resolved", "monitor": "flaky",
+{"organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "acme",
+ "alert_id": 52, "event": "incident.resolved", "monitor": "flaky",
  "monitor_id": 15, "incident_id": 37, "incident_kind": "availability",
  "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
  "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39}
 ```
 
-`organization` is the slug of the organization the alert is from, as in its URLs
-(`acme-eu`, not the schema name `org_acme_eu`). `alert_id`, `monitor_id` and
-`incident_id` are counted per organization.
+`organization_id` is the organization the alert is from: its public id, which is
+never given to another organization. `organization` is its slug, for people reading
+the alert; once purging is built, the slug of an organization that is gone can be
+given to a new one, so a receiver never tells organizations apart by it.
+`alert_id`, `monitor_id` and `incident_id` are counted per organization.
+
+**Receiving alerts: dropping repeats.** For now a receiver drops a repeat by the
+pair `(organization_id, alert_id)`. Alert ids never repeat within an organization,
+so keeping the pairs does no harm; with the defaults Pulse's retries end within
+about a minute. That rule is temporary: "Delivery per destination" and "Signed time and
+payload version" give every delivery its own `delivery_id`, sent as the
+`webhook-id` header, and receivers will drop repeats by that instead.
 
 ### Maintenance windows
 
@@ -669,11 +694,12 @@ incident by hand is not affected.
 
 `catcher/` is a tiny FastAPI app standing in for Slack or PagerDuty. `POST /webhook`
 verifies the signature and stores the alert; `GET /` (http://localhost:8400/) lists
-everything received, newest first. An `organization` and `alert_id` pair it has
-already stored is answered 200 and not stored again. A payload whose
-`organization` is not a string, or whose `alert_id` is not an integer (`1`; not
-`1.0`, `"1"` or `true`), is stored every time. Memory only:
-restarting it empties the inbox and forgets the pairs.
+everything received, newest first. An `organization_id` and `alert_id` pair it has
+already stored is answered 200 and not stored again: the temporary rule above. A
+payload whose `organization_id` is not a string that reads as a UUID (not `17`,
+`"acme"` or `true`), or whose `alert_id` is not an integer (`1`; not `1.0`, `"1"` or
+`true`), is stored every time. Memory only: restarting it empties the inbox and
+forgets the pairs.
 
 ### Watch it work
 
@@ -770,8 +796,9 @@ Two mechanisms, each for one problem:
   selects due monitors `FOR UPDATE SKIP LOCKED` and moves `next_check_at` to the
   next slot in the same transaction.
 - **Lock in Redis** so a monitor is checked by one worker at a time. `run_check`
-  starts with `SET lock:<schema>:monitor:<id> <token> NX EX 90` and skips if the
-  key exists. Ids repeat across organizations, so the key names the schema.
+  starts with `SET lock:<schema>:monitor:<id> <token> NX EX 90` (`lock:org_17:monitor:5`)
+  and skips if the key exists. Ids repeat across organizations, so the key names
+  the schema.
 
 |                           | Redis lock                                               | Postgres claim                                    |
 | ------------------------- | -------------------------------------------------------- | ------------------------------------------------- |
@@ -788,7 +815,7 @@ at 16 it is checked 20 or 30 s apart.
 
 ```bash
 docker compose exec redis redis-cli -n 1 keys 'lock:*'       # held locks
-docker compose exec redis redis-cli -n 1 ttl lock:org_my_team:monitor:<id>
+docker compose exec redis redis-cli -n 1 ttl lock:org_17:monitor:<id>   # my-team's schema, found as in _Database_
 ```
 
 ### When the lock lies
@@ -848,7 +875,7 @@ once instead of up to 15 s later. Options and trade-offs:
 [ADR 0009](docs/adr/0009-status-page-cache.md).
 
 ```bash
-docker compose exec redis redis-cli -n 1 ttl org_my_team::1:status:page   # the schema, then Django's ":1:"
+docker compose exec redis redis-cli -n 1 ttl org_17::1:status:page   # the schema (my-team's is org_17 here), then Django's ":1:"
 ```
 
 ### The live page
@@ -996,7 +1023,7 @@ start-up banner in development.
 | ------------------------------------------- | --------------------------------------------------------- |
 | `time`, `level`, `logger`, `message`        | every line                                                |
 | `request_id`                                | every line written while a request is served, and by a task that request queued |
-| `organization`                              | every line written for an organization: while a `/t/<slug>/` request is served, while a task runs in its schema, during its pass of the tick or the roll-up. The slug, as in the URL. Absent in public |
+| `organization_id`, `organization`           | every line written for an organization: while a `/t/<slug>/` request is served, while a task runs in its schema, during its pass of the tick or the roll-up, and by work run after a commit there. Its public id, then its slug as in the URL. Absent in public. Search one organization's lines by `organization_id`: a slug can belong to another organization later |
 | `task_id`, `task`                           | every line written inside a Celery task                   |
 | `method`, `path`, `status`, `duration_ms`   | `request finished`, one per request                       |
 | `exc_info`                                  | a line that logs an exception: the traceback, as one string |
@@ -1018,8 +1045,8 @@ docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.r
 ```
 
 ```json
-{"level": "INFO", "logger": "core.middleware", "message": "request finished", "method": "POST", "path": "/t/my-team/monitors/8/check/", "status": 200, "duration_ms": 86, "request_id": "demo-check-3", "organization": "my-team", "time": "2026-11-13T08:02:47.486868+00:00"}
-{"level": "INFO", "logger": "monitors.tasks", "message": "alert 3 sent: opened", "request_id": "demo-check-3", "organization": "my-team", "task_id": "7dbfae3c-c642-4c6e-a636-5b15427f683f", "task": "monitors.tasks.send_alert", "time": "2026-11-13T08:02:47.497594+00:00"}
+{"level": "INFO", "logger": "core.middleware", "message": "request finished", "method": "POST", "path": "/t/my-team/monitors/8/check/", "status": 200, "duration_ms": 86, "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "time": "2026-11-13T08:02:47.486868+00:00"}
+{"level": "INFO", "logger": "monitors.tasks", "message": "alert 3 sent: opened", "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "task_id": "7dbfae3c-c642-4c6e-a636-5b15427f683f", "task": "monitors.tasks.send_alert", "time": "2026-11-13T08:02:47.497594+00:00"}
 ```
 
 A scheduled check was queued by beat, not by a request, so its lines have a
@@ -1027,8 +1054,11 @@ A scheduled check was queued by beat, not by a request, so its lines have a
 worker:
 
 ```bash
-docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.organization == "my-team")'
+docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.organization_id == "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07")'
 ```
+
+By `organization_id`, not by the slug: once purging is built, an organization that
+is gone can hand its slug to a new one, and a search by slug would mix the two.
 
 ### What is never logged
 
@@ -1361,13 +1391,42 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
 - **A monitor's `interval_s` is lower after `make migrate`**: it was above 86,400 s,
   so `monitors.0015` set it to 86,400 and its next check to within 24 hours. The
   old value is only in that command's output, one line per monitor with its schema
-  first (`org_acme: monitor 7: interval_s 600000 -> 86400, above the maximum of
-  86400`): save it. Nothing tells the monitor's assignee.
+  first (`org_17: monitor 7: interval_s 600000 -> 86400, above the maximum of
+  86400`), under `migrate_all`'s line naming that schema's organization
+  (`org_17: acme (0b9c6f2e-...)`): save it. Nothing tells the monitor's assignee.
 - **After pulling ticket 1 (organizations)**, a database from before cannot be
   migrated: its monitors are in `public`. Recreate it, which deletes its data:
   `docker compose down -v`, then `docker compose run --rm api python manage.py migrate_all`
   (Quick start, step 4). `make up` runs the second command too. A kept test
   database is from before too: run the tests once with `--create-db`.
+- **After pulling the change that names schemas after ids** (`orgs.0006`): stop
+  everything, then start again, so no running process holds an old schema name:
+  `make down`, then `make up`, which runs `migrate_all` in a container of its own
+  before it starts the stack. Not `make migrate`: it runs inside the running `api`.
+  `migrate_all` renames each organization's schema from `org_<slug>` to
+  `org_<id>` and gives each organization its public id; a task queued before is
+  logged at ERROR, `no organization has the schema org_acme`, and runs nothing. So
+  an alert whose delivery was queued or waiting for a retry when everything
+  stopped stays `pending`: nothing sends pending alerts again yet (ADR 0006). A
+  kept test database is migrated by the tests themselves; if they fail on it:
+  `make test ARGS=--create-db`. The load-test database:
+  `make loadtest-down`, then `make loadtest-up` and `make loadtest-seed`.
+- **Going back to schemas named after slugs**, keeping every public id, in this
+  order (ADR 0033, _Rollback, and its limits_):
+  1. `make down`: nothing may hold a schema name. Undo: `make up`.
+  2. With this change's code still checked out, which has the migration to undo:
+     `make migrate-orgs-back TO=0005`. It renames every schema back to `org_` and
+     its slug; the public ids stay. It refuses while another process is connected
+     to the database. Undo: `make up`, which renames them to ids again.
+  3. `git checkout "$(git log -1 --format=%h --fixed-strings --grep='feat(orgs): every organization has a public id')"`:
+     the commit whose code has the public ids and not the new schema names, so the
+     next `make up` does not rename them again. Undo: `git checkout -`.
+  4. `make up`. Undo: `make down`, then `git checkout -` and `make up`.
+- **Going back to before public ids too** discards them, and a later `make up`
+  gives every organization a new one: allowed only while no system outside Pulse
+  stores them (no receiver, log store or script). The same steps, with
+  `make migrate-orgs-back TO=0002` in step 2 and, in step 3,
+  `git checkout "$(git log -1 --format=%h --fixed-strings --grep='feat(orgs): every organization has a public id')~1"`.
 - **`api`, `worker` or `beat` exits as it starts, with `Pulse's settings are out
   of their bounds` and a `(pulse.E0xx)` line**: a value in `.env` is outside its
   bound, and the line names it with a hint. `docker compose ps -a` shows the
@@ -1679,7 +1738,9 @@ logged in as `user`, with a token issued directly instead of through `/login`),
 for every test so none looks a name up for real.
 
 Every test database holds the template schema and two organizations, `acme` and
-`globex`, created once. A test that uses the database runs inside `acme`'s schema,
+`globex`, created once. Their schemas are named after their ids, which depend on the
+database: a test reads them with `schema_of("acme")` or `acme.schema_name`, never
+a literal. A test that uses the database runs inside `acme`'s schema,
 `user` is its owner, and the clients send any path the public URLs do not know to
 `/t/acme/...`. `with globex:` runs a block in the other one. A test of the tick,
 the roll-up or `migrate_all` is marked `starts_in_public`, as a worker and
