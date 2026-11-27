@@ -114,6 +114,17 @@ still to come, and each needs documenting when it is built.
   answers of the whole test suite against the schema (only the schema tests' own
   21 calls are).
 
+## When to revisit
+
+- A generated client, or a customer's tools, read the schema: then it is a contract
+  tools trust, and every real answer should be checked against it in tests (21 are
+  today).
+- A second API version that must coexist with the first: one schema per version.
+- An endpoint meant only for operators: the public `/docs` would list it, so it is
+  left out of the schema or the docs go behind a token.
+- `/schema`'s cost showing under load (about 20 ms an answer, ARCHITECTURE.md,
+  known limits): serve the committed `docs/openapi.yaml` instead.
+
 ## Amended 2026-11-25 (after review)
 
 ### Request bodies: JSON only
@@ -186,7 +197,9 @@ Removed: `RedocView` and its route, its template and stylesheet,
 `REDOC_STYLE_HASHES` and the `worker-src blob:` exception, `REDOC_DIST`, the
 sidecar version pin (it existed for the hashes), and ReDoc's files from
 `collectstatic` (ADR 0019). `/redoc` answers the JSON 404 of any unknown path. The
-ReDoc consequences above, its CSP table and the logo line, no longer apply.
+ReDoc parts of the decision above (`/redoc` among the public pages, what its CSP
+adds, its templates and fonts), its consequences, its CSP table and the logo line
+no longer apply.
 
 Adding it back takes: a view (`PageView` plus drf-spectacular's
 `SpectacularRedocView`) and its route; `REDOC_DIST = "SIDECAR"`; its template with

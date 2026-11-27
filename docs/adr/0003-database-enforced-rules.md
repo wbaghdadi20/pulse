@@ -56,6 +56,8 @@ the same way: `uq_organization_slug` (a slug taken at signup is a 409) and
 clone renames UNIQUE constraints, so `orgs.services.restore_constraint_names`
 gives them back the names this ADR relies on.
 
+When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+
 ## Amendment, 2026-11-22: a rule over two fields of a row
 
 The decision says that rules about a single row cannot race. A rule over two fields
@@ -140,3 +142,5 @@ constraint. Once there is, a change like this ships in two releases:
    first because Postgres checks a `NOT VALID` constraint on every UPDATE, and the
    claim updates all due monitors of an organization in one statement: one row
    above the bound would stop every check of its organization.
+
+When to revisit: a customer needs monitors checked less often than daily (a weekly job), which means a higher maximum and the thresholds of [ADR 0004](0004-incident-detection.md) again; or the first range change on customer data, which follows the two releases above.

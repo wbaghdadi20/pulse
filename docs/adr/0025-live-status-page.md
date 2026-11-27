@@ -73,6 +73,8 @@ organization's `/t/<slug>/status` (the template builds the URL with `{% url %}`,
 so it follows the route). "Status API and CORS" turns `/status` into the status API with
 CORS, and this page stays as its demo ([ADR 0026](0026-schema-per-tenant.md)).
 
+When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+
 ## Amended 2026-11-25 (Tenancy, "Status API and CORS")
 
 Each organization's live page asks only its own status API, `/t/<slug>/status`,
@@ -81,3 +83,5 @@ Content-Security-Policy (`connect-src 'self'`) allows nothing else. Tests pin it
 for acme and for globex. Pages on other sites call the same API with the CORS of
 [ADR 0027](0027-cors-for-the-status-api.md); their `If-None-Match` is why the API
 answers a preflight. `OPTIONS /t/<slug>/status` is now a 204 with no body.
+
+When to revisit: with [ADR 0027](0027-cors-for-the-status-api.md): if the live page is ever served from another origin than the API, it needs that ADR's CORS too.
