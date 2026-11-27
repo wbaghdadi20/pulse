@@ -4,9 +4,10 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.authentication import current_membership, current_user
+from accounts.authentication import current_user
 
 from . import openapi, services
+from .permissions import current_membership
 from .serializers import MembershipSerializer, OrganizationSerializer
 
 
