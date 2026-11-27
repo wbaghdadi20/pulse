@@ -79,7 +79,7 @@ A monitor belongs to an organization, and inside it is assigned to a membership
   an organization, which unassigns the leaver's monitors, and an operator command
   to deactivate an account. Deleting an account comes later.
 
-When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
 
 ## Amended 2026-11-24 (Tenancy, "Requests and the tenancy test")
 

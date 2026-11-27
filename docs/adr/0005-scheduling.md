@@ -54,4 +54,4 @@ organization's schema in turn and claims its due monitors there, and each
 started within 10 s of being queued expires, since the next one is already queued;
 the task's hard time limit is 60 s.
 
-When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.

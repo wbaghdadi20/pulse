@@ -131,7 +131,7 @@ Monitor ids repeat across organizations ([ADR 0026](0026-schema-per-tenant.md)),
 so the lock is `lock:<schema>:monitor:<id>`: acme's monitor 5 and globex's are two
 locks. The claim runs per organization, inside its schema.
 
-When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
 
 ## Amendment, 2026-11-22: `timeout_s` must be less than `interval_s`
 

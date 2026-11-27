@@ -93,4 +93,4 @@ taken email. Inside `/t/<slug>/`, `JWTAuthentication` loads the token's user
 together with their active membership there, still one query, and a valid token
 that is not a member gets 404 (`orgs.permissions.IsMember`).
 
-When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.

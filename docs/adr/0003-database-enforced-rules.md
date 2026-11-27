@@ -56,7 +56,7 @@ the same way: `uq_organization_slug` (a slug taken at signup is a 409) and
 clone renames UNIQUE constraints, so `orgs.services.restore_constraint_names`
 gives them back the names this ADR relies on.
 
-When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
 
 ## Amendment, 2026-11-22: a rule over two fields of a row
 

@@ -81,4 +81,4 @@ The default cache's keys now start with the organization's schema
 own, `ratelimit`, on the same Redis without that prefix: a client has one count
 per minute however many organizations it calls.
 
-When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
