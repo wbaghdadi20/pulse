@@ -488,7 +488,7 @@ def create_monitor(
 
 
 def assignee_problems() -> list[str]:
-    """TEN-2's rule, checked in every organization: each monitor's assignee is empty
+    """The rule, checked in every organization: each monitor's assignee is empty
     or an active membership of that organization. One line per monitor that breaks it."""
     problems = []
     for org in orgs.active_tenants():

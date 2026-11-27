@@ -1,4 +1,4 @@
-"""Two organizations side by side, each in its own schema (docs/adr/0026, TEN-2)."""
+"""Two organizations side by side, each in its own schema (docs/adr/0026)."""
 
 import threading
 import time

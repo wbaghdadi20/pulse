@@ -59,7 +59,7 @@ class Monitor(models.Model):
         constraints = [
             # Named, so the service can tell this violation apart from others.
             # Unique in the schema, so in the organization: a monitor changes
-            # assignee, never organization (ROLE-3).
+            # assignee, never organization.
             models.UniqueConstraint(fields=["name"], name="uq_monitor_name"),
             # Here and not in the serializer: of two PATCHes at once, each can send
             # one field.

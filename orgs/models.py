@@ -80,8 +80,7 @@ class Organization(TenantMixin):  # type: ignore[misc]
 
 class MembershipQuerySet(models.QuerySet["Membership"]):
     def active(self) -> "MembershipQuerySet":
-        """Memberships that still give access: their account exists. Ticket 3 adds
-        removal, and with it `removed_at IS NULL`."""
+        """Memberships that still give access: their account exists."""
         return self.filter(user__isnull=False)
 
 

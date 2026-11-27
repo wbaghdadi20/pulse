@@ -50,7 +50,7 @@ CLAIM_LOCK_TIMEOUT_MS = 1000
 
 def _monitors(assignee: Membership) -> QuerySet[Monitor]:
     """The monitors assigned to this member, each with its newest check as
-    `latest_check`, in one query. Ticket 3's roles widen it.
+    `latest_check`, in one query.
 
     A correlated subquery builds the check as a JSON object. With LIMIT 1 over the
     (monitor_id, checked_at) index it reads one index entry per monitor.

@@ -14,8 +14,7 @@ from .tenancy import PUBLIC_SCHEMA
 
 
 def routable(slug: str) -> Organization | None:
-    """The organization /t/<slug>/ leads to: active ones only. "Delete and restore an
-    organization" adds `deleted_at IS NULL` here."""
+    """The organization /t/<slug>/ leads to: active ones only."""
     org: Organization | None = (
         Organization.objects.exclude(schema_name=PUBLIC_SCHEMA)
         .filter(slug=slug)

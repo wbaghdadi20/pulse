@@ -115,7 +115,7 @@ def test_the_list_holds_only_the_callers_monitors(
 def test_a_name_a_colleague_uses_is_taken_and_the_answer_does_not_say_whose(
     intruder, monitor
 ):
-    """Unique in the organization (ROLE-3): a monitor changes assignee, never
+    """Unique in the organization: a monitor changes assignee, never
     organization, so no transfer can ever clash on a name."""
     response = intruder.post(reverse("monitor-list"), MONITOR_PAYLOAD, format="json")
 
