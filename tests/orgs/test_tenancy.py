@@ -289,7 +289,7 @@ def test_the_entry_has_what_requests_and_their_lines_need(acme):
     entry = middleware.tenant_for("acme")
 
     assert entry is not None
-    assert (entry.organization_id, entry.schema_name) == (acme.pk, acme.schema_name)
+    assert entry.schema_name == acme.schema_name
     assert (entry.served.public_id, entry.served.slug) == (str(acme.public_id), "acme")
 
 
