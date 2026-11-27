@@ -1,6 +1,7 @@
 # 16. A fixed-window rate limit, counted in Redis, applied by DRF throttles
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas")
+  and 2026-11-27 (Password check, guessing limits, activity)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -48,7 +49,8 @@ rest of the API, each call of "check now" being an outgoing request.
 - `core/throttling.py` holds two DRF throttles that are handed a limiter:
   `RateLimitThrottle` (`PULSE_RATE_LIMIT_PER_MINUTE`, default 60, DRF's default
   throttle) and `AuthRateThrottle` (`PULSE_AUTH_RATE_LIMIT_PER_MINUTE`, default 5,
-  on `/login` and `/signup`, counted apart).
+  on `/login` and `/signup`, counted apart; since the amendment of 2026-11-27 on
+  `/reauth` too).
 - The client is DRF's `get_ident`. `NUM_PROXIES` is `PULSE_NUM_PROXIES`, default 0:
   `X-Forwarded-For` is ignored and the connection's address is used. DRF's own
   default believes the header.
@@ -64,9 +66,13 @@ views change. `tests/core/test_rate_limit.py` swaps one in to show it.
 - Across a minute boundary a client gets up to twice the limit: five attempts at
   :59 and five at :00. Over time the rate is still the limit.
 - The limit is per address. Users behind one NAT share a count; an attacker with
-  many addresses, or an IPv6 /64, gets many counts.
+  many addresses, or an IPv6 /64, gets many counts. (Since the amendment of
+  2026-11-27, wrong passwords also count per email at `/login`, from every address
+  together.)
 - There is no lockout per account. It would stop guessing from many addresses,
-  and it would let anyone who knows an email lock its owner out.
+  and it would let anyone who knows an email lock its owner out. (Since the
+  amendment of 2026-11-27, wrong passwords are slowed per email at `/login` and
+  per session at `/reauth`, and nothing is kept past the minute.)
 - DRF runs throttles after authentication. A request without a valid token to a
   protected endpoint is refused with 401 and not counted. That refusal costs a
   signature check and no query.
@@ -82,3 +88,85 @@ own, `ratelimit`, on the same Redis without that prefix: a client has one count
 per minute however many organizations it calls.
 
 When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
+
+## Amended 2026-11-27 (Password check, guessing limits, activity)
+
+Many addresses could guess one account's password: each had its own count.
+
+- `/reauth` counts with `/login` and `/signup` under
+  `PULSE_AUTH_RATE_LIMIT_PER_MINUTE`, per address (`AuthRateThrottle`).
+- **Wrong passwords on `/login` also count per email**, from every address
+  together: `PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE`, default 10, 1 to 60
+  (`pulse.E013`). Over it, every login on that email is a 429 with `Retry-After`
+  until the clock minute ends, the right password included.
+- **Wrong passwords on `/reauth` count per session**, under the same number: the
+  key is the token's `sid`. Over it, that session's `/reauth` is a 429 until the
+  minute ends. They are not counted with `/login`'s (below).
+- **Slow down, never lock.** Both counts are the same fixed window: nothing
+  outlives the minute, so failures stop mattering a minute after they stop. The
+  owner's open sessions are not touched.
+- **Counted before the check, given back after a right one.** `fixed_window`
+  increments the counter before the password is checked, and `give_back`
+  decrements it when the password was right. Counting only after a failure would
+  let attempts sent at once all read the same count and all be checked; with the
+  increment first, at most the limit are, however many arrive together.
+- **An unknown email counts the same**, and its 429 is the same: otherwise the
+  limit would tell which emails have an account.
+- **The email key holds no email**: `rl:email:<HMAC-SHA256 of the lowercased email
+  with DJANGO_SECRET_KEY>:<minute>`. A plain sha256 of an email can be confirmed
+  by hashing a guessed email; with the key, a copy of Redis says nothing about who
+  was guessed at. Changing the key only restarts the counts. The session key,
+  `rl:reauth:<sid>:<minute>`, names a session id, which is no secret on its own.
+- The checks are in `accounts/services.py`, not throttles: a DRF throttle runs
+  before the view and cannot know whether the password was right.
+
+| Counting wrong passwords | Gives | Costs |
+| --- | --- | --- |
+| **Increment first, give back on a right password** | attempts at once cannot exceed the limit | a right password is counted until it is given back: more than 10 right logins of one email at the same instant can get a 429; Django's `incr` and `decr` are an `EXISTS` and an `INCRBY` each, and if the key expires between them `give_back` leaves a key of -1 without expiry, kept for good: a few bytes, rare, and never read again since each key names its minute |
+| Count failures only, after the check | one command | 100 guesses sent together from 100 addresses all pass a count of 0 |
+| A lockout, or a growing delay kept past the minute | stops a slow guess | anyone can keep its owner out, for as long as they keep failing |
+
+| What `/reauth`'s wrong passwords count against | Gives | Costs |
+| --- | --- | --- |
+| **The session (`sid`)** | no failure anywhere else, at `/login` or on another session, can stop the owner confirming the password on their own session | a thief holding a session gets 10 guesses a minute there, on top of the 10 of `/login` |
+| The caller's email, with `/login`'s | 10 wrong passwords a minute in all, per account | anyone who knows the email and fails 10 times a minute at `/login` blocks the owner's `/reauth` and fresh login together, so the owner cannot end a thief's refreshed session for as long as it lasts (tried on the running stack) |
+| The caller's email, apart from `/login`'s | a login flood no longer blocks `/reauth` | a thief flooding `/reauth` on their stolen session blocks the owner's `/reauth` too |
+
+**A deviation from the ticket.** The ticket says "For `/reauth` the email is the
+caller's": one count per email, shared with `/login`. That is the second row
+above, and on the running stack it let a stranger keep the owner from ending a
+thief's session. During 10 wrong `/login` passwords a minute on the email, from
+two addresses (output of the earlier version of this work):
+
+```
+owner reauth (right pw) from phone: 429
+owner new login: 429
+owner tries to end thief's session: 403 reauth_required
+thief keeps refreshing: 200
+```
+
+With the count per session, the same flood leaves the owner's `/reauth` working
+(SECURITY.md, _4. Guessing passwords_, has the run). Cost: a thief holding a
+session gets 10 guesses a minute on it, on top of `/login`'s 10 on the email. One
+setting, `PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE`, sets both counts despite its
+name; splitting it would be a second setting and its startup check. To follow the
+ticket instead: in `accounts/services.py`, `reauth` counts under
+`_email_key(user.email)` rather than `_session_key(claims.session_id)`, and the
+test of a login flood not blocking `/reauth` is turned around.
+
+Known: someone who keeps failing at `/login` on a known email keeps every login on
+it waiting, minute by minute, for as long as they go on; the owner's open sessions
+keep working and can still confirm the password. Across a minute boundary up to
+twice the limit are checked, as for the limit per address.
+
+When to revisit:
+
+- **The per-email limit of 10.** Signal: `login_failed` events on one email from
+  many addresses for hours (a slow, distributed guess that 10 a minute still
+  allows: 14,400 a day), or owners reporting logins that wait. The next step is
+  a second, daily count per email, or a CAPTCHA after the minute's limit.
+- **`/reauth` counted per session.** Signal: a thief using several stolen sessions
+  of one person at once. Then add a count per person on top, apart from
+  `/login`'s, so a login flood still cannot block it.
+- **The HMAC key.** Signal: `DJANGO_SECRET_KEY` rotated often; each rotation only
+  restarts the counts, which is harmless at a minute's window.
