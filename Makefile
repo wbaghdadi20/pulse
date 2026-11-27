@@ -77,7 +77,7 @@ endef
 .PHONY: help up down migrate migrate-orgs-back seed test openapi release-check end-sessions logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
-	restore-tenant restore-tenant-undo \
+	restore-tenant restore-tenant-undo restore-clear-redis \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down \
 	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
@@ -168,6 +168,10 @@ restore-undo: ## Pulse stopped: what going back to the database from before make
 restore-done: ## What dropping the database from before make restore means; CONFIRM=yes drops it, for good
 	$(confirmed)
 	$(BACKUP) restore-done $(if $(filter yes,$(CONFIRM)),--confirm)
+
+restore-clear-redis: ## After make restore, before make up: stop api, worker and beat, and empty the task queue, the cache and the locks in Redis
+	$(DEV) stop api worker beat
+	$(DEV) run --rm api python manage.py flush_redis
 
 restore-tenant: ## The plan for restoring one organization into the running database: make restore-tenant FILE=<dump> ORG_ID=<public id>; CONFIRM=yes applies it
 	$(require_file)
