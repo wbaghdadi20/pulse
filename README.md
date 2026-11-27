@@ -54,9 +54,9 @@ How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
    `migrate_all` migrates the shared schema (`public`), then the template schema
    new organizations are copied from, then every organization (_Database_).
 
-   **A database from before organizations** (anything older than ticket 1) is
-   recreated, not migrated: it holds no real users, and its monitors are in
-   `public`, where no monitor table exists any more. This deletes all its data:
+   **A database from before organizations** (v0.1.0, or `main` before the Tenancy
+   task) is recreated, not migrated: its monitors are in `public`, and
+   `migrate_all` refuses it, naming `public.monitors`. This deletes all its data:
 
    ```bash
    docker compose down -v
@@ -1394,8 +1394,9 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   first (`org_17: monitor 7: interval_s 600000 -> 86400, above the maximum of
   86400`), under `migrate_all`'s line naming that schema's organization
   (`org_17: acme (0b9c6f2e-...)`): save it. Nothing tells the monitor's assignee.
-- **After pulling ticket 1 (organizations)**, a database from before cannot be
-  migrated: its monitors are in `public`. Recreate it, which deletes its data:
+- **After pulling organizations (the Tenancy task)**, a database from before
+  cannot be migrated: its monitors are in `public`, and `migrate_all` refuses it
+  with `This database is from before organizations`. Recreate it, which deletes its data:
   `docker compose down -v`, then `docker compose run --build --rm api python manage.py migrate_all`
   (Quick start, step 4). `make up` runs the second command too. A kept test
   database is from before too: run the tests once with `--create-db`.
@@ -1411,8 +1412,9 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   kept test database is migrated by the tests themselves; if they fail on it:
   `make test ARGS=--create-db`. The load-test database:
   `make loadtest-down`, then `make loadtest-up` and `make loadtest-seed`.
-- **Going back to schemas named after slugs**, keeping every public id, in this
-  order (ADR 0033, _Rollback, and its limits_):
+- **Going back to schemas named after slugs**, keeping every public id, in a
+  development checkout (no released image has the code of step 3: a release goes
+  back by restoring a backup), in this order (ADR 0033, _Rollback, and its limits_):
   1. `make down`: nothing may hold a schema name. Undo: `make up`.
   2. With this change's code still checked out, which has the migration to undo:
      `make migrate-orgs-back TO=0005`. It renames every schema back to `org_` and
@@ -1552,7 +1554,7 @@ published image. `catcher` and `flaky` are test tools, not part of a release, an
 are still built locally.
 
 ```bash
-export PULSE_VERSION=v0.1.0
+export PULSE_VERSION=v0.2.0
 docker compose -f compose.yaml -f compose.release.yaml pull api worker beat
 docker compose -f compose.yaml -f compose.release.yaml up -d --wait
 docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_all
@@ -1572,8 +1574,10 @@ monitors are in `public`. Restore a backup from before, or recreate the database
 
 Only between versions without organizations: going back to one without
 `monitors.0013` (the rule that `timeout_s` is below `interval_s`) needs one step
-first, while the newer version still runs. On a database with organizations this
-command would also undo `monitors.0014` and drop every assignee: never run it there.
+first, while the newer version still runs. Never run it on a database with
+organizations: it would undo `monitors.0015`, then fail on `monitors.0014` in the
+first organization with a monitor (`owner_id` cannot be filled back): that schema
+is left without the interval constraint, and those before it at `0012`.
 
 ```bash
 docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate monitors 0012
@@ -1606,6 +1610,31 @@ A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
 _Change visibility_), pulling needs `docker login ghcr.io` with a token that has
 the `read:packages` scope.
+
+### Upgrading from v0.1.0
+
+To the first version with organizations, the steps differ from _Running one_:
+
+- v0.1.0 keeps its monitors and accounts in `public`, and nothing moves them into
+  an organization. `migrate_all` refuses such a database before it changes
+  anything: `This database is from before organizations (public.monitors exists)`.
+  Keep v0.1.0 on it, or recreate it, which deletes its data: every person signs up
+  again, with their organization. To recreate it, run
+  `docker compose -f compose.yaml -f compose.release.yaml down -v` instead of the
+  `down` below.
+- That version renames schemas (`orgs.0006`), which refuses while another
+  process is connected, and a process that misses the rename keeps routing to old
+  schema names for up to 300 s. So migrate with everything stopped, in a one-off
+  container, then start:
+
+```bash
+docker compose -f compose.yaml -f compose.release.yaml down
+docker compose -f compose.yaml -f compose.release.yaml run --rm api python manage.py migrate_all
+docker compose -f compose.yaml -f compose.release.yaml up -d --wait
+```
+
+`down` keeps the database's data; undo it with the `up -d --wait` line. A
+`migrate_all` that stops prints which schema failed; fix the cause and run it again.
 
 ## Development
 
