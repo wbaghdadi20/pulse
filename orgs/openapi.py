@@ -36,7 +36,9 @@ TENANT_PARAMETERS = [SLUG, *openapi.TOKEN_PARAMETERS]
 TENANT_ERRORS = {**openapi.TOKEN_ERRORS, 404: NOT_FOUND}
 
 
+ACME_ID = "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07"
 ACME = {
+    "organization_id": ACME_ID,
     "slug": "acme",
     "name": "Acme",
     "role": "owner",
@@ -48,7 +50,8 @@ me_organizations_list = extend_schema(
     summary="List your organizations",
     description=(
         "Every organization you are a member of, by name, with your role in each: "
-        "`[]` for none. Not paginated. Use a `slug` from here in `/t/<slug>/` URLs."
+        "`[]` for none. Not paginated. Use a `slug` from here in `/t/<slug>/` URLs; "
+        "`organization_id` is the organization's public id, which never changes."
     ),
     tags=["organizations"],
     parameters=openapi.TOKEN_PARAMETERS,
@@ -58,7 +61,12 @@ me_organizations_list = extend_schema(
             "Acme",
             response_only=True,
             # A list answer: drf-spectacular puts the example in a list itself.
-            value={"slug": "acme", "name": "Acme", "role": "owner"},
+            value={
+                "organization_id": ACME_ID,
+                "slug": "acme",
+                "name": "Acme",
+                "role": "owner",
+            },
         ),
     ],
 )
@@ -67,8 +75,10 @@ organization_retrieve = extend_schema(
     operation_id="organization_retrieve",
     summary="Get the organization",
     description=(
-        "The organization as you see it: its slug and name, your role, and when it "
-        "was created."
+        "The organization as you see it: its id, slug and name, your role, and when "
+        "it was created. A script that keeps a slug can compare `organization_id` "
+        "with the one it stored before acting: a slug may be given to another "
+        "organization once its organization is gone."
     ),
     tags=["organizations"],
     parameters=TENANT_PARAMETERS,

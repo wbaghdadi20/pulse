@@ -19,6 +19,15 @@ def as_user(user: User) -> APIClient:
     return client
 
 
+def answer(org: Organization) -> dict[str, str]:
+    return {
+        "organization_id": str(org.public_id),
+        "slug": org.slug,
+        "name": org.name,
+        "role": "owner",
+    }
+
+
 def test_a_member_of_several_organizations_gets_them_all_by_name(acme, globex):
     # The newest first by name: neither id nor creation order gives this order.
     with in_public():  # a row only: no schema is needed to be a member
@@ -32,11 +41,7 @@ def test_a_member_of_several_organizations_gets_them_all_by_name(acme, globex):
     response = as_user(walid).get("/me/organizations")
 
     assert response.status_code == 200
-    assert response.json() == [
-        {"slug": "aardvark", "name": "Aardvark", "role": "owner"},
-        {"slug": "acme", "name": "Acme", "role": "owner"},
-        {"slug": "globex", "name": "Globex", "role": "owner"},
-    ]
+    assert response.json() == [answer(newest), answer(acme), answer(globex)]
 
 
 def test_only_the_callers_own_organizations(acme, globex):
@@ -44,9 +49,7 @@ def test_only_the_callers_own_organizations(acme, globex):
     gina = User.objects.create_user("gina@example.com")
     membership_of(gina, globex)
 
-    assert as_user(gina).get("/me/organizations").json() == [
-        {"slug": "globex", "name": "Globex", "role": "owner"}
-    ]
+    assert as_user(gina).get("/me/organizations").json() == [answer(globex)]
 
 
 def test_a_person_in_no_organization_gets_an_empty_list(acme):

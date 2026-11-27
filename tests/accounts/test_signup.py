@@ -6,6 +6,7 @@ import pytest
 from django.db import IntegrityError, transaction
 
 from accounts.models import User
+from orgs.models import Organization
 
 pytestmark = pytest.mark.django_db
 
@@ -22,11 +23,17 @@ def test_signup_creates_the_account_and_returns_it_without_the_password(anon):
 
     assert response.status_code == 201
     user = User.objects.get()
+    org = Organization.objects.get(slug="initech")
     assert response.json() == {
         "id": user.pk,
         "email": "walid@example.com",
         "created_at": user.created_at.isoformat().replace("+00:00", "Z"),
-        "organization": {"slug": "initech", "name": "Initech", "role": "owner"},
+        "organization": {
+            "organization_id": str(org.public_id),
+            "slug": "initech",
+            "name": "Initech",
+            "role": "owner",
+        },
     }
 
 

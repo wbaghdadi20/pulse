@@ -8,6 +8,7 @@ from drf_spectacular.openapi import AutoSchema
 from drf_spectacular.utils import OpenApiExample, extend_schema
 
 from core import openapi
+from orgs.openapi import ACME_ID
 
 from .serializers import (
     CredentialsSerializer,
@@ -89,7 +90,12 @@ signup = extend_schema(
                 "id": 1,
                 "email": "owner@acme.example",
                 "created_at": "2026-11-25T09:00:00Z",
-                "organization": {"slug": "acme", "name": "Acme", "role": "owner"},
+                "organization": {
+                    "organization_id": ACME_ID,
+                    "slug": "acme",
+                    "name": "Acme",
+                    "role": "owner",
+                },
             },
         ),
     ],
