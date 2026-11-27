@@ -2,7 +2,7 @@
 
     POST /webhook   store a signed alert; 401 if the signature is missing or wrong;
                     an organization's alert_id already stored is answered 200 and
-                    not stored again
+                    not stored again (for now: README, Receiving alerts)
     GET  /          everything received, newest first
 
 Pulse signs the exact bytes it sends with HMAC-SHA256 over a shared secret
@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import os
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -37,11 +38,14 @@ def repeat_key(payload: Any) -> tuple[str, int] | None:
     alert_id alone does not. None, and the payload is stored every time."""
     if not isinstance(payload, dict):
         return None
-    organization, alert_id = payload.get("organization"), payload.get("alert_id")
+    organization_id, alert_id = payload.get("organization_id"), payload.get("alert_id")
     # bool is a kind of int in Python, and true is no alert id.
-    if not isinstance(organization, str) or type(alert_id) is not int:
+    if not isinstance(organization_id, str) or type(alert_id) is not int:
         return None
-    return organization, alert_id
+    try:
+        return str(uuid.UUID(organization_id)), alert_id
+    except ValueError:
+        return None
 
 
 @app.post("/webhook")
