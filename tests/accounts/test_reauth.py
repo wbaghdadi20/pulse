@@ -158,6 +158,23 @@ def test_a_session_ended_while_reauth_runs_gets_no_token(bob):
     assert not AccountEvent.objects.filter(user=bob, action="reauth").exists()
 
 
+def test_over_http_a_session_ended_while_reauth_runs_answers_401(bob, monkeypatch):
+    issued = services.start_session(bob)
+    check_password = User.check_password
+
+    def ended_meanwhile(user: User, raw: str) -> bool:
+        Session.objects.filter(user=bob).update(revoked_at=timezone.now())
+        return check_password(user, raw)
+
+    monkeypatch.setattr(User, "check_password", ended_meanwhile)
+
+    response = reauth(issued.access_token)
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid or expired token."}
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
 def test_reauth_is_outside_organizations(bob):
     issued = services.start_session(bob)
 
