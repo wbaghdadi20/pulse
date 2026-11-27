@@ -1,6 +1,7 @@
 # 26. One Postgres schema per organization, with django-tenants
 
-- Status: accepted, amended 2026-11-24 (Tenancy, "Cost of a request, then to main")
+- Status: accepted, amended 2026-11-24 (Tenancy, "Cost of a request, then to main"),
+  2026-11-25 and 2026-11-27
 - Date: 2026-11-19 (Tenancy, "Spike: one schema per organization"), accepted 2026-11-20 ("Organizations and their schemas")
 
 ## Context
@@ -202,6 +203,22 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
   2026-11-25_; LOADTEST.md, _Organizations_).
 - No incompatibility with Django 6.1.2 or Celery 5.7.0; tenant-schemas-celery's
   `datetime.utcnow()` warns on Python 3.14, once per test where a task loads its tenant.
+
+## When to revisit
+
+- Beat's tick near its 1 s budget: about 750 idle organizations at the 1.35 ms
+  each measured above, or Celery's `succeeded in` time for `enqueue_due_checks`
+  above 0.5 s. Then one claim task per organization, not another tenancy model.
+- `migrate_all` too slow for a release window: 3.1 s per 100 organizations with
+  nothing to apply, so minutes only in the thousands. Then migrate organizations in
+  parallel, or reconsider shared tables for the largest tables.
+- A need to query across organizations (billing, reporting, a support view) that a
+  loop over schemas cannot meet: a read model in `public` for that data.
+- A customer who needs its own database (contract, data residency): one database
+  per tenant for that customer, the option above.
+- django-tenants or tenant-schemas-celery without a release for a Django or Celery
+  version Pulse needs: Pulse already routes requests itself (item 4) and wraps the
+  task class (`orgs.worker`), which is most of what replacing them takes.
 
 ## Amended 2026-11-24 (Tenancy, "Cost of a request, then to main")
 

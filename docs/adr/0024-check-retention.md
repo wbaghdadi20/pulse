@@ -122,3 +122,5 @@ template's and the advisory locks' statements, `CREATE SCHEMA` and the constrain
 renames after a clone, and `monitors/management/commands/seed_checks.py` its
 insert. Values travel as parameters and identifiers through
 `psycopg.sql.Identifier`.
+
+When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.

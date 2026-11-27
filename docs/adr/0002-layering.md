@@ -72,3 +72,5 @@ pages, or with an empty body labelled HTML.
   for an unknown path (404), a refused request such as a host not allowed (400)
   and an unhandled error (500), as a development aid; the unknown slug's 404 and
   the CSRF 403 are JSON either way. Tests and CI run with `DEBUG` off.
+
+When to revisit: cookie authentication comes back (then `CsrfViewMiddleware` protects something again, and its 403 needs tests of its own), or a client needs a format other than JSON (a second renderer brings back `Vary: Accept` on DRF's answers, and the tenancy test must compare the two 404s again).
