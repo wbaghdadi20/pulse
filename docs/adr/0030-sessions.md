@@ -1,6 +1,6 @@
 # 30. Sessions: 30 days fixed, access tokens of 15 minutes, refresh tokens that work once
 
-- Status: accepted
+- Status: accepted, amended 2026-11-27 (Logout and session list)
 - Date: 2026-11-27 (Rotating sessions)
 
 ## Context
@@ -116,9 +116,11 @@ and a way to notice a copy being used.
 - One session cannot be ended on its own until "Logout and session list", which
   adds logout, the list, the limit of 10 and the daily deletion of ended sessions:
   until then an operator can only end every session (`make end-sessions`), and
-  sessions and their tokens stay in the tables after they end.
+  sessions and their tokens stay in the tables after they end. (Done: see the
+  amendment below.)
 - A stolen refresh token works until its owner next refreshes, which ends the
-  session for both, or until the session's end if the owner never does.
+  session for both, or until the session's end if the owner never does. (Since
+  the amendment below, also until the owner ends that session.)
 - Rotating `PULSE_JWT_SECRET` no longer logs everyone out: access tokens fail, but
   refresh tokens are not signed with it, so the next refresh answers tokens signed
   with the new secret. After a leak of the secret, change it first: only that stops
@@ -162,3 +164,82 @@ and a way to notice a copy being used.
   request's query plan as more than an index lookup on `sessions_pkey`, or a
   replica lag that lets an ended session through. A cache would then need
   invalidating on every revocation.
+
+## Amended 2026-11-27 (Logout and session list)
+
+A person can now end their own sessions, and the tables stop growing.
+
+- `POST /logout` ends the access token's session; `POST /logout/all` every session
+  of the caller, this one included; `DELETE /me/sessions/<id>` one of them, the
+  current one allowed. Each writes one `logout` event. `GET /me/sessions` lists
+  the open ones, most recently used first, with `current` marking this token's.
+  An id that is unknown, ended or someone else's is one 404. The session check of
+  every request makes each ending take effect from the next request, in every
+  process.
+- **At most 10 open sessions a person.** A login that would make 11 ends the one
+  with the oldest `last_used_at`, in the login's transaction, rather than refusing
+  the login: someone locked out by forgotten sessions could not fix it. The ended
+  one is logged at INFO with the user id and session id, and writes no account
+  event, like `make end-sessions`: the person did not end it. Its refresh token
+  then answers 401 and is not a reuse, since its session has ended.
+- **Daily deletion.** `accounts.tasks.delete_ended_sessions`, at 03:00 UTC, deletes
+  the sessions revoked or expired more than 30 days ago, in one `DELETE`; their
+  refresh tokens go with them (`ON DELETE CASCADE`). Account events stay. Run
+  twice, it deletes nothing more. A reuse of a deleted session's refresh token is
+  an unknown token: 401, nothing recorded, and its session had ended long before.
+
+| What the 11th login does | Gives | Costs |
+| --- | --- | --- |
+| **Ends the open session with the oldest `last_used_at`** (the ticket's) | a person is never locked out by forgotten sessions; the session ended is the one least likely to be in use | a device unused for a while is logged out without warning |
+| Ends the oldest by `created_at` | simpler to explain | ends a session used a minute ago if it was opened first |
+| Refuses the login | nothing is ended behind the person's back | someone with 10 forgotten sessions cannot log in to end them |
+| No limit | nothing to build | a script that logs in on every run piles up sessions for 30 days each |
+
+| Deleting ended sessions | Gives | Costs |
+| --- | --- | --- |
+| **A daily beat task, one `DELETE` of sessions ended more than 30 days ago** | one statement, at a quiet hour; runs twice harmlessly | the table holds a month of ended sessions; the `DELETE` scans `sessions` |
+| Delete at logout or at login | no job | an ended session and its tokens vanish at once, so nothing is left to look at when a theft is found later; an expired session nobody ends would stay forever |
+| Monthly partitions, dropped whole | no scan, no dead rows | partition management for a table of a few rows per person |
+
+30 days: as long as a session can live, so an ended session is kept at least as
+long as it could have lasted, and short enough that the table stays a few rows
+per person.
+
+| Keeping concurrent logins under the limit | Gives | Costs |
+| --- | --- | --- |
+| **Lock the person's row, `SELECT ... FOR NO KEY UPDATE`, first in the login's transaction** | logins of one person take turns, so each counts what the one before committed: 12 at once leave 10 | one more statement per login, and a person's logins wait for each other; only after the password is checked, so nobody without it can make anyone wait |
+| `FOR UPDATE` | the same | it also blocks every insert that references the person (an event, a membership) while a login runs |
+| Count, insert, then check and undo | no lock | two logins can both see 9 and both insert |
+| A trigger or constraint in Postgres | holds for any writer | a rule across rows is not a constraint; a trigger needs the same lock |
+
+Logouts and ending a session do not take the lock: they only end sessions, which
+cannot break the limit. An eviction ends only sessions still open, so one a logout
+ended meanwhile keeps its own `revoked_at`.
+
+Known until "Password check, guessing limits, activity":
+
+- A stolen access token can log its owner out everywhere. It could already end
+  every session one by one.
+- A thief who keeps a stolen session alive can list the owner's sessions and end
+  each new one as it appears, so the owner ending the thief's session one by one
+  may lose that race. The escape is to log in and call `POST /logout/all` with
+  that login's token at once: it ends the thief's session too, and without the
+  password the thief cannot come back. That ticket closes the gap: ending a
+  session other than one's own will need a password typed in the last 5 minutes,
+  which a token from a refresh never carries, so a stolen session cannot end its
+  owner's new login while the new login can end it.
+
+When to revisit:
+
+- **The limit of 10.** Signal: people reporting sessions ended that they still
+  used. To check one, join the INFO line's `session_id` (`session ended by the
+  limit of 10`) to `sessions.last_used_at`: a session used in the last day ended
+  by the limit means the limit is too low for that person's devices.
+- **Keeping ended sessions 30 days.** Signal: someone needing to see older ones,
+  which account events already cover.
+- **The daily `DELETE`.** Signal: the task's run taking more than 10 seconds (the
+  time between beat's 03:00 and the worker's `deleted N ended sessions` line), or
+  `sessions` above a few million rows. Then an index on the ends, or partitions.
+- **The person's row lock.** Signal: logins of one person waiting on it for more
+  than a few milliseconds (`pg_stat_activity` showing `Lock` waits on `users`
+  during logins).
