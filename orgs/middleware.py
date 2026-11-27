@@ -1,8 +1,9 @@
 """/t/<slug>/... runs in that organization's schema, everything else in public: why
 Pulse's own and not django-tenants' middleware, docs/adr/0026-schema-per-tenant.md."""
 
+import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import ModuleType, SimpleNamespace
 
 from django.conf import settings
@@ -13,21 +14,31 @@ from django_tenants.utils import schema_context
 from core import logs
 from core.views import not_found
 
-from . import slugs
-from .models import Organization
-from .tenancy import PUBLIC_SCHEMA, in_public
+from . import lookup, slugs
+from .tenancy import PUBLIC_SCHEMA, identity_of, in_public
 
 PREFIX = f"/{settings.TENANT_SUBFOLDER_PREFIX}/"
+# How long a process routes a slug without reading it again (docs/adr/0033). Far
+# below the day a deleted organization's slug is held at the least.
+SLUG_CACHE_SECONDS = 300
+
+clock: Callable[[], float] = time.monotonic
 
 
 @dataclass(frozen=True)
 class _Tenant:
-    schema_name: str
-    # The tenant URLs under /t/<slug>/, built once so Django's resolver is too.
+    organization_id: int
+    served: logs.ServedOrganization
+    # The tenant URLs under /t/<slug>/, built once per slug: Django keeps a resolver
+    # for every URLconf object it is given, for ever.
     urlconf: ModuleType
+    read_at: float
+
+    @property
+    def schema_name(self) -> str:
+        return self.served.schema_name
 
 
-# slug -> schema: a slug never changes, nor does its schema. Nothing else is kept.
 _known: dict[str, _Tenant] = {}
 
 
@@ -37,6 +48,14 @@ def forget_for_tests(keep: Iterable[str] = ()) -> None:
         del _known[slug]
 
 
+def refresh_for_tests(slugs_kept: Iterable[str]) -> None:
+    """Test hook: these entries count as read just now, however long a run lasts."""
+    now = clock()
+    for slug in slugs_kept:
+        if slug in _known:
+            _known[slug] = replace(_known[slug], read_at=now)
+
+
 def slug_in(path: str) -> str | None:
     if not path.startswith(PREFIX):
         return None
@@ -44,21 +63,27 @@ def slug_in(path: str) -> str | None:
 
 
 def tenant_for(slug: str) -> _Tenant | None:
-    if slug not in _known:
-        # Checked first: a slug that cannot exist costs no query.
-        if slugs.problem(slug) is not None:
-            return None
-        with in_public():
-            schema_name = (
-                Organization.objects.filter(slug=slug)
-                .values_list("schema_name", flat=True)
-                .first()
-            )
-        if schema_name is None:
-            return None  # not remembered: unknown slugs would grow the dict forever
-        urlconf = get_subfolder_urlconf(SimpleNamespace(domain_subfolder=slug))
-        _known[slug] = _Tenant(schema_name, urlconf)
-    return _known[slug]
+    known = _known.get(slug)
+    if known is not None and clock() - known.read_at < SLUG_CACHE_SECONDS:
+        return known
+    # Checked first: a slug that cannot exist costs no query.
+    if slugs.problem(slug) is not None:
+        return None
+    with in_public():
+        org = lookup.routable(slug)
+    if org is None:
+        _known.pop(slug, None)
+        return None  # not remembered: unknown slugs would grow the dict forever
+    tenant = _Tenant(
+        organization_id=org.pk,
+        served=identity_of(org),
+        urlconf=known.urlconf
+        if known is not None
+        else get_subfolder_urlconf(SimpleNamespace(domain_subfolder=slug)),
+        read_at=clock(),
+    )
+    _known[slug] = tenant
+    return tenant
 
 
 class TenantMiddleware:
@@ -80,7 +105,7 @@ class TenantMiddleware:
         request.tenant_schema = tenant.schema_name  # type: ignore[attr-defined]
         # Until the request is over, Django's own lines after this middleware
         # included: core.middleware clears it with the request id.
-        logs.organization.set(slug)
+        logs.organization.set(tenant.served)
         request.urlconf = tenant.urlconf  # type: ignore[assignment]  # a module works too
         # Entered afresh, as on the new connection of every request in production;
         # afterwards the connection goes back to the schema it was in.

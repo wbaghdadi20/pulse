@@ -30,7 +30,7 @@ from monitors.models import Incident, Monitor
 from orgs import middleware
 from orgs.models import Membership, Organization
 from orgs.tenancy import current_schema, request_schema
-from tests.conftest import MONITOR_PAYLOAD, create_monitor, membership_of
+from tests.conftest import MONITOR_PAYLOAD, create_monitor, membership_of, schema_of
 
 pytestmark = pytest.mark.django_db
 
@@ -370,7 +370,9 @@ def test_every_tenant_route_and_method_follows_the_contract(
     assert problems == []
     paths, _ = routes(django_settings.ROOT_URLCONF, rows, "/t/acme")
     assert {seen[0] for seen in schemas_seen} == set(paths.values()), "every view ran"
-    assert {(seen[1], seen[2]) for seen in schemas_seen} == {("org_acme", "org_acme")}
+    assert {(seen[1], seen[2]) for seen in schemas_seen} == {
+        (schema_of("acme"), schema_of("acme"))
+    }
 
 
 def test_every_public_route_shows_no_other_organization(

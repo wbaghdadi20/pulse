@@ -13,8 +13,9 @@ from django.db import connection, transaction
 
 from accounts.models import User
 from monitors.models import Monitor
+from orgs import lookup
 from orgs import services as orgs
-from orgs.models import Membership, Organization
+from orgs.models import Membership
 
 SLUG = "loadtest"
 ACCOUNTS = 50
@@ -26,7 +27,7 @@ PASSWORD = "loadtest-only-not-a-secret"
 if connection.settings_dict["NAME"] != "pulse_loadtest":
     raise SystemExit("Not the load-test database: start api with `make loadtest-up`.")
 
-if Organization.objects.filter(slug=SLUG).exists():
+if lookup.slug_is_held(SLUG):
     print("Already seeded.")
     raise SystemExit(0)
 

@@ -17,7 +17,7 @@ from config.celery import app
 from monitors import tasks
 from monitors.models import MAX_TIMEOUT_S, Check, Monitor
 from orgs.tenancy import in_schema
-from tests.conftest import Published, create_monitor
+from tests.conftest import Published, create_monitor, schema_of
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("redis_db")]
 
@@ -29,14 +29,14 @@ def make_monitor(
     fields: dict[str, Any] = {"name": name, "interval_s": interval_s}
     if next_check_at is not None:
         fields["next_check_at"] = next_check_at
-    with in_schema("org_acme"):
+    with in_schema(schema_of("acme")):
         return create_monitor(**fields)
 
 
 def queued_ids(published: list[Published]) -> list[int]:
     """The monitors acme's run_check messages are for."""
     assert {message.task for message in published} <= {tasks.run_check.name}
-    assert {message.schema for message in published} <= {"org_acme"}
+    assert {message.schema for message in published} <= {schema_of("acme")}
     return sorted(message.args[0] for message in published)
 
 

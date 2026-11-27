@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import connection, transaction
 
 from monitors.models import Monitor
-from orgs.models import Organization
+from orgs import lookup
 
 # One INSERT ... SELECT over generate_series: Postgres builds every row itself,
 # which takes seconds. Inserting rows one by one from Python would take minutes.
@@ -38,7 +38,7 @@ class Command(BaseCommand):
         parser.add_argument("--org", default="acme")
 
     def handle(self, *args: Any, **options: Any) -> None:
-        org = Organization.objects.filter(slug=options["org"]).first()
+        org = lookup.routable(options["org"])
         if org is None:
             raise CommandError(f"No organization {options['org']!r}: make seed first.")
         with org, transaction.atomic():
