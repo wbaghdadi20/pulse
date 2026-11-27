@@ -258,7 +258,8 @@ def test_a_slug_is_read_again_once_its_entry_is_too_old(
 ):
     """However long a process runs, it routes a slug on what it read at most
     SLUG_CACHE_SECONDS ago (docs/adr/0033)."""
-    now = middleware.clock()
+    # A round number: (t + 300) - t is not 300 for every float t.
+    now = 1_000_000.0
     monkeypatch.setattr(middleware, "clock", lambda: now)
     middleware.refresh_for_tests(["acme"])
     create_monitor(alice)
