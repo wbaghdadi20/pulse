@@ -1,5 +1,5 @@
 """Creating an organization: its row and its schema cloned from the template, all in
-the caller's transaction (TEN-1, docs/adr/0026). What signup adds,
+the caller's transaction (docs/adr/0026). What signup adds,
 the account and its owner membership: tests/accounts/test_signup_organization.py"""
 
 import time

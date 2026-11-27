@@ -1,7 +1,7 @@
 # 27. CORS for the status API: every website may read it
 
 - Status: accepted
-- Date: 2026-11-25 (ticket 1, subtask 1.5)
+- Date: 2026-11-25 (Tenancy, "Status API and CORS")
 
 ## Context
 

@@ -132,13 +132,13 @@ def add_member(org: Organization, user: User, role: Membership.Role) -> Membersh
 
 
 def active_tenants() -> list[Organization]:
-    """Every organization's tenant, oldest first. Ticket 3 leaves out deleted ones."""
+    """Every organization's tenant, oldest first."""
     return list(Organization.objects.exclude(schema_name=PUBLIC_SCHEMA).order_by("id"))
 
 
 def active_membership(user_id: int, schema: str) -> Membership | None:
     """The user's active membership in the organization of this schema, with the user
-    and the organization: one query. Ticket 3 adds `deleted_at IS NULL` here."""
+    and the organization: one query."""
     return (
         Membership.objects.active()
         .select_related("user", "organization")

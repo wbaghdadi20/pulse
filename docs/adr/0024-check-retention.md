@@ -1,6 +1,6 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2); the thresholds line
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"); the thresholds line
   edited 2026-11-25 (ADR 0004's amendment of that day)
 - Date: 2026-11-15 (D10 Extra)
 
@@ -112,7 +112,7 @@ Measured on a copy of the load-test database: 4,666,100 checks of 500 monitors.
   app that are. Both are fixed text with parameters; the ORM cannot express
   `INSERT ... SELECT` or `jsonb_each_text`.
 
-## Amended 2026-11-20 (ticket 1, subtask 1.2)
+## Amended 2026-11-20 (Tenancy, "Organizations and their schemas")
 
 Checks and hours live in each organization's schema ([ADR 0026](0026-schema-per-tenant.md)).
 `roll_up_checks` runs the roll-up, prune and forget in each organization in turn;

@@ -1,25 +1,25 @@
 # 26. One Postgres schema per organization, with django-tenants
 
-- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.6)
-- Date: 2026-11-19 (ticket 1, subtask 1.1, the spike), accepted 2026-11-20 (subtask 1.2)
+- Status: accepted, amended 2026-11-24 (Tenancy, "Cost of a request, then to main")
+- Date: 2026-11-19 (Tenancy, "Spike: one schema per organization"), accepted 2026-11-20 ("Organizations and their schemas")
 
 ## Context
 
-Each customer becomes an organization, and ticket 1 decided to keep organizations
+Each customer becomes an organization, and the Tenancy task decided to keep organizations
 apart by giving each one its own Postgres schema. Before building on it, the spike
 had one day to check that it works with what Pulse already has (the API, Celery,
 beat's claim, the Redis locks and cache, the test suite) and to measure what it
 costs. The thresholds were: creating a tenant under 2 s, beat's tick at 100 tenants
 under 1 s, the suite under twice today's time, and no test that passes alone but
 fails in parallel. If one were missed, the decision would be reopened. The spike is
-the branch `spike/tenancy-schemas`, never merged; subtask 1.2 built the decision.
+the branch `spike/tenancy-schemas`, never merged; "Organizations and their schemas" built the decision.
 
 ## Options
 
 | Option | How tenants are kept apart | Gives | Costs |
 | --- | --- | --- | --- |
 | Shared tables with `organization_id` | a filter in every query | simplest; one migration run | one forgotten filter is a leak |
-| **One schema per tenant** (decided in ticket 1, confirmed here) | Postgres's `search_path` | a forgotten filter cannot leak; a tenant is one schema to drop or export | migrations per tenant; every task carries its tenant |
+| **One schema per tenant** (decided in the Tenancy task, confirmed here) | Postgres's `search_path` | a forgotten filter cannot leak; a tenant is one schema to drop or export | migrations per tenant; every task carries its tenant |
 | One database per tenant | separate databases | strongest | connections and backups per tenant |
 
 | Creating a tenant's schema | Inside the signup transaction? |
@@ -27,7 +27,7 @@ the branch `spike/tenancy-schemas`, never merged; subtask 1.2 built the decision
 | Run its migrations | **No**: migration 0011 uses `AddIndexConcurrently`, which Postgres refuses inside a transaction |
 | **Clone a template schema** | Yes |
 
-For the reference from a tenant row (a monitor) to a person, decided in ticket 1:
+For the reference from a tenant row (a monitor) to a person, decided in the Tenancy task:
 
 | Option | Gives | Costs |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ For the reference from a tenant row (a monitor) to a person, decided in ticket 1
   `orgs.services.require_active_member`, which refuses a membership that is missing,
   inactive (no account) or another organization's. `Membership.user` is `SET_NULL`.
 - **Monitor names are unique in the schema** (`uq_monitor_name`), so in the
-  organization (ROLE-3): a monitor changes assignee, never organization.
+  organization: a monitor changes assignee, never organization.
 - **Requests**: `config/urls_public.py` holds `/health`, `/ready`, `/signup`,
   `/login`; `config/urls.py` the tenant URLs. The token's user comes with the
   caller's active membership in one query (`orgs.services.active_membership`).
@@ -69,7 +69,7 @@ For the reference from a tenant row (a monitor) to a person, decided in ticket 1
   it was queued from and runs there. The tick and the roll-up visit each
   organization; one failing is logged with its slug, does not stop the others, and
   the task fails at the end naming them. Locks are `lock:<schema>:monitor:<id>`;
-  cache keys start with the schema, rate-limit counters do not (TEN-4).
+  cache keys start with the schema, rate-limit counters do not.
 - **Migrations**: `manage.py migrate_all` migrates `public`, the template, then every
   organization oldest first, and stops at the first schema that fails, naming it.
 
@@ -80,7 +80,7 @@ With these changes to the library's defaults:
    names (`uq_monitor_name` becomes `monitors_name_key`), and violations are mapped
    to 409s by name: a duplicate name was a 500. `restore_constraint_names` renames
    them back; `tests/orgs/test_schemas.py` compares a clone with the template.
-2. **Clone, not migrate**, because signup is one transaction (TEN-1).
+2. **Clone, not migrate**, because signup is one transaction.
 3. **Clone only a template that matches the code exactly, and never one being
    migrated.** A clone records the code's migrations without running them
    (`TENANT_CREATION_FAKES_MIGRATIONS`): from a template behind, it would lack one
@@ -158,24 +158,24 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 ## Consequences
 
 - A forgotten filter cannot leak: a query sees its schema only, and one with no
-  tenant runs in `public`, where `monitors` does not exist. Ids repeat (TEN-4).
+  tenant runs in `public`, where `monitors` does not exist. Ids repeat.
 - A request makes one statement more than before, the `SET search_path`, within
-  NF-1's limit of one. Setting it when a connection opens would not remove it once
-  connections are kept: one then serves many organizations (ticket 8).
+  the Tenancy task's limit of one. Setting it when a connection opens would not remove it once
+  connections are kept: one then serves many organizations (the Performance task).
 - Only `require_active_member` keeps a dangling or foreign membership id out of a
   tenant (`tests/conftest.py::assignee_problems` checks every organization).
   Deleting a user in `public` never touches a tenant: no API call deletes an
   account, and one deleted from the shell leaves its monitors assigned and checked.
-  Ticket 3 brings removal from an organization (the leaver's monitors unassigned),
+  The Roles and members task brings removal from an organization (the leaver's monitors unassigned),
   an operator command to deactivate an account, and `FOR SHARE` on the membership
   while assigning; deleting an account is for later. ADR 0014 is amended.
 - Signups take turns, six or seven a second at most: each clone rewrites shared
   objects in `public` (the clone function, 4,600 lines of PL/pgSQL, and its types),
   so they could not run side by side, even with the function installed once. Each
   signup creates a schema that stays; only the limit of 5 a minute per address
-  (ADR 0016) bounds them until ticket 5.
+  (ADR 0016) bounds them until the Limits task.
 - A well-formed slug that does not exist costs one query and a `SET` every time,
-  before any rate limit: unknown slugs are not remembered. Since subtask 1.3 its
+  before any rate limit: unknown slugs are not remembered. Since "Requests and the tenancy test" its
   404 is the JSON a non-member gets (ADR 0002, amended), not Django's HTML page.
 - The template is migrated with every release, before any signup: `migrate_all`
   does it second. `manage.py migrate` is the library's `migrate_schemas`, which
@@ -189,7 +189,7 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
   again. `check_template` must learn replacements first.
 - `migrate_all`, the roll-up, `run_check` and requests have no `lock_timeout` yet:
   a lock held on one organization's table makes them wait. Enough stuck checks fill
-  every worker process, and ticks then expire behind them (ticket 7).
+  every worker process, and ticks then expire behind them (the Reliability task).
 - Django's `transaction.on_commit` runs work in whatever schema the connection is
   in at commit; `orgs.tenancy.on_commit` runs it in the one it was called in, ruff's
   `TID251` bans Django's, and Celery's `delay_on_commit` goes through it. A task
@@ -203,13 +203,13 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 - No incompatibility with Django 6.1.2 or Celery 5.7.0; tenant-schemas-celery's
   `datetime.utcnow()` warns on Python 3.14, once per test where a task loads its tenant.
 
-## Amended 2026-11-24 (ticket 1, subtask 1.6)
+## Amended 2026-11-24 (Tenancy, "Cost of a request, then to main")
 
 **The suite's threshold is measured on the parallel run**, `pytest -n auto`, as CI
 runs it, and **judged per test**: both decided by the owner. The serial times are
 kept as information. Three comparisons:
 
-| Measured on 2026-11-24, one session | `main` at `2631053` (598 tests) | tenancy, subtask 1.6 (1025 tests) | Ratio |
+| Measured on 2026-11-24, one session | `main` at `2631053` (598 tests) | tenancy, "Cost of a request, then to main" (1025 tests) | Ratio |
 | --- | --- | --- | --- |
 | Parallel, test databases kept | 3.78, 3.78, 3.81, 4.63 s | 7.87, 8.13 s | 2.1x |
 | Parallel, new test databases | 4.48, 7.34 s | 10.96 s | 1.5x to 2.4x |
@@ -273,7 +273,7 @@ not 7, and the lowest pair was 91.4%.
 **When to revisit:** if `make loadtest-compare` puts the monitor list under 90% of
 `main`'s requests a second, or a signed-in request's extra time inside Django
 goes past 1.5 ms, twice today's. The next measurement due is kept database connections
-(`CONN_MAX_AGE`, ticket 8): one connection then serves many organizations, so the
+(`CONN_MAX_AGE`, the Performance task): one connection then serves many organizations, so the
 `SET search_path` per request stays, while the cost of opening a connection goes.
 Measure it with `make loadtest-compare BASE=<the commit before> HEAD=<the commit
 with it>`.

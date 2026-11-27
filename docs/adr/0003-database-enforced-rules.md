@@ -1,6 +1,6 @@
 # 3. Rules that can race are enforced by Postgres constraints
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2), 2026-11-22 (a rule
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-11-22 (a rule
   over two fields of a row) and 2026-11-24 (a single-field range that is also a
   constraint)
 - Date: 2026-11-04 (D3), recorded 2026-11-10
@@ -46,11 +46,11 @@ constraints.
   (the shell, a data migration). `Check.objects.create(**result)` relies on
   `probe` producing valid values.
 
-## Amended 2026-11-20 (ticket 1, subtask 1.2)
+## Amended 2026-11-20 (Tenancy, "Organizations and their schemas")
 
 Monitor names are unique per organization: `uq_monitor_name` on `name` in each
-organization's schema replaces `uq_monitor_owner_name` (ROLE-3,
-[ADR 0026](0026-schema-per-tenant.md)). Two more named constraints decide races
+organization's schema replaces `uq_monitor_owner_name`
+([ADR 0026](0026-schema-per-tenant.md)). Two more named constraints decide races
 the same way: `uq_organization_slug` (a slug taken at signup is a 409) and
 `uq_membership_user_organization`. A new organization's schema is cloned, and the
 clone renames UNIQUE constraints, so `orgs.services.restore_constraint_names`

@@ -1,5 +1,5 @@
 """A monitor's assignee: a membership id with no database constraint behind it, so
-the services keep it valid (docs/adr/0026, TEN-2)."""
+the services keep it valid (docs/adr/0026)."""
 
 import pytest
 
@@ -101,7 +101,8 @@ def test_deleting_a_membership_in_public_never_touches_an_organization(alice):
 
 def test_a_deleted_account_leaves_its_monitors_assigned_and_checked(monitor, user):
     """No API call deletes an account: this is what a delete from the shell does
-    today. Removing a member, which unassigns their monitors, comes in ticket 3."""
+    today. Removing a member, which unassigns their monitors, comes with "Remove,
+    leave, rejoin, deactivate"."""
     membership = Membership.objects.get(user=user)
 
     user.delete()

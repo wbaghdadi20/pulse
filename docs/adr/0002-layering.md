@@ -1,6 +1,6 @@
 # 2. Thin views and tasks over a service layer, the ORM as the repository
 
-- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.3)
+- Status: accepted, amended 2026-11-24 (Tenancy, "Requests and the tenancy test")
 - Date: 2026-11-03 (D2), recorded 2026-11-10
 
 ## Context
@@ -43,7 +43,7 @@ do not copy it.
   the fields. Validation that needs the old and new value together would have to
   move into the service.
 
-## Amended 2026-11-24 (ticket 1, subtask 1.3)
+## Amended 2026-11-24 (Tenancy, "Requests and the tenancy test")
 
 Some answers never reach `core/exception_handler.py`: an unknown slug (the tenant
 middleware), an unknown path, an unhandled error, a host not allowed, a refused

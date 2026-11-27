@@ -79,7 +79,7 @@ view reaches a monitor through them. The owner is a required argument, so a call
 that leaves it out does not type-check. Someone else's monitor answers 404 with
 the same body as an id that was never used; 403 would confirm the id exists.
 Monitor names were unique per owner, not across everyone: a 409 for a name another
-user has would leak it. Since ticket 1 they are unique per organization (below).
+user has would leak it. Since the Tenancy task they are unique per organization (below).
 
 After:
 
@@ -107,7 +107,7 @@ The public status page is the deliberate exception: it shows the monitors of eve
 member of the organization, but only those with `is_public` set (default off), and nothing about the
 others is read. `tests/monitors/test_status_page.py`.
 
-**Since ticket 1 (organizations).** The same attack across organizations finds
+**Since organizations (the Tenancy task).** The same attack across organizations finds
 nothing to read: each organization's monitors are in its own Postgres schema, and
 a request under `/t/<slug>/` runs in that schema only. A valid token that is not
 a member of the organization gets 404 before any monitor is looked up, the same
@@ -286,7 +286,7 @@ send back an object it read.
 `created_at`, `last_checked_at` or `next_check_at` ever becomes writable, on
 create or on edit, and checks the same for `/signup`.
 
-**Since ticket 1.** `owner` became `assignee`, a membership, and is set from the
+**Since the Tenancy task.** `owner` became `assignee`, a membership, and is set from the
 caller's membership in the same way; the test sends `assignee`, `assignee_id`,
 `owner` and the rest. Signup ignores a `role` or a `schema_name` in the body: the
 role is always `owner` and the schema is named after the new organization's id. A
@@ -310,14 +310,14 @@ ordinary apostrophe was a syntax error.
 **The fix.** Bound parameters: `cursor.execute("... WHERE owner_id = %s AND name =
 %s", [owner_id, name])`. The statement and the values travel separately and the
 database never parses a value. The Django ORM does this for every query, and so
-does every raw statement Pulse has: `seed_checks`, the roll-up, and since ticket 1
+does every raw statement Pulse has: `seed_checks`, the roll-up, and since the Tenancy task
 the statements of `orgs/services.py`.
 
 **The test.** `tests/monitors/test_sql_injection.py` holds both versions and runs
 the same inputs through each. Through the API, the attack string is stored and
 returned as a plain monitor name.
 
-**Since ticket 1.** A schema name is part of SQL that cannot take parameters:
+**Since the Tenancy task.** A schema name is part of SQL that cannot take parameters:
 `CREATE SCHEMA`, `SET search_path`, `ALTER TABLE ... RENAME` and `ALTER SCHEMA ...
 RENAME`. **Since the change that names schemas after ids** (ADR 0033), no slug
 reaches a SQL identifier: a schema name is `org_` and an integer the database
@@ -475,11 +475,11 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 
 | Limit | Effect |
 | ----- | ------ |
-| A token cannot be revoked | a stolen token works until it expires (one hour by default). No API call deletes or deactivates an account either: ticket 3 brings deactivation; deleting an account comes later |
+| A token cannot be revoked | a stolen token works until it expires (one hour by default). No API call deletes or deactivates an account either: the Roles and members task brings deactivation; deleting an account comes later |
 | Signup answers 409 for a registered email | it reveals who has an account. Hiding that needs email verification |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | A slug will be able to change hands once purging is built, and the API is addressed by slug | a person in an old `acme` and in a new one, with a script that kept only the slug, acts on the new one: not unauthorized (access is the caller's membership), but the wrong target. `GET /t/<slug>/` answers `organization_id`, and the README tells script authors to keep it and compare it before acting. Addresses by public id are later ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)) |
-| Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are ticket 5's |
+| Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are the Limits task's |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |

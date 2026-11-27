@@ -1,6 +1,6 @@
 # 17. JSON logs on stdout, and one id that follows a request into the worker
 
-- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.4)
+- Status: accepted, amended 2026-11-24 (Tenancy, "Background work per tenant")
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -81,7 +81,7 @@ opens an incident continues in a worker, in another container.
 - `PULSE_LOG_LEVEL` applies to every logger. At DEBUG with `DJANGO_DEBUG=true`,
   Django logs SQL with its parameters, which are user data.
 
-## Amended 2026-11-24 (ticket 1, subtask 1.4)
+## Amended 2026-11-24 (Tenancy, "Background work per tenant")
 
 With one schema per organization, a failing check in acme could not be told from
 one in globex: the lines carried the request id only.
