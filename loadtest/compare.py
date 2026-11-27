@@ -201,14 +201,18 @@ def describe(side: str, setup: dict) -> dict:
     def query(sql: str) -> str:
         return compose(side, setup, *PSQL, "-tA", "-c", sql).strip()
 
+    # Before the commit that added organizations, everything is in public and the
+    # URLs have no prefix.
+    schema = ""
+    if query("SELECT to_regclass('public.organizations') IS NOT NULL") == "t":
+        schema = query("SELECT schema_name FROM organizations WHERE slug = 'loadtest'")
     rows = query(
-        "SET search_path TO org_loadtest, public; "
+        f'SET search_path TO "{schema or "public"}", public; '
         "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM monitors), "
         "(SELECT count(*) FROM checks), (SELECT count(*) FROM incidents), "
-        "(SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'org\\_%'), "
-        "(SELECT count(*) FROM pg_namespace WHERE nspname = 'org_loadtest')"
+        "(SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'org\\_%')"
     ).splitlines()[-1]
-    users, monitors, checks, incidents, organizations, loadtest = (
+    users, monitors, checks, incidents, organizations = (
         int(n) for n in rows.split("|")
     )
     django = json.loads(
@@ -242,8 +246,8 @@ def describe(side: str, setup: dict) -> dict:
         "checks": checks,
         "incidents": incidents,
         "organizations": organizations,
-        # The seed's organization exists from organizations on; before, no prefix.
-        "prefix": "/t/loadtest" if loadtest else "",
+        "schema": schema or "public",
+        "prefix": "/t/loadtest" if schema else "",
         "postgres": postgres,
         "app": django,
     }
