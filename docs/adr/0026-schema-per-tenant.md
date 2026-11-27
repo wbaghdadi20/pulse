@@ -276,3 +276,28 @@ goes past 1.5 ms, twice today's. The next measurement due is kept database conne
 `SET search_path` per request stays, while the cost of opening a connection goes.
 Measure it with `make loadtest-compare BASE=<the commit before> HEAD=<the commit
 with it>`.
+
+## Amended 2026-11-27: schemas named after ids, the slug only a name
+
+Decided in [ADR 0033](0033-organization-identity-and-slug-lifecycle.md), which
+supersedes this ADR on the slug:
+
+- **The slug** still never changes and is still checked before any SQL, but it no
+  longer names the schema. A schema is `org_` and the organization's integer id
+  (`org_17`), held by the check constraint `ck_organization_schema_name_is_id`;
+  signup takes the id from the sequence before it inserts the row. A schema-name
+  clash is a 500, logged at ERROR: it means ids and schemas disagree, not that the
+  slug is taken. A taken slug is still a 409, answered before the clone lock.
+- **Middleware, item 4**: the process now keeps, per slug, the organization's id,
+  public id, schema name and URLconf, read through `orgs.lookup.routable`, for at
+  most 300 s (`SLUG_CACHE_SECONDS`). The reason given for not caching the id ("a
+  slug freed by a deletion must not let its old members in") is answered another
+  way: access is decided by the caller's membership, found by schema name, and a
+  schema name is never given to another organization; the ids next to it add no
+  access path, and an entry is never older than 300 s.
+- **Tasks and loops** name a failing organization `acme (<public id>)`, and log
+  lines carry the public id and the slug (ADR 0017).
+- **`migrate_all`** prints each organization's schema with its slug and public id,
+  and names all three when one fails.
+
+**When to revisit:** as in ADR 0033.

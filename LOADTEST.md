@@ -116,7 +116,8 @@ _Finding the bottleneck_ below says how to read it.
 make explain DB=pulse_loadtest ORG=loadtest MONITOR=123 DAYS=30
 ```
 
-`ORG=loadtest` makes it look in that organization's schema, `org_loadtest`.
+`ORG=loadtest` makes it look in that organization's schema, which is named after
+its id (for example `org_2`): the target reads it from `organizations` first.
 
 **6. Always last: back to development.** This undoes step 1: `api` is the
 development server again, and `worker` and `beat` start.
@@ -240,8 +241,10 @@ WEB_CONCURRENCY=8 docker compose -f compose.yaml -f loadtest/compose.loadtest.ya
 ```
 
 **9. Look at a query plan.** This opens `psql` inside the `postgres` container on
-the load-test database. The monitors and checks are in the schema `org_loadtest`,
-so first type `SET search_path TO org_loadtest;`. Then paste a query after
+the load-test database. The monitors and checks are in the organization's schema,
+named after its id: first type
+`SELECT set_config('search_path', schema_name, false) FROM organizations WHERE slug = 'loadtest';`,
+which prints the schema and puts it on the search path. Then paste a query after
 `EXPLAIN (ANALYZE, BUFFERS)`, and leave with `\q`.
 
 ```bash
@@ -517,7 +520,9 @@ What `make loadtest-compare` does, through `loadtest/compare.py`:
   `migrate_all` from organizations on; that commit's own `loadtest/seed.py` (the
   same 4,666,100 checks on both sides, in one organization from organizations
   on); `vacuumdb --analyze`, so both index-only scans skip the table. Then it stops
-  that side.
+  that side. It counts what the seed made in the organization `loadtest`'s schema,
+  read from `organizations` by slug (named after the organization's id since ADR
+  0033); a commit without `public.organizations` has everything in `public`.
 - **Runs one side at a time, alternating:** base, head, base, head, `RUNS` runs
   each. Before a run the other side is stopped, so only one stack is ever loaded,
   and it waits until the machine is quiet: for two minutes in a row, the 1-minute
@@ -736,3 +741,84 @@ Not measured here: data spread over many organizations (one organization holds
 everything, so the tables are as big as before), and kept database connections,
 where one connection serves many organizations and the `SET` is still needed
 (ticket 8).
+
+## Organizations identified by id: the slug cache, measured
+
+Schemas are named after the organization's id since
+[ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md), and the API
+process keeps a slug's route (id, public id, schema) for at most 300 s. The ticket
+asked for the request path measured twice against `main`: with that cache, and
+without it, where the lookup is made in the statement that sets the search path,
+so the monitor list stays at 4 statements. The cache was to go only if the variant
+without it could be built and its runs were within the spread of the runs with it.
+
+**With the cache, against `main`:** `make loadtest-compare BASE=main HEAD=34470e9`,
+`34470e9` being this change before its commits were tidied (its request path is the
+merged one's), the setup of _Organizations: what entering a schema costs_ above (same machine,
+seed, load and gate), on 2026-11-27 from 16:30 to 17:13 UTC. Raw numbers:
+[`loadtest/results/2631053-34470e9.json`](loadtest/results/2631053-34470e9.json).
+**3 clean pairs, set-aside runs listed and excluded; pairs below the brief's 5
+because another project's CI kept the machine busy.** From 17:13 to 19:15 UTC every
+run was set aside: another project's CI containers went to 12 to 20% of a core
+during each run and `main` fell from about 360 to 190 to 270 requests a second, so
+those 15 runs (all `main`'s, as the tool runs a set-aside pair's base again) are in
+the file, marked, and in none of the numbers below. No request failed in any run.
+
+| Pair | `main`, all | head, all | head against `main` | `main`, monitor list | head | against `main` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 362.8 | 333.8 | 92.0% | 164.6 | 149.8 | 91.0% |
+| 2 | 356.7 | 333.1 | 93.4% | 159.8 | 148.9 | 93.2% |
+| 3 | 357.4 | 345.7 | 96.7% | 160.9 | 155.5 | 96.6% |
+
+| Endpoint, requests/s | `main` | head | head against `main` |
+| --- | --- | --- | --- |
+| `GET /monitors/` | 161.8 (159.8 to 164.6, 3.0%) | 151.4 (148.9 to 155.5, 4.4%) | **93.6%** |
+| uptime, 30 days | 161.4 (160.5 to 161.9, 0.9%) | 152.1 (150.4 to 155.4, 3.3%) | 94.2% |
+| `GET /status` | 35.8 (35.1 to 36.3, 3.3%) | 34.0 (33.4 to 34.8, 4.1%) | 94.9% |
+| **All** | **359.0** (356.7 to 362.8, 1.7%) | **337.5** (333.1 to 345.7, 3.7%) | **94.0%** |
+
+| Inside Django, mean per request | `main` | head | More |
+| --- | --- | --- | --- |
+| `GET /monitors/` | 10.60 ms | 11.48 ms | 0.88 ms |
+| uptime, 30 days | 11.99 ms | 12.70 ms | 0.71 ms |
+| `GET /status` (cached) | 1.44 ms | 1.46 ms | 0.02 ms |
+
+The same as tenancy before this change (94.3% and 0.75 ms above): naming schemas
+after ids, the public id and the cache's time limit cost the request path nothing
+measurable. Both pass marks hold: 93.6% against the 90% mark, and one statement
+more per signed-in request (the monitor list 4 against 3).
+
+**Without the cache.** The variant was built (a measurement-only commit, not
+merged): the middleware sends
+`SELECT o.id, o.public_id, o.schema_name, set_config('search_path', format('%I, public', o.schema_name), false) FROM public.organizations o WHERE o.slug = %s AND o.schema_name <> 'public'`
+in place of django-tenants' `SET search_path`, and tells the library the path is
+set through its private attributes (`_setting_search_path`,
+`search_path_set_schemas`). The monitor list stays at 4 statements. A cached status
+page, which asked the database nothing, now asks this one: 1 statement where
+`main` and the cache have 0.
+
+Its load-test comparison against the cache
+(`make loadtest-compare BASE=34470e9 HEAD=<the variant's commit>`) never got a
+clean pair: every
+run from 19:18 UTC on was set aside for the same CI noise, so no run of the variant
+was even reached. **The deviation in method:** the variant was instead measured
+against the cache with an interleaved benchmark that such noise cannot favour
+either side in. One process (`api`'s image, the lane's Postgres 16 container, a new
+connection per request as `CONN_MAX_AGE` 0 gives), Django's test client through the
+whole middleware stack, one organization with 10 monitors; two clients, one per
+middleware, sending the same request one after the other in a random order, 3,000
+rounds per endpoint, run three times. Mean time per request, ms:
+
+| Run | Monitor list, cache | no cache | More | Cached status page, cache | no cache | More |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 7.18 | 7.35 | 0.17 (2.4%) | 1.20 | 1.79 | 0.59 (49%) |
+| 2 | 6.02 | 6.10 | 0.08 (1.3%) | 1.05 | 1.51 | 0.46 (44%) |
+| 3 | 5.46 | 5.52 | 0.06 (1.1%) | 0.95 | 1.36 | 0.41 (43%) |
+
+**The choice: the cache stays.** For the monitor list the variant is within the
+noise (1 to 2.4% here, against a 4.4% spread in the load test). The cached status
+page, the public endpoint that widgets poll, takes about 45% longer and asks the
+database a statement it did not ask before, which breaks the ticket's "0 for a
+cached status page"; and the variant leans on django-tenants internals that any
+release could change. The cache's cost is that a process routes a slug on what it
+read at most 300 s ago, which ADR 0033 bounds against the shortest hold of a slug.
