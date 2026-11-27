@@ -102,7 +102,8 @@ is the purge ticket's.
   clash of schema names now means ids and schemas disagree, never a slug problem:
   it is logged at ERROR and answers 500, not 409.
 - **The API process caches a slug's route for at most 300 s**
-  (`SLUG_CACHE_SECONDS`): the id, public id, schema name and URLconf, filled only by
+  (`SLUG_CACHE_SECONDS`): the public id, slug, schema name (which holds the id) and
+  URLconf, filled only by
   `routable`. The cache never decides whether an organization is active ("Delete and
   restore an organization" checks that on every request). A time limit bounds every
   process without a signal between them. Kept after measuring it against no cache:

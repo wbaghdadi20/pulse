@@ -84,4 +84,4 @@ An organization's id is never handed out again, so a page cached for one that is
 gone can never be served as another's, even once its slug belongs to someone else.
 No code changed: the key follows the schema.
 
-When to revisit: with [ADR 0026](0026-schema-per-tenant.md) and [ADR 0033](0033-organization-identity-and-slug-lifecycle.md), whose decisions this follows.
+When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) or [ADR 0033](0033-organization-identity-and-slug-lifecycle.md) is reopened; this amendment makes no choice of its own.

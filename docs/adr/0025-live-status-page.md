@@ -73,7 +73,7 @@ organization's `/t/<slug>/status` (the template builds the URL with `{% url %}`,
 so it follows the route). "Status API and CORS" turns `/status` into the status API with
 CORS, and this page stays as its demo ([ADR 0026](0026-schema-per-tenant.md)).
 
-When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
 
 ## Amended 2026-11-25 (Tenancy, "Status API and CORS")
 
