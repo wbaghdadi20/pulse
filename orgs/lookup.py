@@ -2,7 +2,7 @@
 (docs/adr/0033): where a URL leads, whether sign-up may give a slug, and an
 organization in any state for operators.
 
-In raw SQL rather than the ORM, by slug: `make explain` (Makefile) and
+Two more are outside Python, in raw SQL by slug: `make explain` (Makefile) and
 loadtest/compare.py.
 """
 

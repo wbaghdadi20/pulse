@@ -47,7 +47,6 @@ log = logging.getLogger(__name__)
 
 
 def check_slug(slug: str) -> None:
-    """Refuse a slug before it reaches any SQL."""
     problem = slugs.problem(slug)
     if problem is not None:
         raise InvalidSlug(problem)

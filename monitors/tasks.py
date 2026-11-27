@@ -33,7 +33,6 @@ TICK_TIME_LIMIT_S = 60
 
 @shared_task(time_limit=TICK_TIME_LIMIT_S)
 def enqueue_due_checks() -> int:
-    """Queue one run_check per due monitor, organization by organization. Beat calls this."""
     queued = sum(in_each_organization("enqueue_due_checks", _enqueue_due_checks))
     log.info("queued %d checks", queued)
     return queued

@@ -18,8 +18,7 @@ from . import lookup, slugs
 from .tenancy import PUBLIC_SCHEMA, identity_of, in_public
 
 PREFIX = f"/{settings.TENANT_SUBFOLDER_PREFIX}/"
-# How long a process routes a slug without reading it again (docs/adr/0033). Far
-# below the day a deleted organization's slug is held at the least.
+# How long a process routes a slug without reading it again (docs/adr/0033).
 SLUG_CACHE_SECONDS = 300
 
 clock: Callable[[], float] = time.monotonic

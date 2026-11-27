@@ -11,9 +11,6 @@ MAX_INTERVAL_S = 86_400
 
 
 def lower_intervals(apps, schema_editor):
-    """Lowered, never refused: a monitor checked more often still passes, and
-    timeout_s (at most 30) stays below it. The old values are printed and kept
-    nowhere."""
     Monitor = apps.get_model("monitors", "Monitor")
     schema = schema_editor.connection.schema_name
     above = Monitor.objects.filter(interval_s__gt=MAX_INTERVAL_S)
