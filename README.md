@@ -454,7 +454,7 @@ this finds the schema by the slug, prints it and puts it on the search path:
 
 | Command (prefix with `docker compose exec api`) | What it does                                                                                                  |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `python manage.py migrate_all`                  | apply all migrations: `public`, then the template, then every organization (on an empty database: creates every table and index) |
+| `python manage.py migrate_all`                  | apply all migrations: `public`, then the template, then every organization (on an empty database: creates every table and index). Never plain `migrate`: it skips the template, and it does not refuse a database from before organizations |
 | `python manage.py makemigrations`               | generate a migration after changing `models.py`                                                               |
 | `python manage.py sqlmigrate monitors 0002`     | show the SQL a migration will run                                                                             |
 | `python manage.py seed_checks`                  | insert 500,000 fake checks for 10 `seed-N` monitors, assigned to nobody, over the last 90 days, in `acme` (`--org`, `--count`, `--monitors` to change). The organization must exist: `make seed` first |
