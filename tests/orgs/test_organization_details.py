@@ -14,6 +14,7 @@ def test_a_member_gets_the_organization_and_their_role(api, acme):
 
     assert response.status_code == 200
     assert response.json() == {
+        "organization_id": str(acme.public_id),
         "slug": "acme",
         "name": "Acme",
         "role": "owner",
@@ -27,7 +28,12 @@ def test_each_organization_answers_with_its_own_details(globex):
 
     body = client_for(gina, "globex").get("/t/globex/").json()
 
-    assert (body["slug"], body["name"], body["role"]) == ("globex", "Globex", "owner")
+    assert (body["organization_id"], body["slug"], body["name"], body["role"]) == (
+        str(globex.public_id),
+        "globex",
+        "Globex",
+        "owner",
+    )
 
 
 def test_reading_it_takes_no_query_beyond_the_callers_membership(

@@ -3,6 +3,7 @@ the caller's transaction (TEN-1, docs/adr/0026). What signup adds,
 the account and its owner membership: tests/accounts/test_signup_organization.py"""
 
 import time
+import uuid
 
 import pytest
 from django.db import ProgrammingError, connection, transaction
@@ -13,6 +14,7 @@ from orgs import services
 from orgs.errors import (
     InvalidSlug,
     OrganizationsBusy,
+    PublicIdChanged,
     SlugChanged,
     SlugTaken,
     TemplateNotReady,
@@ -40,6 +42,17 @@ def test_an_organization_comes_with_its_schema(db):
     with connection.cursor() as cursor:
         cursor.execute("SELECT to_regclass('org_initech.monitors')")
         assert cursor.fetchone()[0] is not None
+
+
+def test_its_public_id_is_a_random_uuid(db):
+    first = services.create_organization("Initech", "initech")
+    second = services.create_organization("Umbrella", "umbrella")
+
+    assert isinstance(first.public_id, uuid.UUID)
+    assert first.public_id.version == second.public_id.version == 4
+    assert first.public_id != second.public_id
+    first.refresh_from_db()
+    assert first.public_id.version == 4
 
 
 @pytest.mark.parametrize("slug", ["acme", "globex"])
@@ -169,4 +182,19 @@ def test_a_slug_never_changes_on_the_instance_that_created_it_either(db):
     org.slug = "fresh-two"
 
     with pytest.raises(SlugChanged):
+        org.save()
+
+
+def test_a_public_id_never_changes(acme):
+    acme.public_id = uuid.uuid4()
+
+    with pytest.raises(PublicIdChanged):
+        acme.save()
+
+
+def test_a_public_id_never_changes_on_the_instance_that_created_it_either(db):
+    org = services.create_organization("Fresh", "fresh")
+    org.public_id = uuid.uuid4()
+
+    with pytest.raises(PublicIdChanged):
         org.save()
