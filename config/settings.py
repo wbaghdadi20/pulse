@@ -57,12 +57,10 @@ TENANT_APPS = ["monitors"]
 INSTALLED_APPS = SHARED_APPS + [app for app in TENANT_APPS if app not in SHARED_APPS]
 
 TENANT_MODEL = "orgs.Organization"
-# Tenant URLs are under /t/<slug>/.
 TENANT_SUBFOLDER_PREFIX = "t"
 # A new organization's schema is a copy of this one, not migrated one by one.
 TENANT_BASE_SCHEMA = "tenant_template"
 TENANT_CREATION_FAKES_MIGRATIONS = True
-# A new organization never takes over a schema that is already there.
 TENANT_REJECT_EXISTING_SCHEMA = True
 # SET search_path once per change of schema, not before every query.
 TENANT_LIMIT_SET_CALLS = True
