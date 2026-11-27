@@ -156,8 +156,6 @@ def test_migrating_the_template_holds_its_lock_the_whole_time(monkeypatch):
 def test_a_database_from_before_organizations_is_refused_before_anything_runs(
     monkeypatch,
 ):
-    """v0.1.0's monitors are in public: migrating would leave them, and every account,
-    with no organization, and exit 0."""
     with connection.cursor() as cursor:
         cursor.execute("CREATE TABLE public.monitors (id bigint PRIMARY KEY)")
     ran: list[str] = []
@@ -170,7 +168,7 @@ def test_a_database_from_before_organizations_is_refused_before_anything_runs(
         call_command("migrate_all", "--no-input", verbosity=0)
 
     assert "from before organizations" in str(refused.value)
-    assert "README, Releases" in str(refused.value)
+    assert "README, Releases, First install" in str(refused.value)
     assert ran == []
 
 

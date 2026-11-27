@@ -1554,12 +1554,15 @@ published image. `catcher` and `flaky` are test tools, not part of a release, an
 are still built locally.
 
 ```bash
-export PULSE_VERSION=v0.2.0
+export PULSE_VERSION=v0.2.0   # the version to run
 docker compose -f compose.yaml -f compose.release.yaml pull api worker beat
 docker compose -f compose.yaml -f compose.release.yaml up -d --wait
 docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_all
 docker compose -f compose.yaml -f compose.release.yaml images api   # which version is running
 ```
+
+A database's first version with organizations, a new one included, takes other
+steps: _First install, or upgrading from v0.1.0_, below.
 
 If `up -d --wait` fails because `api`, `worker` or `beat` exited, a setting in
 `.env` is probably out of its bounds: read the message with
@@ -1611,29 +1614,32 @@ its visibility is changed (the package's page on GitHub, _Package settings_,
 _Change visibility_), pulling needs `docker login ghcr.io` with a token that has
 the `read:packages` scope.
 
-### Upgrading from v0.1.0
+### First install, or upgrading from v0.1.0
 
-To the first version with organizations, the steps differ from _Running one_:
+A database's first migration to a version with organizations differs from
+_Running one_:
 
+- That migration includes `orgs.0006`, which refuses while any other process is
+  connected to the database, even an empty one. So it runs with everything
+  stopped, in a one-off container.
 - v0.1.0 keeps its monitors and accounts in `public`, and nothing moves them into
-  an organization. `migrate_all` refuses such a database before it changes
-  anything: `This database is from before organizations (public.monitors exists)`.
-  Keep v0.1.0 on it, or recreate it, which deletes its data: every person signs up
-  again, with their organization. To recreate it, run
-  `docker compose -f compose.yaml -f compose.release.yaml down -v` instead of the
-  `down` below.
-- That version renames schemas (`orgs.0006`), which refuses while another
-  process is connected, and a process that misses the rename keeps routing to old
-  schema names for up to 300 s. So migrate with everything stopped, in a one-off
-  container, then start:
+  an organization. `migrate_all` refuses such a database and changes nothing:
+  `This database is from before organizations (public.monitors exists)`. Keep
+  v0.1.0 on it, or recreate it, which deletes its data: every person signs up
+  again, with their organization.
 
 ```bash
+export PULSE_VERSION=v0.2.0
+docker compose -f compose.yaml -f compose.release.yaml pull api worker beat
 docker compose -f compose.yaml -f compose.release.yaml down
 docker compose -f compose.yaml -f compose.release.yaml run --rm api python manage.py migrate_all
 docker compose -f compose.yaml -f compose.release.yaml up -d --wait
 ```
 
-`down` keeps the database's data; undo it with the `up -d --wait` line. A
+`v0.2.0` stands for the version being installed. On a v0.1.0 database, recreate it
+by running `down -v` instead of `down` in the third line; that deletes its data.
+`down` alone keeps the data: undo it, before `migrate_all` has run, with
+`PULSE_VERSION` set back to the version that ran and the `up -d --wait` line. A
 `migrate_all` that stops prints which schema failed; fix the cause and run it again.
 
 ## Development
