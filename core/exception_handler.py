@@ -38,6 +38,10 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
         exc = Conflict(str(exc))
     elif isinstance(exc, AuthenticationError):
         exc = exceptions.AuthenticationFailed(str(exc))
+        # DRF sets WWW-Authenticate only on its own 401s, before this handler runs.
+        if "view" in context:
+            view = context["view"]
+            exc.auth_header = view.get_authenticate_header(view.request)  # type: ignore[attr-defined]
     elif isinstance(exc, ForbiddenError):
         exc = exceptions.PermissionDenied({"detail": str(exc), "code": exc.code})
     elif isinstance(exc, InvalidInputError):
