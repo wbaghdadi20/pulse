@@ -634,7 +634,7 @@ prints them as tables.
 
 | | |
 | --- | --- |
-| Commits | base `main` at `2631053`; head this branch at `9aa80e7`, the commit that added the comparison (its application code is that of `93dcc45`) |
+| Commits | base `main` at `2631053`; head `9aa80e7`, the commit that added the comparison (its application code is that of `93dcc45`). Both are from before the branch's history was tidied and are not on `main`; their code still had a list of allowed origins per organization on the status API, since replaced by `*`, which reads nothing (ADR 0027). The request path as merged was measured on 2026-11-27 (_Organizations identified by id: the slug cache, measured_, below) |
 | Machine | AMD Ryzen 7 9700X, 8 cores, 16 threads, 23.5 GB, Docker 29.9 in WSL2 |
 | Database | Postgres 16.15, default settings (`shared_buffers` 128 MB, `max_connections` 100), its own per side; `vacuumdb --analyze` after the seed |
 | Workers | gunicorn 26.2, 4 sync workers, 1 thread each; Django's `CONN_MAX_AGE` 0, so a connection per request; Python 3.14, Django 6.1 |
@@ -753,8 +753,10 @@ so the monitor list stays at 4 statements. The cache was to go only if the varia
 without it could be built and its runs were within the spread of the runs with it.
 
 **With the cache, against `main`:** `make loadtest-compare BASE=main HEAD=34470e9`,
-`34470e9` being this change before its commits were tidied (its request path is the
-merged one's), the setup of _Organizations: what entering a schema costs_ above (same machine,
+`34470e9` being this change before its commits were tidied (not on `main`; its
+request path is the merged one's, and its application code differs from the commit
+`feat(orgs): schemas are named after ids; the slug is only the name in URLs` only in
+the rename migration's refusals and one error message), the setup of _Organizations: what entering a schema costs_ above (same machine,
 seed, load and gate), on 2026-11-27 from 16:30 to 17:13 UTC. Raw numbers:
 [`loadtest/results/2631053-34470e9.json`](loadtest/results/2631053-34470e9.json).
 **3 clean pairs, set-aside runs listed and excluded; pairs below the brief's 5

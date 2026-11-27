@@ -251,7 +251,8 @@ its requests were cached status pages, which tenancy does not touch. It is now
 `make loadtest-compare` (LOADTEST.md, _Comparing two commits_): each commit in its
 own Compose project and database, five counted runs a side, alternating, one side
 stopped while the other runs, 90% signed-in requests, and every run's numbers and
-conditions kept in `loadtest/results/2631053-9aa80e7.json`.
+conditions kept in `loadtest/results/2631053-9aa80e7.json` (`9aa80e7` is from before
+the branch's history was tidied, and not on `main`; LOADTEST.md says what it held).
 
 | `main` at `2631053` against tenancy, 2026-11-25 | `main` | tenancy | tenancy against `main` |
 | --- | --- | --- | --- |
