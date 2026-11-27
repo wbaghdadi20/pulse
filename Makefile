@@ -21,10 +21,8 @@ RATE     ?= 5
 DURATION ?= 2m
 MONITOR  ?= 1
 DAYS     ?= 30
-# The organization `status`, `explain` and the demo targets look at. Its schema is
-# org_ and the slug with "_" for "-".
+# The organization `status`, `explain` and the demo targets look at, by its slug.
 ORG      ?= acme
-SCHEMA   := org_$(subst -,_,$(ORG))
 # The two commits loadtest-compare measures, its runs per side and its warm-up per run.
 BASE     ?= main
 HEAD     ?= HEAD
@@ -91,7 +89,7 @@ psql: ## Open psql on Pulse's database, or another: make psql DB=pulse_loadtest
 	$(DEV) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$(if $(DB),$(DB),$$POSTGRES_DB)"'
 
 explain: ## How Postgres runs the uptime query in an organization: make explain ORG=acme MONITOR=1 DAYS=30
-	$(DEV) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$(if $(DB),$(DB),$$POSTGRES_DB)" -c "SET search_path TO $(SCHEMA)" -c "EXPLAIN (ANALYZE, BUFFERS) SELECT count(*), count(ok) FILTER (WHERE NOT ok), percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) FROM checks WHERE monitor_id = $(MONITOR) AND checked_at > now() - make_interval(days => $(DAYS))"'
+	$(DEV) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$(if $(DB),$(DB),$$POSTGRES_DB)" -v ON_ERROR_STOP=1 -c "SELECT set_config('"'"'search_path'"'"', schema_name, false) AS search_path FROM organizations WHERE slug = '"'"'$(ORG)'"'"'" -c "EXPLAIN (ANALYZE, BUFFERS) SELECT count(*), count(ok) FILTER (WHERE NOT ok), percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) FROM checks WHERE monitor_id = $(MONITOR) AND checked_at > now() - make_interval(days => $(DAYS))"'
 
 status: ## Print the state of each monitor on an organization's status page: make status ORG=acme
 	@curl -s localhost:8100/t/$(ORG)/status | python3 -c 'import json, sys; [print(m["state"], m["name"], sep="\t") for m in json.load(sys.stdin)["monitors"]]'
