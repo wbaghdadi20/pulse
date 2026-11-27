@@ -27,7 +27,6 @@ clock: Callable[[], float] = time.monotonic
 
 @dataclass(frozen=True)
 class _Tenant:
-    organization_id: int
     served: logs.ServedOrganization
     # The tenant URLs under /t/<slug>/, built once per slug: Django keeps a resolver
     # for every URLconf object it is given, for ever.
@@ -75,7 +74,6 @@ def tenant_for(slug: str) -> _Tenant | None:
         _known.pop(slug, None)
         return None  # not remembered: unknown slugs would grow the dict forever
     tenant = _Tenant(
-        organization_id=org.pk,
         served=identity_of(org),
         urlconf=known.urlconf
         if known is not None
