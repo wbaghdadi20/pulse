@@ -23,7 +23,9 @@ USERS    ?= 50
 RATE     ?= 5
 DURATION ?= 2m
 FILE     ?=
-# CONFIRM=yes makes a change a target only describes without it.
+# The organization a restore brings back, by its public id. CONFIRM=yes makes a
+# change a target only describes without it.
+ORG_ID   ?=
 CONFIRM  ?=
 DIR      ?=
 MONITOR  ?= 1
@@ -56,6 +58,10 @@ define require_file
 @test -n "$(FILE)" || { echo "FILE=<dump> is needed: make backups lists them"; exit 1; }
 endef
 
+define require_org_id
+@test -n "$(ORG_ID)" || { echo "ORG_ID=<public id> is needed: the organization_id of API answers, payloads and logs"; exit 1; }
+endef
+
 # CONFIRM=yes counts only when typed on the command line: an exported CONFIRM would
 # turn every plan into a change.
 define confirmed
@@ -71,6 +77,7 @@ endef
 .PHONY: help up down migrate migrate-orgs-back seed test openapi release-check end-sessions logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
+	restore-tenant restore-tenant-undo \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down \
 	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
@@ -161,6 +168,17 @@ restore-undo: ## Pulse stopped: what going back to the database from before make
 restore-done: ## What dropping the database from before make restore means; CONFIRM=yes drops it, for good
 	$(confirmed)
 	$(BACKUP) restore-done $(if $(filter yes,$(CONFIRM)),--confirm)
+
+restore-tenant: ## The plan for restoring one organization into the running database: make restore-tenant FILE=<dump> ORG_ID=<public id>; CONFIRM=yes applies it
+	$(require_file)
+	$(require_org_id)
+	$(confirmed)
+	$(BACKUP) restore-tenant '$(FILE)' '$(ORG_ID)' $(if $(filter yes,$(CONFIRM)),--confirm)
+
+restore-tenant-undo: ## What undoing an organization's restore drops: make restore-tenant-undo ORG_ID=<public id>; CONFIRM=yes does it
+	$(require_org_id)
+	$(confirmed)
+	$(BACKUP) restore-tenant-undo '$(ORG_ID)' $(if $(filter yes,$(CONFIRM)),--confirm)
 
 demo-ready: ## Before the demo: is everything it needs running? Each line says ok, or what to run
 	@curl -fs -o /dev/null localhost:8100/ready \
