@@ -1,10 +1,10 @@
 # Security
 
-Seven attacks on Pulse, each one tried against the running stack before it was fixed.
+Eight attacks on Pulse, each one tried against the running stack before it was fixed.
 The outputs are copied from those runs. Decisions and their alternatives are in
 ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiting.md),
-[0027](docs/adr/0027-cors-for-the-status-api.md) and
-[0028](docs/adr/0028-api-documentation.md).
+[0027](docs/adr/0027-cors-for-the-status-api.md),
+[0028](docs/adr/0028-api-documentation.md) and [0030](docs/adr/0030-sessions.md).
 
 | # | Attack | Fixed by |
 | - | ------ | -------- |
@@ -15,6 +15,7 @@ ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiti
 | 5 | [Setting the owner from the body (mass assignment)](#5-setting-the-owner-from-the-body-mass-assignment) | nothing to fix; pinned by a test |
 | 6 | [SQL injection](#6-sql-injection) | bound parameters |
 | 7 | [Reading Pulse from another site (CORS)](#7-reading-pulse-from-another-site-cors) | nothing to fix; CORS on the public status API only, never credentials |
+| 8 | [Using a stolen token](#8-using-a-stolen-token) | sessions checked on every request; refresh tokens that work once |
 
 ## 1. Using the API without logging in
 
@@ -29,24 +30,41 @@ credentials at all.
 
 - `POST /signup` and `POST /login`. Passwords are hashed with argon2id by Django's
   hasher; the plain password is never stored, logged or returned.
-- Login returns a JWT (HS256, signed with `PULSE_JWT_SECRET`, valid for
-  `PULSE_JWT_TTL_SECONDS`). `accounts.authentication.JWTAuthentication` reads it
-  from `Authorization: Bearer <token>`.
+- Login opens a session of 30 days and returns an access token, a JWT (HS256,
+  signed with `PULSE_JWT_SECRET`, valid for `PULSE_JWT_TTL_SECONDS`, 15 minutes by
+  default), and a refresh token. `accounts.authentication.JWTAuthentication` reads
+  the access token from `Authorization: Bearer <token>`.
+- **Tokens can be revoked.** Each access token names its session (`sid`), and
+  every request checks in Postgres that the session is neither revoked nor past
+  its end, in the query that already loads the user: an ended session's token
+  answers 401 from its next request, in every process. A token without `sid`, as
+  issued before sessions, answers 401.
+- A refresh token works once (`POST /token/refresh`), and only its sha256 is
+  stored: a copy of the database cannot be used to log in. One sent a second time
+  ends its session and is logged at WARNING with the user id and session id, so
+  of a stolen refresh token and its owner's copy, whichever is used second ends
+  the thief's access too ([ADR 0030](docs/adr/0030-sessions.md)). Tokens are never
+  logged, and the login and refresh answers carry `Cache-Control: no-store`.
+- A stolen token, or a leaked `PULSE_JWT_SECRET`: _8. Using a stolen token_.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
-  `/t/<slug>/status`, `/signup`, `/login`. `/t/<slug>/status/live` is a plain
-  Django view, public too, and so are the API's docs, `/schema` and `/docs`
-  (_The API documentation_ below).
-- A missing, malformed, expired or forged token, or one whose account was deleted,
-  answers 401 with `WWW-Authenticate: Bearer`.
+  `/t/<slug>/status`, `/signup`, `/login`, `/token/refresh` (the refresh token is
+  its credential). `/t/<slug>/status/live` is a plain Django view, public too, and
+  so are the API's docs, `/schema` and `/docs` (_The API documentation_ below).
+- A missing, malformed, expired or forged token, one whose session ended, or one
+  whose account was deleted, answers 401 with `WWW-Authenticate: Bearer`.
 - An unknown email and a wrong password get the same 401 and the same body, and
   take the same time: Django hashes a password even when the email is unknown.
 
 **The test.** `tests/accounts/test_authentication.py` walks the URL configuration:
 every route answers 401 without a token for every method, and the routes that do
-not are exactly the nine above. A new route is protected unless that list changes.
+not are exactly the ten above. A new route is protected unless that list changes.
 `tests/accounts/test_tokens.py` covers expiry, a wrong secret, an edited payload,
-`alg: none`, another algorithm and missing claims.
+`alg: none`, another algorithm and missing or wrong claims.
+`tests/accounts/test_sessions.py` and `test_refresh.py` cover a revoked or expired
+session, reuse, and a refresh token past its own end; `test_refresh_race.py` sends
+one refresh token from several connections at once: exactly one gets tokens, and
+the session ends once.
 
 ## 2. Reading and changing someone else's monitor (IDOR)
 
@@ -409,6 +427,68 @@ unknown slug. `tests/orgs/test_every_route.py` sends an `Origin` on every route
 and method, as every caller, and fails if anything but the status API answers
 with an `Access-Control-` header, refused methods (405) included.
 
+## 8. Using a stolen token
+
+**Attack.** Someone copies Bob's token (a laptop left open, a log, a proxy) and
+uses it from elsewhere.
+
+**What I tried.** On main's runtime image, a login, then the copy of its token
+after Bob tried to log out and to refresh. Then, on this version under gunicorn
+with 2 workers: a refresh, the old refresh token sent again as a thief would, the
+copies after it, and five refreshes at once with one token.
+
+**What happened before.** Nothing could end a token, and nothing noticed a copy:
+
+```
+Bob's token: {'sub': '1', 'iat': 1795815996, 'exp': 1795819596} valid for 3600 s
+POST /logout: 404
+POST /token/refresh: 404
+the copy, on /t/acme/monitors/: 200
+```
+
+**The fix.** A login is a session of 30 days in Postgres, with an access token
+of 15 minutes and a refresh token that works once
+([ADR 0030](docs/adr/0030-sessions.md)):
+
+- Each access token names its session (`sid`), and every request checks that the
+  session is open, in the query that already loads the user.
+- A refresh token sent a second time ends its session, whoever sent it first: of
+  Bob and the thief, the one who refreshes second ends the access of both, and
+  the reuse is logged at WARNING with the user id and session id.
+- Only refresh tokens' sha256 is stored, so a copy of the database logs nobody
+  in; a session id is useless without `PULSE_JWT_SECRET`.
+
+After:
+
+```
+refresh: 200
+the old refresh token again: {"detail":"Invalid or expired refresh token."} 401
+the newest refresh token:    {"detail":"Invalid or expired refresh token."} 401
+an unknown refresh token:    {"detail":"Invalid or expired refresh token."} 401
+the session's access token, 40 requests: 40 401
+five refreshes at once with one token: 1 200, 4 401
+{"level": "WARNING", "logger": "accounts.services", "message": "refresh token reused: session revoked", "user_id": 1, "session_id": "10019e55-2571-4b1c-9296-0218c6f936f2", ...}
+```
+
+**After a leaked `PULSE_JWT_SECRET`.** Refresh tokens are not signed, so changing
+the secret no longer logs everyone out. Whoever has the old secret can sign an
+access token, with `via: password` and any `auth_time`, for any session whose id
+they have seen in a token. So:
+
+1. Change `PULSE_JWT_SECRET` first: only that stops tokens signed with the old one.
+2. Then `make end-sessions`: a secret rarely leaks alone (`.env` or the host went
+   with it), so tokens may have been taken too. It ends every open session,
+   prints how many, writes no account event, and run twice ends nothing more.
+
+Run `make end-sessions` alone after a suspected theft of refresh tokens.
+
+**The test.** `tests/accounts/test_refresh.py` and `test_refresh_race.py`: a reuse
+after one and several rotations ends the session and writes one `refresh_reused`;
+two refreshes with one token on two real connections give one 200 and one 401;
+a revocation committed during a refresh wins. `test_sessions.py`: an ended or
+expired session's access token answers 401, a token without `sid` too, and no log
+line holds a token.
+
 ## The API documentation
 
 Not an attack tried, but a decision that touches the same surface
@@ -459,10 +539,13 @@ first day. It is not in use.
 The logs are JSON on stdout and are read by whoever operates Pulse, so they must
 not become a second place where secrets live. Never logged: query strings,
 request headers (the `Authorization` token among them) and request bodies (the
-password on `/login` and `/signup`). The line per request has the path only;
+password on `/login` and `/signup`, the refresh token on `/token/refresh`). The
+line per request has the path only;
 monitors are logged by id; httpx's line per outgoing request, which has the full
 URL, is off. `tests/core/test_request_id.py` checks that a password, a token and a
-query string sent to the API appear in no line. A line written for an organization
+query string sent to the API appear in no line, and
+`tests/accounts/test_sessions.py` checks that no access or refresh token does
+through a login, a refresh and a reuse. A line written for an organization
 names it by its public id and its slug, as in its URLs, never by a member's email,
 its integer id or its schema name.
 
@@ -475,7 +558,8 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 
 | Limit | Effect |
 | ----- | ------ |
-| A token cannot be revoked | a stolen token works until it expires (one hour by default). No API call deletes or deactivates an account either: the Roles and members task brings deactivation; deleting an account comes later |
+| One session cannot be ended on its own | a person cannot log out, and an operator can only end every session (`make end-sessions`); a stolen access token works until it expires (15 minutes by default) or its session ends; a stolen refresh token works until its owner next refreshes (the session then ends for both), or until the session's end, 30 days after the login, if the owner never does. Logout, the session list and ending one session come with "Logout and session list". No API call deletes or deactivates an account either: the Roles and members task brings deactivation; deleting an account comes later |
+| A client that refreshes twice at once logs itself out | strict reuse detection cannot tell that from a theft; clients must refresh one at a time ([ADR 0030](docs/adr/0030-sessions.md)) |
 | Signup answers 409 for a registered email | it reveals who has an account. Hiding that needs email verification |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | A slug will be able to change hands once purging is built, and the API is addressed by slug | a person in an old `acme` and in a new one, with a script that kept only the slug, acts on the new one: not unauthorized (access is the caller's membership), but the wrong target. `GET /t/<slug>/` answers `organization_id`, and the README tells script authors to keep it and compare it before acting. Addresses by public id are later ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)) |

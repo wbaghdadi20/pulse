@@ -86,22 +86,41 @@ How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
    `{"status":"ok","checks":{"database":"ok","redis":"ok"}}`.
 
 8. Sign up, which creates your account and your organization with you as its
-   owner, and log in. Everything except `/health`, `/ready` and an organization's
-   status page needs the token:
+   owner, and log in. Everything except `/health`, `/ready`, `/token/refresh` and
+   an organization's status page needs the access token:
 
    ```bash
    curl -X POST localhost:8100/signup -H 'Content-Type: application/json' \
      -d '{"email": "you@example.com", "password": "a long passphrase", "organization_name": "My team", "slug": "my-team"}'
-   TOKEN=$(curl -s -X POST localhost:8100/login -H 'Content-Type: application/json' \
-     -d '{"email": "you@example.com", "password": "a long passphrase"}' \
-     | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
+   ANSWER=$(curl -s -X POST localhost:8100/login -H 'Content-Type: application/json' \
+     -d '{"email": "you@example.com", "password": "a long passphrase"}')
+   TOKEN=$(echo "$ANSWER" | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
+   REFRESH=$(echo "$ANSWER" | python3 -c 'import sys, json; print(json.load(sys.stdin)["refresh_token"])')
    ```
 
-   The slug is in every URL of the organization and never changes: 3 to 40
-   lowercase letters, digits and single hyphens, starting with a letter. The
-   answer's `organization.organization_id` is the organization's public id: keep
-   it next to the slug (_API_, _Scripts_). The token is valid for an hour. The examples below assume `$TOKEN` is set and use the
-   organization `my-team`.
+   `ANSWER` keeps the login's JSON; the two `python3` lines take the access token
+   into `TOKEN` and the refresh token into `REFRESH`. The slug is in every URL of
+   the organization and never changes: 3 to 40 lowercase letters, digits and
+   single hyphens, starting with a letter. The answer's
+   `organization.organization_id` is the organization's public id: keep it next to
+   the slug (_API_, _Scripts_). The examples below assume `$TOKEN` is set and use
+   the organization `my-team`.
+
+   The access token is valid for 15 minutes. Then refresh: the same three lines
+   with `/token/refresh` and the refresh token instead of the password. It answers
+   new tokens, and the old refresh token stops working, so `REFRESH` must be read
+   again each time:
+
+   ```bash
+   ANSWER=$(curl -s -X POST localhost:8100/token/refresh -H 'Content-Type: application/json' \
+     -d "{\"refresh_token\": \"$REFRESH\"}")
+   TOKEN=$(echo "$ANSWER" | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
+   REFRESH=$(echo "$ANSWER" | python3 -c 'import sys, json; print(json.load(sys.stdin)["refresh_token"])')
+   ```
+
+   The body is in double quotes so that the shell puts in `$REFRESH`; the `\"`
+   are the JSON's own quotes. After 30 days, or a 401 from the refresh, log in
+   again with the first block.
 
    Or, instead of this step and the next, `make seed` creates two development
    organizations with their owners, `acme` (with the `shop` monitors) and `globex`,
@@ -196,6 +215,7 @@ the commands it runs, and they are the ones in the table above and in
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
+| `make end-sessions` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. Run twice, the second ends nothing |
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
@@ -226,13 +246,30 @@ request ids. This section is only how to make a first call.
 **Getting started**: _Quick start_ above, steps 8 to 10, signs up, logs in, adds a
 monitor and reads the status page.
 
-**Authentication.** `/health`, `/ready`, `/signup`, `/login`, the status API and
-the docs need no token. Everything else needs `Authorization: Bearer <token>`,
-with the `access_token` that `POST /login` answers, valid for an hour; without
-it, or with an expired one, the answer is 401. In DRF terms, FastAPI's
-`get_current_user` dependency is an authentication class
-(`accounts.authentication.JWTAuthentication`) plus `IsAuthenticated` as the
-default permission ([ADR 0013](docs/adr/0013-authentication.md)).
+**Authentication.** `/health`, `/ready`, `/signup`, `/login`, `/token/refresh`,
+the status API and the docs need no token. Everything else needs
+`Authorization: Bearer <token>`, with the `access_token` that `POST /login`
+answers, valid for 15 minutes; without it, or with an expired one, or one whose
+session has ended, the answer is 401. In DRF terms, FastAPI's `get_current_user`
+dependency is an authentication class (`accounts.authentication.JWTAuthentication`)
+plus `IsAuthenticated` as the default permission
+([ADR 0013](docs/adr/0013-authentication.md)).
+
+**Sessions.** A login is a session of 30 days, fixed: `POST /login` answers
+`{"access_token", "token_type": "Bearer", "expires_in": 900, "refresh_token",
+"refresh_expires_in": 2592000}`. Before the access token expires,
+`POST /token/refresh` with `{"refresh_token": ...}` answers the same body with new
+tokens, and the refresh token sent stops working. However often it is refreshed,
+the session ends 30 days after the login; `refresh_expires_in` counts down to it
+([ADR 0030](docs/adr/0030-sessions.md)).
+
+- **Refresh one at a time, and keep only the newest refresh token.** A refresh
+  token sent a second time ends its session (it is taken for a stolen copy), and
+  every token of that session then answers 401. So does a client that refreshes
+  twice at once, or that loses a refresh's answer and tries again with the old
+  token: it must log in again.
+- **After a leaked `PULSE_JWT_SECRET`, or a suspected theft of tokens**: the steps
+  are in [SECURITY.md](SECURITY.md), _8. Using a stolen token_ (`make end-sessions`).
 
 **A minimal request**, with `$TOKEN` from _Quick start_ and the organization
 `my-team`:
@@ -282,8 +319,9 @@ To try the calls that need a token, from `/docs`:
    press **Execute**. Every call from the page now sends
    `Authorization: Bearer <token>`.
 
-The page forgets the token on reload. An expired token makes the calls answer 401;
-log in again and repeat step 2.
+The page forgets the token on reload. An expired token makes the calls answer 401:
+after 15 minutes, log in again, or send the `refresh_token` to `POST /token/refresh`,
+and repeat step 2 with the new `access_token`.
 
 **After changing an endpoint** (a route, a field, a status, an error), update its
 description in that app's `openapi.py` and write the schema again:
@@ -1360,8 +1398,8 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_WEBHOOK_TIMEOUT_S` | Seconds one delivery attempt may take. 1–30, default `5`. |
 | `PULSE_REDIS_URL`      | Redis for the cache and the check locks. Defaults to `redis://redis:6379/1`, a different database from the broker's. |
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |
-| `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it logs everyone out. |
-| `PULSE_JWT_TTL_SECONDS` | Seconds a token is valid after `/login`. 60–86400, default `3600`. |
+| `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
+| `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login` or `/token/refresh`. 60–86400, default `900`. The session itself lasts 30 days, fixed. |
 | `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api`). Default: none. |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
 | `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login` and `/signup` together. 1–60, default `5`. |
@@ -1479,7 +1517,10 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
 - **CI fails on something that passes locally**: read the failing step's log. The
   usual cause is an environment variable, or a host that is `localhost` on the
   runner and a service name in Compose.
-- **401 on every request**: the token expired (one hour by default). Log in again.
+- **401 on every request**: the access token expired (15 minutes by default):
+  refresh it or log in again. Or its session ended: 30 days after the login, or
+  revoked because one of its refresh tokens was sent twice (a `refresh token
+  reused` warning in the api's log). Log in again.
 - **429 Too Many Requests**: the rate limit. `Retry-After` says how many seconds
   are left in the minute.
 - **`password authentication failed for user`**: Postgres only applies `POSTGRES_PASSWORD`
@@ -1642,6 +1683,11 @@ by running `down -v` instead of `down` in the third line; that deletes its data.
 `PULSE_VERSION` set back to the version that ran and the `up -d --wait` line. A
 `migrate_all` that stops prints which schema failed; fix the cause and run it again.
 
+After the upgrade, every person logs in once more: tokens from before sessions
+have no `sid` and answer 401. A `.env` copied from an older `.env.example` sets
+`PULSE_JWT_TTL_SECONDS=3600`; set it to `900`, or delete the line, for access
+tokens of 15 minutes.
+
 ## Development
 
 Install the git hooks once after cloning (requires [pre-commit](https://pre-commit.com/)):
@@ -1768,7 +1814,8 @@ docker compose run --rm catcher pytest -q  # the catcher's own tests (signature 
 Tests live in a root-level `tests/` package, one sub-package per Django app
 (`tests/monitors/`, `tests/core/`, `tests/accounts/`, `tests/orgs/`), with the
 shared fixtures in `tests/conftest.py` so every app can use them: `api` (a client
-logged in as `user`, with a token issued directly instead of through `/login`),
+logged in as `user`, with the token of a session opened directly instead of through
+`/login`; `token_for(user)` gives one),
 `anon` (no token), `monitor`, `fake_check`, and `dns`, which replaces the resolver
 for every test so none looks a name up for real.
 
