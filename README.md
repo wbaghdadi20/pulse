@@ -48,7 +48,7 @@ How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
 
    ```bash
    docker network create pulse-targets
-   docker compose run --rm api python manage.py migrate_all
+   docker compose run --build --rm api python manage.py migrate_all
    ```
 
    `migrate_all` migrates the shared schema (`public`), then the template schema
@@ -60,7 +60,7 @@ How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
 
    ```bash
    docker compose down -v
-   docker compose run --rm api python manage.py migrate_all
+   docker compose run --build --rm api python manage.py migrate_all
    ```
 
 5. Start Pulse:
@@ -1396,7 +1396,7 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   (`org_17: acme (0b9c6f2e-...)`): save it. Nothing tells the monitor's assignee.
 - **After pulling ticket 1 (organizations)**, a database from before cannot be
   migrated: its monitors are in `public`. Recreate it, which deletes its data:
-  `docker compose down -v`, then `docker compose run --rm api python manage.py migrate_all`
+  `docker compose down -v`, then `docker compose run --build --rm api python manage.py migrate_all`
   (Quick start, step 4). `make up` runs the second command too. A kept test
   database is from before too: run the tests once with `--create-db`.
 - **After pulling the change that names schemas after ids** (`orgs.0006`): stop
@@ -1445,7 +1445,7 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   `PULSE_RAW_CHECK_DAYS` (each extra day keeps one more day of raw check rows). A
   `PULSE_RAW_CHECK_DAYS` of 1 or 2 is refused for the same reason with the default
   thresholds, 3 and 2. To check the edited `.env` without starting anything:
-  `docker compose run --rm api python manage.py check --tag pulse_settings`
+  `docker compose run --build --rm api python manage.py check --tag pulse_settings`
   (`--rm` removes the container afterwards; `--tag pulse_settings` runs only the
   settings checks, the ones `api`, `worker` and `beat` run as they start; it
   prints `System check identified no issues` when the values fit). Then `make up`.
