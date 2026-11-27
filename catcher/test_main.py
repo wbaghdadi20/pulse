@@ -71,10 +71,19 @@ def test_newest_alert_comes_first():
 
 
 # A repeat is the same alert of the same organization: each counts its alerts from 1.
+# Organizations are told apart by organization_id; their slugs can be given again.
+
+ACME = "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07"
+GLOBEX = "7d3e1a90-2b4c-4f6e-8a1d-5c9b0e2f4a63"
 
 
 def test_an_alert_delivered_twice_is_stored_once_and_answered_200_both_times():
-    alert = {"organization": "acme", "alert_id": 1, "event": "incident.opened"}
+    alert = {
+        "organization_id": ACME,
+        "organization": "acme",
+        "alert_id": 1,
+        "event": "incident.opened",
+    }
     first = deliver(alert)
     second = deliver(alert)
 
@@ -85,25 +94,43 @@ def test_an_alert_delivered_twice_is_stored_once_and_answered_200_both_times():
 
 
 def test_alerts_with_different_ids_are_both_stored():
-    deliver({"organization": "acme", "alert_id": 1, "event": "incident.opened"})
-    deliver({"organization": "acme", "alert_id": 2, "event": "incident.resolved"})
+    deliver({"organization_id": ACME, "alert_id": 1, "event": "incident.opened"})
+    deliver({"organization_id": ACME, "alert_id": 2, "event": "incident.resolved"})
 
     assert len(client.get("/").json()) == 2
 
 
 def test_equal_alert_ids_of_two_organizations_are_both_stored():
-    for organization in ("acme", "globex"):
+    for organization_id in (ACME, GLOBEX):
         for alert_id in (1, 2):
-            answer = deliver({"organization": organization, "alert_id": alert_id})
+            answer = deliver({"organization_id": organization_id, "alert_id": alert_id})
             assert answer.json()["duplicate"] is False
 
     stored = [item["body"] for item in client.get("/").json()]
-    assert sorted((b["organization"], b["alert_id"]) for b in stored) == [
-        ("acme", 1),
-        ("acme", 2),
-        ("globex", 1),
-        ("globex", 2),
+    assert sorted((b["organization_id"], b["alert_id"]) for b in stored) == [
+        (ACME, 1),
+        (ACME, 2),
+        (GLOBEX, 1),
+        (GLOBEX, 2),
     ]
+
+
+def test_two_organizations_with_one_slug_are_told_apart_by_their_ids():
+    """The slug of a purged organization can be given to another one."""
+    for organization_id in (ACME, GLOBEX):
+        answer = deliver(
+            {"organization_id": organization_id, "organization": "acme", "alert_id": 1}
+        )
+        assert answer.json()["duplicate"] is False
+
+
+def test_the_same_id_written_in_capitals_is_the_same_organization():
+    deliver({"organization_id": ACME, "alert_id": 1})
+
+    assert deliver({"organization_id": ACME.upper(), "alert_id": 1}).json() == {
+        "stored": 1,
+        "duplicate": True,
+    }
 
 
 @pytest.mark.parametrize(
@@ -111,14 +138,27 @@ def test_equal_alert_ids_of_two_organizations_are_both_stored():
     [
         {"event": "incident.opened"},
         {"alert_id": 1, "event": "incident.opened"},
-        {"organization": "acme", "event": "incident.opened"},
-        {"organization": "acme", "alert_id": "1"},
-        {"organization": "acme", "alert_id": True},
-        {"organization": 7, "alert_id": 1},
+        {"organization": "acme", "alert_id": 1},
+        {"organization_id": ACME, "event": "incident.opened"},
+        {"organization_id": ACME, "alert_id": "1"},
+        {"organization_id": ACME, "alert_id": True},
+        {"organization_id": 17, "alert_id": 1},
+        {"organization_id": "acme", "alert_id": 1},
+        {"organization_id": True, "alert_id": 1},
     ],
-    ids=["neither", "no-organization", "no-alert-id", "id-text", "id-bool", "org-int"],
+    ids=[
+        "neither",
+        "no-organization",
+        "slug-only",
+        "no-alert-id",
+        "id-text",
+        "id-bool",
+        "org-int",
+        "org-slug",
+        "org-bool",
+    ],
 )
-def test_a_body_without_an_organization_and_an_integer_alert_id_is_stored_every_time(
+def test_a_body_without_an_organization_id_and_an_integer_alert_id_is_stored_every_time(
     payload,
 ):
     deliver(payload)
@@ -136,7 +176,7 @@ def test_a_body_that_is_not_an_object_is_stored_every_time():
 
 
 def test_a_rejected_delivery_does_not_use_up_its_alert_id():
-    alert = {"organization": "acme", "alert_id": 1}
+    alert = {"organization_id": ACME, "alert_id": 1}
     body = json.dumps(alert).encode()
     wrong = sign(body, secret=b"someone-else")
     client.post("/webhook", content=body, headers={SIGNATURE_HEADER: wrong})
