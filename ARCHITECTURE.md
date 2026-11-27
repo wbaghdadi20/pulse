@@ -551,7 +551,7 @@ Every `/t/<slug>/` URL answers in one order: an unknown slug 404 (the middleware
 before DRF); the status API 200, its preflight 204 (no authentication at all); no token or an invalid
 one 401 (`JWTAuthentication`, `IsAuthenticated`); a valid token that is not an
 active member 404 (`IsMember`). The two 404s are the same body and headers for the
-same request (Known limits: what still tells an organization exists). DRF's
+same request (Known limits: an organization's existence can be told without a token). DRF's
 `Allow` header is left off every 404 (`core/exception_handler.py`), and the
 middleware sits inside `CommonMiddleware`, so both get its `Content-Length`. What
 Django answers outside DRF's views (an unknown path, an unhandled error, a refused
@@ -992,7 +992,7 @@ table after them lists every record.
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |
 | Anyone can sign up, and each signup creates a schema that stays | only 5 signups a minute per address bound it; every organization adds to the catalog, to `migrate_all`, and about 1.35 ms to beat's tick (1 s budget: about 750 idle organizations) | the Limits task |
 | An organization's existence can be told without a token | its status API answers 200 by design; a path without its trailing slash is redirected (301) only under an existing slug, and a malformed `csrftoken` cookie is replaced only there | accepted: the status API shows it anyway |
-| A non-member's 404 and a request without a valid token are answered before the rate limit | DRF checks permissions before throttles, so these answers are never counted: each still costs the token check, the `SET search_path` and the membership query. Counting them before permissions would answer a non-member 429 where an unknown slug gets 404 | "Rate limits per person and limits on new organizations" (the Limits task) |
+| A non-member's 404 and a request without a valid token are answered before the rate limit | DRF checks permissions before throttles, so these answers are never counted: a 401 costs no statement, a non-member's 404 three (the `SET search_path`, the membership, the user). Counting them before permissions would answer a non-member 429 where an unknown slug gets 404 | "Rate limits per person and limits on new organizations" (the Limits task) |
 | A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request: unknown slugs are not remembered, so made-up ones cannot fill memory | later: a rate limit on unknown slugs |
 | Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
 | The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; the Roles and members task adds the lifecycle check |

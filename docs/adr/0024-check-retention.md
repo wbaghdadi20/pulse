@@ -123,4 +123,4 @@ renames after a clone, and `monitors/management/commands/seed_checks.py` its
 insert. Values travel as parameters and identifiers through
 `psycopg.sql.Identifier`.
 
-When to revisit: with [ADR 0026](0026-schema-per-tenant.md), whose decision this follows.
+When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
