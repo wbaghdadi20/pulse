@@ -85,8 +85,6 @@ class MembershipQuerySet(models.QuerySet["Membership"]):
 
 
 class Membership(models.Model):
-    """A person in an organization, with a role there."""
-
     class Role(models.TextChoices):
         OWNER = "owner"
 

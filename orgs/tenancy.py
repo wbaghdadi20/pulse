@@ -25,7 +25,6 @@ def current_schema() -> str:
 
 
 def in_organization() -> bool:
-    """The connection is in an organization's schema, not public."""
     return current_schema() != PUBLIC_SCHEMA
 
 
