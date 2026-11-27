@@ -72,3 +72,30 @@ repeat, and Pulse marked both sent.
   an integer (`1`; not `1.0`, `"1"` or `true`), is stored every time.
 - The task is queued with `orgs.tenancy.on_commit`, not `transaction.on_commit`:
   it queues from the schema the alert was written in (ADR 0026).
+
+## Amended 2026-11-27: repeats told apart by organization_id, for now
+
+The slug in the payload was derived from the schema name, and the catcher dropped a
+repeat by `(organization, alert_id)`. Once a purged organization's slug can be given
+to another ([ADR 0033](0033-organization-identity-and-slug-lifecycle.md)), a
+receiver shared by both would drop the newcomer's first alerts as repeats of the old
+one's.
+
+- Every payload gains `organization_id`, the organization's public id (a random
+  UUID that is never given to another organization), taken with the slug from the
+  organization row the task reads when it starts. `organization` stays, the slug,
+  for people reading the alert. The signature covers both, as it covers the body.
+- **A temporary repeat rule**: receivers drop a repeat by `(organization_id,
+  alert_id)`. The catcher keeps one entry per pair; a payload whose
+  `organization_id` is not a string that reads as a UUID, or whose `alert_id` is not
+  an integer (`true` included), is stored every time.
+
+Options for the repeat key until every delivery has an id of its own: keep
+`(organization, alert_id)`, which breaks on the first reused slug; the integer id,
+which tells a member how many organizations exist and repeats across installations
+and database resets; the public id, chosen. What it costs: one more field in every
+payload and a UUID to compare.
+
+**When to revisit:** when "Delivery per destination" and "Signed time and payload
+version" give every delivery its `delivery_id`, sent as `webhook-id`: receivers then
+drop repeats by that, and this rule goes.

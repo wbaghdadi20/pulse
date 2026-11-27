@@ -77,3 +77,9 @@ The page is per organization, at `/t/<slug>/status`. The cache's key function is
 `django_tenants.cache.make_key`, so the key `status:page` is stored as
 `<schema>::1:status:page`, one per organization, and an incident in one never
 drops another's page ([ADR 0026](0026-schema-per-tenant.md)).
+
+_Amended 2026-11-27._ Schemas are named after the organization's integer id, so
+the key is `org_17::1:status:page` ([ADR 0033](0033-organization-identity-and-slug-lifecycle.md)).
+An organization's id is never handed out again, so a page cached for one that is
+gone can never be served as another's, even once its slug belongs to someone else.
+No code changed: the key follows the schema.

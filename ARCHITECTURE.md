@@ -238,7 +238,7 @@ flowchart TB
     subgraph around ["Around every request: Django middleware"]
         reqid["<b>core/middleware.py</b><br/>[Django middleware]<br/>Picks the request id, returns it in<br/>X-Request-ID, logs one line per request"]
         whitenoise["<b>WhiteNoise</b><br/>[Django middleware]<br/>/static/: the files the docs pages load,<br/>answered before the rest of the app"]
-        tenant["<b>orgs/middleware.py</b><br/>[Django middleware]<br/>/t/{slug}/ to the organization's schema<br/>(slug to schema cached per process), its<br/>URLconf, the slug for the logs; unknown<br/>slug 404; anything else public"]
+        tenant["<b>orgs/middleware.py</b><br/>[Django middleware]<br/>/t/{slug}/ to the organization's schema<br/>(read through orgs/lookup.py, kept per<br/>process for at most 300 s), its URLconf,<br/>public id and slug for the logs; unknown<br/>slug 404; anything else public"]
     end
 
     subgraph gate ["Before every view: DRF defaults from settings"]
@@ -261,7 +261,7 @@ flowchart TB
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
         accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login"]
-        orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked, schema<br/>cloned from the template, constraint names<br/>restored; active_membership, require_active_member"]
+        orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template, constraint names restored;<br/>active_membership, require_active_member.<br/>orgs/lookup.py: every lookup by slug or public id"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed token"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
@@ -400,8 +400,9 @@ erDiagram
     ORGANIZATION {
         bigint id PK
         varchar name
+        uuid public_id UK "random, never changes: what leaves Pulse"
         varchar slug UK "in every URL, never changes"
-        varchar schema_name UK "org_ and the slug"
+        varchar schema_name UK "org_ and the id (check)"
         timestamptz created_at
     }
     MEMBERSHIP {
@@ -467,7 +468,7 @@ erDiagram
 | ----------- | ---------------------------------------------------------------------------- | ---------------------------------------------- |
 | `users`     | `uq_user_email` unique `(email)`                                             | signing up twice is a 409, decided by Postgres |
 | `users`     | `ck_user_email_lowercase` check `email = lower(email)`                       | one account per address whatever its case      |
-| `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_schema_name` unique `(schema_name)` | one organization per URL and per schema; a taken slug is a 409 |
+| `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
 | `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
 | `monitors`  | `ck_monitor_timeout_below_interval` check `timeout_s < interval_s`           | `timeout_s` is below `interval_s`, also when two PATCHes each send one of them |
@@ -523,18 +524,18 @@ sequenceDiagram
     end
 
     Operator->>M: GET /t/acme/monitors/, Authorization: Bearer token
-    alt acme not yet known to this process
-        M->>DB: SELECT the schema of organization acme, in public
-        Note over M: unknown slug: JSON 404, the same as a non-member's. Known ones are kept, slug to schema only: it never changes
+    alt acme not known to this process, or read more than 300 s ago
+        M->>DB: lookup.routable: id, public id and schema of organization acme, in public
+        Note over M: unknown slug: JSON 404, the same as a non-member's. Known ones are kept 300 s at most
     end
-    M->>A: the connection is in org_acme
+    M->>A: the connection is in org_17, lines carry acme's public id and slug
     A->>J: verify: signature, algorithm, exp, sub
-    A->>DB: SET search_path org_acme, public, then SELECT membership JOIN user JOIN organization WHERE user = sub AND schema_name = org_acme
+    A->>DB: SET search_path org_17, public, then SELECT membership JOIN user JOIN organization WHERE user = sub AND schema_name = org_17
     Note over A: bad or expired token, or no such user: 401 with WWW-Authenticate. A user who is not a member: 404 (IsMember)
     A->>T: request.user, request.auth the membership
     T->>C: add rl:api:address:minute, INCR
     T->>V: get
-    V->>DB: monitors WHERE assignee_id = the membership, in org_acme only
+    V->>DB: monitors WHERE assignee_id = the membership, in org_17 only
     V-->>Operator: 200, the monitors assigned to them
 ```
 
@@ -583,7 +584,7 @@ sequenceDiagram
 
     Operator->>V: POST /t/acme/monitors/5/check/ with a token
     V->>S: get_monitor(5, assignee = the caller's membership)
-    S->>DB: SELECT monitor WHERE id = 5 AND assignee_id = membership, in org_acme
+    S->>DB: SELECT monitor WHERE id = 5 AND assignee_id = membership, in org_17
     Note over V,S: no such id, or assigned to someone else: MonitorNotFound, mapped to 404
     V->>S: check_monitor(monitor)
     S->>P: probe(monitor)
@@ -686,7 +687,7 @@ sequenceDiagram
         W->>DB: UPDATE attempts = attempts + 1
         Note over W: serialise once, sign those bytes with HMAC-SHA256
         W->>C: POST /webhook with X-Pulse-Signature
-        Note over C: an (organization, alert_id) already stored is answered 200, not stored again
+        Note over C: an (organization_id, alert_id) already stored is answered 200, not stored again (for now)
         alt 2xx
             W->>DB: UPDATE status = sent, sent_at
         else error and attempts below the limit
@@ -697,9 +698,13 @@ sequenceDiagram
     end
 ```
 
-Delivery is at-least-once. Every attempt carries the same `organization` (the
-slug) and `alert_id` in the signed body, and the catcher stores each pair once:
-alert ids repeat across organizations. `orgs.tenancy.on_commit` notes the schema
+Delivery is at-least-once. Every attempt carries the same `organization_id` (the
+public id, next to `organization`, the slug, for people) and `alert_id` in the
+signed body, and the catcher stores each pair once: alert ids repeat across
+organizations, and a slug can later belong to another one. This rule is temporary,
+until every delivery has its own `delivery_id` (README, _Receiving alerts_). The
+worker reads the organization's row when the task starts, for the payload and the
+log lines. `orgs.tenancy.on_commit` notes the schema
 the alert was written in and queues `send_alert` from there once the transaction
 commits, whichever schema the connection is in by then, so the message names it.
 A retry is queued from inside the task, in the same schema.
@@ -715,9 +720,9 @@ sequenceDiagram
     participant DB as Postgres
     participant S as services
 
-    Visitor->>V: GET /t/acme/status, in org_acme
+    Visitor->>V: GET /t/acme/status, in org_17
     V->>P: get_status_page()
-    P->>C: GET org_acme::1:status:page
+    P->>C: GET org_17::1:status:page
     alt hit
         C-->>P: the page
     else miss
@@ -725,14 +730,14 @@ sequenceDiagram
         P->>DB: uptime and p95 per public monitor over 90 days
         P->>DB: their open incidents
         P->>DB: their latest 3 incidents each
-        P->>C: SET org_acme::1:status:page, expires in 15 s
+        P->>C: SET org_17::1:status:page, expires in 15 s
     end
     P-->>V: page
     V-->>Visitor: 200, or 304 for a matching If-None-Match,<br/>with Access-Control-Allow-Origin: *
 
     Note over S,C: meanwhile, an incident opens or resolves,<br/>or a public monitor is created, changed, made private or deleted
     S->>DB: BEGIN, write, COMMIT
-    S->>C: after commit, DEL org_acme::1:status:page
+    S->>C: after commit, DEL org_17::1:status:page
     Note over Visitor,C: the next request is a miss and shows the change
 ```
 
@@ -935,7 +940,7 @@ table after them lists every record.
 | [0003](docs/adr/0003-database-enforced-rules.md) | Rules that can race are enforced by Postgres constraints |
 | [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect |
 | [0005](docs/adr/0005-scheduling.md) | Celery with Redis, one beat tick that queues what is due |
-| [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery |
+| [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery; amended: repeats told apart by `organization_id`, for now |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
 | [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis |
 | [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes |
@@ -946,7 +951,7 @@ table after them lists every record.
 | [0014](docs/adr/0014-ownership.md) | A monitor is looked up together with its owner; amended: with the caller's membership, inside its organization |
 | [0015](docs/adr/0015-ssrf-guard.md) | Checks resolve the host themselves and connect only to an address they judged |
 | [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles |
-| [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker |
+| [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker; amended: lines name their organization by public id and slug |
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them |
 | [0019](docs/adr/0019-image-stages-and-requirements.md) | One Dockerfile with a dev and a runtime target, and requirements split the same way |
 | [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image |
@@ -955,10 +960,11 @@ table after them lists every record.
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code |
 | [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets |
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed |
-| [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants |
+| [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
+| [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
 
 ## Known limits
 

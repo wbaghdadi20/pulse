@@ -97,3 +97,31 @@ one in globex: the lines carried the request id only.
   after the middleware) and in `task_postrun` (after Celery's line about the
   task). A pass of a loop, and a task run in place, put back what was there.
 - Absent outside an organization. Never a member's email.
+
+## Amended 2026-11-27: the organization by its public id and slug
+
+The slug alone stops naming one organization once a purged organization's slug can
+be given to another ([ADR 0033](0033-organization-identity-and-slug-lifecycle.md)):
+a search by slug in a log store that keeps lines for months would mix the two.
+
+- `core.logs.organization` now holds a `ServedOrganization`: the organization's
+  public id and slug, and its schema name, which is not logged. `ContextFilter`
+  writes the first two: `organization_id` (the public
+  id, a string) and `organization` (the slug). Outside an organization, neither.
+  Never the integer id or the schema name.
+- Where the values come from: in a request, the tenant middleware's cache entry, no
+  query; in a task, the organization row `OrganizationTask` reads at its start, by
+  the id its schema name gives (one primary-key read; not the task library's cached
+  tenant, which can be a minute old or have no slug); in a loop over organizations,
+  each pass's row; work after a commit logs the value current when it was
+  registered. `slug_of` is gone: the slug can no longer be derived from the schema.
+- A failing organization in a loop is named `acme (<public id>)`.
+
+Options: the slug only (as before), which mixes organizations once slugs are
+reused; the integer id, which leaks a count and repeats across installations; the
+public id only, unreadable for people; the public id and the slug, chosen. What it
+costs: longer lines, and one indexed read at the start of every task.
+
+**When to revisit:** if the per-task read shows in the worker's time (more than a
+few percent of a check's duration), or if a log store's cost per line makes the
+second field matter.

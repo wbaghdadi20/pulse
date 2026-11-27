@@ -289,7 +289,8 @@ create or on edit, and checks the same for `/signup`.
 **Since ticket 1.** `owner` became `assignee`, a membership, and is set from the
 caller's membership in the same way; the test sends `assignee`, `assignee_id`,
 `owner` and the rest. Signup ignores a `role` or a `schema_name` in the body: the
-role is always `owner` and the schema comes from the slug. A membership id that
+role is always `owner` and the schema is named after the new organization's id. A
+`public_id` in the body is ignored too: Pulse generates it. A membership id that
 reaches a service some other way is checked (`require_active_member`), because no
 database constraint crosses from a tenant schema to `public`.
 
@@ -316,13 +317,16 @@ the statements of `orgs/services.py`.
 the same inputs through each. Through the API, the attack string is stored and
 returned as a plain monitor name.
 
-**Since ticket 1.** A slug becomes part of SQL that cannot take parameters: a
-schema name in `CREATE SCHEMA`, `SET search_path` and `ALTER TABLE ... RENAME`.
-The guarantee is the slug check: a slug is checked before any SQL runs
-(lowercase letters, digits and single hyphens, 3 to 40 characters, not reserved),
-so a schema name is only ever `org_` and such a slug. On top of that, the
-identifiers Pulse's own SQL names are quoted by `psycopg.sql.Identifier`, never
-formatted into the text; django-tenants quotes the ones in its SQL itself.
+**Since ticket 1.** A schema name is part of SQL that cannot take parameters:
+`CREATE SCHEMA`, `SET search_path`, `ALTER TABLE ... RENAME` and `ALTER SCHEMA ...
+RENAME`. **Since the change that names schemas after ids** (ADR 0033), no slug
+reaches a SQL identifier: a schema name is `org_` and an integer the database
+generated, and the check constraint `ck_organization_schema_name_is_id` refuses any
+other name. The slug check stays, before any SQL (lowercase letters, digits and
+single hyphens, 3 to 40 characters, not reserved): the slug is still looked up and
+is in every URL. On top of that, the identifiers Pulse's own SQL names are quoted by
+`psycopg.sql.Identifier`, never formatted into the text; django-tenants quotes the
+ones in its SQL itself.
 `test_a_hostile_slug_is_refused_before_any_sql`, in `tests/orgs/test_organizations.py`
 and `tests/accounts/test_signup_organization.py`, sends
 `x"; DROP SCHEMA public CASCADE; --` and others through the service and `/signup`,
@@ -459,7 +463,8 @@ password on `/login` and `/signup`). The line per request has the path only;
 monitors are logged by id; httpx's line per outgoing request, which has the full
 URL, is off. `tests/core/test_request_id.py` checks that a password, a token and a
 query string sent to the API appear in no line. A line written for an organization
-names it by its slug, as in its URLs, never by a member's email.
+names it by its public id and its slug, as in its URLs, never by a member's email,
+its integer id or its schema name.
 
 `.github/workflows/ci.yml` contains values named like secrets
 (`DJANGO_SECRET_KEY: ci-only-not-a-secret`). They configure a database and a
@@ -473,6 +478,7 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 | A token cannot be revoked | a stolen token works until it expires (one hour by default). No API call deletes or deactivates an account either: ticket 3 brings deactivation; deleting an account comes later |
 | Signup answers 409 for a registered email | it reveals who has an account. Hiding that needs email verification |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
+| A slug will be able to change hands once purging is built, and the API is addressed by slug | a person in an old `acme` and in a new one, with a script that kept only the slug, acts on the new one: not unauthorized (access is the caller's membership), but the wrong target. `GET /t/<slug>/` answers `organization_id`, and the README tells script authors to keep it and compare it before acting. Addresses by public id are later ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)) |
 | Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are ticket 5's |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
