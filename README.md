@@ -161,6 +161,16 @@ How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
     docker compose -f shop/compose.yaml start shop
     ```
 
+12. When you are done, log out. It ends this session: `$TOKEN` and `$REFRESH`
+    stop working, and the next session starts with the login of step 8:
+
+    ```bash
+    curl -i -X POST localhost:8100/logout -H "Authorization: Bearer $TOKEN"
+    ```
+
+    Expected: `HTTP/1.1 204 No Content`. `-i` prints the status line, since a 204
+    has no body.
+
 ## Services and ports
 
 | Service    | Description           | URL / port on your machine                 |
@@ -243,8 +253,8 @@ What holds for every endpoint is written once, at the top of `/docs`: the order
 in which a `/t/<slug>/` URL answers, the error shapes, the rate limits and the
 request ids. This section is only how to make a first call.
 
-**Getting started**: _Quick start_ above, steps 8 to 10, signs up, logs in, adds a
-monitor and reads the status page.
+**Getting started**: _Quick start_ above, steps 8 to 12, signs up, logs in, adds a
+monitor, reads the status page and logs out.
 
 **Authentication.** `/health`, `/ready`, `/signup`, `/login`, `/token/refresh`,
 the status API and the docs need no token. Everything else needs
@@ -268,6 +278,22 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   every token of that session then answers 401. So does a client that refreshes
   twice at once, or that loses a refresh's answer and tries again with the old
   token: it must log in again.
+- **Logging out, and your sessions.** `POST /logout` ends the session of the
+  access token sent; `POST /logout/all` ends every session of yours, this one
+  included. `GET /me/sessions` lists the open ones: one per login, labelled with
+  the User-Agent it was sent with, `current` for this token's. `DELETE
+  /me/sessions/<id>` ends one, which is how a lost laptop is cut off from your
+  phone. An id that is unknown, already ended or someone else's is the same 404.
+  An ended session's access and refresh tokens answer 401 from their next
+  request. Each of the three writes a `logout` account event. If a session you
+  do not recognise appears, or yours keep being ended, someone holds a session of
+  yours and is ending the others: log in and, with that login's token, call
+  `POST /logout/all` straight away, which ends theirs too.
+- **At most 10 sessions a person.** An 11th login ends the session unused longest
+  (the oldest `last_used_at`, which a login and a refresh set), rather than being
+  refused. Its tokens then answer 401, and the api logs
+  `session ended by the limit of 10` at INFO with the user id and session id.
+  [ADR 0030](docs/adr/0030-sessions.md).
 - **After a leaked `PULSE_JWT_SECRET`, or a suspected theft of tokens**: the steps
   are in [SECURITY.md](SECURITY.md), _8. Using a stolen token_ (`make end-sessions`).
 
@@ -1042,6 +1068,28 @@ What a reader of the API sees:
 to that long is always computed from them. It must be at least both thresholds,
 which count raw checks (_Choosing N and M_). Options, measurements and what it
 costs: [ADR 0024](docs/adr/0024-check-retention.md).
+
+### Ended sessions
+
+A session that was logged out, ended or expired is kept for 30 days, then deleted
+with its refresh tokens; account events stay. Beat queues the job every day at
+03:00 UTC (`accounts.tasks.delete_ended_sessions`), and a worker runs it, in
+`public`. Its one line per run, in the worker's log:
+
+```bash
+docker compose logs worker | grep "ended sessions"
+```
+
+It prints lines such as `deleted 3 ended sessions`. To run it now, `celery call`
+puts one message on the queue, as for the roll-up (_Data retention_): from any of
+`{api|worker|beat}` (type one of them), and the worker runs it, in `public`,
+within a second.
+
+```bash
+docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_ended_sessions
+```
+
+Run twice, the second deletes nothing.
 
 ## Logs
 
