@@ -80,6 +80,14 @@ TENANT_SLUGS = ("acme", "globex")
 _schemas: dict[str, str] = {}
 
 
+def postgres_schema() -> str:
+    """The schema Postgres itself resolves names in, not django-tenants' record of it."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT (current_schemas(false))[1]")
+        schema: str = cursor.fetchone()[0]
+    return schema
+
+
 def schema_of(slug: str) -> str:
     """acme's or globex's schema: org_ and an id that depends on the database."""
     return _schemas[slug]
