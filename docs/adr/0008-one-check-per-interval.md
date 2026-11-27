@@ -1,6 +1,6 @@
 # 8. One check per interval: claim in Postgres, lock in Redis
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2) and 2026-11-22
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-22
   (`timeout_s` below `interval_s`). Supersedes the due-detection part of
   [0005](0005-scheduling.md)
 - Date: 2026-11-11 (D7)
@@ -125,7 +125,7 @@ Two independent faults, two fixes:
   point of the exercise. `redis.lock.Lock` in redis-py is the same script plus
   blocking and extension, and is what to reach for otherwise.
 
-## Amended 2026-11-20 (ticket 1, subtask 1.2)
+## Amended 2026-11-20 (Tenancy, "Organizations and their schemas")
 
 Monitor ids repeat across organizations ([ADR 0026](0026-schema-per-tenant.md)),
 so the lock is `lock:<schema>:monitor:<id>`: acme's monitor 5 and globex's are two

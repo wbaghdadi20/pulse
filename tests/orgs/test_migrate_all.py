@@ -1,5 +1,5 @@
 """make migrate: public, the template, then every organization, stopping at the
-first schema that fails and naming it (TEN-5)."""
+first schema that fails and naming it."""
 
 import io
 import re

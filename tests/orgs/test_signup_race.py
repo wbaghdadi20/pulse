@@ -1,5 +1,5 @@
 """Signups at the same moment need two connections, so what they write is committed:
-no test transaction here, and the fixture cleans up (TEN-1)."""
+no test transaction here, and the fixture cleans up."""
 
 import threading
 from collections.abc import Iterator

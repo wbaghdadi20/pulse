@@ -1,6 +1,6 @@
 # 13. Email accounts, a signed token per request, and no Django admin
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas")
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -84,7 +84,7 @@ to log in, and something to send with each request.
 - Every endpoint added later is closed until someone makes it public on purpose.
   `tests/accounts/test_authentication.py` holds the list of public routes.
 
-## Amended 2026-11-20 (ticket 1, subtask 1.2)
+## Amended 2026-11-20 (Tenancy, "Organizations and their schemas")
 
 Signup also takes `organization_name` and `slug`, and creates the account, the
 organization with its schema, and the account's owner membership in one

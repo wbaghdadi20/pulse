@@ -1,6 +1,6 @@
 # 14. A monitor is looked up together with its owner
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2) and 2026-11-24 (ticket 1, subtask 1.3)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-24 (Tenancy, "Requests and the tenancy test")
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -52,7 +52,7 @@ needs an owner, and every path to a monitor has to respect it.
 - Monitors that existed before accounts have no owner to be given. Migration
   `0009` needs an empty `monitors` table.
 
-## Amended 2026-11-20 (ticket 1, subtask 1.2)
+## Amended 2026-11-20 (Tenancy, "Organizations and their schemas")
 
 A monitor belongs to an organization, and inside it is assigned to a membership
 ([ADR 0026](0026-schema-per-tenant.md)):
@@ -66,20 +66,20 @@ A monitor belongs to an organization, and inside it is assigned to a membership
   inactive or of another organization, and every service that sets an assignee
   calls it.
 - `services.get_monitor(pk, assignee)` and `services.list_monitors(assignee)`
-  filter by the caller's membership, until ticket 3's roles widen it. A monitor
+  filter by the caller's membership, until the Roles and members task's roles widen it. A monitor
   assigned to someone else answers 404, as before.
-- Names are unique per organization (`uq_monitor_name`, ROLE-3), not per owner. A
+- Names are unique per organization (`uq_monitor_name`), not per owner. A
   409 tells a member that a colleague uses that name, inside one organization
   only.
 - The status page is per organization: its public monitors, whoever they are
   assigned to.
 - Deleting an account no longer deletes its monitors. No API call deletes or
   deactivates an account; one deleted from the shell leaves its monitors assigned
-  to a membership with no account, and still checked. Ticket 3 brings removal from
+  to a membership with no account, and still checked. The Roles and members task brings removal from
   an organization, which unassigns the leaver's monitors, and an operator command
   to deactivate an account. Deleting an account comes later.
 
-## Amended 2026-11-24 (ticket 1, subtask 1.3)
+## Amended 2026-11-24 (Tenancy, "Requests and the tenancy test")
 
 - `tests/monitors/test_ownership.py` is now
   `tests/monitors/test_assigned_to_another_member.py`. Members of other

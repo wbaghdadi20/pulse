@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (ticket 1, subtask 1.2)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas")
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -71,7 +71,7 @@ workers, 2000 requests from 50 concurrent clients:
 - The page is identical for everyone, holds no monitor URLs and, since D8, only
   monitors marked public, so one shared cached copy is safe.
 
-## Amended 2026-11-20 (ticket 1, subtask 1.2)
+## Amended 2026-11-20 (Tenancy, "Organizations and their schemas")
 
 The page is per organization, at `/t/<slug>/status`. The cache's key function is
 `django_tenants.cache.make_key`, so the key `status:page` is stored as

@@ -740,7 +740,7 @@ signed-in request, none for the cached status page. Tenancy can go to `main`.
 Not measured here: data spread over many organizations (one organization holds
 everything, so the tables are as big as before), and kept database connections,
 where one connection serves many organizations and the `SET` is still needed
-(ticket 8).
+(the Performance task).
 
 ## Organizations identified by id: the slug cache, measured
 

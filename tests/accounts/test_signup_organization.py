@@ -1,5 +1,5 @@
 """Signing up creates the account, its organization and the account's owner
-membership there, all in one transaction (TEN-1, docs/adr/0026)."""
+membership there, all in one transaction (docs/adr/0026)."""
 
 import threading
 import time

@@ -1,6 +1,6 @@
 # 6. Alerts: row first, queue on commit, at-least-once delivery
 
-- Status: accepted, amended 2026-11-24 (ticket 1, subtask 1.4)
+- Status: accepted, amended 2026-11-24 (Tenancy, "Background work per tenant")
 - Date: 2026-11-10 (D6)
 
 ## Context
@@ -57,7 +57,7 @@ task can run more than once and the receiver can be down.
   case, an hour later: ADR 0021.
 - Every delivery and failure is a row that can be queried.
 
-## Amended 2026-11-24 (ticket 1, subtask 1.4)
+## Amended 2026-11-24 (Tenancy, "Background work per tenant")
 
 Each organization counts its alerts from 1, so Acme's alert 1 and Globex's alert 1
 had the same `alert_id`: the catcher stored the first and answered the second as a
