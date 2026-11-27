@@ -58,7 +58,7 @@ help: ## List the targets
 up: ## Start Pulse and shop for development (also the way back from a load test)
 	@test -f .env || { echo "No .env yet: README, Quick start, steps 2 and 3"; exit 1; }
 	docker network inspect pulse-targets > /dev/null 2>&1 || docker network create pulse-targets
-	$(DEV) run --rm api python manage.py migrate_all
+	$(DEV) run --build --rm api python manage.py migrate_all
 	$(DEV) up -d --build --wait
 	$(SHOP) up -d --build --wait
 
@@ -71,7 +71,7 @@ migrate: ## Apply migrations to public, the template schema and every organizati
 
 migrate-orgs-back: ## With every process stopped, undo the orgs migrations after TO: make migrate-orgs-back TO=0005. Undo: make up
 	@test -n "$(TO)" || { echo "Name the migration to go back to: make migrate-orgs-back TO=0005"; exit 1; }
-	$(DEV) run --rm api python manage.py migrate orgs $(TO)
+	$(DEV) run --build --rm api python manage.py migrate orgs $(TO)
 
 seed: ## Create the development organizations acme and globex, and shop's monitors in acme
 	$(DEV) exec api python manage.py seed_demo
