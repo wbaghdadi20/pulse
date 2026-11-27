@@ -15,7 +15,7 @@ ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiti
 | 5 | [Setting the owner from the body (mass assignment)](#5-setting-the-owner-from-the-body-mass-assignment) | nothing to fix; pinned by a test |
 | 6 | [SQL injection](#6-sql-injection) | bound parameters |
 | 7 | [Reading Pulse from another site (CORS)](#7-reading-pulse-from-another-site-cors) | nothing to fix; CORS on the public status API only, never credentials |
-| 8 | [Using a stolen token](#8-using-a-stolen-token) | sessions checked on every request; refresh tokens that work once |
+| 8 | [Using a stolen token](#8-using-a-stolen-token) | sessions checked on every request; refresh tokens that work once; ending a lost device's session |
 
 ## 1. Using the API without logging in
 
@@ -45,6 +45,19 @@ credentials at all.
   of a stolen refresh token and its owner's copy, whichever is used second ends
   the thief's access too ([ADR 0030](docs/adr/0030-sessions.md)). Tokens are never
   logged, and the login and refresh answers carry `Cache-Control: no-store`.
+- **A lost device can be cut off.** `GET /me/sessions` lists the caller's open
+  sessions, each labelled with the User-Agent of its login, and
+  `DELETE /me/sessions/<id>` ends one: from its next request, its access token and
+  its refresh token answer 401, in every process. `POST /logout` ends the current
+  session, `POST /logout/all` all of them. Each writes a `logout` account event
+  with the address it came from. Someone else's session id answers the same 404 as
+  an unknown one, and no endpoint takes a user id: the person is always the
+  token's.
+- A person has at most 10 open sessions: the 11th login ends the one unused
+  longest, logged at INFO with the user id and session id, so forgotten logins do
+  not pile up. Logins of one person take turns on a lock of their row, taken only
+  after the password is checked: nobody without it can make anyone wait. Ended
+  sessions and their refresh tokens are deleted 30 days after they end.
 - A stolen token, or a leaked `PULSE_JWT_SECRET`: _8. Using a stolen token_.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
@@ -64,7 +77,10 @@ not are exactly the ten above. A new route is protected unless that list changes
 `tests/accounts/test_sessions.py` and `test_refresh.py` cover a revoked or expired
 session, reuse, and a refresh token past its own end; `test_refresh_race.py` sends
 one refresh token from several connections at once: exactly one gets tokens, and
-the session ends once.
+the session ends once. `test_logout.py` and `test_session_list.py` cover logging
+out, ending a session, and that another person's session is a 404 and stays open;
+`test_session_limit.py` sends 12 logins of one person at once, on their own
+connections, and 10 sessions stay open.
 
 ## 2. Reading and changing someone else's monitor (IDOR)
 
@@ -470,6 +486,23 @@ five refreshes at once with one token: 1 200, 4 401
 {"level": "WARNING", "logger": "accounts.services", "message": "refresh token reused: session revoked", "user_id": 1, "session_id": "10019e55-2571-4b1c-9296-0218c6f936f2", ...}
 ```
 
+**A lost device.** Since "Logout and session list", the owner cuts a stolen
+device off without ending everyone's sessions. Tried under gunicorn with 2
+workers: Bob logged in on a laptop and a phone, Eve on her own computer.
+
+```
+Eve: DELETE /me/sessions/<laptop>: 404          <- the same as an unknown id
+laptop still works: 200
+phone: GET /me/sessions -> phone (current), laptop
+phone: DELETE /me/sessions/<laptop>: 204
+the laptop's next 40 requests: 40 401           <- both workers' write counters rose
+laptop refresh: 401
+phone still works: 200
+POST /logout: 204, then the same token again: 401
+tablet: POST /logout/all: 204; desktop access 401, desktop refresh 401; Eve still works: 200
+12 logins of Bob at once: 12 answered tokens, 10 open sessions, 2 "session ended by the limit of 10"
+```
+
 **After a leaked `PULSE_JWT_SECRET`.** Refresh tokens are not signed, so changing
 the secret no longer logs everyone out. Whoever has the old secret can sign an
 access token, with `via: password` and any `auth_time`, for any session whose id
@@ -480,7 +513,9 @@ they have seen in a token. So:
    with it), so tokens may have been taken too. It ends every open session,
    prints how many, writes no account event, and run twice ends nothing more.
 
-Run `make end-sessions` alone after a suspected theft of refresh tokens.
+A person who thinks one of their own tokens was taken ends it themselves: from a
+fresh login, `DELETE /me/sessions/<id>` for that session, or `POST /logout/all`.
+`make end-sessions` alone is for a theft whose victims are not known.
 
 **The test.** `tests/accounts/test_refresh.py` and `test_refresh_race.py`: a reuse
 after one and several rotations ends the session and writes one `refresh_reused`;
@@ -558,7 +593,11 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 
 | Limit | Effect |
 | ----- | ------ |
-| One session cannot be ended on its own | a person cannot log out, and an operator can only end every session (`make end-sessions`); a stolen access token works until it expires (15 minutes by default) or its session ends; a stolen refresh token works until its owner next refreshes (the session then ends for both), or until the session's end, 30 days after the login, if the owner never does. Logout, the session list and ending one session come with "Logout and session list". No API call deletes or deactivates an account either: the Roles and members task brings deactivation; deleting an account comes later |
+| A stolen access token can log its owner out everywhere | `POST /logout/all` needs only the access token until "Password check, guessing limits, activity" asks for a recent password; it could already end every session one by one through `DELETE /me/sessions/<id>`. A stolen access token works until it expires (15 minutes by default) or its session is ended |
+| A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
+| A stolen session can keep ending its owner's new ones | a thief who keeps a stolen session alive can list the owner's sessions and `DELETE` each new one as it appears, so ending the thief's session one by one may lose the race. The escape: log in and call `POST /logout/all` with that login's token at once, which ends the thief's session too; without the password they cannot come back. "Password check, guessing limits, activity" closes it: ending a session other than one's own will need a password typed in the last 5 minutes, which a refreshed token never carries |
+| A session's label is what its client sent | the User-Agent is the client's word, so a thief can name a session after the owner's own device; a session's `created_at` and `last_used_at` are Pulse's |
+| No API call deletes or deactivates an account | the Roles and members task brings deactivation; deleting an account comes later |
 | A client that refreshes twice at once logs itself out | strict reuse detection cannot tell that from a theft; clients must refresh one at a time ([ADR 0030](docs/adr/0030-sessions.md)) |
 | Signup answers 409 for a registered email | it reveals who has an account. Hiding that needs email verification |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
