@@ -69,10 +69,12 @@ def test_a_retried_alert_is_queued_again_in_its_organization(
     assert current_schema() == "public", "the worker's connection comes back"
 
 
-# A schema no organization has
+# A schema no organization has. org_acme was acme's before schemas were named after
+# ids (orgs/migrations/0006): a message queued then names it.
+NO_ORGANIZATIONS = ["org_nosuch", "org_acme", TEMPLATE_SCHEMA]
 
 
-@pytest.mark.parametrize("schema", ["org_nosuch", TEMPLATE_SCHEMA])
+@pytest.mark.parametrize("schema", NO_ORGANIZATIONS)
 def test_a_tick_for_a_schema_no_organization_has_fails_and_claims_nothing(
     schema, acme, globex, published, caplog
 ):
@@ -95,7 +97,7 @@ def test_a_tick_for_a_schema_no_organization_has_fails_and_claims_nothing(
     assert schema in line.message
 
 
-@pytest.mark.parametrize("schema", ["org_nosuch", TEMPLATE_SCHEMA])
+@pytest.mark.parametrize("schema", NO_ORGANIZATIONS)
 def test_an_alert_for_a_schema_no_organization_has_fails_and_sends_nothing(
     schema, acme, globex, published, receiver_down
 ):
@@ -118,7 +120,23 @@ def test_a_task_beat_queued_from_public_still_runs(acme, published):
     result = as_the_worker(tasks.enqueue_due_checks, "public")
 
     assert result.retval == 1
-    assert [(m.args, m.schema) for m in published] == [((monitor.pk,), "org_acme")]
+    assert [(m.args, m.schema) for m in published] == [
+        ((monitor.pk,), acme.schema_name)
+    ]
+
+
+def test_a_schema_whose_organization_is_gone_since_the_library_read_it_runs_nothing(
+    acme, published, caplog
+):
+    """tenant-schemas-celery keeps a tenant it looked up for a minute; the task reads
+    the organization afresh."""
+    as_the_worker(tasks.enqueue_due_checks, acme.schema_name)
+    Organization.objects.filter(pk=acme.pk).delete()
+
+    result = as_the_worker(tasks.enqueue_due_checks, acme.schema_name)
+
+    assert isinstance(result.retval.exception, NoSuchOrganization)
+    assert [r.levelname for r in caplog.records if r.name == "orgs.worker"] == ["ERROR"]
 
 
 def test_every_task_is_checked():

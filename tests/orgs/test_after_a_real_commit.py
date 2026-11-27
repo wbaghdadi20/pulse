@@ -13,9 +13,7 @@ from core import logs
 from monitors import tasks
 from orgs import tenancy
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_schema
-from tests.conftest import organization
-
-ACME, GLOBEX = "org_acme", "org_globex"
+from tests.conftest import organization, schema_of
 
 
 class Boom(Exception):
@@ -36,29 +34,37 @@ def boom() -> None:
     raise Boom
 
 
+SOMEONE_ELSE = logs.ServedOrganization(
+    public_id="not-an-organization", slug="x", schema_name="nowhere"
+)
+
+
 @contextmanager
 def logged_as_someone_else() -> Iterator[None]:
-    """A slug the helper never sets, so going back to it is seen."""
-    token = logs.organization.set("someone-else")
+    """An organization the helper never sets, so going back to it is seen."""
+    token = logs.organization.set(SOMEONE_ELSE)
     try:
         yield
     finally:
         logs.organization.reset(token)
 
 
-@pytest.mark.parametrize("schema_at_commit", [GLOBEX, PUBLIC_SCHEMA])
+@pytest.mark.parametrize("at_commit", ["globex", PUBLIC_SCHEMA])
 def test_work_registered_in_acme_runs_in_acme_whatever_the_schema_at_commit(
-    committed, schema_at_commit
+    committed, at_commit
 ):
+    schema_at_commit = (
+        PUBLIC_SCHEMA if at_commit == PUBLIC_SCHEMA else schema_of("globex")
+    )
     ran, work = recorder()
 
     with in_schema(schema_at_commit):
         with transaction.atomic():
-            with in_schema(ACME):
+            with in_schema(schema_of("acme")):
                 tenancy.on_commit(work("acme's"))
             assert ran == []
         # The commit happened here, with the connection in schema_at_commit.
-        assert ran == [("acme's", ACME)]
+        assert ran == [("acme's", schema_of("acme"))]
         assert current_schema() == schema_at_commit, "and the connection comes back"
 
 
@@ -72,8 +78,12 @@ def test_two_organizations_in_one_transaction_each_run_in_their_own(committed):
             tenancy.on_commit(work("globex's"))
         tenancy.on_commit(work("acme's again"))
 
-    assert ran == [("acme's", ACME), ("globex's", GLOBEX), ("acme's again", ACME)]
-    assert current_schema() == ACME
+    assert ran == [
+        ("acme's", schema_of("acme")),
+        ("globex's", schema_of("globex")),
+        ("acme's again", schema_of("acme")),
+    ]
+    assert current_schema() == schema_of("acme")
 
 
 def test_a_rolled_back_transaction_runs_nothing_and_queues_nothing(
@@ -107,8 +117,8 @@ def test_a_task_queued_on_commit_in_globex_and_committed_from_acme_names_globex(
         assert published == []
 
     assert [(m.task, m.args, m.schema) for m in published] == [
-        (tasks.send_alert.name, (7,), GLOBEX),
-        (tasks.run_check.name, (5,), GLOBEX),
+        (tasks.send_alert.name, (7,), schema_of("globex")),
+        (tasks.run_check.name, (5,), schema_of("globex")),
     ]
 
 
@@ -126,7 +136,7 @@ def test_work_waits_for_the_outermost_commit_and_a_rolled_back_savepoint_drops_i
             raise Boom
         assert ran == []
 
-    assert ran == [("kept", ACME)]
+    assert ran == [("kept", schema_of("acme"))]
 
 
 def test_with_no_transaction_open_the_work_runs_at_once_in_the_current_schema(
@@ -136,11 +146,14 @@ def test_with_no_transaction_open_the_work_runs_at_once_in_the_current_schema(
     globex = organization("globex")
 
     tenancy.on_commit(work("in acme"))
-    assert ran == [("in acme", ACME)]
+    assert ran == [("in acme", schema_of("acme"))]
     with globex:
         tenancy.on_commit(work("in globex"))
-        assert ran == [("in acme", ACME), ("in globex", GLOBEX)]
-        assert current_schema() == GLOBEX
+        assert ran == [
+            ("in acme", schema_of("acme")),
+            ("in globex", schema_of("globex")),
+        ]
+        assert current_schema() == schema_of("globex")
 
 
 def test_work_that_raises_at_commit_leaves_the_schema_and_log_organization_as_they_were(
@@ -148,12 +161,12 @@ def test_work_that_raises_at_commit_leaves_the_schema_and_log_organization_as_th
 ):
     """Django's default, not robust: the error reaches whoever committed, after the
     commit."""
-    with in_schema(GLOBEX), logged_as_someone_else():
+    with in_schema(schema_of("globex")), logged_as_someone_else():
         with pytest.raises(Boom), transaction.atomic():
-            with in_schema(ACME):
+            with in_schema(schema_of("acme")):
                 tenancy.on_commit(boom)
-        assert current_schema() == GLOBEX
-        assert logs.organization.get() == "someone-else"
+        assert current_schema() == schema_of("globex")
+        assert logs.organization.get() == SOMEONE_ELSE
 
 
 def test_work_that_raises_with_no_transaction_leaves_the_log_organization_as_it_was(
@@ -163,4 +176,4 @@ def test_work_that_raises_with_no_transaction_leaves_the_log_organization_as_it_
     with logged_as_someone_else():
         with pytest.raises(Boom):
             tenancy.on_commit(boom)
-        assert logs.organization.get() == "someone-else"
+        assert logs.organization.get() == SOMEONE_ELSE

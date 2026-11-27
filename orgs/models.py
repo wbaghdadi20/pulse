@@ -5,11 +5,13 @@ import uuid
 from typing import Any
 
 from django.db import models
+from django.db.models.functions import Cast, Concat
 from django_tenants.models import TenantMixin
 
 from accounts.models import User
 
 from .errors import PublicIdChanged, SlugChanged
+from .schemas import PREFIX
 from .slugs import MAX_LENGTH, validate_slug
 
 NAME_MAX_LENGTH = 100
@@ -39,10 +41,19 @@ class Organization(TenantMixin):  # type: ignore[misc]
             models.UniqueConstraint(
                 fields=["public_id"], name="uq_organization_public_id"
             ),
+            models.CheckConstraint(
+                condition=models.Q(schema_name="public")
+                | models.Q(
+                    schema_name=Concat(
+                        models.Value(PREFIX), Cast("id", models.TextField())
+                    )
+                ),
+                name="ck_organization_schema_name_is_id",
+            ),
         ]
 
     def __str__(self) -> str:
-        return str(self.slug)
+        return f"{self.slug} ({self.public_id})"
 
     @classmethod
     def from_db(cls, *args: Any, **kwargs: Any) -> "Organization":

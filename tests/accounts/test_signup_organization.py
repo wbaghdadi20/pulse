@@ -9,12 +9,15 @@ import pytest
 from django.db import connection, transaction
 from django_tenants.clone import CloneSchema
 from django_tenants.utils import schema_exists
+from rest_framework.test import APIClient
 
 from accounts import services as accounts
 from accounts.models import User
 from orgs import services
 from orgs.errors import InvalidSlug, OrganizationsBusy, TemplateNotReady
 from orgs.models import Membership, Organization
+from tests.conftest import schemas_without_a_row
+from tests.orgs.test_organizations import next_id
 from tests.orgs.test_slugs import HOSTILE
 
 pytestmark = pytest.mark.django_db
@@ -31,7 +34,7 @@ def nothing_was_created(slug: str = "initech") -> bool:
     return (
         not User.objects.filter(email=SIGNUP["email"]).exists()
         and not Organization.objects.filter(slug=slug).exists()
-        and not schema_exists(f"org_{slug}")
+        and not schemas_without_a_row()
     )
 
 
@@ -42,8 +45,10 @@ def test_signing_up_creates_an_organization_with_me_as_its_owner(anon):
     membership = Membership.objects.select_related("organization").get(
         user__email=SIGNUP["email"]
     )
-    assert (membership.role, membership.organization.slug) == ("owner", "initech")
-    assert schema_exists("org_initech")
+    org = membership.organization
+    assert (membership.role, org.slug) == ("owner", "initech")
+    assert org.schema_name == f"org_{org.pk}"
+    assert schema_exists(org.schema_name)
 
 
 def test_the_new_owner_can_use_their_organization_straight_away(anon):
@@ -61,6 +66,22 @@ def test_the_new_owner_can_use_their_organization_straight_away(anon):
 
     assert created.status_code == 201
     assert anon.get("/t/initech/monitors/").json()["count"] == 1
+
+
+def test_a_schema_left_under_the_next_ids_name_is_a_500_not_a_taken_slug(db, caplog):
+    stray = f"org_{next_id()}"
+    with connection.cursor() as cursor:
+        cursor.execute(f"CREATE SCHEMA {stray}")
+
+    response = APIClient(raise_request_exception=False).post(
+        "/signup", SIGNUP, format="json"
+    )
+
+    assert response.status_code == 500
+    assert any(
+        r.levelname == "ERROR" and stray in r.getMessage() for r in caplog.records
+    )
+    assert not User.objects.filter(email=SIGNUP["email"]).exists()
 
 
 @pytest.mark.parametrize("slug", ["acme", "globex"])

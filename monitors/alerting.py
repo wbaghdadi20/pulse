@@ -17,7 +17,6 @@ from django.utils import timezone
 
 from core.db import violated_constraint
 from orgs import tenancy
-from orgs.slugs import slug_of
 
 from . import clients
 from .models import Alert, Incident
@@ -81,7 +80,8 @@ def mark_failed(alert: Alert) -> None:
 
 def payload_for(alert: Alert) -> dict[str, Any]:
     """Alert ids are counted per organization: a receiver tells alerts apart by
-    organization and alert_id together."""
+    organization_id and alert_id together."""
+    org = tenancy.current_organization()
     incident = alert.incident
     resolved_at = incident.resolved_at
     downtime = (
@@ -90,7 +90,8 @@ def payload_for(alert: Alert) -> dict[str, Any]:
         else int((resolved_at - incident.opened_at).total_seconds())
     )
     return {
-        "organization": slug_of(tenancy.current_schema()),
+        "organization_id": org.public_id,
+        "organization": org.slug,
         "alert_id": alert.pk,
         "event": f"incident.{alert.kind}",
         "monitor": incident.monitor.name,

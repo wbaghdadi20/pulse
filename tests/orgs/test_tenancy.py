@@ -34,6 +34,7 @@ from tests.conftest import (
     create_monitor,
     default_owner,
     membership_of,
+    schema_of,
     use_public,
 )
 
@@ -143,13 +144,13 @@ def test_a_member_of_both_organizations_is_in_each_with_that_ones_membership(
 
     assert client.get("/t/acme/monitors/").status_code == 200
     assert client.get("/t/globex/monitors/").status_code == 200
-    assert authenticate(alice.user, "org_acme") == (alice.user, alice)
-    assert authenticate(alice.user, "org_globex") == (alice.user, in_globex)
+    assert authenticate(alice.user, schema_of("acme")) == (alice.user, alice)
+    assert authenticate(alice.user, schema_of("globex")) == (alice.user, in_globex)
 
 
 def test_ismember_refuses_a_membership_of_another_organization(gina):
     request = Request(APIRequestFactory().get("/"))
-    request._request.tenant_schema = "org_acme"  # type: ignore[attr-defined]
+    request._request.tenant_schema = schema_of("acme")  # type: ignore[attr-defined]
     request.user, request.auth = gina.user, gina
 
     with pytest.raises(NotFound):
@@ -158,7 +159,7 @@ def test_ismember_refuses_a_membership_of_another_organization(gina):
 
 def test_ismember_lets_a_member_of_this_organization_in(alice):
     request = Request(APIRequestFactory().get("/"))
-    request._request.tenant_schema = "org_acme"  # type: ignore[attr-defined]
+    request._request.tenant_schema = schema_of("acme")  # type: ignore[attr-defined]
     request.user, request.auth = alice.user, alice
 
     assert IsMember().has_permission(request, view=None)  # type: ignore[arg-type]
@@ -178,7 +179,7 @@ def test_a_membership_whose_account_is_gone_lets_nobody_in(alice):
 def test_after_a_request_to_another_organization_the_connection_is_back(alice, gina):
     client_of(gina, "globex").get("/t/globex/monitors/")
 
-    assert current_schema() == "org_acme"
+    assert current_schema() == schema_of("acme")
 
 
 def test_a_public_path_runs_in_public_and_the_connection_comes_back(db, monkeypatch):
@@ -193,7 +194,7 @@ def test_a_public_path_runs_in_public_and_the_connection_comes_back(db, monkeypa
     APIClient().get("/health")
 
     assert seen == ["public"]
-    assert current_schema() == "org_acme"
+    assert current_schema() == schema_of("acme")
 
 
 # main's statements for the load test's requests: the token's user, then COUNT and the
@@ -225,7 +226,8 @@ def test_a_request_takes_the_search_path_more_than_before_tenants_or_nothing(
 
     statements = [query["sql"] for query in queries.captured_queries]
     entered = 1 if before_tenants else 0  # nothing asks the database, nothing to enter
-    assert statements[:entered] == ['SET search_path = "org_acme","public"'] * entered
+    entering = f'SET search_path = "{schema_of("acme")}","public"'
+    assert statements[:entered] == [entering] * entered
     assert not [sql for sql in statements[entered:] if sql.startswith("SET")]
     assert len(statements) == before_tenants + entered
 
@@ -249,6 +251,59 @@ def test_the_first_request_to_a_slug_looks_it_up_and_the_next_ones_do_not(
         client.get("/t/acme/monitors/")
     with django_assert_num_queries(4):
         client.get("/t/acme/monitors/")
+
+
+def test_a_slug_is_read_again_once_its_entry_is_too_old(
+    alice, monkeypatch, django_assert_num_queries
+):
+    """However long a process runs, it routes a slug on what it read at most
+    SLUG_CACHE_SECONDS ago (docs/adr/0033)."""
+    now = middleware.clock()
+    monkeypatch.setattr(middleware, "clock", lambda: now)
+    middleware.refresh_for_tests(["acme"])
+    create_monitor(alice)
+    client = client_of(alice, "acme")
+
+    monkeypatch.setattr(
+        middleware, "clock", lambda: now + middleware.SLUG_CACHE_SECONDS - 0.001
+    )
+    with django_assert_num_queries(4):
+        client.get("/t/acme/monitors/")
+    monkeypatch.setattr(
+        middleware, "clock", lambda: now + middleware.SLUG_CACHE_SECONDS
+    )
+    # SET public and the slug's lookup, then the four of every request.
+    with django_assert_num_queries(6):
+        client.get("/t/acme/monitors/")
+    with django_assert_num_queries(4):
+        client.get("/t/acme/monitors/")
+
+
+def test_a_slug_is_kept_far_less_long_than_a_deleted_one_is_held():
+    """A deleted organization's slug is given again a day after at the earliest."""
+    assert 0 < middleware.SLUG_CACHE_SECONDS < 86_400
+
+
+def test_the_entry_has_what_requests_and_their_lines_need(acme):
+    entry = middleware.tenant_for("acme")
+
+    assert entry is not None
+    assert (entry.organization_id, entry.schema_name) == (acme.pk, acme.schema_name)
+    assert (entry.served.public_id, entry.served.slug) == (str(acme.public_id), "acme")
+
+
+def test_reading_a_slug_again_keeps_its_urlconf(acme, monkeypatch):
+    """Django keeps a resolver for every URLconf object, for ever."""
+    first = middleware.tenant_for("acme")
+    now = middleware.clock()
+    monkeypatch.setattr(
+        middleware, "clock", lambda: now + 2 * middleware.SLUG_CACHE_SECONDS
+    )
+
+    again = middleware.tenant_for("acme")
+
+    assert first is not None and again is not None and again is not first
+    assert again.urlconf is first.urlconf
 
 
 def test_paths_outside_t_ask_the_database_nothing(django_assert_num_queries):
@@ -338,7 +393,7 @@ def test_one_organization_failing_does_not_stop_the_tick_for_the_others(
     real = services.claim_due_monitors
 
     def broken_in_acme():
-        if current_schema() == "org_acme":
+        if current_schema() == schema_of("acme"):
             raise RuntimeError("acme's claim broke")
         return real()
 
@@ -360,7 +415,9 @@ def acme_monitors_locked() -> Iterator[None]:
     def hold() -> None:
         try:
             with transaction.atomic(), connection.cursor() as cursor:
-                cursor.execute("LOCK TABLE org_acme.monitors IN ACCESS EXCLUSIVE MODE")
+                cursor.execute(
+                    f"LOCK TABLE {schema_of('acme')}.monitors IN ACCESS EXCLUSIVE MODE"
+                )
                 taken.set()
                 done.wait(10)
         finally:
@@ -376,13 +433,15 @@ def acme_monitors_locked() -> Iterator[None]:
 
 @pytest.mark.starts_in_public
 def test_a_locked_organization_does_not_hold_up_the_tick_for_the_others(
-    globex, published, acme_monitors_locked
+    acme, globex, published, acme_monitors_locked
 ):
     with globex:
         in_globex = create_monitor(None, name="g")
     started = time.monotonic()
 
-    with pytest.raises(RuntimeError, match="enqueue_due_checks failed in acme$"):
+    with pytest.raises(
+        RuntimeError, match=rf"enqueue_due_checks failed in acme \({acme.public_id}\)$"
+    ):
         tasks.enqueue_due_checks()
 
     assert time.monotonic() - started < 5, "the lock timeout, not the 10 s lock"
@@ -432,7 +491,7 @@ def test_one_organization_failing_does_not_stop_the_roll_up_for_the_others(
     rolled_in: list[str] = []
 
     def roll_up():
-        if current_schema() == "org_acme":
+        if current_schema() == schema_of("acme"):
             raise RuntimeError("acme broke")
         rolled_in.append(current_schema())
         return real()
@@ -526,11 +585,17 @@ def test_no_foreign_key_crosses_from_an_organization_into_public(acme, globex):
 
 
 def test_a_monitor_made_in_globex_needs_an_assignee_named_by_the_test(globex):
-    with globex, pytest.raises(AssertionError, match="is acme's; in org_globex"):
+    with (
+        globex,
+        pytest.raises(AssertionError, match=f"is acme's; in {schema_of('globex')}"),
+    ):
         create_monitor()
 
 
 def test_the_default_account_is_made_a_member_of_acme_only(globex):
-    with globex, pytest.raises(AssertionError, match="is acme's; in org_globex"):
+    with (
+        globex,
+        pytest.raises(AssertionError, match=f"is acme's; in {schema_of('globex')}"),
+    ):
         default_owner()
     assert not Membership.objects.filter(organization=globex).exists()

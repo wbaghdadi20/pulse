@@ -1,5 +1,5 @@
-"""Organization slugs. A slug is in every tenant URL (/t/<slug>/) and names the
-organization's schema, so it is checked before it gets anywhere near SQL."""
+"""Organization slugs: an organization's name in its URLs (/t/<slug>/), checked before
+it is looked up. It names nothing in the database (docs/adr/0033)."""
 
 import re
 
@@ -7,13 +7,9 @@ from django.core.exceptions import ValidationError
 
 MIN_LENGTH = 3
 MAX_LENGTH = 40
-# Django's slug characters, narrowed: lowercase, no underscore, no leading, trailing
-# or double hyphen. Without "_", turning "-" into "_" cannot give two slugs one schema.
 PATTERN = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
-# The public tenant's row has this slug. Every other schema name is out of reach
-# anyway: an organization's always starts with org_. The rest would pass for Pulse.
+# The public tenant's row has this slug. The rest would pass for Pulse.
 RESERVED = frozenset({"public", "admin", "api", "pulse", "status", "www"})
-SCHEMA_PREFIX = "org_"
 
 
 def problem(slug: str) -> str | None:
@@ -32,18 +28,3 @@ def validate_slug(value: str) -> None:
     message = problem(value)
     if message is not None:
         raise ValidationError(message, code="invalid_slug")
-
-
-def schema_name(slug: str) -> str:
-    """org_<slug> with "_" for "-": never public, the template or a Postgres schema."""
-    if problem(slug) is not None:
-        raise ValueError(f"not a valid slug: {slug!r}")
-    return SCHEMA_PREFIX + slug.replace("-", "_")
-
-
-def slug_of(schema: str) -> str | None:
-    """The slug back from an organization's schema name, without a query; None for a
-    schema no slug gives (public, the template)."""
-    if not schema.startswith(SCHEMA_PREFIX):
-        return None
-    return schema.removeprefix(SCHEMA_PREFIX).replace("_", "-")

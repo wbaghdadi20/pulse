@@ -1,6 +1,8 @@
 """Every line logged for an organization, in a request, a task or one pass of a loop
-over organizations, says which: `organization`, the slug, next to `request_id`."""
+over organizations, says which: `organization_id`, its public id, and `organization`,
+its slug, next to `request_id`. Never its schema or its integer id (docs/adr/0033)."""
 
+import json
 import logging
 
 import httpx
@@ -11,6 +13,7 @@ from monitors import clients, services, tasks
 from monitors.models import Alert, Incident
 from orgs import services as orgs
 from orgs import tenancy
+from orgs.models import Organization
 from orgs.tenancy import current_schema
 from tests.conftest import as_the_worker, create_monitor
 
@@ -20,14 +23,29 @@ log = logging.getLogger("tests")
 
 
 def organizations(lines):
-    """Each line's message and organization, None where it has none."""
-    return [(line["message"], line.get("organization")) for line in lines]
+    """Each line's message and organization's slug, None where it has none; and
+    checks that a line naming an organization names it as it should."""
+    found = []
+    for line in lines:
+        slug = line.get("organization")
+        if slug is not None:
+            names_it_rightly(line, Organization.objects.get(slug=slug))
+        else:
+            assert "organization_id" not in line, line
+        found.append((line["message"], slug))
+    return found
+
+
+def names_it_rightly(line, org: Organization) -> None:
+    assert line["organization_id"] == str(org.public_id), line
+    assert "schema_name" not in line, line
+    assert org.schema_name not in json.dumps(line), line
 
 
 # Requests
 
 
-def test_every_line_of_a_request_to_an_organization_carries_its_slug(api, logged):
+def test_every_line_of_a_request_to_an_organization_carries_it(api, logged):
     """Django's own 404 line comes after the middleware has answered: it too."""
     response = api.get("/monitors/999999/")
     log.info("after the request")
@@ -72,6 +90,7 @@ def receiver(monkeypatch) -> None:
 
 @pytest.mark.starts_in_public
 def test_every_line_of_a_task_in_globex_carries_globex(globex, receiver, logged):
+    """Read from globex's row when the task starts."""
     with globex:
         incident = Incident.objects.create(monitor=create_monitor(None))
         alert = Alert.objects.create(incident=incident, kind=Alert.Kind.OPENED)
@@ -93,7 +112,7 @@ def test_a_slug_with_a_hyphen_is_in_the_logs_as_it_is(receiver, logged):
         incident = Incident.objects.create(monitor=create_monitor(None))
         alert = Alert.objects.create(incident=incident, kind=Alert.Kind.OPENED)
 
-    as_the_worker(tasks.send_alert, "org_acme_eu", alert.pk)
+    as_the_worker(tasks.send_alert, org.schema_name, alert.pk)
 
     assert (f"alert {alert.pk} sent: opened", "acme-eu") in organizations(logged())
 
@@ -104,17 +123,32 @@ def test_a_task_for_a_schema_no_organization_has_logs_none(logged):
 
     lines = [line for line in logged() if line["logger"] == "orgs.worker"]
     assert [line.get("organization") for line in lines] == [None]
+    assert "org_nosuch" in lines[0]["message"], "the schema is all there is to say"
 
 
-def test_a_task_run_in_place_gives_its_caller_back_its_organization(globex, logged):
-    token = logs.organization.set("acme")  # as in a request to /t/acme/
+def test_a_task_run_in_place_gives_its_caller_back_its_organization(
+    acme, globex, logged
+):
+    caller = tenancy.identity_of(acme)  # as in a request to /t/acme/
+    token = logs.organization.set(caller)
     try:
         tasks.roll_up_checks.apply(headers={"_schema_name": globex.schema_name})
         after = logs.organization.get()
     finally:
         logs.organization.reset(token)
 
-    assert after == "acme"
+    assert after == caller
+
+
+def test_a_task_called_as_a_function_in_an_organization_carries_it(
+    acme, receiver, logged
+):
+    incident = Incident.objects.create(monitor=create_monitor(None))
+    alert = Alert.objects.create(incident=incident, kind=Alert.Kind.OPENED)
+
+    tasks.send_alert(alert.pk)
+
+    assert (f"alert {alert.pk} sent: opened", "acme") in organizations(logged())
 
 
 # Loops over organizations
@@ -129,7 +163,7 @@ def test_each_pass_of_the_tick_carries_its_organizations_slug(
     real = services.claim_due_monitors
 
     def claim():
-        log.info("claiming in %s", current_schema())
+        log.info("claiming")
         if current_schema() == globex.schema_name:
             raise RuntimeError("globex's claim broke")
         return real()
@@ -139,9 +173,9 @@ def test_each_pass_of_the_tick_carries_its_organizations_slug(
     as_the_worker(tasks.enqueue_due_checks, "public")
 
     lines = organizations(logged())
-    assert ("claiming in org_acme", "acme") in lines
-    assert ("claiming in org_globex", "globex") in lines
-    assert ("enqueue_due_checks failed in globex", "globex") in lines
+    assert ("claiming", "acme") in lines
+    assert ("claiming", "globex") in lines
+    assert (f"enqueue_due_checks failed in {globex}", "globex") in lines
     task_lines = [m for m, org in lines if org is None]
     assert task_lines and not any("claiming" in m for m in task_lines)
     assert logs.organization.get() is None
@@ -151,11 +185,16 @@ def test_each_pass_of_the_tick_carries_its_organizations_slug(
 
 
 def test_work_after_a_commit_logs_as_the_organization_it_was_registered_in(
-    globex, logged, django_capture_on_commit_callbacks
+    acme, globex, logged, django_capture_on_commit_callbacks
 ):
-    with django_capture_on_commit_callbacks() as callbacks, globex:
+    with (
+        django_capture_on_commit_callbacks() as callbacks,
+        globex,
+        tenancy.logged_as(tenancy.identity_of(globex)),
+    ):
         tenancy.on_commit(lambda: log.info("after the commit"))
-    token = logs.organization.set("acme")  # committed while serving acme
+    serving_acme = tenancy.identity_of(acme)  # committed while serving acme
+    token = logs.organization.set(serving_acme)
     try:
         for callback in callbacks:
             callback()
@@ -164,4 +203,4 @@ def test_work_after_a_commit_logs_as_the_organization_it_was_registered_in(
         logs.organization.reset(token)
 
     assert ("after the commit", "globex") in organizations(logged())
-    assert after == "acme"
+    assert after == serving_acme

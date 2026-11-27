@@ -5,7 +5,8 @@ once per run, and wraps every test marked `django_db` in a transaction that is
 rolled back afterwards, so each test starts from empty tables.
 
 Every test database also holds the template schema and two organizations, acme and
-globex, created once and committed. A test that uses the database runs inside acme's
+globex, created once and committed; their schemas are named after their ids, so
+tests read them with schema_of(). A test that uses the database runs inside acme's
 schema, and its clients call /t/acme/... (docs/adr/0026). A test of the tick, the
 roll-up or migrate_all is marked `starts_in_public`: a worker and manage.py start
 there.
@@ -49,7 +50,7 @@ from core import throttling
 from core.ratelimit import fixed_window
 from monitors import clients, ssrf
 from monitors.models import Monitor
-from orgs import middleware, slugs
+from orgs import lookup, middleware, schemas
 from orgs import services as orgs
 from orgs.models import Membership, Organization
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
@@ -75,6 +76,13 @@ MONITOR_PAYLOAD = {
 }
 OWNER_EMAIL = "owner@example.com"
 TENANT_SLUGS = ("acme", "globex")
+# Each kept organization's schema in this process's test database.
+_schemas: dict[str, str] = {}
+
+
+def schema_of(slug: str) -> str:
+    """acme's or globex's schema: org_ and an id that depends on the database."""
+    return _schemas[slug]
 
 
 @pytest.fixture(scope="session")
@@ -103,12 +111,21 @@ def repair_kept_test_database() -> None:
         )
     except psycopg.OperationalError:
         return  # not created yet
-    keep = ["public", *(slugs.schema_name(slug) for slug in TENANT_SLUGS)]
     with conn:
         if conn.execute("SELECT to_regclass('public.organizations')").fetchone() == (
             None,
         ):
             return
+        keep = [
+            "public",
+            *(
+                schema
+                for (schema,) in conn.execute(
+                    "SELECT schema_name FROM organizations WHERE slug = ANY(%s)",
+                    [list(TENANT_SLUGS)],
+                ).fetchall()
+            ),
+        ]
         for (schema,) in conn.execute(
             "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'org\\_%%'"
             " AND nspname <> ALL(%s)",
@@ -155,8 +172,9 @@ def django_db_setup(
         if not orgs.template_is_current():
             orgs.migrate_template()
         for slug in TENANT_SLUGS:
-            if not Organization.objects.filter(slug=slug).exists():
+            if not lookup.slug_is_held(slug):
                 orgs.create_organization(slug.title(), slug)
+            _schemas[slug] = organization(slug).schema_name
             # Known to this process from the start, so no test's queries depend on
             # whether an earlier test already asked for the slug.
             middleware.tenant_for(slug)
@@ -211,9 +229,41 @@ def in_tenant(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def forget_organizations() -> Iterator[None]:
     """Organizations made in a test go with its transaction; so must the middleware's
-    memory of their slugs. acme and globex stay."""
+    memory of their slugs. acme and globex stay, as if just read: a test late in a
+    long run counts the same queries as an early one."""
+    middleware.refresh_for_tests(TENANT_SLUGS)
     yield
     middleware.forget_for_tests(keep=TENANT_SLUGS)
+
+
+def schemas_without_a_row() -> set[str]:
+    """Organization schemas that no row names: what a failed signup must not leave."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'org\\_%%'"
+            " EXCEPT SELECT schema_name FROM public.organizations"
+        )
+        return {schema for (schema,) in cursor.fetchall()}
+
+
+def organization_row(name: str, slug: str) -> Organization:
+    """A committed-looking row with no schema, as an interrupted signup could leave:
+    its id taken first, as create_organization does."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT nextval(pg_get_serial_sequence('organizations', 'id'))")
+        (organization_id,) = cursor.fetchone()
+    (org,) = Organization.objects.bulk_create(
+        [
+            Organization(
+                id=organization_id,
+                name=name,
+                slug=slug,
+                schema_name=schemas.schema_name(organization_id),
+            )
+        ]
+    )
+    assert isinstance(org, Organization)
+    return org
 
 
 @pytest.fixture(autouse=True)
@@ -400,7 +450,7 @@ def default_owner() -> User:
 def assert_in_acme(what: str) -> None:
     """Defaults grant access in acme only: elsewhere a test that expects a 404 could
     pass because the fixture made the caller a member."""
-    assert current_schema() == "org_acme", (
+    assert current_schema() == schema_of("acme"), (
         f"{what} is acme's; in {current_schema()} the test names its own member"
     )
 

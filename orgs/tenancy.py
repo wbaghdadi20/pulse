@@ -4,7 +4,7 @@ it is in, and switching it. The library ships no type hints."""
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from django.db import connection, transaction
 from django.http import HttpRequest
@@ -12,7 +12,8 @@ from django_tenants.utils import get_public_schema_name, schema_context
 
 from core import logs
 
-from .slugs import slug_of
+if TYPE_CHECKING:
+    from .models import Organization
 
 PUBLIC_SCHEMA: str = get_public_schema_name()
 
@@ -43,25 +44,41 @@ def in_public() -> AbstractContextManager[None]:
     return in_schema(PUBLIC_SCHEMA)
 
 
+def identity_of(org: "Organization") -> logs.ServedOrganization:
+    return logs.ServedOrganization(
+        public_id=str(org.public_id), slug=org.slug, schema_name=org.schema_name
+    )
+
+
 @contextmanager
-def logged_as(schema: str) -> Iterator[None]:
-    """Lines logged in the block carry this schema's organization, none for public;
-    afterwards, whatever they carried before."""
-    token = logs.organization.set(slug_of(schema))
+def logged_as(org: logs.ServedOrganization | None) -> Iterator[None]:
+    """Lines logged in the block carry this organization, or none; afterwards,
+    whatever they carried before."""
+    token = logs.organization.set(org)
     try:
         yield
     finally:
         logs.organization.reset(token)
 
 
+def current_organization() -> logs.ServedOrganization:
+    """The organization being served or worked for, in whose schema the connection
+    is: the request's or the task's."""
+    org = logs.organization.get()
+    if org is None or org.schema_name != current_schema():
+        raise RuntimeError(f"not working for the organization of {current_schema()}")
+    return org
+
+
 def on_commit(work: Callable[[], object]) -> None:
     """Run `work` once the current transaction commits, in the schema the connection
-    is in now (by the commit it may be in another), its lines logged as that
-    organization's. The only caller of Django's."""
+    is in now (by the commit it may be in another), with the organization its lines
+    carry now. The only caller of Django's."""
     schema = current_schema()
+    org = logs.organization.get()
 
     def run() -> None:
-        with in_schema(schema), logged_as(schema):
+        with in_schema(schema), logged_as(org):
             work()
 
     transaction.on_commit(run)
@@ -76,19 +93,19 @@ def request_schema(request: HttpRequest) -> str | None:
 
 def in_each_organization[T](task: str, work: Callable[[], T]) -> list[T]:
     """Run `work` in every organization's schema. One failing does not stop the others:
-    it is logged with its slug, and the task fails at the end, naming them all."""
+    it is logged, and the task fails at the end, naming them all."""
     from .services import active_tenants  # services imports this module
 
     results: list[T] = []
     failed: list[str] = []
     for org in active_tenants():
-        with logged_as(org.schema_name):
+        with logged_as(identity_of(org)):
             try:
                 with org:
                     results.append(work())
             except Exception:
-                log.exception("%s failed in %s", task, org.slug)
-                failed.append(org.slug)
+                log.exception("%s failed in %s", task, org)
+                failed.append(str(org))
     if failed:
         raise RuntimeError(f"{task} failed in {', '.join(failed)}")
     return results
