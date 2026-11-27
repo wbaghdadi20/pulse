@@ -182,6 +182,7 @@ paths:
                     email: owner@acme.example
                     created_at: '2026-11-25T09:00:00Z'
                     organization:
+                      organization_id: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
                       slug: acme
                       name: Acme
                       role: owner
@@ -335,7 +336,7 @@ paths:
       operationId: me_organizations_list
       description: 'Every organization you are a member of, by name, with your role
         in each: `[]` for none. Not paginated. Use a `slug` from here in `/t/<slug>/`
-        URLs.'
+        URLs; `organization_id` is the organization''s public id, which never changes.'
       summary: List your organizations
       tags:
       - organizations
@@ -352,7 +353,8 @@ paths:
               examples:
                 Acme:
                   value:
-                  - slug: acme
+                  - organization_id: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
+                    slug: acme
                     name: Acme
                     role: owner
           description: ''
@@ -396,8 +398,10 @@ paths:
   /t/{slug}/:
     get:
       operationId: organization_retrieve
-      description: 'The organization as you see it: its slug and name, your role,
-        and when it was created.'
+      description: 'The organization as you see it: its id, slug and name, your role,
+        and when it was created. A script that keeps a slug can compare `organization_id`
+        with the one it stored before acting: a slug may be given to another organization
+        once its organization is gone.'
       summary: Get the organization
       parameters:
       - in: path
@@ -429,6 +433,7 @@ paths:
               examples:
                 Acme:
                   value:
+                    organization_id: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
                     slug: acme
                     name: Acme
                     role: owner
@@ -1860,6 +1865,13 @@ components:
       type: object
       description: An organization you are a member of, and your role there.
       properties:
+        organization_id:
+          type: string
+          format: uuid
+          description: 'The organization''s public id: it never changes and is never
+            given to another organization. A slug may be, once its organization is
+            gone, so a script that stores one should store this too and compare it
+            before acting.'
         slug:
           type: string
         name:
@@ -1870,6 +1882,7 @@ components:
           readOnly: true
       required:
       - name
+      - organization_id
       - role
       - slug
     MethodEnum:
@@ -2088,8 +2101,17 @@ components:
       - url
     Organization:
       type: object
-      description: 'The organization as you see it: your role, and when it was created.'
+      description: |-
+        The organization as you see it: its public id, slug and name, your role, and
+        when it was created.
       properties:
+        organization_id:
+          type: string
+          format: uuid
+          description: 'The organization''s public id: it never changes and is never
+            given to another organization. A slug may be, once its organization is
+            gone, so a script that stores one should store this too and compare it
+            before acting.'
         slug:
           type: string
         name:
@@ -2105,6 +2127,7 @@ components:
       required:
       - created_at
       - name
+      - organization_id
       - role
       - slug
     PatchedMonitorRequest:

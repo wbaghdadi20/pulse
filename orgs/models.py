@@ -1,6 +1,7 @@
 """Organizations are the tenants: each row names a Postgres schema. These tables are
 shared, in public: the request needs them before it can enter a schema."""
 
+import uuid
 from typing import Any
 
 from django.db import models
@@ -8,7 +9,7 @@ from django_tenants.models import TenantMixin
 
 from accounts.models import User
 
-from .errors import SlugChanged
+from .errors import PublicIdChanged, SlugChanged
 from .slugs import MAX_LENGTH, validate_slug
 
 NAME_MAX_LENGTH = 100
@@ -19,6 +20,7 @@ class Organization(TenantMixin):  # type: ignore[misc]
     schema_name = models.CharField(max_length=63)
     name = models.CharField(max_length=NAME_MAX_LENGTH)
     slug = models.CharField(max_length=MAX_LENGTH, validators=[validate_slug])
+    public_id = models.UUIDField(default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     # orgs.services.create_organization creates the schema, so that its error is
@@ -34,6 +36,9 @@ class Organization(TenantMixin):  # type: ignore[misc]
             models.UniqueConstraint(
                 fields=["schema_name"], name="uq_organization_schema_name"
             ),
+            models.UniqueConstraint(
+                fields=["public_id"], name="uq_organization_public_id"
+            ),
         ]
 
     def __str__(self) -> str:
@@ -42,15 +47,24 @@ class Organization(TenantMixin):  # type: ignore[misc]
     @classmethod
     def from_db(cls, *args: Any, **kwargs: Any) -> "Organization":
         org: Organization = super().from_db(*args, **kwargs)
-        org._saved_slug = org.slug
+        org._remember_saved()
         return org
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        saved = getattr(self, "_saved_slug", None)
-        if saved is not None and saved != self.slug:
-            raise SlugChanged(f"{saved} cannot become {self.slug}")
+        saved_slug = getattr(self, "_saved_slug", None)
+        if saved_slug is not None and saved_slug != self.slug:
+            raise SlugChanged(f"{saved_slug} cannot become {self.slug}")
+        saved_public_id = getattr(self, "_saved_public_id", None)
+        if saved_public_id is not None and saved_public_id != self.public_id:
+            raise PublicIdChanged(f"{saved_public_id} cannot become {self.public_id}")
         super().save(*args, **kwargs)
-        self._saved_slug = self.slug
+        self._remember_saved()
+
+    def _remember_saved(self) -> None:
+        # Deferred fields stay unknown: reading them here would cost a query.
+        loaded = self.__dict__
+        self._saved_slug = loaded.get("slug")
+        self._saved_public_id = loaded.get("public_id")
 
 
 class MembershipQuerySet(models.QuerySet["Membership"]):

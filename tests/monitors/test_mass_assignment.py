@@ -77,6 +77,9 @@ def test_fields_the_server_sets_cannot_be_set_from_the_body(api):
     assert created["latest_check"] is None
 
 
+FORGED_ID = "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07"
+
+
 def test_signup_only_reads_what_it_asks_for(anon):
     body = {
         "email": "walid@example.com",
@@ -90,6 +93,8 @@ def test_signup_only_reads_what_it_asks_for(anon):
         "password_hash": "argon2$forged",
         "is_staff": True,
         "is_superuser": True,
+        "public_id": FORGED_ID,
+        "organization_id": FORGED_ID,
     }
 
     assert anon.post("/signup", body, format="json").status_code == 201
@@ -102,3 +107,4 @@ def test_signup_only_reads_what_it_asks_for(anon):
     membership = Membership.objects.select_related("organization").get(user=user)
     assert membership.role == "owner"
     assert membership.organization.schema_name == "org_initech"
+    assert str(membership.organization.public_id) != FORGED_ID

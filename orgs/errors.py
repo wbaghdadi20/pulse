@@ -16,6 +16,10 @@ class SlugChanged(Exception):
     """URLs and the schema's name are built from the slug, so it never changes."""
 
 
+class PublicIdChanged(Exception):
+    pass
+
+
 class NotAnActiveMember(InvalidInputError):
     """Tenant rows point at memberships with no foreign key across schemas, so this
     check is what keeps a dangling or foreign membership out (docs/adr/0026)."""
