@@ -17,9 +17,9 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.authentication import current_membership
 from core.pagination import AfterIdPagination, DefaultPagination
 from core.views import PublicAPIView, get_only
+from orgs.permissions import current_membership
 
 from . import openapi, services, status_page
 from .models import Monitor

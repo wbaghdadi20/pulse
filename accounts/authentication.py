@@ -58,11 +58,3 @@ def current_user(request: Request) -> User:
     user = request.user
     assert isinstance(user, User)
     return user
-
-
-def current_membership(request: Request) -> Membership:
-    """The caller's membership in this organization. IsMember has already turned
-    non-members away, so inside /t/<slug>/ there always is one."""
-    membership = request.auth
-    assert isinstance(membership, Membership)
-    return membership
