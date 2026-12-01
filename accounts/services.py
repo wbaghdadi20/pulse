@@ -44,6 +44,7 @@ from .models import (
 SESSION_LIFETIME = timedelta(days=30)
 REFRESH_TOKEN_LIFETIME = timedelta(days=30)
 MAX_SESSIONS = 10
+MAX_SESSIONS_WITH_THOSE_IN_USE = 20
 ENDED_SESSION_KEPT = timedelta(days=30)
 RECENT_PASSWORD = timedelta(minutes=5)
 
@@ -160,12 +161,22 @@ def _lock_person(user_id: int) -> None:
 
 
 def _make_room(user_id: int, now: datetime) -> list[uuid.UUID]:
-    ranked = _open_sessions_of(user_id, now).values_list("pk", flat=True)
-    beyond = list(ranked[MAX_SESSIONS - 1 :])
+    # Whatever issues an access token sets last_used_at: a session used within one
+    # token lifetime may hold one still in use.
+    in_use_since = now - timedelta(seconds=settings.PULSE_JWT_TTL_SECONDS)
+    ranked = list(_open_sessions_of(user_id, now).values_list("pk", flat=True))
+    beyond, past_ceiling = (
+        ranked[MAX_SESSIONS - 1 :],
+        ranked[MAX_SESSIONS_WITH_THOSE_IN_USE - 1 :],
+    )
     if not beyond:
         return []
-    # Not one a logout ended meanwhile: logouts do not wait for the person's lock.
-    _open_sessions_of(user_id, now).filter(pk__in=beyond).update(revoked_at=now)
+    # Not one a logout ended meanwhile, nor one a refresh used meanwhile: logouts
+    # and refreshes do not wait for the person's lock, and Postgres checks these
+    # conditions again on a row another transaction changed.
+    _open_sessions_of(user_id, now).filter(
+        Q(last_used_at__lte=in_use_since) | Q(pk__in=past_ceiling), pk__in=beyond
+    ).update(revoked_at=now)
     ended = Session.objects.filter(pk__in=beyond, revoked_at=now)
     return list(ended.values_list("pk", flat=True))
 

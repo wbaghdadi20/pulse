@@ -71,7 +71,9 @@ credentials at all.
   logged with an email.
 - A person has at most 10 open sessions: the 11th login ends the one unused
   longest, logged at INFO with the user id and session id, so forgotten logins do
-  not pile up. Logins of one person take turns on a lock of their row, taken only
+  not pile up. A session used within one access token's lifetime is spared, up to
+  20 open sessions: its access token may still be in use, and someone else's
+  login must not cut it off mid-work. Logins of one person take turns on a lock of their row, taken only
   after the password is checked: nobody without it can make anyone wait. Ended
   sessions and their refresh tokens are deleted 30 days after they end.
 - A stolen token, or a leaked `PULSE_JWT_SECRET`: _8. Using a stolen token_.
@@ -599,6 +601,14 @@ POST /logout: 204, then the same token again: 401
 tablet: POST /logout/all: 204; desktop access 401, desktop refresh 401; Eve still works: 200
 12 logins of Bob at once: 12 answered tokens, 10 open sessions, 2 "session ended by the limit of 10"
 ```
+
+That run predates the amendment "Review follow-ups" of ADR 0030: a session used
+within one access token's lifetime is no longer ended by the limit, up to 20 open
+sessions. The tests now pin it, not a new run: 12 logins in a row leave 12 open,
+and a login one token lifetime later brings them back to 10
+(`test_logins_in_one_token_lifetime_can_pass_the_limit_until_the_next`); the
+concurrent test still sends 12 at once, with no session counted as in use, and 10
+stay (`test_twelve_logins_at_once_leave_ten_open_sessions`).
 
 **After a leaked `PULSE_JWT_SECRET`.** Refresh tokens are not signed, so changing
 the secret no longer logs everyone out. Whoever has the old secret can sign an
