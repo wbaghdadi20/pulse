@@ -83,7 +83,8 @@ def login(
     email: str, password: str, label: str = "", address: str | None = None
 ) -> Issued:
     """authenticate() hashes a password even when the email is unknown, so the two
-    failures take the same time as well as giving the same answer."""
+    failures give the same answer in about the same time; a known email's also
+    writes login_failed, about 2 ms more (SECURITY.md)."""
     email = User.objects.normalize_email(email)
     attempt = _password_attempt(_email_key(email))
     user = authenticate(email=email, password=password)
