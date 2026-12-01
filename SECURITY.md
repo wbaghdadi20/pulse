@@ -772,7 +772,8 @@ A restore must not hand an organization's data or access to someone else
 | No lockout per account | see below |
 | The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
 | Dumps are not encrypted by Pulse | whoever reads the `backups` volume, or the copy kept elsewhere, reads every organization's data and password hashes; encryption at rest is the storage's job |
-| A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed |
+| A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed: up to one interval longer, since the newest dump at least that old is kept |
+| A dump is accepted by its name, `<POSTGRES_DB>-<time>.dump` | a dump of another stack with the same `POSTGRES_DB` brought in with `make backup-import` would be restored, with that stack's data and accounts; `make restore-check` names its organizations first (ADR 0029, amended 2026-12-01) |
 
 ## Account lockout
 
