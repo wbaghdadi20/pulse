@@ -59,7 +59,7 @@ flowchart TB
 
     subgraph pulse ["Pulse"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page"]
-        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour<br/>and delete_ended_sessions at 03:00 UTC"]
+        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC<br/>and delete_old_account_events at 03:05"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>incidents, alerts. The tick visits every one;<br/>the session cleanup runs in public"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships<br/>tenant_template, and one schema per<br/>organization: monitors, checks, incidents, alerts")]
@@ -74,7 +74,7 @@ flowchart TB
     api -- "public, then SET search_path to the<br/>organization's schema [SQL, psycopg]" --> postgres
     api -- "queues send_alert, the schema<br/>in a header [Redis protocol]" --> redis
     api -- "check now<br/>[HTTP]" --> targets
-    beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>delete_ended_sessions<br/>[Redis protocol]" --> redis
+    beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>the two daily deletions<br/>[Redis protocol]" --> redis
     worker -- "takes tasks, queues run_check and send_alert,<br/>locks a monitor while checking it,<br/>drops the cached page [Redis protocol]" --> redis
     worker -- "the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     worker -- "scheduled checks<br/>[HTTP]" --> targets
@@ -256,11 +256,11 @@ flowchart TB
         orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations, GET /t/{slug}/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
-        tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions, in public"]
+        tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions and<br/>delete_old_account_events, in public"]
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
-        accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person<br/>besides those in use, 20 in all), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session, logout and ending<br/>a session, activity, deleting ended ones"]
+        accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person<br/>besides those in use, 20 in all), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session, logout and ending<br/>a session, activity, deleting ended<br/>sessions and old events"]
         orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template, constraint names restored;<br/>active_membership, require_active_member.<br/>orgs/lookup.py: every lookup by slug or public id"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back"]
@@ -1100,7 +1100,7 @@ table after them lists every record.
 | A stolen access token of a password login can end its owner's other sessions | for what is left of its 5 minutes it counts as a recent password; after that, or from a refresh, it can end only its own session | accepted: the window of every recent-password check (ADR 0030) |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep its logins waiting, the owner's too, for as long as they go on; open sessions keep working and can still confirm the password | accepted: slow down, never lock (ADR 0016) |
 | A wrong password on an existing account takes a little longer than on an unknown email | the `login_failed` INSERT, about 2 ms next to argon2's tens; signup's 409 already tells who has an account | accepted |
-| Account events are never deleted | `login_failed`, which anyone can cause, up to 10 a minute per email, and `reauth_failed`, up to 10 a minute per held session, grow the person's events and `/me/activity`'s count | later: deleting old account events |
+| Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause, up to 10 a minute per email, and `reauth_failed`, up to 10 a minute per held session, grow the person's events and `/me/activity`'s count, up to about 1.3 million rows for an email failed at all day for 90 days | accepted: ADR 0030, amendment "Review follow-ups" |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), the owner ends it (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login | accepted: ADR 0030 |
 | A client that refreshes twice at once, or loses a refresh's answer, logs itself out | strict reuse detection cannot tell it from a theft | accepted: ADR 0030 |
 | Checks do not follow redirects | a URL that redirects records the 3xx | not scheduled: judge every hop, ADR 0015 |

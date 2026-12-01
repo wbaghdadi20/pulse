@@ -1,7 +1,7 @@
 from typing import Any
 
 from django.db import IntegrityError
-from django.db.models import Aggregate, CharField, FloatField
+from django.db.models import Aggregate, CharField, FloatField, QuerySet
 from django.db.models.expressions import Combinable
 
 
@@ -40,3 +40,13 @@ class FixedCharField(CharField):  # type: ignore[type-arg]
         # char(n) under its other name. bulk_create casts to the type cut at "(":
         # a bare char is char(1) and truncates, a bare bpchar has no length.
         return f"bpchar({self.max_length})"
+
+
+def delete_at_once(rows: QuerySet[Any]) -> int:
+    """One DELETE, the database's own cascades included; no signal is sent.
+
+    QuerySet.delete() reads every row first and sends pre_delete and post_delete
+    for each: django-tenants receives both for every model. _raw_delete is what
+    delete() itself runs when nothing listens.
+    """
+    return rows._raw_delete(rows.db)
