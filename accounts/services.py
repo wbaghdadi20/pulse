@@ -118,7 +118,7 @@ def _session_key(session_id: uuid.UUID) -> str:
 def _password_attempt(key: str) -> _Attempt:
     attempt = _Attempt(key, attempts_clock())
     decision = ratelimit.fixed_window(
-        attempt.key, settings.PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE, attempt.at
+        attempt.key, settings.PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE, attempt.at
     )
     if not decision.allowed:
         raise TooManyAttemptsError(decision.retry_after)

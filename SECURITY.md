@@ -340,7 +340,7 @@ right password, 12th address: 200
 ```
 
 **The fix.** Wrong passwords on `/login` also count per email, from every address
-together: `PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE`, default 10. Wrong passwords on
+together: `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE`, default 10. Wrong passwords on
 `/reauth`, which needs a token, count per session under the same number.
 
 - Over it, every attempt on that email is a 429 with `Retry-After` until the
