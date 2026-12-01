@@ -1007,11 +1007,13 @@ def restore_tenant(
             )
         if not confirm:
             return "Nothing was changed. To apply this plan, add CONFIRM=yes."
+        token = uuid.uuid4().hex
         record = {
             "dump": name,
             "public_id": public_id,
             "organization_id": org.id,
             "started_at": utcnow().isoformat(),
+            "token": token,
         }
         # Before the transaction, so that a restore killed after its commit can be
         # undone too.
@@ -1022,7 +1024,7 @@ def restore_tenant(
             tenant_prelude(org.schema, rows),
             ["pg_restore", "--no-owner", "--no-privileges", f"--schema={org.schema}"],
             path,
-            tenant_postlude(org.schema),
+            tenant_postlude(org.schema, token),
         )
         result = tenant_result(output)
         write_record(record_path, {**record, **result})
@@ -1258,7 +1260,12 @@ CREATE SCHEMA {ident(schema)};
 """
 
 
-def tenant_postlude(schema: str) -> str:
+def restored_mark(token: str) -> str:
+    """The schema's comment: whether a restore that may not have committed made it."""
+    return f"restored by backup.py, {token}"
+
+
+def tenant_postlude(schema: str, token: str) -> str:
     """After the schema's SQL, which turns lock_timeout off: under Pulse's clone
     lock, the conflicts again, then the shared rows, then what was added."""
     inserts = "".join(
@@ -1307,6 +1314,7 @@ BEGIN
         EXECUTE format('SELECT setval(%L, (SELECT last_value FROM %s) + {ID_GAP})', s, s);
     END LOOP;
 END $$;
+COMMENT ON SCHEMA {ident(schema)} IS {literal(restored_mark(token))};
 SELECT 'added', kind, id FROM pg_temp.restore_added ORDER BY 2, 3;
 SELECT 'schema', oid FROM pg_namespace WHERE nspname = {literal(schema)};
 """
@@ -1357,7 +1365,11 @@ def restore_tenant_undo(directory: Path, public_id: str, *, confirm: bool) -> st
         def ids(table: str) -> str:
             return ", ".join(str(int(i)) for i in added[table]) or "NULL"
 
-        same_schema = "TRUE" if pending else f"oid = {int(record['schema_id'])}"
+        if pending:
+            mark = literal(restored_mark(record.get("token", "")))
+            same_schema = f"obj_description(oid, 'pg_namespace') = {mark}"
+        else:
+            same_schema = f"oid = {int(record['schema_id'])}"
         not_restored = literal(
             f"{schema} is not the schema restored from {record['dump']} on "
             f"{record['started_at']}: nothing was undone"

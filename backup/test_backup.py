@@ -1217,7 +1217,7 @@ def test_an_account_that_takes_a_members_id_while_the_schema_loads_is_refused(
             backup.tenant_prelude(ACME, rows),
             restore,
             directory / name,
-            backup.tenant_postlude(ACME),
+            backup.tenant_postlude(ACME, "a token"),
         )
 
     assert sql("SELECT email FROM users WHERE id = 1") == "zed@globex.test"
@@ -1460,6 +1460,28 @@ def test_a_restore_killed_before_its_commit_leaves_nothing_to_undo(
 
     assert said.endswith("did not commit: there is nothing to undo")
     assert not list(directory.glob(".restore-tenant-*"))
+
+
+def test_an_undo_after_a_failed_restore_leaves_a_schema_it_did_not_make(
+    db, directory, monkeypatch
+):
+    """B4 failed, so nobody undid it, and a full restore brought the schema back since:
+    the undo's record still says pending."""
+    name = made(directory)
+    sql(f"DROP SCHEMA {ACME} CASCADE;")
+
+    def failed(*args: Any) -> str:
+        raise backup.Refused("pg_restore failed: could not read input file")
+
+    with monkeypatch.context() as patched, pytest.raises(backup.Refused):
+        patched.setattr(backup, "run_restore_script", failed)
+        restore_acme(directory, name)
+    sql(TENANT.format(schema=ACME, member=1, checks=3))
+
+    with pytest.raises(backup.Refused, match="is not the schema restored from"):
+        backup.restore_tenant_undo(directory, ACME_PUBLIC_ID, confirm=True)
+
+    assert sql(f"SELECT count(*) FROM {ACME}.checks") == "3"
 
 
 def test_a_member_whose_email_is_now_another_account_is_refused(db, directory):
