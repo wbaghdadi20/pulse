@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from accounts import services, tokens
 from accounts.models import AccountEvent, RefreshToken, Session, User
-from tests.conftest import TenantClient, membership_of
+from tests.conftest import TenantClient, membership_of, session_id_of
 
 pytestmark = pytest.mark.django_db
 
@@ -121,6 +121,25 @@ def test_the_refresh_token_is_stored_as_its_hash_only(anon, account):
         cursor.execute("SELECT row_to_json(t)::text FROM refresh_tokens t")
         stored = " ".join(text for (text,) in cursor.fetchall())
     assert body["refresh_token"] not in stored
+
+
+def test_refresh_tokens_written_together_keep_their_whole_hash(account):
+    issued = services.start_session(account)
+    session = Session.objects.get(pk=session_id_of(issued.access_token))
+    hashes = [tokens.refresh_token_hash(tokens.new_refresh_token()) for _ in range(2)]
+
+    RefreshToken.objects.bulk_create(
+        RefreshToken(
+            session=session,
+            token_hash=digest,
+            created_at=session.created_at,
+            expires_at=session.expires_at,
+        )
+        for digest in hashes
+    )
+
+    stored = RefreshToken.objects.filter(token_hash__in=hashes)
+    assert sorted(stored.values_list("token_hash", flat=True)) == sorted(hashes)
 
 
 def test_login_writes_a_login_event_with_the_address_and_request_id(anon, account):
