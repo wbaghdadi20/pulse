@@ -1,5 +1,5 @@
 """Wrong passwords count per email on /login, from every address together, and per
-session on /reauth: over PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE, 429 until the
+session on /reauth: over PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE, 429 until the
 minute ends, even with the right password. A wrong password on /login for an
 existing account is a `login_failed` event."""
 
@@ -94,7 +94,7 @@ def test_the_next_minute_the_login_works(bob, clock):
 
 
 def test_the_right_password_does_not_count(bob, clock, settings):
-    settings.PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE = 3
+    settings.PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE = 3
 
     codes = [
         log_in("bob@example.com", password, n=i).status_code
@@ -144,7 +144,7 @@ def test_the_owners_open_sessions_are_unaffected(bob, clock):
 
 
 def test_the_limit_is_per_clock_minute_and_settable(bob, clock, settings):
-    settings.PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE = 2
+    settings.PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE = 2
 
     assert wrong_logins("bob@example.com", 3) == [401, 401, 429]
     clock(MINUTE + 59)
@@ -229,7 +229,7 @@ def test_a_thiefs_wrong_reauths_do_not_stop_the_owner_or_the_login(
 
 
 def test_a_right_reauth_does_not_count(bob, clock, settings):
-    settings.PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE = 1
+    settings.PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE = 1
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 60
     issued = services.start_session(bob)
 
