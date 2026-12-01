@@ -188,7 +188,8 @@ A person can now end their own sessions, and the tables stop growing.
   spared, up to 20 open sessions.)
 - **Daily deletion.** `accounts.tasks.delete_ended_sessions`, at 03:00 UTC, deletes
   the sessions revoked or expired more than 30 days ago, in one `DELETE`; their
-  refresh tokens go with them (`ON DELETE CASCADE`). Account events stay. Run
+  refresh tokens go with them (`ON DELETE CASCADE`). Account events stay (until
+  "Review follow-ups": 90 days). Run
   twice, it deletes nothing more. A reuse of a deleted session's refresh token is
   an unknown token: 401, nothing recorded, and its session had ended long before.
 
@@ -303,7 +304,8 @@ A sensitive action now needs the password typed in the last 5 minutes.
   with limit and offset. `/login` writes `login_failed` for a wrong password on an
   existing account, nothing for an unknown email. Any valid token of the person
   can read it, a refreshed one included: someone holding a stolen session sees
-  the addresses of the owner's logins. Events are never deleted yet, and
+  the addresses of the owner's logins. Events are never deleted yet (90 days since
+  "Review follow-ups"), and
   `login_failed` is the one an anonymous caller can cause, up to 10 a minute per
   email; `request_id` is whatever `X-Request-ID` the client sent, if it sent one.
 
@@ -321,7 +323,7 @@ someone inside one of their sessions guessing their password, which is the case
 is a stronger sign of theft than `login_failed`, which anyone can cause. Cost: a
 migration (`accounts/0003`) that adds a choice and changes no column, one more
 `action` value for clients, and up to 10 rows a minute per held session in a
-table that is not pruned yet. To follow the ticket instead: remove the
+table that is not pruned yet (since "Review follow-ups", for 90 days). To follow the ticket instead: remove the
 `record_event` call for it in `services.reauth`; the choice and any rows can stay.
 
 | Where the recent-password check lives | Gives | Costs |
@@ -361,7 +363,8 @@ When to revisit:
   it needs a recent password too.
 - **Account events never deleted.** Signal: `account_events` above a few million
   rows, or one person's above 100,000 (an anonymous caller can add 10
-  `login_failed` a minute to a known email).
+  `login_failed` a minute to a known email). (Since "Review follow-ups", deleted
+  after 90 days; its own signals are there.)
 
 ## Amended 2026-12-01 (Review follow-ups)
 
@@ -437,3 +440,27 @@ index; reversing it adds the column back, empty.
 When to revisit: a question about a theft that the order of a session's tokens
 cannot answer, such as which of two tokens issued in the same microsecond came
 from which; Pulse cannot issue two today.
+
+### Account events deleted after 90 days
+
+Events were never deleted, and `login_failed` is a row any anonymous caller can
+add, 10 a minute to a known email: 14,400 a day, for good. Each holds an address,
+which is personal data. `accounts.tasks.delete_old_account_events`, at 03:05 UTC,
+deletes every event older than 90 days in one `DELETE`; run twice, it deletes
+nothing more. `GET /me/activity` then shows the last 90 days, give or take the
+day until the next run.
+
+| How long account events stay | Gives | Costs |
+| --- | --- | --- |
+| **90 days** | the window of GitHub's security log; long enough to look back over a theft noticed weeks later; a flooded email holds at most about 1.3 million rows | an event older than that, and its address, is gone |
+| 365 days, set by `PULSE_ACCOUNT_EVENT_KEEP_DAYS` (the planning notes') | a year of history; each operator picks | four times the rows and the addresses; a setting and its startup check to keep |
+| 30 days, as ended sessions | smaller still | a theft noticed after a month leaves nothing to look at |
+| For ever | the whole history | rows anyone can add, and addresses kept with no end |
+| At most N `login_failed` a person | bounds a flooded email | a flood hides the oldest failures, or the newest |
+
+The `DELETE` reads the whole table: the only index is `(user_id, at desc)`.
+When to revisit: the task taking more than 10 seconds (between beat's 03:05 and
+the worker's `deleted N account events` line), or one person above 100,000
+events (`SELECT user_id, count(*) FROM account_events GROUP BY 1 ORDER BY 2 DESC
+LIMIT 5`): then an index on `at`, or fewer `login_failed` rows a person (one per
+address and minute); a person or a regulator asking for a different period.
