@@ -17,6 +17,7 @@
                                                public id; --confirm applies it
     python3 backup.py restore-tenant-undo ORG_ID
                                                that organization's restore taken back
+    python3 backup.py health                   exit 1 while dumps fail, until one succeeds
 
 It reaches Postgres through libpq's variables (PGHOST, PGUSER, PGPASSWORD,
 PGDATABASE) and its tools: pg_dump, pg_restore, psql. The steps to follow:
@@ -49,7 +50,10 @@ FIRST_SLOT = datetime(1970, 1, 1, 2, tzinfo=UTC)
 MAX_NAP_S = 60
 # Without it pg_dump waits for ever for a table a migration holds.
 DUMP_LOCK_WAIT = "300s"
+# A hung connection would otherwise hold the schedule, and every restore, for ever.
+DUMP_TIMEOUT_S = 3 * 3600
 RETRY_S = 900
+STALLED_INTERVALS = 2
 # A heuristic, not a guarantee (docs/RESTORE.md): ids handed out after the dump
 # are not handed out again unless more than this many were.
 ID_GAP = 1_000_000
@@ -189,6 +193,7 @@ def dump(
                 ],
                 capture_output=True,
                 text=True,
+                timeout=DUMP_TIMEOUT_S,
             )
             if result.returncode != 0:
                 raise OSError(reason(result.stderr) or f"exit {result.returncode}")
@@ -196,7 +201,11 @@ def dump(
             fsync(partial)
             partial.rename(final)
             fsync(directory)
-        except OSError as exc:
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, subprocess.TimeoutExpired):
+                exc = OSError(f"timed out after {exc.timeout} s")
+            partial.unlink(missing_ok=True)  # first: on a full disk it holds the room
+            mark_failing(directory, started)
             kept = dumps(directory)
             log(
                 "ERROR",
@@ -208,6 +217,7 @@ def dump(
         finally:
             partial.unlink(missing_ok=True)
         made = Dump(final, started)
+        failing_path(directory).unlink(missing_ok=True)
         log(
             "INFO",
             f"dump {final.name} written",
@@ -254,6 +264,66 @@ def prune(directory: Path, keep_days: int, newest: Dump) -> list[Path]:
     return removed
 
 
+def failing_path(directory: Path) -> Path:
+    return directory / ".failing"
+
+
+def mark_failing(directory: Path, at: datetime) -> None:
+    """The first failure since the last good dump; a good dump removes it."""
+    path = failing_path(directory)
+    if path.exists():
+        return
+    try:
+        write_record(path, {"since": at.isoformat()})
+    except OSError as exc:
+        log("ERROR", f"the failure could not be marked for the health check: {exc}")
+
+
+def serving_path(directory: Path) -> Path:
+    return directory / ".serving"
+
+
+def recorded_time(path: Path) -> str | None:
+    try:
+        return str(json.loads(path.read_text())["since"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def health(
+    directory: Path,
+    interval_hours: int = INTERVAL_HOURS.default,
+    now: Callable[[], datetime] = utcnow,
+) -> tuple[bool, str]:
+    """Unhealthy from a failed dump until one succeeds, and when no dump was made for
+    two intervals while the service ran: a schedule stopped without failing."""
+    kept = dumps(directory)
+    last = (
+        f"the last good one is {kept[-1].path.name}"
+        if kept
+        else f"no dump in {directory}"
+    )
+    if failing_path(directory).exists():
+        since = recorded_time(failing_path(directory)) or "an unknown time"
+        return (
+            False,
+            f"dumps failing since {since}; {last}: make logs SERVICE=backup says why",
+        )
+    started = recorded_time(serving_path(directory))
+    latest = [
+        *([kept[-1].started] if kept else []),
+        *([datetime.fromisoformat(started)] if started else []),
+    ]
+    stalled = timedelta(hours=STALLED_INTERVALS * interval_hours)
+    if latest and now() - max(latest) > stalled:
+        return (
+            False,
+            f"no dump for more than {STALLED_INTERVALS * interval_hours} h; {last}:"
+            " make logs SERVICE=backup says what it waits for",
+        )
+    return True, "no dump has failed since the last good one"
+
+
 # The schedule
 
 
@@ -274,14 +344,15 @@ def serve(
     make_dump: Callable[[Path, int], Dump | None] = dump,
 ) -> None:
     """Dump on every slot, for ever. A failed dump is logged and tried again every
-    RETRY_S until the next slot. A missed slot (the service was not running) is
-    made up at start."""
+    RETRY_S until the next slot. A missed slot (the service was not running), or a
+    last dump that failed, is made up at start."""
     upcoming = next_slot(now(), interval_hours)
     log(
         "INFO",
         f"backups every {interval_hours} h from 02:00 UTC, kept {keep_days} days; "
         f"next at {upcoming.isoformat()}",
     )
+    write_record(serving_path(directory), {"since": now().isoformat()})
 
     def wait_until(moment: datetime) -> None:
         while (left := (moment - now()).total_seconds()) > 0:
@@ -294,13 +365,21 @@ def serve(
                     return
             except Exception as exc:  # the schedule outlives any one dump
                 log("ERROR", f"dump failed: {exc!r}")
+                mark_failing(directory, now())
             retry = now() + timedelta(seconds=RETRY_S)
             if retry >= next_slot(now(), interval_hours):
                 return
             wait_until(retry)
 
     found = dumps(directory)
-    if not found or now() - found[-1].started >= timedelta(hours=interval_hours):
+    failed_last = failing_path(directory).exists()
+    if failed_last:  # healthy while it tries again: up --wait does not fail on it
+        failing_path(directory).unlink(missing_ok=True)
+    if (
+        failed_last
+        or not found
+        or now() - found[-1].started >= timedelta(hours=interval_hours)
+    ):
         attempt()
     while True:
         wait_until(next_slot(now(), interval_hours))
@@ -1332,6 +1411,10 @@ def main(argv: Sequence[str], environ: Mapping[str, str] = os.environ) -> int:
             serve(DIRECTORY, interval, keep)
         elif command == "dump":
             return 0 if dump(DIRECTORY, KEEP_DAYS.read(environ)) else 1
+        elif command == "health":
+            healthy, said = health(DIRECTORY, INTERVAL_HOURS.read(environ))
+            print(said)
+            return 0 if healthy else 1
         else:
             print(run_command(command, args))
     except Refused as exc:

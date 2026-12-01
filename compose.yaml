@@ -99,6 +99,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    restart: unless-stopped
+    # Unhealthy 3 minutes after a dump fails, or when the schedule stops.
+    healthcheck:
+      test: ["CMD", "python3", "backup.py", "health"]
+      interval: 10s
+      retries: 18
 
 # Shared with the separate `shop` project (shop/compose.yaml), so the api container
 # can reach shop by name. Created once by hand: docker network create pulse-targets
