@@ -1,9 +1,14 @@
 """Rate limiting: the counting on its own, then through the API as 429 + Retry-After."""
 
+from typing import Any
+from urllib.parse import urlsplit
+
 import pytest
+import redis
+from django.core.cache.backends.redis import RedisCache
 
 from core import throttling
-from core.ratelimit import Decision, fixed_window
+from core.ratelimit import Decision, fixed_window, give_back
 from tests.conftest import client_for, membership_of
 
 MINUTE = 1_800_000_000 // 60 * 60  # a timestamp exactly on a minute boundary
@@ -50,7 +55,8 @@ def test_a_fixed_window_lets_twice_the_limit_through_across_a_boundary():
 
 
 class RecordingCache:
-    """Remembers the key and lifetime of every counter it is asked to create."""
+    """Remembers the key and lifetime of every counter it is asked to create or
+    give a lifetime."""
 
     def __init__(self) -> None:
         self.created: dict[str, int] = {}
@@ -61,6 +67,9 @@ class RecordingCache:
     def incr(self, key: str) -> int:
         return 1
 
+    def touch(self, key: str, timeout: int) -> None:
+        self.created[key] = timeout
+
 
 def test_the_counter_expires_instead_of_staying_in_the_cache_forever(monkeypatch):
     recording = RecordingCache()
@@ -69,6 +78,76 @@ def test_the_counter_expires_instead_of_staying_in_the_cache_forever(monkeypatch
     fixed_window("alice", 3, now=MINUTE)
 
     assert recording.created == {f"rl:alice:{MINUTE // 60}": 60}
+
+
+# --- against Redis ------------------------------------------------------------------
+# Django's RedisCache.incr is EXISTS, then INCRBY: a counter can expire in between.
+
+
+@pytest.fixture
+def counters_in_redis(redis_db: redis.Redis, settings) -> redis.Redis:
+    location = urlsplit(settings.PULSE_REDIS_URL)._replace(path="/15").geturl()
+    settings.CACHES = {
+        **settings.CACHES,
+        "ratelimit": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": location,
+        },
+    }
+    return redis_db
+
+
+def counters_expire_right_after(monkeypatch, redis_db, owner: type, method: str):
+    """Once: the counters vanish just after the next call of `method`."""
+    real = getattr(owner, method)
+
+    def then_expire(self: Any, *args: Any, **kwargs: Any) -> Any:
+        answer = real(self, *args, **kwargs)
+        monkeypatch.setattr(owner, method, real)
+        for key in redis_db.keys("*rl:*"):
+            redis_db.delete(key)
+        return answer
+
+    monkeypatch.setattr(owner, method, then_expire)
+
+
+def the_counter(redis_db: redis.Redis) -> tuple[Any, int]:
+    """Its count and its seconds left."""
+    (key,) = redis_db.keys("*rl:*")
+    return redis_db.get(key), redis_db.ttl(key)
+
+
+def test_a_counter_that_expires_before_it_is_counted_counts_from_one(
+    counters_in_redis, monkeypatch
+):
+    fixed_window("alice", 3, now=MINUTE)
+    counters_expire_right_after(monkeypatch, counters_in_redis, RedisCache, "add")
+
+    assert fixed_window("alice", 3, now=MINUTE + 59).allowed
+    count, left = the_counter(counters_in_redis)
+    assert count == b"1" and 0 < left <= 60
+
+
+def test_a_counter_that_expires_while_it_is_counted_still_expires(
+    counters_in_redis, monkeypatch
+):
+    fixed_window("alice", 3, now=MINUTE)
+    counters_expire_right_after(monkeypatch, counters_in_redis, redis.Redis, "exists")
+
+    assert fixed_window("alice", 3, now=MINUTE + 59).allowed
+    count, left = the_counter(counters_in_redis)
+    assert count == b"1" and 0 < left <= 60
+
+
+def test_giving_back_to_a_counter_that_expires_meanwhile_leaves_no_key(
+    counters_in_redis, monkeypatch
+):
+    fixed_window("alice", 3, now=MINUTE)
+    counters_expire_right_after(monkeypatch, counters_in_redis, redis.Redis, "exists")
+
+    give_back("alice", MINUTE)
+
+    assert counters_in_redis.keys("*rl:*") == []
 
 
 # --- through the API ---------------------------------------------------------------
