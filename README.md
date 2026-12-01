@@ -1481,7 +1481,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api`). Default: none. |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
 | `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together. 1–60, default `5`. |
-| `PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE` | Wrong passwords a minute on `/login` for one email, from every address together, and on `/reauth` for one session. Over it, even the right password waits for the next minute. 1–60, default `10`. |
+| `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE` | Wrong passwords a minute on `/login` for one email, from every address together, and on `/reauth` for one session. Over it, even the right password waits for the next minute. 1–60, default `10`. |
 | `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. |
 
 Parsing is done by the typed readers in `config/env.py` (`env_str`, `env_bool`,

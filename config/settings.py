@@ -210,8 +210,8 @@ PULSE_AUTH_RATE_LIMIT_PER_MINUTE = env_int(
 )
 # Wrong passwords per minute: on /login for one email, from every address together,
 # and on /reauth for one session.
-PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE = env_int(
-    "PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE", default=10
+PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE = env_int(
+    "PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE", default=10
 )
 # How many proxies in front of Pulse add to X-Forwarded-For. 0: the header is
 # ignored and the connection's own address identifies the client. DRF's default
