@@ -96,7 +96,7 @@ Many addresses could guess one account's password: each had its own count.
 - `/reauth` counts with `/login` and `/signup` under
   `PULSE_AUTH_RATE_LIMIT_PER_MINUTE`, per address (`AuthRateThrottle`).
 - **Wrong passwords on `/login` also count per email**, from every address
-  together: `PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE`, default 10, 1 to 60
+  together: `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE`, default 10, 1 to 60
   (`pulse.E013`). Over it, every login on that email is a 429 with `Retry-After`
   until the clock minute ends, the right password included.
 - **Wrong passwords on `/reauth` count per session**, under the same number: the
@@ -148,8 +148,10 @@ thief keeps refreshing: 200
 With the count per session, the same flood leaves the owner's `/reauth` working
 (SECURITY.md, _4. Guessing passwords_, has the run). Cost: a thief holding a
 session gets 10 guesses a minute on it, on top of `/login`'s 10 on the email. One
-setting, `PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE`, sets both counts despite its
-name; splitting it would be a second setting and its startup check. To follow the
+setting, `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE`, sets both counts (named
+`PULSE_AUTH_EMAIL_RATE_LIMIT_PER_MINUTE`, for the email alone, until 2026-12-01,
+before any release had it); splitting it would be a second setting and its
+startup check. To follow the
 ticket instead: in `accounts/services.py`, `reauth` counts under
 `_email_key(user.email)` rather than `_session_key(claims.session_id)`, and the
 test of a login flood not blocking `/reauth` is turned around.
