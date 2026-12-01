@@ -1,10 +1,10 @@
 # Restoring Pulse from a backup
 
 The `backup` service dumps Pulse's whole database at 02:00 UTC, then every
-`PULSE_BACKUP_INTERVAL_HOURS` (24), into its own volume, `backups`, and keeps
-`PULSE_BACKUP_KEEP_DAYS` (7) of dumps, never removing the newest. A dump is one
-file, `pulse-<UTC start time>.dump`, made by `pg_dump --format=custom` while Pulse
-runs ([ADR 0029](adr/0029-backups.md)).
+`PULSE_BACKUP_INTERVAL_HOURS` (24), into its own volume, `backups`. It keeps the
+newest dump at least `PULSE_BACKUP_KEEP_DAYS` (7) days older than the latest one,
+and every dump after it. A dump is one file, `pulse-<UTC start time>.dump`, made
+by `pg_dump --format=custom` while Pulse runs ([ADR 0029](adr/0029-backups.md)).
 
 There are two ways back, each one list of steps to follow in order: **A** puts the
 whole database back, **B** brings back one organization alone while every other
@@ -13,6 +13,15 @@ folder on the machine Pulse runs on. Each step says how to undo it.
 
 ## Before you start
 
+- **On the production host, `PULSE_VERSION` is set in `.env`**, as for running a
+  release (README, _Running one_); exported works too, but a new shell or `sudo`
+  loses it. The make targets then run
+  `docker compose -f compose.yaml -f compose.release.yaml`, on the released images,
+  and leave `shop` alone; without it they run the development stack, which builds
+  its image from the checkout. Each target prints the commands it runs: its
+  `docker compose` lines name `compose.release.yaml`, and `shop`'s print as `:`.
+  The checkout is the tag `PULSE_VERSION` names, or newer: `backup` and the make
+  targets come from it.
 - **What a restore loses.** Everything written after the dump was made: up to one
   interval (a day).
 - **A dump older than a deletion brings the deleted data back.** Restoring
@@ -47,15 +56,17 @@ folder on the machine Pulse runs on. Each step says how to undo it.
 - **Changes ask first.** B4, which writes into the database Pulse is running on,
   and the steps that drop data for good (the undos and A10) print what they would
   do and change nothing until they are run again with `CONFIRM=yes`, typed on the
-  command line. A5 needs Pulse stopped and keeps the old database; A6 empties only
-  what belongs to after the dump; neither asks.
+  command line. A5 needs Pulse stopped and keeps the old database; neither it nor
+  A6 asks. A6 empties Redis's task queue, cache and locks: right after A5 they
+  belong to after the dump; at any other time it throws away tasks waiting to run,
+  and leaves `api`, `worker` and `beat` stopped.
 - **Names.** The databases are named after `POSTGRES_DB` (`pulse` here):
   `pulse_before_restore`, `pulse_restoring`, `pulse_restore_check`.
 - **Waiting.** A make target that starts while a dump is being written prints
   `Waiting for a dump or restore in /backups to finish...` and goes on after it.
-- **Old dumps go.** Each new dump removes those older than
-  `PULSE_BACKUP_KEEP_DAYS`, maybe the one you mean to restore from. The copy made
-  by `make backup-export` stays.
+- **Old dumps go.** Each new dump removes those older than the newest dump at
+  least `PULSE_BACKUP_KEEP_DAYS` older than it, maybe the one you mean to restore
+  from. The copy made by `make backup-export` stays.
 - `FILE=` is a dump's name as `make backups` lists it (A2's is a path). `ORG_ID=` is
   the organization's public id (`0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00`), never its
   slug, which may belong to another organization since the dump, and never its
@@ -65,30 +76,35 @@ folder on the machine Pulse runs on. Each step says how to undo it.
 
 ## A. The whole database
 
-After a lost disk, or a mistaken change across organizations. After a bad
-migration, first deploy the release from before it (README, _Releases_), so that
-A7 does not apply it again.
+After a lost disk, a mistaken change across organizations, or a bad migration.
 
-1. **A1. `make down`.** Stops Pulse, its `backup` service and `shop`, so nothing
-   writes to the database and no new dump removes an old one. The data is kept.
-   Undo: `make up`.
-2. **A2. `make backup-import FILE=<path of the .dump>`.** Only if the disk was lost
+1. **A0. Only after a bad migration: name the code from before it.** On the
+   production host, set `PULSE_VERSION=<the release before it>` in `.env`, and
+   `unset PULSE_VERSION` if it is exported: A7 then starts that release, whose
+   `migrate_all` does not have the migration (README, _Releases_). On a development
+   checkout, `git checkout <a commit from before it>`.
+   Undo: set `PULSE_VERSION` back in `.env`; `git checkout -`.
+2. **A1. `make down`.** Stops Pulse and its `backup` service (and `shop` on the
+   development stack), so nothing writes to the database and no new dump removes
+   an old one. The data is kept. Undo: `make up`.
+3. **A2. `make backup-import FILE=<path of the .dump>`.** Only if the disk was lost
    with the dumps: copies a dump from the copy kept elsewhere into the `backups`
    volume. Refused for a dump of another database, or one already there.
    Undo: nothing to undo; the volume holds one more dump.
-3. **A3. `make backups`.** Lists the dumps, oldest first, with their time and size.
+4. **A3. `make backups`.** Lists the dumps, oldest first, with their time and size.
    Choose the newest one made before the problem. Undo: nothing changed.
-4. **A4. `make restore-check FILE=<dump>`.** Restores the dump into a new
+5. **A4. `make restore-check FILE=<dump>`.** Restores the dump into a new
    database, `pulse_restore_check`, prints every organization it holds (its schema,
    slug and public id), then the rows of every table in `public` and in every
    organization's schema next to Pulse's database now, and drops it. Tables that
    differ are marked: rows written or deleted since the dump; after a lost disk
    every one, with `-` on Pulse's side. If it fails, choose another dump.
    Undo: nothing changed.
-5. **A5. `make restore FILE=<dump>`.** Renames Pulse's database to
+6. **A5. `make restore FILE=<dump>`.** Renames Pulse's database to
    `pulse_before_restore`, restores the dump into a new database, `pulse_restoring`,
-   moves its sequences `ID_GAP` ahead, and only then renames it to `pulse`. Prints
-   the organizations and the rows of every table next to `pulse_before_restore`'s,
+   moves its sequences `ID_GAP` ahead, and only then renames it to `pulse`. Says
+   which dump `pulse` is now, then prints the organizations and the rows of every
+   table next to `pulse_before_restore`'s,
    then the access the dump gives back: every membership in it that was removed
    from `pulse_before_restore` since the dump (`carol@both.test, owner in acme`).
    Those people can log in and reach those organizations again; remove them again
@@ -101,7 +117,7 @@ A7 does not apply it again.
    Undo: `make restore-undo` prints what it drops; `make restore-undo CONFIRM=yes`
    drops the restored database, with everything Pulse wrote to it since, and
    renames `pulse_before_restore` back.
-6. **A6. `make restore-clear-redis`.** Stops `api`, `worker` and `beat` (already
+7. **A6. `make restore-clear-redis`.** Stops `api`, `worker` and `beat` (already
    stopped after A1), then empties the two Redis databases `.env` names: the task
    queue (`CELERY_BROKER_URL`, database 0) and the cache (`PULSE_REDIS_URL`,
    database 1), which holds the cached status pages, the rate limit counters and
@@ -109,23 +125,28 @@ A7 does not apply it again.
    queued after the dump (a check, an alert's delivery) would run against the
    restored data, and a status page cached after the dump would be served for it.
    It starts Redis (and Postgres) if they are not running, and leaves `api`,
-   `worker` and `beat` stopped. The
+   `worker` and `beat` stopped. A release from before backups (in `PULSE_VERSION`
+   after A0) has no `flush_redis`: run this step alone with a release that has it,
+   `make restore-clear-redis PULSE_VERSION=<that release>`. The
    development stack's Redis keeps nothing once A1 removed its container; a Redis
    that keeps its data, as in production, still holds all of it here.
    Undo: none, and none needed: what it removes belongs to after the dump. After
    A5's undo, the tasks queued before A1 are gone too: an alert whose delivery was
    queued stays `pending`, since nothing sends pending alerts again yet.
-7. **A7. `make up`.** Applies the migrations the code has and the dump lacks
-   (`migrate_all`), then starts Pulse and `backup`. `backup` dumps the restored
-   database at once if its newest dump is older than an interval.
+8. **A7. `make up`.** Applies the migrations the code has and the dump lacks
+   (`migrate_all`: the release's with `PULSE_VERSION`, the checkout's without), then
+   starts Pulse and `backup` (built again from the checkout). `backup` dumps the
+   restored database at once if its newest dump is older than an interval, or its
+   last dump failed; if that dump fails, `docker compose ps` shows it `unhealthy`
+   3 minutes later (`make logs SERVICE=backup` says why).
    Undo: `make down`, then A5's undo.
-8. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:
+9. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:
    its status page answers with its monitors, from the restored data.
    Undo: nothing changed.
-9. **A9. `make logs SERVICE=worker`.** Shows checks running again
-   (`monitor <id> ok=...`) and alerts sent (`alert <id> sent`). Ctrl+C stops
-   following. Undo: nothing changed.
-10. **A10. `make restore-done CONFIRM=yes`.** Drops `pulse_before_restore`
+10. **A9. `make logs SERVICE=worker`.** Shows checks running again
+    (`monitor <id> ok=...`) and alerts sent (`alert <id> sent`). Ctrl+C stops
+    following. Undo: nothing changed.
+11. **A10. `make restore-done CONFIRM=yes`.** Drops `pulse_before_restore`
     (without `CONFIRM=yes` it only says so). Only once the restored database is the
     one to keep: after this there is no going back.
     Undo: none.
@@ -170,7 +191,8 @@ dump.
 4. **B4. `make restore-tenant FILE=<dump> ORG_ID=<public id> CONFIRM=yes`.**
    Prints the plan again and applies it, in one transaction, while Pulse runs:
    checks the conflicts again, creates the schema, restores it from the dump with
-   `pg_restore --schema=org_<id>`, and moves its sequences `ID_GAP` ahead. If the
+   `pg_restore --schema=org_<id>`, moves its sequences `ID_GAP` ahead, and marks
+   the schema with a comment naming this restore, for its undo. If the
    organization's row is gone too, the row comes back with its public id, its
    memberships, and those of its members' accounts that are missing, all with their
    ids. If the row is still there, the shared tables are left as they are: a member
@@ -185,7 +207,8 @@ dump.
    B4, and deletes the shared rows B4 added, nothing else; an account that joined
    another organization since is kept. Refused if the schema or the organization is
    no longer the one B4 restored, or if someone joined the organization since B4.
-   A B4 stopped before its end leaves nothing to undo, and the undo says so.
+   A B4 stopped before its end leaves nothing to undo, and the undo says so; if a
+   schema of that name has come back since by another way (A), the undo refuses it.
 5. **B5. `make migrate`.** Applies the migrations the code has and the dump lacks,
    in that schema too. If it stops with `a lock was not granted`, a dump is being
    written: run it again once `make logs SERVICE=backup` shows `dump ... written`.
@@ -198,8 +221,40 @@ dump.
 The date and the results of the last restore of each kind, by following this
 page. A restore is tried again when this page or the backup service changes.
 
-Both were done on a Compose project of their own, on the runtime image, not on the
-development stack: the same make targets with `DEV` pointing at that project
+### 2026-12-02: A and B, as on a host running a release
+
+At the code of `fix(make): FILE, ORG_ID, DIR and CONFIRM reach the shell as one
+word each`, on a Compose project of its own, with `PULSE_VERSION` naming a runtime
+image built from that commit and tagged as a release on that machine only, and
+`STACK` naming that project's files with `compose.release.yaml`:
+`make PULSE_VERSION=<tag> STACK="docker compose --env-file <its env> -f compose.yaml -f compose.release.yaml -f <its override>" <target>`.
+So the choice of files by `PULSE_VERSION` was not itself used here; `make -n`
+showed it, from the environment and from `.env`. Every target printed
+`compose.release.yaml`; `api`, `worker` and `beat` ran the release's image;
+`shop`'s commands printed `:` and did nothing; `make up` built `backup`, `catcher`
+and `flaky` again. The command of `make status` was typed with that project's
+port. Data: `acme` with two monitors and their checks, `globex` with none
+(`seed_demo`).
+
+- A, after a mistaken change: `make backup` made `pulse-20261202T004632Z.dump`
+  (310 kB), then Acme's monitors and checks were deleted. A1 to A10 as written,
+  without A0 and A2. A4: 26 tables, 2 differ (`org_2.checks`, `org_2.monitors`).
+  A5 said `Restored: pulse is pulse-20261202T004632Z.dump now, pulse_before_restore
+  the database before it.`, the same 2 tables differing, and no access given back.
+  A6 emptied 0 keys in each database. A7 ran `migrate_all` and
+  `up -d --build --wait` on the release's image; `backup` was healthy. A8: Acme's
+  two monitors again. A9: checks running, their ids from 1,000,004. A10 first said
+  what it would drop, then dropped it.
+- B, Acme's schema dropped (`/t/acme/status` answered 500): B3 printed the plan
+  (its row in `pulse`, no conflict), B4 restored `org_2`, which carries the comment
+  `restored by backup.py, <token>`, B5 ran on the release's image, and B6 listed
+  Acme's two monitors. The undo said what it would drop. An `ORG_ID` holding a
+  quote and a shell command reached `backup.py` as one word and was refused as not
+  a public id; the command did not run. `backup` stayed healthy throughout.
+
+The runs of 2026-11-27 below were done on a Compose project of their own, on
+the runtime image, not on the development stack: the same make targets with `DEV`
+pointing at that project
 (`make DEV="docker compose --env-file <its env> -f compose.yaml -f <its override>" SHOP=: <target>`),
 so `shop` was not stopped or started (`SHOP=:` makes its commands do nothing), and
 the command of `make status` was typed with that project's port instead of 8100.

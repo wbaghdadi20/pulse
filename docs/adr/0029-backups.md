@@ -202,3 +202,154 @@ everything on that table queues behind the migration. So:
 - **More than a million ids of one table can be handed out between two dumps**
   (watch the largest sequence's growth per interval): raise `ID_GAP`, or carry the
   sequences of the database before the restore over when there is one.
+
+## Amended 2026-12-01: after review
+
+**Which dumps are removed.** `PULSE_BACKUP_KEEP_DAYS=N` removed every dump older
+than N days, counted from the end of the newest dump. The dump before it is one
+interval older plus the dump's own time, so with `1` and daily dumps only the
+newest stayed: a mistaken change before 02:00 was dumped, and the last clean dump
+removed, by the same run.
+
+| Rule | Gives | Costs |
+| --- | --- | --- |
+| **Keep the newest dump at least N days older than the latest one, and every dump after it** | a dump at least N days old is always there, whatever the interval and however long a dump takes; `1` with daily dumps keeps two | with daily dumps, N + 1 of them (8 by default), and one more on a day a dump starts a second later than the one N days before |
+| Refuse to start when `N x 24 <= PULSE_BACKUP_INTERVAL_HOURS` | no new rule | the setting still means fewer dumps than its name says; `7` keeps 7 dumps, the oldest 6 days old |
+| Always keep the dump before the newest | the case reported | `N` still counts dumps, not days |
+
+**A dump that hangs.** `pg_dump --lock-wait-timeout` bounds waiting for a lock,
+not a connection that stops answering; nothing else bounded it, and the dump held
+the volume's lock, so every restore waited for ever too. `DUMP_TIMEOUT_S`, 3 hours,
+ends it as a failed dump: logged, tried again in 15 minutes. Chosen over a fraction
+of the interval: a dump an hour long already calls for the changes below (_When
+to revisit_), and the schedule never starts two at once.
+
+**Removing an old dump fails.** It was counted as a failed dump, so the service
+made another full dump 15 minutes later. Now each dump that cannot be removed is
+logged at ERROR, and the new dump counts as made.
+
+**Being told.** The `backup` container is now `restart: unless-stopped` (a start
+refused by a setting shows as restarting, not exited) and has a health check,
+`python3 backup.py health`, every 10 s, unhealthy after 18 failing checks in a row
+(3 minutes). Unhealthy means one of two things:
+
+- **A dump failed**, and none has succeeded since. A failed dump leaves `.failing`
+  in the volume with the time of its failure, written whole like the undo's
+  records; a good one removes it. A failed one-off `make backup` counts too. When
+  the service starts with one, it removes it and tries again at once, so it is
+  healthy while that dump runs and `up --wait` does not fail on a failure from
+  before; a failure marks it again, with the new time.
+- **The schedule stopped without failing**: no dump for two intervals while the
+  service ran (`.serving` holds when it started). The service waiting for ever
+  on the volume's lock, behind a restore that hangs, is one way: the restores
+  have no timeout.
+
+| Health means | Gives | Costs |
+| --- | --- | --- |
+| **A dump failed, or none for two intervals since the newest dump or the service's start, whichever is later** | a failure seen 3 minutes later; a stuck schedule seen after two intervals; a service started after a long stop is healthy while it catches up | two small files in the volume; a dump that cannot write `.failing` is seen only as a stuck schedule (the partial file is removed first, so a full disk has room for it) |
+| Only a dump failed | one file | a schedule stuck without failing stays healthy for ever |
+| Only the newest dump's age | no file | a service started after a long stop is unhealthy until its first dump ends, and `up --wait` fails when that is slow; a failure is seen only an interval later |
+
+No `start_interval`: Docker's documentation says it needs Engine 25 or later,
+which nothing else here does. A check every 10 s holds `up --wait` at most 10 s. Still not done: anything outside Docker that watches the health and tells
+someone.
+
+**`postgres:16` stops with SIGINT.** The image inherited `STOPSIGNAL SIGINT`, so
+`docker stop` raised `KeyboardInterrupt` in `backup.py` instead of its SIGTERM
+handler: a traceback and exit 130 on every stop. The image sets `STOPSIGNAL
+SIGTERM`.
+
+**The make targets on a release.** They ran `docker compose`, which adds
+`compose.override.yaml`: on the production host a restore's `make up` built the
+development image from the checkout and started `shop`, and after a bad
+migration applied it again.
+
+| How the targets reach production | Gives | Costs |
+| --- | --- | --- |
+| **`PULSE_VERSION` exported, as running a release already needs, or in `.env`: the targets a restore uses then run `-f compose.yaml -f compose.release.yaml` and leave `shop` alone** | the same runbook and targets on both; going back to the release before a bad migration is setting that variable; every target prints the files it uses; in `.env`, a new shell or `sudo` sees it too | a production host with it in neither runs the development stack: the runbook says to set it in `.env` and to check the `docker compose` lines |
+| `STACK=release` on every command | explicit | one forgotten on one step does the same harm |
+| A production section with the Compose commands | no Makefile change | two runbooks to keep in step |
+
+On a release host `api`, `worker` and `beat` come from the tag, while `backup`,
+`backup.py` and the Makefile come from the checkout. So the checkout is the tag
+`PULSE_VERSION` names, or newer: `backup.py` names the shared tables the release's
+migrations made, and `tests/orgs/test_backup_shared_tables.py` checks that only
+at the same commit.
+
+| Where a release host's `backup` comes from | Gives | Costs |
+| --- | --- | --- |
+| **Built from the checkout (`--build`)** | no change to the release workflow; a fix to `backup.py` reaches the host with the checkout | the checkout has to match the release |
+| Published with the release, as a second image | one version for everything on the host | the release workflow builds, tests and pushes a second image, and `compose.release.yaml` names it |
+
+`--build` stays in both: `compose.release.yaml` removes the `build:` of `api`,
+`worker` and `beat`, so it builds only `backup`, `catcher` and `flaky` from the
+checkout. Without it a release host kept the first `backup` image it built, and
+fixes to `backup.py` never reached it.
+
+The values given on the command line (`FILE`, `ORG_ID`, `DIR`, `CONFIRM`) were
+put inside `'...'` or `"..."`, so a quote in one ran as shell.
+
+| Passing them to the shell | Gives | Costs |
+| --- | --- | --- |
+| **Each quoted whole by make, any `'` in it escaped** | the printed command shows the value, ready to type again | make still expands a `$` in a value before quoting it; a path with a space is refused, since `$(abspath)` and `$(dir)` split it |
+| Through the environment (`"$$FILE"`) | the shell never parses the value | the printed command shows `$FILE`, not what runs |
+| Refusing any character outside a dump name, a UUID or a plain path | no quoting | a legitimate path with an odd character is refused |
+
+**After a full restore's last rename** it is done: it says so first, and the
+record of the dump, the row counts and the access given back are reported, and
+their failure no longer makes `make restore` report one. A restore after a lost
+disk keeps no record: there is no database before it to go back to.
+
+**A name with an impossible time** (`pulse-20261131T020000Z.dump`) is not a dump:
+listing the dumps no longer fails on it, and `make backup-import` refuses it.
+
+**Counting rows** for `make restore-check` and `make restore` was one `UNION ALL`
+over every table: one statement holding a lock on every table and index at once.
+Measured on 2026-12-01 on Postgres 16 with its default lock table (64 x 100) and
+400 schemas of 6 tables and 3 indexes each: it failed with `out of shared memory`,
+while `pg_dump` of the same database succeeded. Now one statement per table: all
+2,400 counted in 0.6 s.
+
+**Undoing a restore that may not have committed.** The undo's record is written
+before the transaction; while it says pending, the undo did not check that the
+schema was the one the restore made, so after a failed restore and a full restore
+that brought the schema back, it dropped the live schema. The restore now marks its
+schema with a comment holding a token from the record, inside its transaction; a
+pending record is undone only when the schema carries it.
+
+**Shared tables named outside Django.** `tests/orgs/test_backup_shared_tables.py`
+fails when a shared model holding an account or an organization is not in
+`SHARED_TABLES`, or a column `backup.py` names is gone.
+
+**Not done: telling one environment's dumps from another's.** A dump is accepted
+by its name, whose prefix is `POSTGRES_DB`; `pulse` in every stack, so a
+development dump imported on the production host would be restored there.
+
+| Guard | Gives | Costs |
+| --- | --- | --- |
+| **None yet; `make restore-check` names every organization in the dump, with its slug and public id** | nothing to set or override | it relies on the operator knowing the organizations, and after a lost disk there is nothing beside them to compare with |
+| The cluster's system identifier, stored with each dump, an override on import | a dump from another cluster refused | a new cluster has a new identifier, so the lost-disk path, the one `make backup-import` is for, always needs the override, and an override always typed protects little |
+| An environment label (`PULSE_ENVIRONMENT`), optional: checked only when set | refuses another labelled stack's dumps | one more setting, protecting only hosts that set it; development and production share the name `pulse` today, so it would have to be set on both |
+
+Declined for now: one stack per host, and dumps reach another host only by hand.
+
+### When to revisit
+
+- **A second environment's dumps can reach this host** (a staging stack, dumps
+  copied between hosts by a script): label each dump with its environment and
+  refuse another's.
+- **The dumps near the volume's free space**: N + 1 daily dumps of the whole
+  database are kept; lower `PULSE_BACKUP_KEEP_DAYS`, or move the dumps off the host.
+- **Pulse is deployed other than by Compose on one host** (Kubernetes, a managed
+  service, a staging host that builds from source): choosing the files by
+  `PULSE_VERSION` no longer describes it; the runbook's commands move to that
+  platform's, and `backup`'s image is published with the release.
+- **The checkout and the running release drift apart** (an operator updates one
+  without the other, or `backup.py` needs a change a release does not have):
+  publish `backup`'s image with the release.
+- **The health check is watched by nothing**: when a monitor of the host exists,
+  alert on `backup` unhealthy or restarting.
+- **A dump takes more than an hour**: the 3-hour timeout is then near; dump per
+  schema, or move to WAL archiving (above).
+- **A shared model holding an account or an organization lands**: its test fails;
+  restore its rows with the organization, or leave them out there, with the reason.

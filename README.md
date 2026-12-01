@@ -183,7 +183,7 @@ How to bring the data back from a backup: [docs/RESTORE.md](docs/RESTORE.md).
 | `worker`   | Celery worker: runs the scheduled checks and sends alerts | no port |
 | `beat`     | Celery beat: the clock that queues due checks every 10 s  | no port |
 | `catcher`  | alert inbox (FastAPI) | http://localhost:8400                      |
-| `backup`   | dumps the database at 02:00 UTC into the `backups` volume (_Backups_) | no port |
+| `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
 
 Host ports 8100 / 8200 / 8400 / 5433 are used instead of 8000 / 5432 so Pulse can run
 alongside other local stacks. The `shop` target is a separate Compose project
@@ -216,6 +216,11 @@ The `Makefile` wraps the commands typed most. It is optional: each target prints
 the commands it runs, and they are the ones in the table above and in
 [LOADTEST.md](LOADTEST.md). `make` alone lists the targets. A value is given as
 `NAME=value` after the target.
+
+With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
+(_Running one_), `make up`, `down`, `migrate`, `logs` and the backup and restore
+targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
+the released images, and leave `shop` alone.
 
 | Shortcut | What it does |
 | --- | --- |
@@ -570,7 +575,8 @@ Open a SQL shell: `docker compose exec postgres psql -U <user> <db>`.
 
 The `backup` service dumps the whole database with `pg_dump --format=custom` at
 02:00 UTC, then every `PULSE_BACKUP_INTERVAL_HOURS` (24), while Pulse runs, and
-keeps `PULSE_BACKUP_KEEP_DAYS` (7) of dumps
+keeps the newest dump at least `PULSE_BACKUP_KEEP_DAYS` (7) days older than the
+latest one, and every dump after it: 8 daily dumps by default
 ([ADR 0029](docs/adr/0029-backups.md)). Its image is built from `postgres:16`, the
 same major version as `postgres`, so its `pg_dump` and `pg_restore` match the
 server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
@@ -591,11 +597,20 @@ server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
   back.
 - **A dump** is written under a temporary name and renamed when complete, so a
   file named `.dump` is always whole. Older dumps are removed only after a newer
-  one succeeded, and the newest is never removed. A failed dump is logged at
-  `ERROR` with its reason, its partial file removed, the last good one kept, and
-  it is tried again every 15 minutes until the next slot. One line per
-  dump: its file, size and duration. If the service was not running at a slot (a
-  laptop asleep at 02:00), it dumps when it starts.
+  one succeeded, and the newest is never removed. A failed dump, or one still
+  running after 3 hours, is logged at `ERROR` with its reason, its partial file
+  removed, the last good one kept, and it is tried again every 15 minutes until
+  the next slot. One line per dump: its file, size and duration. If the service
+  was not running at a slot (a laptop asleep at 02:00), or its last dump failed,
+  it dumps when it starts.
+- **When dumps fail.** `docker compose ps` shows `backup` as `unhealthy` 3 minutes
+  after a dump fails, until one succeeds, and when no dump was made for two
+  intervals while it ran (the schedule is stuck, waiting on a restore, say).
+  `docker compose exec backup python3 backup.py health` says which, and names the
+  last good dump. A failed `make backup` counts too: run it again once its cause
+  is fixed. When the service starts after a failure it tries again at once, and
+  is healthy while it does. If it stops on an error it is started again, and
+  shows as `Restarting`. Nothing outside Docker is told yet.
 - **What a dump costs.** It reads every table, so it takes as long as the data
   takes to read: 0.7 s for 8 MB (500,000 checks) on a laptop, and `make
   restore-check` of that dump 2.3 s. Requests, checks and signups go on during it.
@@ -1545,7 +1560,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |
 | `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365 and at least both thresholds, default `7`. |
 | `PULSE_BACKUP_INTERVAL_HOURS` | Hours between dumps, counted from 02:00 UTC (_Backups_). 1–168, default `24`. Up to this much data can be lost. With a number that divides 24 the dumps are at the same hours every day. Read by `backup` only, which refuses to start, naming it, outside the range. |
-| `PULSE_BACKUP_KEEP_DAYS` | Days a dump is kept. 1–365, default `7`. The newest is never removed. Read by `backup` only. |
+| `PULSE_BACKUP_KEEP_DAYS` | Days of dumps kept. 1–365, default `7`. After each dump, those older than the newest dump at least this many days older than it are removed, so one that old always stays: with daily dumps, 8. Read by `backup` only. |
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
 | `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Defaults to `http://catcher:8000/webhook`.   |
@@ -1634,8 +1649,8 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   `SystemCheckError` traceback and keeps running without serving: it shows as `Up`.
   `docker compose logs {api|worker|beat}` prints the message. Fix the value in
   `.env`, then start again: `make up` in development, where it stops earlier, at
-  `migrate_all`, with the same line; for a release, the same `up -d --wait` as in
-  _Running one_.
+  `migrate_all`, with the same line; for a release, the same `up -d --build --wait`
+  as in _Running one_.
 - **`make up` stops at `migrate_all` with `(pulse.E014)`**: a threshold is more
   than `PULSE_RAW_CHECK_DAYS`, so a monitor checked once a day might never reach it
   (_Choosing N and M_). Follow the hint: lower the threshold in `.env`, or raise
@@ -1672,9 +1687,16 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   in `make logs SERVICE=backup`, or the same for `PULSE_BACKUP_KEEP_DAYS` (1 to
   365), or `... is not a whole number`: the value in `.env` is outside the range in
   _Configuration_. Correct it, then `make up`.
-- **`dump failed:` in `make logs SERVICE=backup`**: the reason follows (a wrong
-  `POSTGRES_PASSWORD`, `No space left on device`). The earlier dumps are kept;
-  `make backups` lists them, and `make backup` tries again at once.
+- **`dump failed:` in `make logs SERVICE=backup`, or `backup` unhealthy**: the
+  reason follows (a wrong `POSTGRES_PASSWORD`, `No space left on device`,
+  `timed out after 10800 s`). The earlier dumps are kept; `make backups` lists
+  them, and `make backup` tries again at once. `backup` is healthy again at the
+  next check after a dump succeeds. Unhealthy just after an upgrade, with
+  `Refused: usage` in `docker inspect`'s health log: the `backup` image was built
+  before `backup.py health` existed; `make up` builds it again.
+- **`dump ... not removed:` in `make logs SERVICE=backup`**: an old dump could not
+  be deleted (the reason follows); the new dump was made. It is tried again after
+  the next dump.
 - **Signup answers 503**: with `Retry-After: 5`, other signups were being created,
   or another with the same email had not finished, and this one waited longer than
   `PULSE_SIGNUP_LOCK_TIMEOUT_MS`; try again. With
@@ -1775,12 +1797,17 @@ under its own name and `latest` does not move.
 
 `compose.release.yaml` replaces the `build:` of `api`, `worker` and `beat` with the
 published image. `catcher` and `flaky` are test tools, not part of a release, and
-are still built locally, as `backup` is, from `backup/` in the same checkout.
+are still built locally, as `backup` is, from `backup/` in the same checkout:
+`--build` builds those three again from it, and never `api`, `worker` or `beat`.
+So the checkout is the tag `PULSE_VERSION` names (`git checkout v0.2.0`), or newer.
+`PULSE_VERSION` can be in `.env` instead of exported; there the make targets that
+run Pulse and restore it see it too, from any shell, and use these same files
+(_Shortcuts_).
 
 ```bash
 export PULSE_VERSION=v0.2.0   # the version to run
 docker compose -f compose.yaml -f compose.release.yaml pull api worker beat
-docker compose -f compose.yaml -f compose.release.yaml up -d --wait
+docker compose -f compose.yaml -f compose.release.yaml up -d --build --wait
 docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_all
 docker compose -f compose.yaml -f compose.release.yaml images api   # which version is running
 ```
@@ -1788,10 +1815,10 @@ docker compose -f compose.yaml -f compose.release.yaml images api   # which vers
 A database's first version with organizations, a new one included, takes other
 steps: _First install, or upgrading from v0.1.0_, below.
 
-If `up -d --wait` fails because `api`, `worker` or `beat` exited, a setting in
+If `up -d --build --wait` fails because `api`, `worker` or `beat` exited, a setting in
 `.env` is probably out of its bounds: read the message with
 `docker compose -f compose.yaml -f compose.release.yaml logs {api|worker|beat}`,
-fix `.env`, and run the same `up -d --wait` again (_Troubleshooting_).
+fix `.env`, and run the same `up -d --build --wait` again (_Troubleshooting_).
 
 To roll back, set `PULSE_VERSION` to the previous tag and run `up -d` again. That
 changes the code, not the database: migrations the newer version applied stay
@@ -1857,13 +1884,13 @@ export PULSE_VERSION=v0.2.0
 docker compose -f compose.yaml -f compose.release.yaml pull api worker beat
 docker compose -f compose.yaml -f compose.release.yaml down
 docker compose -f compose.yaml -f compose.release.yaml run --rm api python manage.py migrate_all
-docker compose -f compose.yaml -f compose.release.yaml up -d --wait
+docker compose -f compose.yaml -f compose.release.yaml up -d --build --wait
 ```
 
 `v0.2.0` stands for the version being installed. On a v0.1.0 database, recreate it
 by running `down -v` instead of `down` in the third line; that deletes its data.
 `down` alone keeps the data: undo it, before `migrate_all` has run, with
-`PULSE_VERSION` set back to the version that ran and the `up -d --wait` line. A
+`PULSE_VERSION` set back to the version that ran and the `up -d --build --wait` line. A
 `migrate_all` that stops prints which schema failed; fix the cause and run it again.
 
 After the upgrade, every person logs in once more: tokens from before sessions
