@@ -64,19 +64,27 @@ define require_loadtest_api
 	|| { echo "api is not running as it is load-tested. First: make loadtest-up"; exit 1; }
 endef
 
+# A value as one shell word: quotes and spaces in it reach the command as typed.
+quote = '$(subst ','\'',$(1))'
+
+# $(abspath) and $(dir) split a path at its spaces.
+define no_spaces
+$(if $(word 2,x$($(1))x),$(error $(1)= has a space: name a path without one))
+endef
+
 define require_file
-@test -n "$(FILE)" || { echo "FILE=<dump> is needed: make backups lists them"; exit 1; }
+@test -n $(call quote,$(FILE)) || { echo "FILE=<dump> is needed: make backups lists them"; exit 1; }
 endef
 
 define require_org_id
-@test -n "$(ORG_ID)" || { echo "ORG_ID=<public id> is needed: the organization_id of API answers, payloads and logs"; exit 1; }
+@test -n $(call quote,$(ORG_ID)) || { echo "ORG_ID=<public id> is needed: the organization_id of API answers, payloads and logs"; exit 1; }
 endef
 
 # CONFIRM=yes counts only when typed on the command line: an exported CONFIRM would
 # turn every plan into a change.
 define confirmed
 @test "$(origin CONFIRM)" != environment || { echo "CONFIRM is set in the environment: unset it, and type CONFIRM=yes on the command line"; exit 1; }
-@case '$(CONFIRM)' in ''|yes) ;; *) echo "CONFIRM=yes makes the change, and nothing else does"; exit 1;; esac
+@case $(call quote,$(CONFIRM)) in ''|yes) ;; *) echo "CONFIRM=yes makes the change, and nothing else does"; exit 1;; esac
 endef
 
 define pulse_stopped
@@ -154,21 +162,23 @@ backups: ## The dumps, oldest first, with their time and size
 # As root inside the container, which can read the dumps' volume and give each copy
 # the owner of the folder it lands in.
 backup-export: ## Copy the dumps a folder of this machine lacks into it, for the copy kept elsewhere: make backup-export DIR=<folder>
-	@test -d "$(DIR)" || { echo "DIR=<an existing folder> is needed"; exit 1; }
-	$(STACK) run --rm --no-deps --user root --volume "$(abspath $(DIR)):/export" backup python3 backup.py export /export
+	$(call no_spaces,DIR)
+	@test -d $(call quote,$(DIR)) || { echo "DIR=<an existing folder> is needed"; exit 1; }
+	$(STACK) run --rm --no-deps --user root --volume $(call quote,$(abspath $(DIR)):/export) backup python3 backup.py export /export
 
 backup-import: ## Copy one dump from elsewhere into the backups volume: make backup-import FILE=<path of a .dump>
-	@test -f "$(FILE)" || { echo "FILE=<path of a .dump on this machine> is needed"; exit 1; }
-	$(STACK) run --rm --no-deps --user root --volume "$(abspath $(dir $(FILE))):/import:ro" backup python3 backup.py import '/import/$(notdir $(FILE))'
+	$(call no_spaces,FILE)
+	@test -f $(call quote,$(FILE)) || { echo "FILE=<path of a .dump on this machine> is needed"; exit 1; }
+	$(STACK) run --rm --no-deps --user root --volume $(call quote,$(abspath $(dir $(FILE))):/import:ro) backup python3 backup.py import $(call quote,/import/$(notdir $(FILE)))
 
 restore-check: ## Restore a dump into a new database, compare its rows with Pulse's, drop it: make restore-check FILE=<dump>
 	$(require_file)
-	$(BACKUP) check '$(FILE)'
+	$(BACKUP) check $(call quote,$(FILE))
 
 restore: ## Pulse stopped (make down): its database kept aside, the dump restored in its place: make restore FILE=<dump>. Undo: make restore-undo
 	$(require_file)
 	$(pulse_stopped)
-	$(BACKUP) restore '$(FILE)'
+	$(BACKUP) restore $(call quote,$(FILE))
 
 restore-undo: ## Pulse stopped: what going back to the database from before make restore drops; CONFIRM=yes does it
 	$(confirmed)
@@ -187,12 +197,12 @@ restore-tenant: ## The plan for restoring one organization into the running data
 	$(require_file)
 	$(require_org_id)
 	$(confirmed)
-	$(BACKUP) restore-tenant '$(FILE)' '$(ORG_ID)' $(if $(filter yes,$(CONFIRM)),--confirm)
+	$(BACKUP) restore-tenant $(call quote,$(FILE)) $(call quote,$(ORG_ID)) $(if $(filter yes,$(CONFIRM)),--confirm)
 
 restore-tenant-undo: ## What undoing an organization's restore drops: make restore-tenant-undo ORG_ID=<public id>; CONFIRM=yes does it
 	$(require_org_id)
 	$(confirmed)
-	$(BACKUP) restore-tenant-undo '$(ORG_ID)' $(if $(filter yes,$(CONFIRM)),--confirm)
+	$(BACKUP) restore-tenant-undo $(call quote,$(ORG_ID)) $(if $(filter yes,$(CONFIRM)),--confirm)
 
 demo-ready: ## Before the demo: is everything it needs running? Each line says ok, or what to run
 	@curl -fs -o /dev/null localhost:8100/ready \
