@@ -63,7 +63,8 @@ and a way to notice a copy being used.
 
 - Three tables in `public`, in `accounts`: `sessions` (the `sid` claim, `expires_at`
   30 days after `created_at`, never moved, `revoked_at`), `refresh_tokens` (the
-  sha256 of the token, `used_at`, `replaced_by_id`, and its own `expires_at`) and
+  sha256 of the token, `used_at`, and its own `expires_at`; `replaced_by_id` until
+  the amendment "Review follow-ups") and
   `account_events` (`login` and `refresh_reused` so far).
 - A login writes the session, its first refresh token and the `login` event in one
   transaction, and answers an access token of `PULSE_JWT_TTL_SECONDS` (default
@@ -89,7 +90,7 @@ and a way to notice a copy being used.
   `tests/accounts/test_refresh_race.py` catches that.
 - Then `last_used_at`, only while the session is still open: a revocation that
   committed after the claim read the session wins, and the refresh answers 401.
-  Then the next refresh token, and `replaced_by_id` on the old.
+  Then the next refresh token, whose `created_at` is the old one's `used_at`.
 - A token already used, unexpired, of a session still open: the session is
   revoked, one `refresh_reused` event is written (two reuses at once revoke it
   once), the transaction commits, and only then the 401 is raised. A WARNING names
@@ -113,7 +114,8 @@ and a way to notice a copy being used.
 - Clients must refresh one at a time and keep only the newest refresh token. Two
   refreshes at once, or a lost answer retried with the old token, end the session:
   log in again. The README says so. Pulse has API clients only.
-- A refresh is four statements in one transaction; a request is unchanged in its
+- A refresh is three statements in one transaction (four until "Review
+  follow-ups"); a request is unchanged in its
   statement count, with one more join, on the sessions primary key.
 - One session cannot be ended on its own until "Logout and session list", which
   adds logout, the list, the limit of 10 and the daily deletion of ended sessions:
@@ -136,8 +138,6 @@ and a way to notice a copy being used.
 - Deleting a user deletes their sessions, refresh tokens and events in the
   database (`DB_CASCADE`, `ON DELETE CASCADE`), so an SQL `DELETE` does too, and
   deleting sessions is one statement that takes their refresh tokens along.
-  `replaced_by_id` is `DB_SET_NULL`: Django refuses a mix of database and Python
-  cascades on one model.
 
 ## When to revisit
 
@@ -413,3 +413,27 @@ the open-session rule and the order `_open_sessions_of` keeps in one place, to
 save one query on a login that ends sessions; the read-back can be wrong only if
 a logout of the same session picked the same microsecond, and then only the INFO
 line is.
+
+### `replaced_by_id` dropped
+
+The ticket's `replaced_by_id` was written on every refresh and read nowhere. The
+chain it recorded is already in the rows: a refresh sets the old token's
+`used_at` and the new token's `created_at` from one `now`, in one transaction,
+so the chain is a join of a session's tokens on `used_at = created_at`, whatever
+the clocks of several API hosts. Writing it cost a fourth statement per
+refresh, an update of an indexed column (so not a HOT update: a new entry in
+each of the table's indexes), 37 of the 332.8 bytes a row (8.5 for the column,
+28.4 for its index, the table's fourth; measured on 2,880 rows after `VACUUM
+FULL`, 295.8 after the drop), and the `DB_SET_NULL` exception to the table's
+database cascades. Migration `accounts/0004` removes the column and its
+index; reversing it adds the column back, empty.
+
+| `replaced_by_id` | Gives | Costs |
+| --- | --- | --- |
+| **Dropped; the chain is read from `created_at` and `used_at`** | three statements a refresh, no update of an indexed column, one index fewer | a reader joins on times instead of following a key |
+| Kept, as the ticket has it | the chain as a key, if anything ever reads it | the costs above, for a column nothing reads |
+| Kept, without its index | no index to maintain | still a second update of each row per refresh, and a `SET NULL` that scans the table when a token is deleted |
+
+When to revisit: a question about a theft that the order of a session's tokens
+cannot answer, such as which of two tokens issued in the same microsecond came
+from which; Pulse cannot issue two today.

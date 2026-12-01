@@ -90,7 +90,7 @@ def test_a_refresh_keeps_the_session_and_its_end(anon, login, walid, settings):
     assert after.last_used_at > session.last_used_at
 
 
-def test_the_new_refresh_token_is_stored_hashed_and_linked_from_the_old(
+def test_the_new_refresh_token_is_stored_hashed_and_created_as_the_old_is_used(
     anon, login, walid
 ):
     body = refresh(anon, login.refresh_token).json()
@@ -102,7 +102,7 @@ def test_the_new_refresh_token_is_stored_hashed_and_linked_from_the_old(
         token_hash=tokens.refresh_token_hash(body["refresh_token"])
     )
     assert old.used_at is not None
-    assert old.replaced_by == new
+    assert new.created_at == old.used_at
     assert new.used_at is None and new.session_id == old.session_id
     assert new.expires_at == old.session.expires_at
 
