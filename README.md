@@ -309,9 +309,9 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   `refresh_reused` (a refresh token sent twice, which ended its session),
   `reauth` and `reauth_failed` (a wrong password on `/reauth`, from one of your
   sessions), each with the address and the request id, whichever organization
-  you were in. An email without an account records nothing. Any token of yours
-  can read it, so someone holding a stolen session sees your addresses until you
-  end it.
+  you were in. An email without an account records nothing. Events are kept 90
+  days. Any token of yours can read it, so someone holding a stolen session sees
+  your addresses until you end it.
 - **At most 10 sessions a person, besides those in use, and never more than 20.**
   An 11th login ends the session unused longest (the oldest `last_used_at`, which
   a login, a refresh and `/reauth` set), rather than being refused. A session used
@@ -1097,24 +1097,26 @@ to that long is always computed from them. It must be at least both thresholds,
 which count raw checks (_Choosing N and M_). Options, measurements and what it
 costs: [ADR 0024](docs/adr/0024-check-retention.md).
 
-### Ended sessions
+### Ended sessions and old account events
 
 A session that was logged out, ended or expired is kept for 30 days, then deleted
-with its refresh tokens; account events stay. Beat queues the job every day at
-03:00 UTC (`accounts.tasks.delete_ended_sessions`), and a worker runs it, in
-`public`. Its one line per run, in the worker's log:
+with its refresh tokens. An account event is kept for 90 days. Beat queues the two
+jobs every day, at 03:00 UTC (`accounts.tasks.delete_ended_sessions`) and 03:05
+UTC (`accounts.tasks.delete_old_account_events`), and a worker runs them, in
+`public`. Their one line per run each, in the worker's log:
 
 ```bash
-docker compose logs worker | grep "ended sessions"
+docker compose logs worker | grep -E "ended sessions|account events"
 ```
 
-It prints lines such as `deleted 3 ended sessions`. To run it now, `celery call`
-puts one message on the queue, as for the roll-up (_Data retention_): from any of
-`{api|worker|beat}` (type one of them), and the worker runs it, in `public`,
-within a second.
+They print lines such as `deleted 3 ended sessions` and `deleted 120 account
+events`. To run one now, `celery call` puts one message on the queue, as for the
+roll-up (_Data retention_): from any of `{api|worker|beat}` (type one of them),
+and the worker runs it, in `public`, within a second.
 
 ```bash
 docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_ended_sessions
+docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_old_account_events
 ```
 
 Run twice, the second deletes nothing.
