@@ -115,7 +115,7 @@ def test_the_refresh_token_is_stored_as_its_hash_only(anon, account):
 
     (row,) = RefreshToken.objects.filter(session__user=account)
     assert row.token_hash == tokens.refresh_token_hash(body["refresh_token"])
-    assert row.used_at is None and row.replaced_by is None
+    assert row.used_at is None
     assert row.expires_at == row.session.expires_at
     with connection.cursor() as cursor:
         cursor.execute("SELECT row_to_json(t)::text FROM refresh_tokens t")

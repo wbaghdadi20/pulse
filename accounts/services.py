@@ -189,7 +189,7 @@ UPDATE refresh_tokens AS t SET used_at = %(now)s
 FROM sessions AS s
 WHERE t.token_hash = %(hash)s AND t.used_at IS NULL AND t.expires_at > %(now)s
   AND s.id = t.session_id AND s.revoked_at IS NULL AND s.expires_at > %(now)s
-RETURNING t.id, s.id, s.user_id, s.created_at, s.expires_at
+RETURNING s.id, s.user_id, s.created_at, s.expires_at
 """
 
 
@@ -206,10 +206,8 @@ def refresh(
             cursor.execute(_CLAIM, {"now": now, "hash": digest})
             claimed = cursor.fetchone()
         if claimed is not None:
-            old_id, session_id, user_id, login_at, session_expires_at = claimed
-            return _rotate(
-                old_id, session_id, user_id, login_at, session_expires_at, now
-            )
+            session_id, user_id, login_at, session_expires_at = claimed
+            return _rotate(session_id, user_id, login_at, session_expires_at, now)
         reused = _end_session_of_reused(digest, address, now)
     # After the commit: the session stays revoked although the answer is an error.
     if reused is not None:
@@ -221,7 +219,6 @@ def refresh(
 
 
 def _rotate(
-    old_id: int,
     session_id: uuid.UUID,
     user_id: int,
     created_at: datetime,
@@ -235,7 +232,6 @@ def _rotate(
     if not touched:
         raise InvalidRefreshToken
     refresh_token, row = _new_refresh_token(session_id, expires_at, now)
-    RefreshToken.objects.filter(pk=old_id).update(replaced_by=row)
     claims = tokens.Claims(
         user_id, session_id, tokens.epoch_seconds(created_at), "refresh"
     )
