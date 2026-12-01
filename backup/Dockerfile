@@ -19,4 +19,7 @@ WORKDIR /app
 COPY backup.py test_backup.py ./
 
 USER postgres
+# postgres:16 stops with SIGINT, Postgres's fast shutdown; backup.py ends cleanly on
+# SIGTERM.
+STOPSIGNAL SIGTERM
 CMD ["python3", "backup.py", "serve"]
