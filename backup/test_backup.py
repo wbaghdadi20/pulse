@@ -755,6 +755,24 @@ def test_the_check_restores_into_a_new_database_and_compares_every_table(db, dir
     assert not backup.exists(f"{db}_restore_check"), "dropped when done"
 
 
+def test_rows_are_counted_one_table_per_statement(db, monkeypatch):
+    sent: list[str] = []
+    real = backup.psql
+
+    def recorded(query: str, db: str, **kwargs: Any) -> str:
+        sent.append(query)
+        return real(query, db, **kwargs)
+
+    monkeypatch.setattr(backup, "psql", recorded)
+
+    counts = backup.row_counts(db)
+
+    assert counts[f"{ACME}.checks"] == 30 and counts["public.users"] == 3
+    statements = [line for line in sent[-1].splitlines() if line]
+    assert len(statements) == len(counts)
+    assert all(line.count("count(*)") == 1 for line in statements)
+
+
 def test_a_full_restore_keeps_the_database_before_it_until_done(db, directory):
     name = made(directory)
     sql(f"DELETE FROM {ACME}.checks; DELETE FROM {GLOBEX}.monitors;")
