@@ -138,7 +138,9 @@ def fake_dump(directory: Path, started: datetime) -> Path:
 
 
 def names(directory: Path) -> list[str]:
-    return sorted(path.name for path in directory.iterdir() if path.name != ".lock")
+    """Its files but the lock and the mark of failing dumps."""
+    state = {".lock", ".failing", ".serving"}
+    return sorted(path.name for path in directory.iterdir() if path.name not in state)
 
 
 # Settings
@@ -251,6 +253,42 @@ def test_a_recent_dump_is_not_made_again_at_start(directory, monkeypatch):
         backup.serve(directory, 24, 7, clock.now, sleep, make_dump)
 
     assert made == [datetime(2026, 11, 26, 2, 0, tzinfo=UTC)]
+
+
+def test_a_dump_that_failed_last_is_tried_again_at_start(directory, monkeypatch):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    clock = Clock(datetime(2026, 11, 25, 9, 0, tzinfo=UTC))
+    fake_dump(directory, clock.time - timedelta(hours=7))
+    backup.mark_failing(directory, clock.time - timedelta(hours=1))
+    made: list[tuple[datetime, bool]] = []
+
+    def make_dump(d: Path, keep: int) -> backup.Dump:
+        made.append((clock.time, backup.health(d, 24, clock.now)[0]))
+        raise Stop
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, clock.now, clock.sleep, make_dump)
+
+    # Healthy while it tries again: up --wait does not fail on a failure from before.
+    assert made == [(datetime(2026, 11, 25, 9, 0, tzinfo=UTC), True)]
+
+
+def test_a_dump_at_start_that_fails_again_is_marked_again(db, directory, monkeypatch):
+    backup.mark_failing(directory, datetime(2026, 11, 24, tzinfo=UTC))
+    monkeypatch.setenv("PGPASSWORD", "not the password")
+    clock = Clock(datetime.now(UTC))
+
+    def once(d: Path, keep: int) -> backup.Dump | None:
+        if backup.dumps(d) or clock.time > datetime.now(UTC) + timedelta(minutes=1):
+            raise Stop
+        return backup.dump(d, keep)
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, clock.now, clock.sleep, once)
+
+    healthy, said = backup.health(directory)
+    assert not healthy
+    assert "since 2026-11-24" not in said, "since this start's failure"
 
 
 def test_a_failed_dump_is_tried_again_every_15_minutes_then_the_schedule_goes_on(
@@ -451,6 +489,24 @@ def test_a_dump_as_old_as_the_days_kept_always_stays(
     )
 
 
+def test_a_dump_that_hangs_is_stopped_and_logged(db, directory, monkeypatch, capsys):
+    monkeypatch.setattr(backup, "DUMP_TIMEOUT_S", 0.5)
+
+    def hangs(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["sleep", "20"], **kwargs)
+
+    clock = time.monotonic()
+
+    assert backup.dump(directory, 7, run=hangs) is None
+
+    assert time.monotonic() - clock < 10
+    assert names(directory) == []
+    assert not backup.health(directory)[0]
+    (line,) = logged(capsys)
+    assert line["level"] == "ERROR"
+    assert "timed out after 0.5 s" in line["message"]
+
+
 def test_a_dump_that_cannot_be_removed_is_logged_and_the_new_one_counts(
     db, directory, monkeypatch, capsys
 ):
@@ -474,6 +530,115 @@ def test_a_dump_that_cannot_be_removed_is_logged_and_the_new_one_counts(
     (error,) = [line for line in logged(capsys) if line["level"] == "ERROR"]
     assert error["message"].startswith(f"dump {stuck.name} not removed: ")
     assert "Permission denied" in error["message"]
+
+
+# Health
+
+
+def test_healthy_until_a_dump_fails_then_until_one_succeeds(db, directory, monkeypatch):
+    assert backup.health(directory) == (
+        True,
+        "no dump has failed since the last good one",
+    )
+    good = made(directory)
+    password = os.environ["PGPASSWORD"]
+    monkeypatch.setenv("PGPASSWORD", "not the password")
+    failed_at = datetime.now(UTC)
+    assert backup.dump(directory, 7) is None
+    assert backup.dump(directory, 7) is None
+
+    healthy, said = backup.health(directory)
+
+    assert not healthy
+    since = datetime.fromisoformat(said.split("dumps failing since ")[1].split(";")[0])
+    assert failed_at <= since < failed_at + timedelta(seconds=10), "the first failure"
+    assert said.endswith(
+        f"the last good one is {good}: make logs SERVICE=backup says why"
+    )
+    monkeypatch.setenv("PGPASSWORD", password)
+    made(directory)
+    assert backup.health(directory)[0]
+
+
+def test_an_exception_in_a_dump_counts_as_a_failure(directory, monkeypatch):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    clock = Clock(datetime(2026, 11, 25, 0, 0, tzinfo=UTC))
+
+    def broken(d: Path, keep: int) -> None:
+        if clock.time > datetime(2026, 11, 25, 0, 1, tzinfo=UTC):
+            raise Stop
+        raise RuntimeError("a bug")
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, clock.now, clock.sleep, broken)
+
+    healthy, said = backup.health(directory)
+    assert not healthy
+    assert "dumps failing since 2026-11-25T00:00:00+00:00" in said
+    assert "no dump in" in said
+
+
+def test_a_schedule_that_stopped_without_failing_is_unhealthy(directory, monkeypatch):
+    """serve held behind a restore that hangs, say: nothing fails, nothing is dumped."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    now = datetime(2026, 11, 25, 9, 0, tzinfo=UTC)
+    last = fake_dump(directory, now - timedelta(hours=49))
+    backup.write_record(directory / ".serving", {"since": "2026-11-20T00:00:00+00:00"})
+
+    healthy, said = backup.health(directory, 24, now=lambda: now)
+
+    assert not healthy
+    assert said == (
+        f"no dump for more than 48 h; the last good one is {last.name}:"
+        " make logs SERVICE=backup says what it waits for"
+    )
+
+
+def test_a_service_started_after_a_long_stop_is_healthy_while_it_catches_up(
+    directory, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    now = datetime(2026, 11, 25, 9, 0, tzinfo=UTC)
+    fake_dump(directory, now - timedelta(days=10))
+    backup.write_record(directory / ".serving", {"since": now.isoformat()})
+
+    assert backup.health(directory, 24, now=lambda: now)[0]
+
+
+def test_the_service_records_when_it_started(directory, monkeypatch):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    clock = Clock(datetime(2026, 11, 25, 9, 0, tzinfo=UTC))
+    fake_dump(directory, clock.time - timedelta(hours=1))
+
+    def sleep(seconds: float) -> None:
+        raise Stop
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, clock.now, sleep, lambda d, keep: MADE)
+
+    assert json.loads((directory / ".serving").read_text()) == {
+        "since": "2026-11-25T09:00:00+00:00"
+    }
+
+
+def test_a_mark_that_cannot_be_read_still_says_failing(directory, monkeypatch):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    (directory / ".failing").write_text("")
+
+    healthy, said = backup.health(directory)
+
+    assert not healthy
+    assert said.startswith("dumps failing since an unknown time;")
+
+
+def test_the_health_command_exits_1_when_unhealthy(directory, monkeypatch, capsys):
+    monkeypatch.setattr(backup, "DIRECTORY", directory)
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    assert backup.main(["health"]) == 0
+    backup.mark_failing(directory, datetime(2026, 11, 25, tzinfo=UTC))
+
+    assert backup.main(["health"]) == 1
+    assert "dumps failing since" in capsys.readouterr().out
 
 
 def test_a_partial_file_left_by_a_killed_dump_is_removed(db, directory):
