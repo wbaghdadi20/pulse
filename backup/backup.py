@@ -215,7 +215,7 @@ def dump(
             bytes=made.size,
             duration_s=round(time.monotonic() - clock, 1),
         )
-        prune(directory, keep_days, now(), newest=made)
+        prune(directory, keep_days, newest=made)
         return made
 
 
@@ -231,20 +231,26 @@ def fsync(path: Path) -> None:
         os.close(descriptor)
 
 
-def prune(directory: Path, keep_days: int, now: datetime, newest: Dump) -> list[Path]:
-    """Remove the dumps older than keep_days, never the newest. Called only after
-    a dump succeeded, so a run of failures removes nothing."""
-    cutoff = now - timedelta(days=keep_days)
+def prune(directory: Path, keep_days: int, newest: Dump) -> list[Path]:
+    """Remove the dumps older than the newest one at least keep_days older than
+    newest: one that far back always stays. Called only after a dump succeeded, so a
+    run of failures removes nothing."""
+    cutoff = newest.started - timedelta(days=keep_days)
+    found = [d for d in dumps(directory) if d.path != newest.path]
+    reaching_back = [d for d in found if d.started <= cutoff]
     removed = []
-    for old in dumps(directory):
-        if old.started < cutoff and old.path != newest.path:
+    for old in reaching_back[:-1]:
+        try:
             old.path.unlink()
-            removed.append(old.path)
-            log(
-                "INFO",
-                f"dump {old.path.name} removed: older than {keep_days} days",
-                file=old.path.name,
-            )
+        except OSError as exc:
+            log("ERROR", f"dump {old.path.name} not removed: {exc}", file=old.path.name)
+            continue
+        removed.append(old.path)
+        log(
+            "INFO",
+            f"dump {old.path.name} removed: {keep_days} days kept",
+            file=old.path.name,
+        )
     return removed
 
 

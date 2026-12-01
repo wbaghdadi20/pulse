@@ -411,7 +411,7 @@ def test_old_dumps_are_removed_only_after_a_newer_one_succeeded(
     made = backup.dump(directory, 7)
 
     assert made is not None
-    assert names(directory) == sorted([recent.name, made.path.name])
+    assert names(directory) == sorted([old[1].name, recent.name, made.path.name])
 
 
 def test_the_newest_dump_is_never_removed(directory, monkeypatch):
@@ -419,8 +419,61 @@ def test_the_newest_dump_is_never_removed(directory, monkeypatch):
     only = fake_dump(directory, datetime(2026, 1, 1, tzinfo=UTC))
     newest = backup.dumps(directory)[-1]
 
-    assert backup.prune(directory, 7, datetime(2026, 11, 25, tzinfo=UTC), newest) == []
+    assert backup.prune(directory, 7, newest) == []
     assert only.exists()
+
+
+@pytest.mark.parametrize(
+    ("keep_days", "ages", "kept"),
+    [
+        (1, [2, 1], [1]),  # a day: the dump from the day before stays
+        (7, [10, 9, 8, 7, 6, 1], [7, 6, 1]),
+        (1, [14, 7], [7]),  # weekly dumps, kept a day
+        (7, [9, 8], [8]),  # none exactly a week old: the next older one stays
+        (1, [2, 1, -1], [1, -1]),  # one stamped after it stays
+    ],
+)
+def test_a_dump_as_old_as_the_days_kept_always_stays(
+    db, directory, keep_days, ages, kept
+):
+    """Removed: what is older than the newest dump at least keep_days old, so there is
+    always one to go back that far to, whatever the dump took."""
+    day = datetime(2026, 11, 25, 2, tzinfo=UTC)
+    for age in ages:
+        fake_dump(directory, day - timedelta(days=age))
+    ticks = iter([day, day + timedelta(seconds=40)])  # this dump takes 40 s
+
+    made = backup.dump(directory, keep_days, now=lambda: next(ticks))
+
+    assert made is not None
+    assert [d.started for d in backup.dumps(directory)] == sorted(
+        day - timedelta(days=age) for age in [*kept, 0]
+    )
+
+
+def test_a_dump_that_cannot_be_removed_is_logged_and_the_new_one_counts(
+    db, directory, monkeypatch, capsys
+):
+    now = datetime.now(UTC)
+    stuck, gone, stays = (
+        fake_dump(directory, now - timedelta(days=d)) for d in (10, 9, 8)
+    )
+    real = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == stuck:
+            raise PermissionError(13, "Permission denied", str(self))
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    made = backup.dump(directory, 7)
+
+    assert made is not None
+    assert names(directory) == sorted([stuck.name, stays.name, made.path.name])
+    (error,) = [line for line in logged(capsys) if line["level"] == "ERROR"]
+    assert error["message"].startswith(f"dump {stuck.name} not removed: ")
+    assert "Permission denied" in error["message"]
 
 
 def test_a_partial_file_left_by_a_killed_dump_is_removed(db, directory):
