@@ -571,7 +571,9 @@ def row_counts(db: str) -> dict[str, int]:
     selects = [line for line in statements if line]
     if not selects:
         return {}
-    rows = psql(" UNION ALL ".join(selects) + ";", db)
+    # One statement per table, each its own transaction: one statement over every
+    # table would hold a lock on each of them, and their indexes, at once.
+    rows = psql("".join(f"{select};\n" for select in selects), db)
     counts = {}
     for row in rows.splitlines():
         table, count = row.rsplit("|", 1)
