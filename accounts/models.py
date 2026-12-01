@@ -99,9 +99,6 @@ class RefreshToken(models.Model):
     token_hash = FixedCharField(max_length=64)
     created_at = models.DateTimeField()
     used_at = models.DateTimeField(null=True, blank=True)
-    replaced_by = models.ForeignKey(
-        "self", null=True, blank=True, on_delete=models.DB_SET_NULL, related_name="+"
-    )
     expires_at = models.DateTimeField()
 
     class Meta:
