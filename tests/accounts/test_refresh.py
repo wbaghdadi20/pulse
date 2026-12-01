@@ -208,6 +208,22 @@ def test_the_thief_refreshing_first_makes_walids_refresh_the_reuse(anon, login, 
     assert refresh(anon, thiefs["refresh_token"]).status_code == 401
 
 
+def test_an_owner_back_after_29_days_ends_the_session_a_thief_took_over():
+    alice = User.objects.create_user("alice@example.com")
+    at = timezone.now() - timedelta(days=29, hours=1)
+    owners = services.start_session(alice, now=at)
+    thiefs = services.refresh(owners.refresh_token, now=at + timedelta(hours=1))
+    for day in range(1, 29):
+        thiefs = services.refresh(thiefs.refresh_token, now=at + timedelta(days=day))
+
+    with pytest.raises(InvalidRefreshToken):
+        services.refresh(owners.refresh_token)
+
+    with pytest.raises(InvalidRefreshToken):
+        services.refresh(thiefs.refresh_token)
+    assert events(alice) == ["login", "refresh_reused"]
+
+
 def test_a_reuse_keeps_its_revocation_although_it_raises(login, walid):
     """Inside the test's transaction; the commit itself is test_refresh_race.py's."""
     services.refresh(login.refresh_token)
