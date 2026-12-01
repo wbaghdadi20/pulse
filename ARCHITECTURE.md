@@ -388,7 +388,6 @@ erDiagram
     USER |o--o{ MEMBERSHIP : "has"
     USER ||--o{ SESSION : "logs in as"
     SESSION ||--o{ REFRESH_TOKEN : "rotates"
-    REFRESH_TOKEN |o--o| REFRESH_TOKEN : "replaced by"
     USER ||--o{ ACCOUNT_EVENT : "has"
     ORGANIZATION ||--o{ MEMBERSHIP : "has"
     MEMBERSHIP |o--o{ MONITOR : "is assigned, across schemas"
@@ -418,7 +417,6 @@ erDiagram
         char token_hash UK "sha256 hex; the token is never stored"
         timestamptz created_at
         timestamptz used_at "nullable; set once"
-        bigint replaced_by_id FK "nullable, SET NULL"
         timestamptz expires_at "its own: 30 days or the session's end, the earlier"
     }
     ACCOUNT_EVENT {
@@ -503,7 +501,7 @@ erDiagram
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
-| `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; indexes on `(session_id)` and `(replaced_by_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens, and the `SET NULL` of a deleted one's successor |
+| `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; index on `(session_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
 | `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
 | `monitors`  | `ck_monitor_timeout_below_interval` check `timeout_s < interval_s`           | `timeout_s` is below `interval_s`, also when two PATCHes each send one of them |
@@ -641,7 +639,7 @@ sequenceDiagram
     T->>S: refresh(token), within the API's 60 a minute per address
     S->>DB: BEGIN; UPDATE refresh_tokens SET used_at = now WHERE hash = sha256(token) AND used_at IS NULL AND not past its end, of a session not revoked and not past its end, RETURNING the session
     alt a row came back: the first use
-        S->>DB: UPDATE sessions SET last_used_at WHERE still open; INSERT the next refresh token; set replaced_by_id; COMMIT
+        S->>DB: UPDATE sessions SET last_used_at WHERE still open; INSERT the next refresh token; COMMIT
         S-->>Client: 200, a new access token (auth_time the login, via refresh) and refresh token
     else no row, and a SELECT finds the token used before, in an open session
         S->>DB: UPDATE sessions SET revoked_at WHERE still open; INSERT refresh_reused with the address; COMMIT
