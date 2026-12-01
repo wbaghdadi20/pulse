@@ -260,7 +260,7 @@ flowchart TB
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
-        accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session, logout and ending<br/>a session, activity, deleting ended ones"]
+        accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person<br/>besides those in use, 20 in all), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session, logout and ending<br/>a session, activity, deleting ended ones"]
         orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template, constraint names restored;<br/>active_membership, require_active_member.<br/>orgs/lookup.py: every lookup by slug or public id"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back"]
@@ -502,7 +502,7 @@ erDiagram
 | `users`     | `ck_user_email_lowercase` check `email = lower(email)`                       | one account per address whatever its case      |
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
-| `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 10 open sessions a person and 30 days of ended ones |
+| `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; indexes on `(session_id)` and `(replaced_by_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens, and the `SET NULL` of a deleted one's successor |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
 | `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
@@ -522,7 +522,8 @@ CASCADE`, so an SQL `DELETE` does too), and would keep their memberships, with `
 those memberships. No API call deletes an account (Known limits). Deleting a
 monitor cascades to its checks, hourly sums, incidents and alerts. A session is
 kept for 30 days after it ends, then deleted by a daily task with its refresh
-tokens; a person has at most 10 open. A check is kept
+tokens; a person has at most 10 open, besides those used in the last access-token
+lifetime, and never more than 20. A check is kept
 for a week and its hour's sums for 91 days, so `checks` and `check_hours` depend on
 the number of monitors and not on how long Pulse has run
 ([ADR 0024](docs/adr/0024-check-retention.md)).
@@ -621,7 +622,10 @@ statement, then the user's open sessions in one query.
 A login takes `SELECT ... FROM users WHERE id = ? FOR NO KEY UPDATE` first in its
 transaction: logins of one person take turns. It then reads the person's open
 sessions, most recently used first, and ends any beyond the 9th, so the new one is
-the 10th: an 11th login ends the session unused longest. NO KEY leaves inserts that
+the 10th: an 11th login ends the session unused longest. A session whose
+`last_used_at` is within `PULSE_JWT_TTL_SECONDS` stays, up to 20 open sessions:
+every access token is issued as `last_used_at` is set, so it may hold one still in
+use. NO KEY leaves inserts that
 reference the person, such as another session's events, free to go on.
 
 ### Refresh: `POST /token/refresh`

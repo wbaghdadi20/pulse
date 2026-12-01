@@ -127,7 +127,9 @@ class SessionSerializer(serializers.ModelSerializer[Session]):
                 "characters: which device or client it is."
             },
             "created_at": {"help_text": "The login."},
-            "last_used_at": {"help_text": "The last login or refresh of it."},
+            "last_used_at": {
+                "help_text": "The last login, refresh or password confirmation of it."
+            },
             "expires_at": {
                 "help_text": "30 days after the login: it ends then, however often "
                 "it is refreshed."

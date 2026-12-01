@@ -39,7 +39,9 @@ that was never used.
    in again.
 6. `POST /logout` ends it sooner. `GET /me/sessions` lists your sessions, and
    `DELETE /me/sessions/<id>` ends one, for example a lost device's. You have at
-   most 10: an 11th login ends the one unused longest. `GET /me/activity` lists
+   most 10: an 11th login ends the one unused longest, unless it was used within
+   an access token's lifetime and may still be in use (up to 20 sessions).
+   `GET /me/activity` lists
    what happened to your account: logins, wrong passwords, logouts.
 7. Some actions need your password typed in the last 5 minutes, such as
    `POST /logout/all`. Within 5 minutes of a login or of a `POST /reauth` they
