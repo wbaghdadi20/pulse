@@ -1,5 +1,6 @@
 """At most 10 open sessions a person: a login that would make 11 ends the one unused
-longest, in the login's transaction, which locks the person's row."""
+longest, in the login's transaction, which locks the person's row. A session used
+within one access token's lifetime is spared, up to 20 open sessions."""
 
 import logging
 import threading
@@ -187,6 +188,96 @@ class TestTheEleventhLogin:
         assert {session_of(i).pk for i in logins[:2]} <= kept
 
 
+@pytest.mark.django_db
+class TestASessionInUse:
+    @pytest.fixture
+    def alice(self) -> User:
+        return User.objects.create_user("alice@example.com")
+
+    def test_a_session_whose_access_token_still_works_is_not_ended(
+        self, alice, settings
+    ):
+        """Refreshed 13 minutes ago, then a script logs in every minute: the
+        session is the one unused longest, and its token has 2 minutes left."""
+        settings.PULSE_JWT_TTL_SECONDS = 900
+        now = timezone.now()
+        in_use = services.start_session(alice, now=now - timedelta(minutes=13))
+        for minutes in range(9, 0, -1):
+            services.start_session(alice, now=now - timedelta(minutes=minutes))
+
+        services.start_session(alice, now=now)
+
+        assert session_of(in_use).revoked_at is None
+        assert open_sessions(alice) == 11
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {in_use.access_token}")
+        assert client.get("/me/organizations").status_code == 200
+
+    def test_once_its_access_token_has_expired_it_can_be_ended(self, alice, settings):
+        now = timezone.now()
+        ttl = timedelta(seconds=settings.PULSE_JWT_TTL_SECONDS)
+        idle = services.start_session(alice, now=now - ttl)
+        for minutes in range(9, 0, -1):
+            services.start_session(alice, now=now - timedelta(minutes=minutes))
+
+        services.start_session(alice, now=now)
+
+        assert session_of(idle).revoked_at is not None
+        assert open_sessions(alice) == 10
+
+    def test_logins_in_one_token_lifetime_can_pass_the_limit_until_the_next(
+        self, alice, settings
+    ):
+        now = timezone.now()
+        for _ in range(12):
+            services.start_session(alice, now=now)
+        assert open_sessions(alice) == 12
+
+        later = now + timedelta(seconds=settings.PULSE_JWT_TTL_SECONDS)
+        services.start_session(alice, now=later)
+
+        assert open_sessions(alice) == 10
+
+    def test_past_20_even_a_session_in_use_is_ended(self, alice):
+        now = timezone.now()
+        logins = [
+            services.start_session(alice, now=now - timedelta(seconds=s))
+            for s in range(20, 0, -1)
+        ]
+
+        services.start_session(alice, now=now)
+
+        assert open_sessions(alice) == 20
+        assert session_of(logins[0]).revoked_at is not None
+
+    def test_a_session_refreshed_meanwhile_is_spared(self, alice, monkeypatch):
+        """Refreshes do not wait for the person's lock: one that commits between
+        the login's ranking and its update keeps its session."""
+        logins = ten_used_in_turn(alice)
+        refreshed = session_of(logins[9])
+        calls = []
+        open_sessions_of = services._open_sessions_of
+
+        def a_refresh_commits_between_the_read_and_the_update(*args: Any) -> Any:
+            calls.append(args)
+            if len(calls) == 2:
+                Session.objects.filter(pk=refreshed.pk).update(
+                    last_used_at=timezone.now()
+                )
+            return open_sessions_of(*args)
+
+        monkeypatch.setattr(
+            services,
+            "_open_sessions_of",
+            a_refresh_commits_between_the_read_and_the_update,
+        )
+
+        services.start_session(alice)
+
+        refreshed.refresh_from_db()
+        assert refreshed.revoked_at is None
+
+
 # Logins at the same moment, each on its own connection and thread: no test
 # transaction, and the fixture deletes the account.
 
@@ -224,13 +315,20 @@ def joined(*threads: threading.Thread) -> None:
     assert not any(thread.is_alive() for thread in threads), "a login never finished"
 
 
-def test_twelve_logins_at_once_leave_ten_open_sessions(crowd):
+@pytest.fixture
+def no_token_in_use(settings) -> None:
+    """No session holds an access token still in use: only the limit decides."""
+    settings.PULSE_JWT_TTL_SECONDS = 0
+
+
+def test_twelve_logins_at_once_leave_ten_open_sessions(crowd, no_token_in_use):
     barrier = threading.Barrier(12)
     problems: list[str] = []
+    now = timezone.now()
 
     def log_in() -> None:
         barrier.wait()
-        services.start_session(crowd)
+        services.start_session(crowd, now=now)
 
     joined(*(in_thread(log_in, problems) for _ in range(12)))
 
@@ -239,7 +337,9 @@ def test_twelve_logins_at_once_leave_ten_open_sessions(crowd):
     assert Session.objects.filter(user=crowd).count() == 12
 
 
-def test_a_second_login_waits_for_the_first_to_commit(crowd, monkeypatch):
+def test_a_second_login_waits_for_the_first_to_commit(
+    crowd, monkeypatch, no_token_in_use
+):
     """Nine open: the first login has counted them and stops before it inserts. The
     second waits on the person's row, then counts ten and ends one."""
     for _ in range(9):

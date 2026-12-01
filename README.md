@@ -312,9 +312,14 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   you were in. An email without an account records nothing. Any token of yours
   can read it, so someone holding a stolen session sees your addresses until you
   end it.
-- **At most 10 sessions a person.** An 11th login ends the session unused longest
-  (the oldest `last_used_at`, which a login and a refresh set), rather than being
-  refused. Its tokens then answer 401, and the api logs
+- **At most 10 sessions a person, besides those in use, and never more than 20.**
+  An 11th login ends the session unused longest (the oldest `last_used_at`, which
+  a login, a refresh and `/reauth` set), rather than being refused. A session used
+  within one access token's lifetime (`PULSE_JWT_TTL_SECONDS`) is spared, since
+  its access token may still be in use, until the person has 20 open sessions:
+  logins close together, such as a script's, can keep more than 10 open. A
+  session left alone for longer than that lifetime can still be ended by others'
+  logins. An ended session's tokens answer 401, and the api logs
   `session ended by the limit of 10` at INFO with the user id and session id.
   [ADR 0030](docs/adr/0030-sessions.md).
 - **After a leaked `PULSE_JWT_SECRET`, or a suspected theft of tokens**: the steps
@@ -1470,7 +1475,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_REDIS_URL`      | Redis for the cache and the check locks. Defaults to `redis://redis:6379/1`, a different database from the broker's. |
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |
 | `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
-| `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login` or `/token/refresh`. 60–86400, default `900`. The session itself lasts 30 days, fixed. |
+| `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login`, `/token/refresh` or `/reauth`. 60–86400, default `900`. The session itself lasts 30 days, fixed. A session used within this time is spared by the limit of 10 sessions a person (up to 20). |
 | `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api`). Default: none. |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
 | `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together. 1–60, default `5`. |

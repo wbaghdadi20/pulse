@@ -1,7 +1,7 @@
 # 30. Sessions: 30 days fixed, access tokens of 15 minutes, refresh tokens that work once
 
-- Status: accepted, amended 2026-11-27 (Logout and session list) and 2026-11-27
-  (Password check, guessing limits, activity)
+- Status: accepted, amended 2026-11-27 (Logout and session list), 2026-11-27
+  (Password check, guessing limits, activity) and 2026-12-01 (Review follow-ups)
 - Date: 2026-11-27 (Rotating sessions)
 
 ## Context
@@ -103,7 +103,8 @@ and a way to notice a copy being used.
   tokens say `via: refresh`. "Password check, guessing limits, activity" counts a
   password login, or an explicit confirmation, at most 5 minutes old as recent;
   a stolen refresh token can never inherit that.
-- `last_used_at` is written at login and refresh only: an ordinary request writes
+- `last_used_at` is written at login and refresh only (and at `/reauth`, since
+  "Password check, guessing limits, activity"): an ordinary request writes
   nothing. `/token/refresh` needs no access token, is outside `/t/`, and has the
   general limit per address. Login and refresh answer `Cache-Control: no-store`.
 
@@ -182,7 +183,9 @@ A person can now end their own sessions, and the tables stop growing.
   the login: someone locked out by forgotten sessions could not fix it. The ended
   one is logged at INFO with the user id and session id, and writes no account
   event, like `make end-sessions`: the person did not end it. Its refresh token
-  then answers 401 and is not a reuse, since its session has ended.
+  then answers 401 and is not a reuse, since its session has ended. (Since
+  "Review follow-ups", a session used within one access token's lifetime is
+  spared, up to 20 open sessions.)
 - **Daily deletion.** `accounts.tasks.delete_ended_sessions`, at 03:00 UTC, deletes
   the sessions revoked or expired more than 30 days ago, in one `DELETE`; their
   refresh tokens go with them (`ON DELETE CASCADE`). Account events stay. Run
@@ -208,7 +211,7 @@ per person.
 
 | Keeping concurrent logins under the limit | Gives | Costs |
 | --- | --- | --- |
-| **Lock the person's row, `SELECT ... FOR NO KEY UPDATE`, first in the login's transaction** | logins of one person take turns, so each counts what the one before committed: 12 at once leave 10 | one more statement per login, and a person's logins wait for each other; only after the password is checked, so nobody without it can make anyone wait |
+| **Lock the person's row, `SELECT ... FOR NO KEY UPDATE`, first in the login's transaction** | logins of one person take turns, so each counts what the one before committed: 12 at once leave 10 (with none in use: see "Review follow-ups") | one more statement per login, and a person's logins wait for each other; only after the password is checked, so nobody without it can make anyone wait |
 | `FOR UPDATE` | the same | it also blocks every insert that references the person (an event, a membership) while a login runs |
 | Count, insert, then check and undo | no lock | two logins can both see 9 and both insert |
 | A trigger or constraint in Postgres | holds for any writer | a rule across rows is not a constraint; a trigger needs the same lock |
@@ -359,3 +362,54 @@ When to revisit:
 - **Account events never deleted.** Signal: `account_events` above a few million
   rows, or one person's above 100,000 (an anonymous caller can add 10
   `login_failed` a minute to a known email).
+
+## Amended 2026-12-01 (Review follow-ups)
+
+### The limit of 10 no longer ends a session in use
+
+`last_used_at` moves at a login, a refresh and `/reauth`, not on ordinary
+requests. A session refreshed 13 minutes ago, whose access token still works for
+2 minutes, was "the one unused longest" once a script had logged in 9 times
+since: the 11th login ended it, and the person's next request answered 401
+(`test_a_session_whose_access_token_still_works_is_not_ended`). The limit meant
+to stop a script's logins piling up cut off a person mid-work.
+
+Every access token is issued at a moment that sets `last_used_at` (a login, a
+refresh, `/reauth`), so a session may hold an access token still valid exactly
+when its `last_used_at` is within `PULSE_JWT_TTL_SECONDS`. A login now ends the
+sessions beyond the 9 most recently used that are older than that, and, whatever
+their age, those beyond the 19 most recently used: at most 20 open sessions
+(`MAX_SESSIONS_WITH_THOSE_IN_USE`).
+
+So a person has at most 10 open sessions, plus those used within the last token
+lifetime, up to 20. What that allows:
+
+- A script logging in every minute keeps about one session per minute of the
+  token's lifetime in use: about 15 at the default 900 s, so the count stays near
+  15 while it runs, not 10. At 3,600 s (an old `.env`) it reaches the ceiling of
+  20, and from there each login ends the oldest session even if it is in use.
+- A person's session left alone for longer than the token's lifetime (a lunch
+  break) has no live access token, and the script's logins end it as before: its
+  next refresh answers 401, and the person logs in again.
+
+| What the limit does with sessions in use | Gives | Costs |
+| --- | --- | --- |
+| **Spares them up to 20 open sessions, then ends the oldest anyway** | no session with a live access token is ended until a person has 20 open; the table stays bounded whatever `PULSE_JWT_TTL_SECONDS` is | a person can hold up to 20 sessions; past 20 within one token lifetime (several scripts, or a long token lifetime), a session in use is ended again |
+| Spares them with no ceiling | never ends a session in use | the count follows the login rate times the token's lifetime: about 1,440 for a script logging in every minute with a token of a day (86,400 s, the highest allowed), per address |
+| Refuse the 11th login while every candidate is in use | the limit stays exact | a script storm also blocks the person's login on a new device |
+| No limit until scripts have a credential of their own | nothing ended behind anyone's back | a script logging in every minute holds about 43,200 sessions in 30 days |
+| Write `last_used_at` on every request | an exact "unused longest", and a session idle for a lunch break is still known to be in use | a write on every request, which this ADR avoids |
+
+When to revisit: the INFO line `session ended by the limit of 10` for a session
+whose `last_used_at` is within the last hour, more than a few times a week
+(people working while scripts log in), or people at the ceiling of 20 open
+sessions (`SELECT user_id, count(*) FROM sessions WHERE revoked_at IS NULL AND
+expires_at > now() GROUP BY 1 HAVING count(*) >= 20`): then a credential for
+scripts, rather than a different limit.
+
+The sessions a login ended are read back as those of the list now carrying
+`revoked_at = now`, not with `UPDATE ... RETURNING`. That needs raw SQL repeating
+the open-session rule and the order `_open_sessions_of` keeps in one place, to
+save one query on a login that ends sessions; the read-back can be wrong only if
+a logout of the same session picked the same microsecond, and then only the INFO
+line is.

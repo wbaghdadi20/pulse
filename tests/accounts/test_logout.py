@@ -218,7 +218,9 @@ def test_no_log_line_of_a_logout_an_eviction_or_the_cleanup_holds_a_token(
     walid, caplog
 ):
     caplog.set_level(logging.DEBUG)
-    logins = [services.start_session(walid) for _ in range(11)]
+    an_hour_ago = timezone.now() - timedelta(hours=1)
+    logins = [services.start_session(walid, now=an_hour_ago)]
+    logins += [services.start_session(walid) for _ in range(10)]
     with_token(logins[10]).post("/logout")
     with_token(logins[9]).post("/logout/all")
     deleted = services.delete_ended_sessions(now=timezone.now() + timedelta(days=31))
