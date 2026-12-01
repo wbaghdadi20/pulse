@@ -879,6 +879,69 @@ def test_a_full_restore_is_refused_while_pulse_is_connected(db, directory):
     assert not backup.exists(f"{db}_before_restore")
 
 
+def test_a_full_restore_that_cannot_compare_still_says_it_is_done(
+    db, directory, monkeypatch
+):
+    """After the last rename the restore is done: nothing after it may report a
+    failure, or the operator would try again."""
+    name = made(directory)
+    sql(f"DELETE FROM {ACME}.checks;")
+
+    def fails(db: str) -> dict[str, int]:
+        raise backup.Refused("out of shared memory")
+
+    def disk_full(path: Path, record: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(backup, "row_counts", fails)
+    monkeypatch.setattr(backup, "write_record", disk_full)
+    said: list[str] = []
+
+    report = backup.restore(directory, name, say=said.append)
+
+    assert sql(f"SELECT count(*) FROM {ACME}.checks") == "30"
+    assert backup.exists(f"{db}_before_restore")
+    assert said == [
+        f"Restored: {db} is {name} now, {db}_before_restore the database before it."
+    ]
+    assert report.splitlines() == [
+        "Not recorded which dump it was ([Errno 28] No space left on device):"
+        " make restore-undo and make restore-done work without it.",
+        "The rows could not be compared: out of shared memory",
+    ]
+
+
+def test_a_restore_stopped_while_it_compares_has_said_it_is_done(
+    db, directory, monkeypatch
+):
+    name = made(directory)
+
+    def stopped(db: str) -> dict[str, int]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(backup, "row_counts", stopped)
+    said: list[str] = []
+
+    with pytest.raises(KeyboardInterrupt):
+        backup.restore(directory, name, say=said.append)
+
+    assert said[0].startswith(f"Restored: {db} is {name} now")
+
+
+def test_a_restore_after_a_lost_disk_leaves_no_record_of_a_restore_to_undo(
+    db, directory
+):
+    name = made(directory)
+    (directory / ".restore.json").write_text('{"dump": "old", "restored_at": "x"}')
+    backup.maintenance(f"DROP DATABASE {backup.ident(db)} WITH (FORCE);")
+    said: list[str] = []
+
+    backup.restore(directory, name, say=said.append)
+
+    assert said == [f"Restored: {db} is {name} now, no {db} before it."]
+    assert not (directory / ".restore.json").exists()
+
+
 def test_a_failed_full_restore_puts_the_database_back(db, directory):
     name = made(directory)
     broken = directory / name
