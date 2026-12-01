@@ -37,4 +37,6 @@ def violated_constraint(exc: IntegrityError) -> str | None:
 
 class FixedCharField(CharField):  # type: ignore[type-arg]
     def db_type(self, connection: Any) -> str:
-        return f"char({self.max_length})"
+        # char(n) under its other name. bulk_create casts to the type cut at "(":
+        # a bare char is char(1) and truncates, a bare bpchar has no length.
+        return f"bpchar({self.max_length})"
