@@ -17,7 +17,7 @@ from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
 from core import logs, ratelimit
-from core.db import violated_constraint
+from core.db import delete_at_once, violated_constraint
 from core.errors import TooManyAttemptsError
 from orgs import services as orgs
 from orgs.models import Membership
@@ -46,6 +46,7 @@ REFRESH_TOKEN_LIFETIME = timedelta(days=30)
 MAX_SESSIONS = 10
 MAX_SESSIONS_WITH_THOSE_IN_USE = 20
 ENDED_SESSION_KEPT = timedelta(days=30)
+ACCOUNT_EVENT_KEPT = timedelta(days=90)
 RECENT_PASSWORD = timedelta(minutes=5)
 
 log = logging.getLogger(__name__)
@@ -371,6 +372,15 @@ def delete_ended_sessions(now: datetime | None = None) -> int:
         Q(revoked_at__lt=before) | Q(expires_at__lt=before)
     ).delete()
     log.info("deleted %d ended sessions", deleted)
+    return deleted
+
+
+def delete_old_account_events(now: datetime | None = None) -> int:
+    now = now or timezone.now()
+    deleted = delete_at_once(
+        AccountEvent.objects.filter(at__lt=now - ACCOUNT_EVENT_KEPT)
+    )
+    log.info("deleted %d account events", deleted)
     return deleted
 
 

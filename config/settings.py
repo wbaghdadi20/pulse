@@ -364,4 +364,8 @@ CELERY_BEAT_SCHEDULE = {
         # Every day at 03:00 UTC (CELERY_TIMEZONE).
         "schedule": crontab(hour="3", minute="0"),
     },
+    "delete-old-account-events": {
+        "task": "accounts.tasks.delete_old_account_events",
+        "schedule": crontab(hour="3", minute="5"),
+    },
 }
