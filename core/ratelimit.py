@@ -31,21 +31,34 @@ def fixed_window(key: str, limit: int, now: float | None = None) -> Decision:
     """One counter per client per clock minute; over `limit`, wait for the next minute.
 
     add() creates the counter with its expiry the first time and does nothing after;
-    incr() is a single INCR in Redis, so two requests arriving together cannot both
+    incr() ends in one INCRBY in Redis, so two requests arriving together cannot both
     read the same count. The counter outlives its minute by less than a minute.
     """
     window, elapsed = divmod(int(time.time() if now is None else now), WINDOW_S)
     counter = f"rl:{key}:{window}"
     counters.add(counter, 0, timeout=WINDOW_S)
-    count: int = counters.incr(counter)
+    try:
+        count: int = counters.incr(counter)
+    except ValueError:
+        # Expired since add(): Django's incr checks EXISTS before its INCRBY.
+        counters.add(counter, 0, timeout=WINDOW_S)
+        count = counters.incr(counter)
+    if count == 1:
+        # It may have expired between that EXISTS and the INCRBY, which made it
+        # again with no expiry.
+        counters.touch(counter, WINDOW_S)
     return Decision(allowed=count <= limit, retry_after=WINDOW_S - elapsed)
 
 
 def give_back(key: str, now: float) -> None:
     """Take back one count of fixed_window(key, ..., now): for an attempt that, once
     made, turns out not to count. Nothing if its minute's counter is gone."""
-    window = int(now) // WINDOW_S
+    counter = f"rl:{key}:{int(now) // WINDOW_S}"
     try:
-        counters.decr(f"rl:{key}:{window}")
+        left = counters.decr(counter)
     except ValueError:
-        pass
+        return
+    if left < 0:
+        # Expired between decr's EXISTS and its INCRBY, which made it again with no
+        # expiry.
+        counters.delete(counter)

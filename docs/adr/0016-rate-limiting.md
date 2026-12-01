@@ -37,8 +37,8 @@ rest of the API, each call of "check now" being an outgoing request.
 1. **`clients.redis_client()` directly.** Every API test would then need a real
    Redis, shared between parallel test workers.
 2. **Django's cache framework** (chosen). In production it is the same Redis:
-   `add` is `SET NX EX` and `incr` is `INCR`. In tests it is the in-process cache
-   the suite already uses, so the tests stay parallel-safe.
+   `add` is `SET NX EX`, and `incr` is `EXISTS`, then `INCRBY`. In tests it is the
+   in-process cache the suite already uses, so the tests stay parallel-safe.
 
 ## Decision
 
@@ -122,7 +122,7 @@ Many addresses could guess one account's password: each had its own count.
 
 | Counting wrong passwords | Gives | Costs |
 | --- | --- | --- |
-| **Increment first, give back on a right password** | attempts at once cannot exceed the limit | a right password is counted until it is given back: more than 10 right logins of one email at the same instant can get a 429; Django's `incr` and `decr` are an `EXISTS` and an `INCRBY` each, and if the key expires between them `give_back` leaves a key of -1 without expiry, kept for good: a few bytes, rare, and never read again since each key names its minute |
+| **Increment first, give back on a right password** | attempts at once cannot exceed the limit | a right password is counted until it is given back: more than 10 right logins of one email at the same instant can get a 429; Django's `incr` and `decr` are an `EXISTS` and an `INCRBY` each, so a counter can expire between the two: `fixed_window` then creates it again and counts from one, gives a counter at 1 its expiry again in case `INCRBY` made it, and `give_back` deletes a key of -1 that `INCRBY` made without expiry |
 | Count failures only, after the check | one command | 100 guesses sent together from 100 addresses all pass a count of 0 |
 | A lockout, or a growing delay kept past the minute | stops a slow guess | anyone can keep its owner out, for as long as they keep failing |
 
