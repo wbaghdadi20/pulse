@@ -1,7 +1,8 @@
 # 16. A fixed-window rate limit, counted in Redis, applied by DRF throttles
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas")
-  and 2026-11-27 (Password check, guessing limits, activity)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"),
+  2026-11-27 (Password check, guessing limits, activity) and 2026-12-01 (Review
+  follow-ups)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -172,3 +173,56 @@ When to revisit:
   `/login`'s, so a login flood still cannot block it.
 - **The HMAC key.** Signal: `DJANGO_SECRET_KEY` rotated often; each rotation only
   restarts the counts, which is harmless at a minute's window.
+
+## Amended 2026-12-01 (Review follow-ups)
+
+- **A counter that expires mid-count.** Django's `incr` and `decr` are an `EXISTS`,
+  then an `INCRBY`. A request whose minute's counter expired between `add` and
+  `incr` raised `ValueError`, a 500, on any throttled request; one that expired
+  between `incr`'s own two steps came back as 1 with no expiry, and `give_back`
+  could leave a key of -1 with no expiry. `fixed_window` now creates the counter
+  again and counts from one, gives a counter at 1 its 60 seconds again (one more
+  command per client and minute), and `give_back` deletes a key it took below
+  zero (`tests/core/test_rate_limit.py`, against Redis).
+
+| Counting safely when a counter can expire mid-count | Gives | Costs |
+| --- | --- | --- |
+| **Django's cache calls: create again on `ValueError`; delete a key taken below zero** | stays on the cache API, so the in-process test cache runs the same code | a request at the very end of a minute is counted in a counter that has just been made again, and so in no minute that is still read |
+| A Lua script: `INCR` and `EXPIRE` in one step, `DECR` only if the key exists | one atomic step, nothing to repair | code that only Redis can run: the tests' in-process cache would need a second path, and the production one would be tested only against Redis |
+- **The setting is `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE`**, as it limits wrong
+  passwords per email and per session.
+
+### Someone failing on an email keeps its owner out: still accepted
+
+Ten wrong passwords a minute on an email, from two addresses, make every login on
+it wait, the owner's right password too, for as long as they go on. An owner with
+no open session left has no way in meanwhile: Pulse has no password reset.
+
+| Letting the owner in during a flood | Gives | Costs |
+| --- | --- | --- |
+| **Nothing more: slow down, never lock (as before)** | at most 10 wrong passwords a minute on any email (20 across a minute boundary), however many addresses | the owner without an open session waits for the flood to stop |
+| A count per email and address, and a right password from an address with no recent failures on the email skips the shared count | the owner's own address gets in | every attacker address also starts with no failures: with many addresses (an IPv6 /64 is 2^64) each gets its guess checked past the shared count, so nothing bounds guesses per email any more. The password must be checked to know it is right, so the guess is spent either way |
+| An address that logged in on this email in the last N days skips the shared count | the owner's usual address gets in; no client change | an attacker behind the same address (an office, a carrier's shared NAT, a VPN exit) guesses past the shared count; a phone that changes address is not let in; a table of (email, address) logins to keep |
+| A device token, given at a successful login and sent with later logins, that skips the per-email count | a device that logged in before gets in during a flood; an attacker has no such token | clients must keep and send it; one more secret to store hashed and to expire |
+| A password reset, or an operator command that sets a password and ends the sessions | covers a forgotten or leaked password | **no help during a flood**: the owner still logs in through `/login`, whose count is taken before the password is checked, so the new password gets the 429 too |
+| A way in that hands over a session without `/login`: a reset link that logs in, or an operator command that issues a session's tokens | the owner gets in whatever the flood | a second way to obtain a session, which must be as hard to abuse as a login: a single-use link that expires in minutes, outgoing mail, or an operator who checks who is asking |
+
+OWASP's Authentication Cheat Sheet counts failures against the account rather
+than the address, and lets the forgotten-password flow log the owner in while
+an account is held. Here that is the last row, not the one before it: anything
+that ends in `/login` meets the same count. Then the device token before public
+signup. Neither is built here.
+
+When to revisit: an owner reporting a login refused with 429 during someone
+else's failures (`login_failed` events from addresses not theirs in the same
+minutes). None of these is in the MVP; each has its own trigger:
+
+- an operator command that, after checking who is asking, issues a one-time
+  recovery proof or a session: before the ERP team depends on Pulse for on-call
+  access;
+- self-service recovery for someone who lost every device: before the API is
+  reachable by outside users (signup already exists);
+- a remembered-device credential that skips the per-email count: before public
+  signup or outside users;
+- a login address's history as a risk signal: only together with that
+  credential, never as a way past the count on its own.
