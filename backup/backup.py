@@ -699,7 +699,7 @@ def restore_record(directory: Path) -> Path:
     return directory / ".restore.json"
 
 
-def restore(directory: Path, name: str) -> str:
+def restore(directory: Path, name: str, say: Callable[[str], None] = print) -> str:
     """Pulse's database is renamed aside and the dump restored into a new one, renamed
     to Pulse's once complete. A failure or an interruption puts the old one back; a
     hard kill leaves no database at all, never a half-restored one."""
@@ -738,17 +738,34 @@ def restore(directory: Path, name: str) -> str:
                     file=sys.stderr,
                 )
             raise
-        write_record(
-            restore_record(directory),
-            {"dump": name, "restored_at": utcnow().isoformat()},
+        before_it = (
+            f"{kept} the database before it" if renamed else f"no {db} before it"
         )
-        before = row_counts(kept) if renamed else None
-        report = with_names(
-            organizations_in(db), comparison(row_counts(db), before, (db, kept))
-        )
-        if renamed:
-            report += "\n\n" + given_back(db, kept)
-        return report
+        say(f"Restored: {db} is {name} now, {before_it}.")
+        lines = []
+        try:
+            if renamed:
+                write_record(
+                    restore_record(directory),
+                    {"dump": name, "restored_at": utcnow().isoformat()},
+                )
+            else:
+                restore_record(directory).unlink(missing_ok=True)
+        except OSError as exc:
+            lines.append(
+                f"Not recorded which dump it was ({exc}): make restore-undo and"
+                " make restore-done work without it."
+            )
+        try:
+            before = row_counts(kept) if renamed else None
+            report = with_names(
+                organizations_in(db), comparison(row_counts(db), before, (db, kept))
+            )
+            if renamed:
+                report += "\n\n" + given_back(db, kept)
+        except Exception as exc:  # restored already: only the report is missing
+            report = f"The rows could not be compared: {exc}"
+        return "\n".join([*lines, report])
 
 
 ACCESS = """
