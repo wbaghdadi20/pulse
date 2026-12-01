@@ -10,9 +10,19 @@ SHOP     := docker compose -f shop/compose.yaml
 # under gunicorn, on its own database.
 LOADTEST := docker compose -f compose.yaml -f loadtest/compose.loadtest.yaml
 LOCUST   := loadtest/.venv/bin/locust
+# PULSE_VERSION, exported or in .env, selects the release's files (README, _Running one_).
+ifndef PULSE_VERSION
+PULSE_VERSION := $(shell sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?PULSE_VERSION[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | tr -d "\"'")
+endif
+ifdef PULSE_VERSION
+STACK    := docker compose -f compose.yaml -f compose.release.yaml
+SHOP     := :
+else
+STACK    := $(DEV)
+endif
 # A new container of the backup service for one command: it alone mounts the dumps'
 # volume. Compose starts Postgres first if it is not running.
-BACKUP   := $(DEV) run --rm backup python3 backup.py
+BACKUP   := $(STACK) run --rm backup python3 backup.py
 
 SERVICE  ?= api
 DB       ?=
@@ -70,7 +80,7 @@ define confirmed
 endef
 
 define pulse_stopped
-@test -z "$$($(DEV) ps --quiet api worker beat)" || { echo "api, worker or beat is running: make down first"; exit 1; }
+@test -z "$$($(STACK) ps --quiet api worker beat)" || { echo "api, worker or beat is running: make down first"; exit 1; }
 endef
 
 .DEFAULT_GOAL := help
@@ -86,19 +96,19 @@ endef
 help: ## List the targets
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  make %-26s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-up: ## Start Pulse and shop for development (also the way back from a load test)
+up: ## Start Pulse and shop for development (also the way back from a load test); with PULSE_VERSION set, the release, without shop
 	@test -f .env || { echo "No .env yet: README, Quick start, steps 2 and 3"; exit 1; }
 	docker network inspect pulse-targets > /dev/null 2>&1 || docker network create pulse-targets
-	$(DEV) run --build --rm api python manage.py migrate_all
-	$(DEV) up -d --build --wait
+	$(STACK) run --build --rm api python manage.py migrate_all
+	$(STACK) up -d --build --wait
 	$(SHOP) up -d --build --wait
 
 down: ## Stop Pulse and shop (database data is kept)
 	$(SHOP) down
-	$(DEV) down
+	$(STACK) down
 
 migrate: ## Apply migrations to public, the template schema and every organization
-	$(DEV) exec api python manage.py migrate_all
+	$(STACK) exec api python manage.py migrate_all
 
 migrate-orgs-back: ## With every process stopped, undo the orgs migrations after TO: make migrate-orgs-back TO=0005. Undo: make up
 	@test -n "$(TO)" || { echo "Name the migration to go back to: make migrate-orgs-back TO=0005"; exit 1; }
@@ -121,7 +131,7 @@ end-sessions: ## End every session, everyone logs in again: after changing a lea
 	$(DEV) exec api python manage.py end_sessions
 
 logs: ## Follow one service's log: make logs SERVICE=worker
-	$(DEV) logs -f $(SERVICE)
+	$(STACK) logs -f $(SERVICE)
 
 psql: ## Open psql on Pulse's database, or another: make psql DB=pulse_loadtest
 	$(DEV) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$(if $(DB),$(DB),$$POSTGRES_DB)"'
@@ -145,11 +155,11 @@ backups: ## The dumps, oldest first, with their time and size
 # the owner of the folder it lands in.
 backup-export: ## Copy the dumps a folder of this machine lacks into it, for the copy kept elsewhere: make backup-export DIR=<folder>
 	@test -d "$(DIR)" || { echo "DIR=<an existing folder> is needed"; exit 1; }
-	$(DEV) run --rm --no-deps --user root --volume "$(abspath $(DIR)):/export" backup python3 backup.py export /export
+	$(STACK) run --rm --no-deps --user root --volume "$(abspath $(DIR)):/export" backup python3 backup.py export /export
 
 backup-import: ## Copy one dump from elsewhere into the backups volume: make backup-import FILE=<path of a .dump>
 	@test -f "$(FILE)" || { echo "FILE=<path of a .dump on this machine> is needed"; exit 1; }
-	$(DEV) run --rm --no-deps --user root --volume "$(abspath $(dir $(FILE))):/import:ro" backup python3 backup.py import '/import/$(notdir $(FILE))'
+	$(STACK) run --rm --no-deps --user root --volume "$(abspath $(dir $(FILE))):/import:ro" backup python3 backup.py import '/import/$(notdir $(FILE))'
 
 restore-check: ## Restore a dump into a new database, compare its rows with Pulse's, drop it: make restore-check FILE=<dump>
 	$(require_file)
@@ -170,8 +180,8 @@ restore-done: ## What dropping the database from before make restore means; CONF
 	$(BACKUP) restore-done $(if $(filter yes,$(CONFIRM)),--confirm)
 
 restore-clear-redis: ## After make restore, before make up: stop api, worker and beat, and empty the task queue, the cache and the locks in Redis
-	$(DEV) stop api worker beat
-	$(DEV) run --rm api python manage.py flush_redis
+	$(STACK) stop api worker beat
+	$(STACK) run --rm api python manage.py flush_redis
 
 restore-tenant: ## The plan for restoring one organization into the running database: make restore-tenant FILE=<dump> ORG_ID=<public id>; CONFIRM=yes applies it
 	$(require_file)
