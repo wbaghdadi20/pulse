@@ -169,7 +169,9 @@ and a way to notice a copy being used.
 
 ## Amended 2026-11-27 (Logout and session list)
 
-A person can now end their own sessions, and the tables stop growing.
+A person can now end their own sessions, and ended sessions no longer pile up.
+(The used refresh tokens of an open session still do, until the session is
+deleted: see "Review follow-ups".)
 
 - `POST /logout` ends the access token's session; `POST /logout/all` every session
   of the caller, this one included; `DELETE /me/sessions/<id>` one of them, the
@@ -464,3 +466,117 @@ the worker's `deleted N account events` line), or one person above 100,000
 events (`SELECT user_id, count(*) FROM account_events GROUP BY 1 ORDER BY 2 DESC
 LIMIT 5`): then an index on `at`, or fewer `login_failed` rows a person (one per
 address and minute); a person or a regulator asking for a different period.
+
+### The used refresh tokens of an open session are kept
+
+Every refresh leaves its used token's row, and the rows go with the session, 30
+days after it ends. A client in constant use refreshes once per access token,
+every 15 minutes at the default `PULSE_JWT_TTL_SECONDS` of 900, and adds 96 a
+day: about 2,880 rows in a 30-day session. Measured on 2,880 rows after `VACUUM
+FULL`, without `replaced_by_id`: 295.8 bytes a row with its indexes, so about
+0.85 MB for such a session, held at most 60 days.
+
+The 2,880 is that workload's estimate, not a bound. The access token's lifetime
+sets how long a client in constant use can go between refreshes; nothing sets a
+minimum, and every refresh is a row. Nothing caps a session's rows but the rate
+of its refreshes: the general limit, `PULSE_RATE_LIMIT_PER_MINUTE`, holds one
+address to 60 requests a minute, about 2.6 million rows in 30 days (about 770 MB
+at the measured size), and each further address adds as much.
+
+Those rows are what reuse detection matches. Deleting a session's used tokens
+older than N days, while it is open, changes what a late replay does:
+
+- a thief replays a token used more than N days ago, after the daily run has
+  deleted it: today the session ends and `refresh_reused` is written; then a
+  plain 401 and nothing recorded. The thief gets nothing either way; only the
+  signal is lost.
+- a thief who used a stolen token first holds the live chain; the owner's
+  client, back more than N days after that use, once the daily run has deleted
+  it, sends its copy: today that is a reuse and the thief's session ends; then
+  the owner gets a plain 401, logs in again, and **the thief's session lives
+  on** until its 30 days end. That is the case reuse detection exists for (RFC
+  9700 §4.14.2: the server keeps "information about the relationship" of the
+  invalidated tokens).
+
+A shorter N does not miss every theft. Whether the second presentation of a
+copied token is still caught depends on the time between the two presentations
+and on when the daily deletion runs: it is still a reuse, and the session ends,
+if it comes before the first daily run more than N days after the first
+presentation; after that run, it is a plain 401. Any N shorter than the
+session's 30 days therefore loses the owners whose copy comes back after that
+run, the second case above, and N of 30 days deletes nothing before the
+session's own deletion. So the rows stay.
+
+| The used tokens of an open session | Gives | Costs |
+| --- | --- | --- |
+| **Kept until the session is deleted** | every replay of a token of an open session ends it | about 2,880 rows, about 0.85 MB, for a session refreshed every 15 minutes, held at most 60 days; more for a client that refreshes sooner |
+| Deleted once used more than N days ago | about 96 × N rows a session refreshed every 15 minutes | an owner whose copy comes back after the first daily run more than N days after a thief's use can no longer end the thief's session by refreshing |
+| The tokens of an ended session deleted at the next daily run, its row kept 30 days | no token outlives its session's end by more than a day; no detection lost, an ended session has nothing to detect | the refresh times of an ended session are gone when a theft is looked into |
+| One row a session: the token carries the session and a generation, checked with an HMAC | no growth at all | a token that can be checked only with a key, which the option of hashing it was chosen to avoid |
+
+When to revisit: `pg_total_relation_size('refresh_tokens')` above 1 GB, or a
+session holding more than twice what 30 days of one refresh per access token
+make, 2 × 2,592,000 / `PULSE_JWT_TTL_SECONDS` (5,760 at the default 900 s): a
+client refreshing far more often than it must (`SELECT session_id, count(*) FROM
+refresh_tokens GROUP BY 1 ORDER BY 2 DESC LIMIT 5`). Then first delete an ended
+session's tokens at the next daily run (the third row), which costs no
+detection; then, for clients that are scripts, a credential of their own that
+does not rotate.
+
+### Token answers carry `Cache-Control: no-store` only
+
+RFC 6749 §5.1 asks a token endpoint for `Pragma: no-cache` too. RFC 9111 §5.4
+deprecates `Pragma`, and says its meaning in responses was never specified;
+OAuth 2.1 (draft 17, §3.2.3) asks only for `Cache-Control: no-store`. Pulse is
+not an OAuth server. Its token answers are answers to `POST`, which a cache may
+store only with explicit freshness and a matching `Content-Location` (RFC 9110
+§9.3.3), and Pulse sends neither.
+
+| Headers on a token answer | Gives | Costs |
+| --- | --- | --- |
+| **`Cache-Control: no-store`** | what RFC 9111 and OAuth 2.1 ask for | a reviewer reading RFC 6749 expects `Pragma` too |
+| Add `Pragma: no-cache` | the letter of RFC 6749 | a deprecated header whose meaning in a response was never defined, on three answers and in their API docs |
+
+When to revisit: a client or a proxy in front of Pulse that is known to cache
+token answers despite `no-store`.
+
+### Considered and not done for the MVP
+
+Raised in review and left out on purpose. Each comes back on its trigger:
+
+- **Remembered-device credentials** that let a device which logged in before
+  skip the per-email count: before public signup or outside users.
+- **A login address's history as a risk signal**: only together with
+  remembered devices, never as a way past the count on its own (ADR 0016,
+  amendment "Review follow-ups").
+- **Metrics** for refresh volume, the size of `refresh_tokens` and its indexes,
+  the cleanup's lag, and the share of token rows that belong to ended sessions:
+  when the token table or its cleanup nears its operating budget. The first step
+  then is to delete ended sessions' token rows (the third row of the table on
+  used refresh tokens above).
+- **A new refresh-token format** (the last row of that table): only if open
+  sessions still dominate the table's cost once those metrics exist and ended
+  sessions' token rows are gone.
+- **Self-service recovery** for someone who lost every device: before the API is
+  reachable by outside users (signup already exists).
+- **Operator-assisted recovery**, an operator command that, after checking who
+  is asking, issues a one-time recovery proof or a session: before the ERP team
+  depends on Pulse for on-call access.
+
+### Not done here
+
+- **The session on account events.** A `session_id` on `logout` (and on `login`,
+  `reauth` and `refresh_reused`) would show which device an event was about. It
+  is a new field in `GET /me/activity`, one `logout/all` would need one event a
+  session to fill, and the id outlives its session's deletion. Signal: a client
+  that shows the activity next to the session list, or a person asking which
+  device a logout ended.
+- **Inactivity expiry**, which RFC 9700 §4.14.2 asks for ("Refresh tokens SHOULD
+  expire if the client has been inactive for some time"). Accepted for now: a
+  refresh token copied from a device that is then left unused works until its
+  session's 30 days end, unless its owner ends that session. Signal: a theft found
+  where the copied token was used after the owner's last refresh by more than a
+  week (`refresh_reused` never fires for it, so the sign is a session in
+  `GET /me/sessions` the owner does not recognise), or outside users. Proposed as
+  a ticket of its own, with ending a session after many wrong `/reauth`
+  passwords.
