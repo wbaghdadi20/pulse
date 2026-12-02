@@ -598,3 +598,25 @@ one `DELETE`, and their tests count every statement.
 
 When to revisit: a receiver that must see these deletions (an audit of deleted
 sessions, say), or a Django release that changes `_raw_delete`.
+
+### The session list and the activity are not stored either
+
+`GET /me/sessions` holds the labels of a person's devices, and `GET /me/activity`
+the addresses their logins and failures came from. Both now answer
+`Cache-Control: no-store`, as the token answers do. A shared cache already may
+not answer a request carrying `Authorization` from what it stored (RFC 9111
+§3.5), but a private one, a browser's or an HTTP library's, may still write the
+answer to disk, where it outlives the logout.
+
+| Caching of the two lists | Gives | Costs |
+| --- | --- | --- |
+| **`no-store`** | no cache, private or shared, keeps the devices and addresses | every read goes to Pulse; both are small and read seldom |
+| `private, no-cache` | a browser may keep the answer and must ask again before using it | the answer stays on the device's disk after the logout |
+| No header, as before | nothing to send | what a cache keeps is left to its defaults |
+| `no-store` on every answer that needs a token | one rule, and `GET /me/organizations` covered too | a header on answers that hold no device or address (monitors, incidents, an organization's names and roles), and an exception to write the day one of them should be cached |
+
+When to revisit: another endpoint that shows devices, addresses or other
+personal data, which gets the same header, or, past two or three of them, the
+rule for every answer that needs a token; a client that needs these lists
+offline, such as a mobile app showing the last known sessions, which then gets
+`private` with a short `max-age`.

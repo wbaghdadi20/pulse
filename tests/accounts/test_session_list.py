@@ -130,6 +130,13 @@ def test_the_list_writes_nothing(walid):
     assert AccountEvent.objects.filter(action="logout").count() == 0
 
 
+def test_no_cache_keeps_the_list(bob):
+    response = with_token(services.start_session(bob, "Firefox")).get("/me/sessions")
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+
+
 # DELETE /me/sessions/<id>
 
 
