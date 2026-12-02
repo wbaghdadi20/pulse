@@ -61,14 +61,14 @@ def test_the_callers_events_newest_first_with_exactly_four_fields(bob):
 
 
 def test_only_the_callers_own_events(bob):
-    walid = User.objects.create_user("walid@example.com")
-    event(walid, "login", 1, address="198.51.100.66", request_id="walids")
+    alice = User.objects.create_user("alice@example.com")
+    event(alice, "login", 1, address="198.51.100.66", request_id="alices")
     client = client_of(bob)
 
     body = client.get("/me/activity").json()
 
     assert body["count"] == 1
-    assert "walids" not in str(body) and "198.51.100.66" not in str(body)
+    assert "alices" not in str(body) and "198.51.100.66" not in str(body)
 
 
 def test_the_same_events_whichever_organization_the_caller_is_in(bob, globex):

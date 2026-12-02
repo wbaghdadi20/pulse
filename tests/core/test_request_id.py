@@ -139,7 +139,7 @@ def test_no_password_token_or_query_string_reaches_the_logs(anon, user, logged):
 
     anon.post(
         "/login?next=SECRET-IN-QUERY",
-        {"email": "walid@example.com", "password": "SECRET-PASSWORD"},
+        {"email": "alice@example.com", "password": "SECRET-PASSWORD"},
     )
     anon.get("/monitors/?after=SECRET-IN-QUERY", HTTP_AUTHORIZATION=f"Bearer {token}")
 

@@ -23,7 +23,7 @@ from tests.orgs.test_slugs import HOSTILE
 pytestmark = pytest.mark.django_db
 
 SIGNUP = {
-    "email": "walid@example.com",
+    "email": "alice@example.com",
     "password": "correct horse battery",
     "organization_name": "Initech",
     "slug": "initech",

@@ -19,8 +19,8 @@ FIELDS = {"id", "label", "created_at", "last_used_at", "expires_at", "current"}
 
 
 @pytest.fixture
-def walid() -> User:
-    return User.objects.create_user("walid@example.com")
+def alice() -> User:
+    return User.objects.create_user("alice@example.com")
 
 
 @pytest.fixture
@@ -46,10 +46,10 @@ def used(issued: services.Issued, minutes_ago: int) -> None:
 # GET /me/sessions
 
 
-def test_the_list_shows_the_callers_open_sessions_most_recently_used_first(walid):
-    laptop = services.start_session(walid, "Firefox on the laptop")
-    phone = services.start_session(walid, "Pulse for Android")
-    tablet = services.start_session(walid, "Safari on the tablet")
+def test_the_list_shows_the_callers_open_sessions_most_recently_used_first(alice):
+    laptop = services.start_session(alice, "Firefox on the laptop")
+    phone = services.start_session(alice, "Pulse for Android")
+    tablet = services.start_session(alice, "Safari on the tablet")
     used(laptop, minutes_ago=1)
     used(phone, minutes_ago=30)
     used(tablet, minutes_ago=10)
@@ -67,8 +67,8 @@ def test_the_list_shows_the_callers_open_sessions_most_recently_used_first(walid
     assert [s["current"] for s in body] == [False, False, True]
 
 
-def test_each_session_shows_its_id_times_and_label(walid):
-    laptop = services.start_session(walid, "Firefox on the laptop")
+def test_each_session_shows_its_id_times_and_label(alice):
+    laptop = services.start_session(alice, "Firefox on the laptop")
     session = session_of(laptop)
 
     (shown,) = with_token(laptop).get("/me/sessions").json()
@@ -83,8 +83,8 @@ def test_each_session_shows_its_id_times_and_label(walid):
     }
 
 
-def test_the_list_shows_nobody_elses_sessions(walid, bob):
-    laptop = services.start_session(walid)
+def test_the_list_shows_nobody_elses_sessions(alice, bob):
+    laptop = services.start_session(alice)
     services.start_session(bob)
     services.start_session(bob)
 
@@ -93,21 +93,21 @@ def test_the_list_shows_nobody_elses_sessions(walid, bob):
     assert [s["id"] for s in body] == [str(session_of(laptop).pk)]
 
 
-def test_the_list_leaves_out_revoked_and_expired_sessions(walid):
-    phone = services.start_session(walid)
-    revoked = services.start_session(walid)
+def test_the_list_leaves_out_revoked_and_expired_sessions(alice):
+    phone = services.start_session(alice)
+    revoked = services.start_session(alice)
     Session.objects.filter(pk=session_of(revoked).pk).update(revoked_at=timezone.now())
-    services.start_session(walid, now=timezone.now() - timedelta(days=31))
+    services.start_session(alice, now=timezone.now() - timedelta(days=31))
 
     body = with_token(phone).get("/me/sessions").json()
 
     assert [s["id"] for s in body] == [str(session_of(phone).pk)]
 
 
-def test_the_list_is_one_query_after_the_token_check(walid):
-    phone = services.start_session(walid)
+def test_the_list_is_one_query_after_the_token_check(alice):
+    phone = services.start_session(alice)
     for _ in range(4):
-        services.start_session(walid)
+        services.start_session(alice)
     client = with_token(phone)
 
     with CaptureQueriesContext(connection) as queries:
@@ -120,8 +120,8 @@ def test_the_list_is_one_query_after_the_token_check(walid):
     assert all('FROM "sessions"' in sql for sql in statements), statements
 
 
-def test_the_list_writes_nothing(walid):
-    phone = services.start_session(walid)
+def test_the_list_writes_nothing(alice):
+    phone = services.start_session(alice)
     before = session_of(phone).last_used_at
 
     with_token(phone).get("/me/sessions")
@@ -140,8 +140,8 @@ def test_no_cache_keeps_the_list(bob):
 # DELETE /me/sessions/<id>
 
 
-def test_ending_one_session_stops_its_tokens_and_keeps_the_others(walid):
-    laptop, phone = services.start_session(walid), services.start_session(walid)
+def test_ending_one_session_stops_its_tokens_and_keeps_the_others(alice):
+    laptop, phone = services.start_session(alice), services.start_session(alice)
 
     response = with_token(phone).delete(f"/me/sessions/{session_of(laptop).pk}")
 
@@ -158,20 +158,20 @@ def test_ending_one_session_stops_its_tokens_and_keeps_the_others(walid):
     ]
 
 
-def test_ending_a_session_writes_one_logout_event(walid):
-    laptop, phone = services.start_session(walid), services.start_session(walid)
+def test_ending_a_session_writes_one_logout_event(alice):
+    laptop, phone = services.start_session(alice), services.start_session(alice)
 
     with_token(phone, REMOTE_ADDR="203.0.113.7").delete(
         f"/me/sessions/{session_of(laptop).pk}"
     )
 
     (event,) = AccountEvent.objects.filter(action="logout")
-    assert event.user_id == walid.pk
+    assert event.user_id == alice.pk
     assert event.address == "203.0.113.7"
 
 
-def test_the_current_session_may_be_ended(walid):
-    phone = services.start_session(walid)
+def test_the_current_session_may_be_ended(alice):
+    phone = services.start_session(alice)
     client = with_token(phone)
 
     assert client.delete(f"/me/sessions/{session_of(phone).pk}").status_code == 204
@@ -179,8 +179,8 @@ def test_the_current_session_may_be_ended(walid):
     assert client.get("/me/sessions").status_code == 401
 
 
-def test_someone_elses_session_answers_404_and_stays_open(walid, bob):
-    phone = services.start_session(walid)
+def test_someone_elses_session_answers_404_and_stays_open(alice, bob):
+    phone = services.start_session(alice)
     bobs = services.start_session(bob)
     unknown = with_token(phone).delete(f"/me/sessions/{uuid.uuid4()}")
 
@@ -194,10 +194,10 @@ def test_someone_elses_session_answers_404_and_stays_open(walid, bob):
     assert not AccountEvent.objects.filter(action="logout").exists()
 
 
-def test_an_ended_session_answers_404(walid):
-    phone = services.start_session(walid)
-    laptop = services.start_session(walid)
-    old = services.start_session(walid, now=timezone.now() - timedelta(days=31))
+def test_an_ended_session_answers_404(alice):
+    phone = services.start_session(alice)
+    laptop = services.start_session(alice)
+    old = services.start_session(alice, now=timezone.now() - timedelta(days=31))
     client = with_token(phone)
     assert client.delete(f"/me/sessions/{session_of(laptop).pk}").status_code == 204
 
@@ -208,8 +208,8 @@ def test_an_ended_session_answers_404(walid):
 
 
 @pytest.mark.parametrize("not_an_id", ["1", "not-a-uuid", "../logout"])
-def test_an_id_that_is_not_a_uuid_answers_404(walid, not_an_id):
-    phone = services.start_session(walid)
+def test_an_id_that_is_not_a_uuid_answers_404(alice, not_an_id):
+    phone = services.start_session(alice)
 
     response = with_token(phone).delete(f"/me/sessions/{not_an_id}")
 
@@ -220,8 +220,8 @@ def test_an_id_that_is_not_a_uuid_answers_404(walid, not_an_id):
 # Without a token
 
 
-def test_the_list_and_ending_one_need_an_access_token(anon, walid):
-    laptop = services.start_session(walid)
+def test_the_list_and_ending_one_need_an_access_token(anon, alice):
+    laptop = services.start_session(alice)
 
     listed = anon.get("/me/sessions")
     ended = anon.delete(f"/me/sessions/{session_of(laptop).pk}")
@@ -230,8 +230,8 @@ def test_the_list_and_ending_one_need_an_access_token(anon, walid):
     assert session_of(laptop).revoked_at is None
 
 
-def test_a_revoked_sessions_token_cannot_list_or_end_sessions(walid):
-    laptop, phone = services.start_session(walid), services.start_session(walid)
+def test_a_revoked_sessions_token_cannot_list_or_end_sessions(alice):
+    laptop, phone = services.start_session(alice), services.start_session(alice)
     with_token(laptop).post("/logout")
 
     assert with_token(laptop).get("/me/sessions").status_code == 401

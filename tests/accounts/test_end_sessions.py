@@ -21,10 +21,10 @@ def works(access_token: str) -> bool:
 
 
 def test_every_open_session_ends_and_its_tokens_stop(anon, caplog):
-    walid, bob = (User.objects.create_user(f"{n}@example.com") for n in ("w", "b"))
-    for person in (walid, bob):
+    alice, bob = (User.objects.create_user(f"{n}@example.com") for n in ("a", "b"))
+    for person in (alice, bob):
         membership_of(person)
-    laptop, phone = services.start_session(walid), services.start_session(walid)
+    laptop, phone = services.start_session(alice), services.start_session(alice)
     bobs = services.start_session(bob)
     out = StringIO()
 
@@ -43,9 +43,9 @@ def test_every_open_session_ends_and_its_tokens_stop(anon, caplog):
 
 
 def test_an_ended_session_is_left_as_it_was_and_a_second_run_ends_nothing():
-    walid = User.objects.create_user("w@example.com")
-    services.start_session(walid)
-    services.start_session(walid, now=timezone.now() - timedelta(days=31))
+    alice = User.objects.create_user("a@example.com")
+    services.start_session(alice)
+    services.start_session(alice, now=timezone.now() - timedelta(days=31))
     call_command("end_sessions", stdout=StringIO())
     revoked_at = set(Session.objects.values_list("revoked_at", flat=True))
     out = StringIO()

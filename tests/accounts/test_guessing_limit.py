@@ -122,10 +122,10 @@ def test_an_unknown_email_is_limited_the_same_and_records_nothing(db, clock):
 
 
 def test_another_account_is_not_held_up(bob, clock):
-    User.objects.create_user("walid@example.com", "walid's own passphrase")
+    User.objects.create_user("alice@example.com", "alice's own passphrase")
     wrong_logins("bob@example.com", 11)
 
-    response = log_in("walid@example.com", "walid's own passphrase", n=70)
+    response = log_in("alice@example.com", "alice's own passphrase", n=70)
 
     assert response.status_code == 200
 
