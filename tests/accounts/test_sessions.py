@@ -21,7 +21,7 @@ from tests.conftest import TenantClient, membership_of, session_id_of
 
 pytestmark = pytest.mark.django_db
 
-EMAIL = "walid@example.com"
+EMAIL = "alice@example.com"
 PASSWORD = "correct horse battery"
 THIRTY_DAYS = 30 * 24 * 3600
 
@@ -273,8 +273,8 @@ def test_a_token_naming_another_persons_session_answers_401(anon, account):
     log_in(anon)
     bob = User.objects.create_user("bob@example.com")
     membership_of(bob)
-    walids = Session.objects.get(user=account).pk
-    forged = tokens.issue(tokens.Claims(bob.pk, walids, 1_700_000_000, "password"))
+    alices = Session.objects.get(user=account).pk
+    forged = tokens.issue(tokens.Claims(bob.pk, alices, 1_700_000_000, "password"))
 
     assert with_token(forged).get("/monitors/").status_code == 401
     assert with_token(forged).get("/me/organizations").status_code == 401
@@ -306,11 +306,11 @@ def test_a_revoked_session_of_a_non_member_is_401_not_404(anon, account, globex)
 def test_deleting_a_user_in_sql_deletes_their_sessions_tokens_and_events():
     """In the database, not only in Django: make restore-tenant-undo deletes users
     with SQL, after their memberships."""
-    walid = User.objects.create_user(EMAIL, PASSWORD)
-    services.start_session(walid)
+    alice = User.objects.create_user(EMAIL, PASSWORD)
+    services.start_session(alice)
 
     with connection.cursor() as cursor:
-        cursor.execute("DELETE FROM users WHERE id = %s", [walid.pk])
+        cursor.execute("DELETE FROM users WHERE id = %s", [alice.pk])
 
     assert not Session.objects.exists()
     assert not RefreshToken.objects.exists()

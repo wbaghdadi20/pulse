@@ -7,7 +7,7 @@ from tests.conftest import membership_of
 
 pytestmark = pytest.mark.django_db
 
-EMAIL = "walid@example.com"
+EMAIL = "alice@example.com"
 PASSWORD = "correct horse battery"
 
 
@@ -31,7 +31,7 @@ def test_login_returns_a_token_that_opens_the_api(anon, account, settings):
 
 
 def test_the_email_is_matched_whatever_its_case(anon, account):
-    response = anon.post("/login", {"email": "Walid@Example.com", "password": PASSWORD})
+    response = anon.post("/login", {"email": "Alice@Example.com", "password": PASSWORD})
 
     assert response.status_code == 200
 

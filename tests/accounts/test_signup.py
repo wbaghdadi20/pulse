@@ -11,7 +11,7 @@ from orgs.models import Organization
 pytestmark = pytest.mark.django_db
 
 CREDENTIALS = {
-    "email": "walid@example.com",
+    "email": "alice@example.com",
     "password": "correct horse battery",
     "organization_name": "Initech",
     "slug": "initech",
@@ -26,7 +26,7 @@ def test_signup_creates_the_account_and_returns_it_without_the_password(anon):
     org = Organization.objects.get(slug="initech")
     assert response.json() == {
         "id": user.pk,
-        "email": "walid@example.com",
+        "email": "alice@example.com",
         "created_at": user.created_at.isoformat().replace("+00:00", "Z"),
         "organization": {
             "organization_id": str(org.public_id),
@@ -46,12 +46,12 @@ def test_the_password_is_stored_as_an_argon2_hash(anon):
 
 
 def test_the_email_is_stored_in_lowercase(anon):
-    anon.post("/signup", {**CREDENTIALS, "email": "Walid@Example.COM"}, format="json")
+    anon.post("/signup", {**CREDENTIALS, "email": "Alice@Example.COM"}, format="json")
 
-    assert User.objects.get().email == "walid@example.com"
+    assert User.objects.get().email == "alice@example.com"
 
 
-@pytest.mark.parametrize("email", ["walid@example.com", "WALID@example.com"])
+@pytest.mark.parametrize("email", ["alice@example.com", "ALICE@example.com"])
 def test_an_email_can_sign_up_once_whatever_its_case(anon, email):
     anon.post("/signup", CREDENTIALS, format="json")
 
@@ -65,7 +65,7 @@ def test_an_email_can_sign_up_once_whatever_its_case(anon, email):
 
 @pytest.mark.parametrize(
     "password",
-    ["short1!", "password", "1234567890", "walid@example.com", "x" * 129],
+    ["short1!", "password", "1234567890", "alice@example.com", "x" * 129],
     ids=["too short", "too common", "only digits", "same as the email", "too long"],
 )
 def test_a_weak_password_is_rejected(anon, password):
@@ -102,4 +102,4 @@ def test_a_missing_or_malformed_field_is_a_400_on_that_field(anon, body, field):
 
 def test_the_database_refuses_an_email_that_is_not_lowercase():
     with pytest.raises(IntegrityError), transaction.atomic():
-        User.objects.bulk_create([User(email="Walid@example.com", password="!")])
+        User.objects.bulk_create([User(email="Alice@example.com", password="!")])

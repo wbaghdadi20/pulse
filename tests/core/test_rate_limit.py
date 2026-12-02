@@ -154,7 +154,7 @@ def test_giving_back_to_a_counter_that_expires_meanwhile_leaves_no_key(
 
 # Every request of a test lands in the same window (tests/conftest.py).
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("one_clock_minute")]
-WRONG = {"email": "walid@example.com", "password": "not-the-password"}
+WRONG = {"email": "alice@example.com", "password": "not-the-password"}
 
 
 def test_the_sixth_login_in_a_minute_is_a_429_with_retry_after(anon, settings):
