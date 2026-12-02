@@ -1,6 +1,6 @@
 # 29. Backups: a daily pg_dump of the whole database, kept a week, restored by make targets
 
-- Status: accepted
+- Status: accepted, amended 2026-12-01 (after review) and 2026-12-02 (sessions)
 - Date: 2026-11-27 (Backups and a tried restore)
 
 ## Context
@@ -353,3 +353,30 @@ Declined for now: one stack per host, and dumps reach another host only by hand.
   schema, or move to WAL archiving (above).
 - **A shared model holding an account or an organization lands**: its test fails;
   restore its rows with the organization, or leave them out there, with the reason.
+
+## Amended 2026-12-02: sessions
+
+Sessions ([ADR 0030](0030-sessions.md)) add three shared tables holding an
+account's rows: `sessions`, `refresh_tokens` and `account_events`.
+
+**A full restore** brings them back as the dump had them: a session ended after the
+dump is open again, and a refresh token used since works once more. A7 of the
+runbook runs `make end-sessions` right after `make up`, and everyone logs in again.
+Not earlier: it runs in the `api` container, and a dump from before sessions has no
+`sessions` table until `migrate_all`.
+
+| An account a restore of one organization brings back | Gives | Costs |
+| --- | --- | --- |
+| **Without its sessions, refresh tokens and account events; the undo's delete of the account takes those made since with it (`ON DELETE CASCADE`)** | no session or refresh token from before the dump works again; `backup.py` unchanged | the account's activity from before the dump is gone; it logs in again |
+| With them | its activity comes back | the sessions open in the dump open again, with refresh tokens someone may still hold |
+
+`tests/orgs/test_backup_shared_tables.py` names the three tables as left out, and
+checks their cascade.
+
+### When to revisit
+
+- **Someone needs an account's activity from before a restore** (an investigation
+  that spans it): restore its `account_events` with it, never its sessions.
+- **The seconds between `make up` and `make end-sessions` matter** (a theft known at
+  the time of the restore): end the sessions in the restored database before Pulse
+  starts, as a step of `make restore`.

@@ -136,7 +136,7 @@ release-check: ## Before tagging: is TAG the API version in docs/openapi.yaml? m
 	$(DEV) exec api python .github/release_version.py $(TAG)
 
 end-sessions: ## End every session, everyone logs in again: after changing a leaked PULSE_JWT_SECRET, or a theft
-	$(DEV) exec api python manage.py end_sessions
+	$(STACK) exec api python manage.py end_sessions
 
 logs: ## Follow one service's log: make logs SERVICE=worker
 	$(STACK) logs -f $(SERVICE)
