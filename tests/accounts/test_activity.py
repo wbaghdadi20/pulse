@@ -140,6 +140,13 @@ def test_without_a_token_it_is_401(db):
     assert TenantClient().get("/me/activity").status_code == 401
 
 
+def test_no_cache_keeps_it(bob):
+    response = client_of(bob).get("/me/activity")
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+
+
 def test_a_login_a_failure_a_reauth_and_a_logout_all_show_up(bob):
     anon = TenantClient(REMOTE_ADDR="203.0.113.5")
     body = {"email": "bob@example.com", "password": "not it"}
