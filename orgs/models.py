@@ -25,8 +25,8 @@ class Organization(TenantMixin):  # type: ignore[misc]
     public_id = models.UUIDField(default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
-    # orgs.services.create_organization creates the schema, so that its error is
-    # the one raised, not the library's cleanup failing after it.
+    # orgs.template.clone_into creates the schema, so that its error is the one
+    # raised, not the library's cleanup failing after it.
     auto_create_schema = False
     # The template holds no rows worth copying; NODATA makes sure none are.
     clone_mode = "NODATA"

@@ -46,17 +46,9 @@ def create_organization(name: str, slug: str) -> Organization:
         if lookup.slug_is_held(slug):
             raise SlugTaken(slug)
         with transaction.atomic(), bounded_lock_waits():
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "SELECT pg_advisory_xact_lock_shared(%s)", [template.TEMPLATE_LOCK]
-                )
-                cursor.execute(
-                    "SELECT pg_advisory_xact_lock(%s)", [template.CLONE_LOCK]
-                )
-            template.check_template()
+            template.lock_for_clone()
             org = _insert(name, slug)
-            org.create_schema(verbosity=0)
-            template.restore_constraint_names(org.schema_name)
+            template.clone_into(org)
     return org
 
 
