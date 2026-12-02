@@ -12,6 +12,7 @@ from django.db.migrations.loader import MigrationLoader
 from psycopg import sql
 
 from .errors import TemplateNotReady
+from .models import Organization
 
 TEMPLATE_SCHEMA: str = settings.TENANT_BASE_SCHEMA
 # Held exclusively while the template is migrated and shared by every clone, so the
@@ -22,6 +23,20 @@ TEMPLATE_LOCK = 7_011_984
 CLONE_LOCK = 7_011_985
 
 log = logging.getLogger(__name__)
+
+
+def lock_for_clone() -> None:
+    """Until the caller's transaction ends, the template cannot be migrated and no
+    other clone runs; then refuse a template that does not match the code."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock_shared(%s)", [TEMPLATE_LOCK])
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CLONE_LOCK])
+    check_template()
+
+
+def clone_into(org: Organization) -> None:
+    org.create_schema(verbosity=0)
+    restore_constraint_names(org.schema_name)
 
 
 def migrate_template(verbosity: int = 0) -> None:
@@ -140,6 +155,6 @@ def restore_constraint_names(schema: str) -> int:
     return len(renames)
 
 
-def _compose(template: LiteralString, *identifiers: str) -> str:
+def _compose(statement: LiteralString, *identifiers: str) -> str:
     """SQL with each {} an identifier, quoted by psycopg: never an f-string."""
-    return sql.SQL(template).format(*map(sql.Identifier, identifiers)).as_string()
+    return sql.SQL(statement).format(*map(sql.Identifier, identifiers)).as_string()
