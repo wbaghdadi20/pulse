@@ -211,6 +211,81 @@ are JSON, never Django's HTML pages, except with `DEBUG` on: an unknown path, a
 refused request and an unhandled error then get Django's debug pages. An unknown
 slug is JSON either way.
 
+**Planned: who may do what inside an organization.** Decided by the project
+owner (the two scopes of roles on 2026-12-01, the rest on 2026-12-02) in [ADR 0034](docs/adr/0034-teams.md), [ADR 0035](docs/adr/0035-roles-in-two-scopes.md) and
+[ADR 0036](docs/adr/0036-visibility-inside-an-organization.md), not built:
+everything above this paragraph is how Pulse works today. The plan replaces "a
+member reaches only the monitors assigned to them" with teams and two kinds of
+role, an organization role (owner, admin, member) and a role in each team
+(lead, member).
+
+Who reads what: **every member reads everything in the organization**, its teams
+and their rosters (membership id, email, role) and every monitor with its URL,
+assertions, checks, counts and incidents. Every read goes through one function,
+so a per-team "members only" switch can be added later; it is not built. The
+organization stays the wall: another organization's rows are in another schema,
+and its ids answer 404 as today. A client whose staff must log in gets an
+organization of its own, never a team in the company's.
+
+Because every member reads every URL:
+
+- A monitor URL with a user name or password (`https://user:password@host/`) is
+  refused with a 400 on `url`, and a data migration refuses to run while an
+  existing monitor has one, naming each. The `url` help text says every member
+  reads the URL and a token must not be put in it; a token in a query string
+  cannot be told from an ordinary parameter, so it is warned against, not
+  refused.
+- Every credential field added later (headers, passwords for authenticated
+  checks) is write-only: never returned (a `"set": true` marker instead), kept
+  when an update sends `null`, never logged or sent in an alert, encrypted at
+  rest, and no role can reveal it.
+
+Who may change what:
+
+| Who | May change |
+| --- | ---------- |
+| The owner | everything; alone: inviting, promoting, demoting or removing an admin, transferring ownership, deleting or restoring the organization |
+| An admin | everything else, in every team: teams, leads, members and invites, every monitor, moving a monitor to another team, the organization's destinations. With the owner, alone: the monitors in no team, which are the organization's |
+| A team's lead | the team's members (not its leads) and default thresholds; its monitors, including deleting, setting their contact, making one public, renaming a public one, opening an incident by hand on a public one, maintenance more than 24 hours ahead, and choosing and testing their alert destinations |
+| A team's member | the team's monitors: create, change (their thresholds and expected status included), check now, maintenance up to 24 hours ahead, an incident by hand on one that is not public, and, once built, acknowledging incidents |
+| A member in no team | nothing but stepping down as a monitor's contact, and their personal destinations |
+
+- A refused change on a monitor the caller can read is 403 `{"detail": "Your
+  role does not allow this.", "code": "role_not_allowed"}`.
+- The attack of this section, changing a colleague's monitor by its id, stays
+  closed inside the services: every service that changes a monitor takes the
+  caller and checks its own action against the caller's roles before writing,
+  so a view can neither skip the check nor name the wrong action. The tenancy
+  test gains a fourth caller, a member of the organization in no team, who must
+  get 403 on every `POST`, `PUT`, `PATCH` and `DELETE` of every route under
+  `/t/<slug>/` except a written list (leaving a team, stepping down as a
+  monitor's contact, personal destinations); a per-role test built from a map
+  of routes to actions, on a team's monitor and on one in no team, fails a
+  route checked for the wrong action.
+- A monitor's `contact` (today's assignee, renamed) is the person to ask and
+  grants nothing: being a monitor's contact gives no right over it.
+- Maintenance as a way to silence a monitor. A `maintenance_until` years ahead
+  switches the monitor's incidents off as surely as deleting it. A team member
+  may set it at most 24 hours ahead; a lead or above further; nobody more than
+  92 days ahead (400), which also catches a mistyped year. The 24-hour limit
+  stops mistakes, not a member set on silencing a monitor: the role also lets
+  them change its URL, its interval or its expected status. What makes any such
+  silence visible is the audit entry (who, the old end, the new end, once audit
+  recording is built), the public page, which shows `maintenance`, and
+  `?in_maintenance=true` for members. Checks run during maintenance are still
+  stored, marked as such, and left out of uptime with the maintenance share
+  shown next to it, so a long window cannot quietly raise the figure
+  ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)).
+- Roles are read from the database on every request, as the membership is
+  today: a demoted lead loses the lead's powers from their next request.
+- Given away, on purpose: every member reads every monitor's URL and
+  assertions and every roster; a lead adds people by email and so learns
+  whether an email belongs to a member; a refused change confirms, inside the
+  organization only, that a monitor exists. The whole table, one row per
+  action, is in the design,
+  [docs/design/teams-roles-and-signals.md](docs/design/teams-roles-and-signals.md),
+  4.3 and 4.4.
+
 ## 3. Making Pulse call internal addresses (SSRF)
 
 **Attack.** Pulse's job is to request URLs users give it, and it does so from
@@ -624,6 +699,33 @@ they have seen in a token. So:
 A person who thinks one of their own tokens was taken ends it themselves: from a
 fresh login, `DELETE /me/sessions/<id>` for that session, or `POST /logout/all`.
 `make end-sessions` alone is for a theft whose victims are not known.
+
+**Planned: API keys for scripts** ([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md),
+decided 2026-12-02, not built). A key is a credential that does not expire with
+a person, so it is built to be recognised, refused cheaply and leaked as little
+as possible:
+
+- Format `pulse_key_` + 46 letters and digits: 8 shown in the list of keys
+  (safe to show, unique in the organization), 32 random (about 190 bits), and 6
+  a CRC32 checksum of everything before them. A key whose checksum does not
+  match is refused (401) before any database read, so guessing or a typo costs
+  no query.
+- Stored only as the sha256 of the whole key, looked up by that hash, and shown
+  once, in the answer that creates it. Never logged, never in an error or a
+  later answer; log lines of a request made with a key carry its id and prefix.
+- A key lives in its organization's schema: on another organization's URL it is
+  unknown (401).
+- It holds one role (organization `admin` or `member`, team `lead` or
+  `member`) and goes through the same role table as a person; it can never act
+  on people, keys or ownership, nor on anything that asks for a recent password,
+  so a leaked key cannot widen its own access.
+- Counted per key and per organization, never per address, so a leaked key
+  cannot take more than its organization's share of the servers.
+- A gitleaks rule for `pulse_key_` and its 46 characters runs in pre-commit and
+  CI, so a key pasted into a commit is caught before it is pushed. A leaked key
+  is revoked (`DELETE /t/<slug>/api-keys/<id>/`, 401 from its next request);
+  rotating one is documented: create a new key, deploy it, wait until the old
+  key's `last_used_at` stops moving, revoke the old one.
 
 **The test.** `tests/accounts/test_refresh.py` and `test_refresh_race.py`: a reuse
 after one and several rotations ends the session and writes one `refresh_reused`;
