@@ -1,7 +1,7 @@
 # 26. One Postgres schema per organization, with django-tenants
 
 - Status: accepted, amended 2026-11-24 (Tenancy, "Cost of a request, then to main"),
-  2026-11-25 and 2026-11-27
+  2026-11-25 and 2026-11-27; a change accepted 2026-12-02, planned (teams in each organization's schema, ADR 0034)
 - Date: 2026-11-19 (Tenancy, "Spike: one schema per organization"), accepted 2026-11-20 ("Organizations and their schemas")
 
 ## Context
@@ -322,3 +322,20 @@ supersedes this ADR on the slug:
   and names all three when one fails.
 
 **When to revisit:** as in ADR 0033.
+
+## Accepted 2026-12-02, planned: teams in each organization's schema ([ADR 0034](0034-teams.md))
+
+Not built yet. When ADR 0034 is built:
+
+- A second tenant app, `teams` (`TENANT_APPS = ["monitors", "teams"]`), in each
+  organization's schema and the template. `check_template` covers it as it
+  covers `monitors`.
+- A second cross-schema reference, `team_members.membership_id`, a
+  `public.memberships` id with no foreign key, kept like `monitors.assignee_id`
+  (renamed `contact_id` by the same work): checked by its writers, deleted with
+  the person's removal in the same transaction, and audited by a test helper
+  next to `assignee_problems()` (renamed `contact_problems()`).
+- No team is created for anyone: sign-up, the clone and the template are
+  unchanged, and the migration leaves every monitor with no team.
+
+When to revisit: when ADR 0034 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.

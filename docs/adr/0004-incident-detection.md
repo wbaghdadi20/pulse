@@ -2,7 +2,7 @@
 
 - Status: accepted, amended 2026-11-25 (thresholds that fit the kept checks, and
   each monitor's time to detect); the refusal's trade-off edited 2026-11-25
-  (ADR 0032)
+  (ADR 0032); a change accepted 2026-12-02, planned (a second kind, `latency`, ADR 0038)
 - Date: 2026-11-05 (D4), recorded 2026-11-10
 
 ## Context
@@ -226,3 +226,20 @@ for the organization looked at: its schema is named after its id (ADR 0033).
   (option 3).
 - **`MAX_INTERVAL_S` or the retention changes**: the check reads both, so it
   follows; reread the table above if the prune stops cutting at the top of an hour.
+
+## Accepted 2026-12-02, planned: a second kind, `latency` ([ADR 0038](0038-slow-responses-and-status-codes.md))
+
+Not built yet. When ADR 0038 is built, `evaluate_incidents` runs two rules over the
+same last max(N, M) checks, each with `decide()` unchanged: `availability`
+(failing means a `down` check) and `latency` (failing means a `degraded` check,
+with `down` checks left out, and only while a slow-response threshold is set).
+N and M stay global and the same for both kinds; it is still two queries per
+check. The tripwire in `tests/monitors/test_incident_kinds.py` is changed with
+it. Maintenance still stops both kinds from opening or resolving; with ADR 0037
+the checks run during it are marked `during_maintenance` and left out of
+uptime. Nothing in this ADR's decision changes. With
+[ADR 0037](0037-check-outcomes-and-expected-status.md) `checks.ok` becomes
+`checks.outcome`, so the query under "When to revisit" reads
+`outcome <> 'down'` where it reads `ok`.
+
+When to revisit: when ADR 0038 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.

@@ -1,6 +1,6 @@
 # 22. The uptime aggregate is answered from a covering index
 
-- Status: accepted
+- Status: accepted; a change accepted 2026-12-02, planned (the index carries the outcome and maintenance, ADR 0037)
 - Date: 2026-11-15 (D10)
 
 ## Context
@@ -81,3 +81,15 @@ is not atomic.
 - The query still reads every check in the window, 8,639 index entries for 30
   days at one check per 5 minutes and ten times that at one per 30 seconds.
   Option 3 is what changes that.
+
+## Accepted 2026-12-02, planned: the index carries the outcome and maintenance ([ADR 0037](0037-check-outcomes-and-expected-status.md))
+
+Not built yet. When ADR 0037 is built, `checks.ok` is replaced by `checks.outcome`
+(`up`, `degraded`, `down`), and the covering index becomes
+`(monitor_id, checked_at) INCLUDE (outcome, latency_ms, during_maintenance)`,
+built `CONCURRENTLY` as migration `0011` was, before
+`checks_monitor_checked_cover` is dropped. The uptime query counts `down` checks
+instead of `NOT ok` and leaves out the checks run during maintenance, still from
+the index alone, and the test that asks Postgres for an index-only plan stays.
+
+When to revisit: when ADR 0037 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.

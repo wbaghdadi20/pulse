@@ -1,7 +1,7 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"); the thresholds line
-  edited 2026-11-25 (ADR 0004's amendment of that day)
+  edited 2026-11-25 (ADR 0004's amendment of that day); a change accepted 2026-12-02, planned (an hour keeps status codes, causes and outcomes, ADR 0038)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -124,3 +124,17 @@ They are no longer the only raw SQL in the app: `orgs/services.py` and
 parameters and identifiers through `psycopg.sql.Identifier`.
 
 When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
+
+## Accepted 2026-12-02, planned: an hour keeps status codes, causes and outcomes ([ADR 0038](0038-slow-responses-and-status-codes.md))
+
+Not built yet. When ADRs 0037 and 0038 are built, `failures` counts `down` checks
+(what "not ok" meant), and each hourly row also keeps `degraded` (a count),
+`status_counts` per code received, `error_counts` per cause and
+`passing_latency_buckets` (correct answers only), and, from ADR 0037,
+`maintenance_checks` and `maintenance_failures` (checks run during maintenance,
+and the `down` ones among them), in the same single, repeatable statement. A code from 600 to 999 is counted like any other; the breakdown sums
+those under `other` when it reads them. Hours rolled up before have `{}`. The estimate, to be measured on the
+load-test copy as this ADR's numbers were: 60 to 150 bytes more per row, 65 to
+165 MB more at 500 monitors. Retention does not change.
+
+When to revisit: when ADRs 0037 and 0038 are built (their pull requests amend this note with what was built and measured) or reopened; this note makes no choice of its own.

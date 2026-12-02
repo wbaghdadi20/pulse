@@ -1,6 +1,6 @@
 # 14. A monitor is looked up together with its owner
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-24 (Tenancy, "Requests and the tenancy test")
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-24 (Tenancy, "Requests and the tenancy test"); a change accepted 2026-12-02, planned (every member reads every monitor, ADR 0036)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -89,3 +89,36 @@ When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this
   `tests/orgs/test_every_route.py`, over every route and method.
 
 When to revisit: a test of access that the tenancy test cannot express (a role that sees some monitors of a colleague and not others) goes back next to the ownership tests.
+
+## Accepted 2026-12-02, planned: reading and changing by team and role ([ADR 0036](0036-visibility-inside-an-organization.md))
+
+Not built yet; until it is, the rule above holds. ADR 0036 replaces this ADR's
+rule that inside an organization a member reaches a monitor only as its
+assignee: every member of the organization reads every monitor (decided by the
+project owner on 2026-12-02), and every read still goes through one function,
+`_monitors(caller)`, so a per-team "members only" switch can be added there
+later; it is not built now. With it:
+
+- Changes depend on the caller's organization role and their role in the
+  monitor's team ([ADR 0035](0035-roles-in-two-scopes.md)). Every service that
+  changes a monitor takes the caller and checks its own action before writing.
+  A refused change on a monitor the caller can read is 403 `role_not_allowed`;
+  404 stays for what they cannot read or what is not in this organization.
+- A monitor belongs to at most one team ([ADR 0034](0034-teams.md)); one in no
+  team is the organization's, changed by the owner and admins. The assignee is
+  renamed `contact`, the person to ask, and no longer grants access.
+- A monitor URL with a user name or password is refused, since every member
+  reads the URL.
+- `tests/orgs/test_every_route.py` gains a fourth caller, a member of the
+  organization in no team, who gets 403 on every unsafe method of every route
+  under `/t/<slug>/` except a written list, and a per-role test checks each
+  route's action. `tests/monitors/test_assigned_to_another_member.py` becomes a
+  test of another team's monitors. The signal of the amendment of 2026-11-24 (a
+  role that sees some of a colleague's monitors and not others) fires only if
+  the per-team switch is built, and then those tests sit next to the role
+  tests, as it said.
+
+What stays: an organization's monitors are out of reach of every other
+organization, and the public status page shows public monitors only.
+
+When to revisit: when ADR 0036 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
