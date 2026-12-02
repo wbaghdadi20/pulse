@@ -48,8 +48,8 @@ from .models import Alert, Check, Incident, Monitor
 CLAIM_LOCK_TIMEOUT_MS = 1000
 
 
-def _monitors(assignee: Membership) -> QuerySet[Monitor]:
-    """The monitors assigned to this member, each with its newest check as
+def _monitors(caller: Membership) -> QuerySet[Monitor]:
+    """The monitors assigned to the caller, each with its newest check as
     `latest_check`, in one query.
 
     A correlated subquery builds the check as a JSON object. With LIMIT 1 over the
@@ -68,29 +68,29 @@ def _monitors(assignee: Membership) -> QuerySet[Monitor]:
             )
         )[:1]
     )
-    return Monitor.objects.filter(assignee=assignee).annotate(
+    return Monitor.objects.filter(assignee=caller).annotate(
         latest_check=Subquery(newest_check)
     )
 
 
-def list_monitors(assignee: Membership) -> QuerySet[Monitor]:
+def list_monitors(caller: Membership) -> QuerySet[Monitor]:
     # Lazy: the paginator adds COUNT(*) and LIMIT/OFFSET before anything runs.
-    return _monitors(assignee).order_by("id")
+    return _monitors(caller).order_by("id")
 
 
-def get_monitor(pk: int, assignee: Membership) -> Monitor:
+def get_monitor(pk: int, caller: Membership) -> Monitor:
     """A monitor assigned to someone else is "not found", exactly like one that does
     not exist: a different answer would confirm the id is in use."""
     try:
-        return _monitors(assignee).get(pk=pk)
+        return _monitors(caller).get(pk=pk)
     except Monitor.DoesNotExist:
         raise MonitorNotFound(pk) from None
 
 
-def create_monitor(assignee: Membership | None, data: dict[str, Any]) -> Monitor:
-    if assignee is not None:
-        require_active_member(assignee.pk)
-    monitor = Monitor(assignee=assignee, **data)
+def create_monitor(caller: Membership | None, data: dict[str, Any]) -> Monitor:
+    if caller is not None:
+        require_active_member(caller.pk)
+    monitor = Monitor(assignee=caller, **data)
     _save(monitor)
     if monitor.is_public:
         status_page.invalidate()
@@ -118,11 +118,11 @@ def delete_monitor(monitor: Monitor) -> None:
 
 
 def claim_due_monitors(now: datetime | None = None) -> list[tuple[int, int]]:
-    """(id, interval_s) of every monitor that is due, each claimed for this caller.
+    """(id, interval_s) of every monitor that is due, each claimed for this worker.
 
     Claiming moves next_check_at to the monitor's next slot in the same transaction
-    that found it due, so it is handed out once per interval however many callers
-    ask. Rows another caller is claiming right now are skipped, not waited for.
+    that found it due, so it is handed out once per interval however many workers
+    ask. Rows another worker is claiming right now are skipped, not waited for.
     """
     now = now or timezone.now()
     interval = F("interval_s") * timedelta(seconds=1)

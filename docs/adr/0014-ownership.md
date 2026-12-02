@@ -65,7 +65,7 @@ A monitor belongs to an organization, and inside it is assigned to a membership
   `orgs.members.require_active_member` refuses a membership that is missing,
   inactive or of another organization, and every service that sets an assignee
   calls it.
-- `services.get_monitor(pk, assignee)` and `services.list_monitors(assignee)`
+- `services.get_monitor(pk, caller)` and `services.list_monitors(caller)`
   filter by the caller's membership, until the Roles and members task's roles widen it. A monitor
   assigned to someone else answers 404, as before.
 - Names are unique per organization (`uq_monitor_name`), not per owner. A
