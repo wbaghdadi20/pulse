@@ -58,13 +58,13 @@ For the reference from a tenant row (a monitor) to a person, decided in the Tena
 - **A monitor is assigned to a membership**: `Monitor.assignee` is a
   `ForeignKey(Membership, null=True, on_delete=DO_NOTHING, db_constraint=False)`:
   joins work, Postgres enforces nothing. Every service that stores an assignee calls
-  `orgs.services.require_active_member`, which refuses a membership that is missing,
+  `orgs.members.require_active_member`, which refuses a membership that is missing,
   inactive (no account) or another organization's. `Membership.user` is `SET_NULL`.
 - **Monitor names are unique in the schema** (`uq_monitor_name`), so in the
   organization: a monitor changes assignee, never organization.
 - **Requests**: `config/urls_public.py` holds `/health`, `/ready`, `/signup`,
   `/login`; `config/urls.py` the tenant URLs. The token's user comes with the
-  caller's active membership in one query (`orgs.services.active_membership`).
+  caller's active membership in one query (`orgs.members.active_membership`).
   `orgs.permissions.IsMember` answers 404 to a non-member, after the 401 for no token.
 - **Tasks**: with `tenant_schemas_celery.app.CeleryApp` a message carries the schema
   it was queued from and runs there. The tick and the roll-up visit each

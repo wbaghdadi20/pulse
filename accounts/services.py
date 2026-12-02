@@ -19,6 +19,7 @@ from django.utils.crypto import salted_hmac
 from core import logs, ratelimit
 from core.db import delete_at_once, violated_constraint
 from core.errors import TooManyAttemptsError
+from orgs import members
 from orgs import services as orgs
 from orgs.models import Membership
 
@@ -64,7 +65,7 @@ def signup(email: str, password: str, organization_name: str, slug: str) -> Memb
         with transaction.atomic(), orgs.bounded_lock_waits():
             user = User.objects.create_user(email, password)
             org = orgs.create_organization(organization_name, slug)
-            return orgs.add_member(org, user, Membership.Role.OWNER)
+            return members.add_member(org, user, Membership.Role.OWNER)
     except IntegrityError as exc:
         if violated_constraint(exc) == "uq_user_email":
             raise EmailTaken from exc

@@ -7,8 +7,8 @@ from accounts.models import User
 from monitors import services
 from monitors.models import Monitor
 from orgs.errors import NotAnActiveMember
+from orgs.members import require_active_member
 from orgs.models import Membership, Organization
-from orgs.services import require_active_member
 from tests.conftest import (
     MONITOR_PAYLOAD,
     assignee_problems,

@@ -267,7 +267,8 @@ flowchart TB
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
         accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person<br/>besides those in use, 20 in all), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session, logout and ending<br/>a session, activity, deleting ended<br/>sessions and old events"]
-        orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template;<br/>active_membership, require_active_member.<br/>orgs/lookup.py: every lookup by slug or public id"]
+        orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template.<br/>orgs/lookup.py: every lookup by slug or public id"]
+        orgmembers["<b>orgs/members.py</b><br/>active_membership (the session joined),<br/>memberships_of, add_member,<br/>require_active_member"]
         orgtemplate["<b>orgs/template.py</b><br/>The template schema: migrate_template,<br/>check_template; lock_for_clone (its lock<br/>shared, then the clone lock), clone_into<br/>(the schema, constraint names restored)"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back"]
@@ -307,7 +308,7 @@ flowchart TB
     docs --> openapi
     authn --> tokens
     authn --> accmodels
-    authn --> orgservices
+    authn --> orgmembers
     throttling --> ratelimit
     accservices -- "wrong passwords" --> ratelimit
     ratelimit --> cache
@@ -316,13 +317,17 @@ flowchart TB
     accservices --> tokens
     accservices --> accmodels
     accservices --> orgservices
+    accservices --> orgmembers
     orgservices --> orgtemplate
     orgservices --> orgmodels
     orgservices --> db
-    orgservices -. "raises SlugTaken, InvalidSlug,<br/>NotAnActiveMember, OrganizationsBusy" .-> handler
+    orgmembers --> orgmodels
+    orgmembers --> accmodels
+    orgservices -. "raises SlugTaken, InvalidSlug,<br/>OrganizationsBusy" .-> handler
     orgtemplate -. "raises TemplateNotReady" .-> handler
+    orgmembers -. "raises NotAnActiveMember" .-> handler
     http --> orgviews
-    orgviews --> orgservices
+    orgviews --> orgmembers
     accservices -. "raises EmailTaken,<br/>InvalidCredentials, InvalidRefreshToken,<br/>NoSuchSession" .-> handler
     http --> views
     views --> serializers
@@ -340,7 +345,7 @@ flowchart TB
     services --> incidents
     services --> alerting
     services --> models
-    services -- "assignee" --> orgservices
+    services -- "assignee" --> orgmembers
     services --> db
     services --> uptime
     services -. "invalidate after commit" .-> statuspage
@@ -364,7 +369,7 @@ flowchart TB
 | Every endpoint needs a token unless it says otherwise       | `IsAuthenticated` is DRF's default; only a `PublicAPIView` subclass is open, and a test holds the list |
 | A request sees one organization's rows, and only as its member | the middleware sets the schema from `/t/<slug>/`; `IsMember` answers 404 to anyone without an active membership there |
 | Inside it, a request reaches a monitor only as its assignee | `services.get_monitor(pk, assignee)`: the caller's membership is a required argument and part of the query |
-| A membership id stored in a tenant row is one of this organization's | no foreign key crosses schemas, so `orgs.services.require_active_member` is called by every service that sets one |
+| A membership id stored in a tenant row is one of this organization's | no foreign key crosses schemas, so `orgs.members.require_active_member` is called by every service that sets one |
 | A task runs in the schema it was queued from                | `tenant-schemas-celery` puts the schema in each message; without one a task runs in `public`, where tenant tables do not exist, and fails. A schema no organization has: `orgs/worker.py` fails the task before it runs, where the library alone would run it in `public` |
 | Work after a commit runs in the schema it was registered in | `orgs.tenancy.on_commit` notes the schema; ruff's `TID251` bans Django's `transaction.on_commit` and `connection.on_commit` everywhere else; the task class routes Celery's `delay_on_commit` and `apply_async_on_commit` through it |
 | A check connects only to an address that was judged         | `probe` calls `ssrf.safe_address` and requests the address it returns, never the name |

@@ -6,7 +6,7 @@ from rest_framework.views import APIView
 
 from accounts.authentication import current_user
 
-from . import openapi, services
+from . import members, openapi
 from .permissions import current_membership
 from .serializers import MembershipSerializer, OrganizationSerializer
 
@@ -16,7 +16,7 @@ class MyOrganizationsView(APIView):
 
     @openapi.me_organizations_list
     def get(self, request: Request) -> Response:
-        memberships = services.memberships_of(current_user(request))
+        memberships = members.memberships_of(current_user(request))
         return Response(MembershipSerializer(memberships, many=True).data)
 
 
