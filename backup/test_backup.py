@@ -698,13 +698,23 @@ def test_export_copies_the_dumps_a_folder_lacks_and_import_brings_one_back(
         backup.import_dump(directory, copy)
 
 
-def test_only_a_dump_of_this_database_is_imported(db, directory, tmp_path):
-    other = tmp_path / "pulse_loadtest-20261125T020000Z.dump"
+@pytest.mark.parametrize(
+    "name", ["pulse_loadtest-20261125T020000Z.dump", "{db}-20261131T020000Z.dump"]
+)
+def test_only_a_dump_of_this_database_is_imported(db, directory, tmp_path, name):
+    other = tmp_path / name.format(db=db)
     other.write_bytes(b"x")
 
     with pytest.raises(backup.Refused, match=f"is not a dump of {db}"):
         backup.import_dump(directory, other)
     assert backup.dumps(directory) == []
+
+
+def test_a_name_with_an_impossible_time_is_not_a_dump(db, directory):
+    (directory / f"{db}-20261131T020000Z.dump").write_bytes(b"x")
+
+    assert backup.dumps(directory) == []
+    assert backup.dump(directory, 7) is not None
 
 
 # Restores of the whole database
