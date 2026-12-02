@@ -2,7 +2,8 @@
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"),
   2026-11-27 (Password check, guessing limits, activity) and 2026-12-01 (Review
-  follow-ups)
+  follow-ups); a change accepted 2026-12-02, planned (limits read through one
+  function, and API keys counted per key and per organization, ADR 0039)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -226,3 +227,19 @@ minutes). None of these is in the MVP; each has its own trigger:
   signup or outside users;
 - a login address's history as a risk signal: only together with that
   credential, never as a way past the count on its own.
+
+## Accepted 2026-12-02, planned: limits read through one function, and key requests counted per key and per organization ([ADR 0039](0039-limits-as-data-and-api-keys.md))
+
+Not built yet; until it is, the rules above hold. When ADR 0039 is built:
+
+- Every limit is read through `orgs.limits.limits_of(organization)`, with
+  defaults in code and, from "Quotas per organization", values per
+  organization; the throttle passes it to `fixed_window`, which does not change.
+- A request made with an API key is counted per key, under
+  `apikey:<organization id>:<key id>`, and per organization, and not per
+  client address. An organization's people and keys share one ceiling, 600 a
+  minute by default.
+- The counters keep no schema prefix, so every key in them names its
+  organization by id.
+
+When to revisit: when ADR 0039 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.

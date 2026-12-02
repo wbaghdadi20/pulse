@@ -1,6 +1,6 @@
 # 25. The status page updates by polling, and `/status` answers 304 when nothing changed
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-25 (Tenancy, "Status API and CORS")
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-25 (Tenancy, "Status API and CORS"); a change accepted 2026-12-02, planned (two more states, `degraded` and `maintenance`, ADR 0038)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -85,3 +85,17 @@ for acme and for globex. Pages on other sites call the same API with the CORS of
 answers a preflight. `OPTIONS /t/<slug>/status` is now a 204 with no body.
 
 When to revisit: with [ADR 0027](0027-cors-for-the-status-api.md): if the live page is ever served from another origin than the API, it needs that ADR's CORS too.
+
+## Accepted 2026-12-02, planned: two more states, `degraded` and `maintenance` ([ADR 0038](0038-slow-responses-and-status-codes.md))
+
+Not built yet. When ADR 0038 is built, a public monitor's `state` is `down`
+while an availability incident is open, else `degraded` while a latency incident
+is open, else `maintenance` while its `maintenance_until` is ahead, else `up`;
+the planned `unknown` state comes later. The public page shows `degraded` and
+publishes a latency incident's cause, as decided by the project owner on
+2026-12-02 (question Q7 of the design), and shows `maintenance` (question Q10).
+The live page draws `degraded` in amber and `maintenance` in blue. The `ETag` already changes with any change of state, since
+it is a hash of the page's monitors. A page on another site that handles only
+`up` and `down` must learn the new values; the release notes name them.
+
+When to revisit: when ADR 0038 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
