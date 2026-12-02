@@ -31,11 +31,11 @@ def test_a_member_of_several_organizations_gets_them_all_by_name(acme, globex):
     # The newest first by name: neither id nor creation order gives this order.
     with in_public():  # a row only: no schema is needed to be a member
         newest = organization_row("Aardvark", "aardvark")
-    walid = User.objects.create_user("walid@example.com")
+    alice = User.objects.create_user("alice@example.com")
     for org in (globex, newest, acme):
-        membership_of(walid, org)
+        membership_of(alice, org)
 
-    response = as_user(walid).get("/me/organizations")
+    response = as_user(alice).get("/me/organizations")
 
     assert response.status_code == 200
     assert response.json() == [
@@ -69,10 +69,10 @@ def test_without_a_token_it_is_a_401(db):
 def test_the_list_is_one_query_however_many_organizations(
     acme, globex, django_assert_num_queries
 ):
-    walid = User.objects.create_user("walid@example.com")
-    membership_of(walid, acme)
-    membership_of(walid, globex)
-    client = as_user(walid)
+    alice = User.objects.create_user("alice@example.com")
+    membership_of(alice, acme)
+    membership_of(alice, globex)
+    client = as_user(alice)
 
     # SET public (the tests start in acme), the token's user as on every route, then
     # the memberships with their organizations: one query for the list.

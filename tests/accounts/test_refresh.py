@@ -20,15 +20,15 @@ REFUSED = {"detail": "Invalid or expired refresh token."}
 
 
 @pytest.fixture
-def walid() -> User:
-    user = User.objects.create_user("walid@example.com")
+def alice() -> User:
+    user = User.objects.create_user("alice@example.com")
     membership_of(user)
     return user
 
 
 @pytest.fixture
-def login(walid) -> services.Issued:
-    return services.start_session(walid)
+def login(alice) -> services.Issued:
+    return services.start_session(alice)
 
 
 def refresh(anon, refresh_token: str):
@@ -57,7 +57,7 @@ def events(user: User) -> list[str]:
 
 
 def test_a_refresh_answers_new_tokens_and_the_old_refresh_token_stops(
-    anon, login, walid, settings
+    anon, login, alice, settings
 ):
     response = refresh(anon, login.refresh_token)
 
@@ -78,20 +78,20 @@ def test_a_refresh_answers_new_tokens_and_the_old_refresh_token_stops(
     assert refresh(anon, login.refresh_token).status_code == 401
 
 
-def test_a_refresh_keeps_the_session_and_its_end(anon, login, walid, settings):
-    session = Session.objects.get(user=walid)
+def test_a_refresh_keeps_the_session_and_its_end(anon, login, alice, settings):
+    session = Session.objects.get(user=alice)
 
     body = refresh(anon, login.refresh_token).json()
 
     assert claims_of(body["access_token"], settings)["sid"] == str(session.pk)
-    after = Session.objects.get(user=walid)
+    after = Session.objects.get(user=alice)
     assert after.expires_at == session.expires_at
     assert after.created_at == session.created_at
     assert after.last_used_at > session.last_used_at
 
 
 def test_the_new_refresh_token_is_stored_hashed_and_created_as_the_old_is_used(
-    anon, login, walid
+    anon, login, alice
 ):
     body = refresh(anon, login.refresh_token).json()
 
@@ -107,9 +107,9 @@ def test_the_new_refresh_token_is_stored_hashed_and_created_as_the_old_is_used(
     assert new.expires_at == old.session.expires_at
 
 
-def test_refresh_expires_in_counts_down_to_the_new_tokens_end(walid):
+def test_refresh_expires_in_counts_down_to_the_new_tokens_end(alice):
     login_at = timezone.now() - timedelta(days=10)
-    first = services.start_session(walid, now=login_at)
+    first = services.start_session(alice, now=login_at)
 
     later = services.refresh(first.refresh_token, now=login_at + timedelta(days=4))
 
@@ -122,13 +122,13 @@ def test_refresh_expires_in_counts_down_to_the_new_tokens_end(walid):
 
 
 def test_a_refresh_tokens_end_is_its_own_or_its_sessions_whichever_is_first(
-    walid, monkeypatch
+    alice, monkeypatch
 ):
     """With a refresh token shorter-lived than the session, both ends are stored."""
     monkeypatch.setattr(services, "REFRESH_TOKEN_LIFETIME", timedelta(days=1))
     now = timezone.now()
 
-    issued = services.start_session(walid, now=now)
+    issued = services.start_session(alice, now=now)
 
     row = RefreshToken.objects.get(
         token_hash=tokens.refresh_token_hash(issued.refresh_token)
@@ -139,10 +139,10 @@ def test_a_refresh_tokens_end_is_its_own_or_its_sessions_whichever_is_first(
 
 
 def test_after_a_refresh_auth_time_is_still_the_login_and_via_says_refresh(
-    walid, settings
+    alice, settings
 ):
     login_at = timezone.now().replace(microsecond=0) - timedelta(minutes=2)
-    first = services.start_session(walid, now=login_at)
+    first = services.start_session(alice, now=login_at)
 
     later = services.refresh(first.refresh_token, now=login_at + timedelta(minutes=1))
 
@@ -160,56 +160,55 @@ def test_no_access_token_is_needed_and_a_bad_one_is_ignored(anon, login):
     assert refresh(anon, login.refresh_token).status_code == 200
 
 
-def test_a_refresh_writes_no_event(anon, login, walid):
+def test_a_refresh_writes_no_event(anon, login, alice):
     refresh(anon, login.refresh_token)
 
-    assert events(walid) == ["login"]
+    assert events(alice) == ["login"]
 
 
 # Reuse: the session ends
 
 
-def test_a_refresh_token_used_twice_ends_the_session(anon, login, walid):
+def test_a_refresh_token_used_twice_ends_the_session(anon, login, alice):
     new = refresh(anon, login.refresh_token).json()
 
     again = refresh(anon, login.refresh_token)
 
     assert again.status_code == 401
     assert again.json() == REFUSED
-    assert Session.objects.get(user=walid).revoked_at is not None
-    assert events(walid) == ["login", "refresh_reused"]
+    assert Session.objects.get(user=alice).revoked_at is not None
+    assert events(alice) == ["login", "refresh_reused"]
     assert not works(new["access_token"])
     assert not works(login.access_token)
     assert refresh(anon, new["refresh_token"]).status_code == 401
 
 
-def test_reuse_after_several_rotations_ends_the_session(anon, login, walid):
+def test_reuse_after_several_rotations_ends_the_session(anon, login, alice):
     tokens_seen = [login.refresh_token]
     for _ in range(3):
         tokens_seen.append(refresh(anon, tokens_seen[-1]).json()["refresh_token"])
 
     assert refresh(anon, tokens_seen[1]).status_code == 401
 
-    assert Session.objects.get(user=walid).revoked_at is not None
+    assert Session.objects.get(user=alice).revoked_at is not None
     assert refresh(anon, tokens_seen[-1]).status_code == 401
     # Each later attempt is of an ended session: nothing more is recorded.
     assert refresh(anon, tokens_seen[0]).status_code == 401
-    assert events(walid) == ["login", "refresh_reused"]
+    assert events(alice) == ["login", "refresh_reused"]
 
 
-def test_the_thief_refreshing_first_makes_walids_refresh_the_reuse(anon, login, walid):
+def test_the_thief_refreshing_first_makes_alices_refresh_the_reuse(anon, login, alice):
     stolen = login.refresh_token
     thiefs = refresh(anon, stolen).json()
 
-    walids = refresh(anon, login.refresh_token)
+    alices = refresh(anon, login.refresh_token)
 
-    assert walids.status_code == 401
+    assert alices.status_code == 401
     assert not works(thiefs["access_token"])
     assert refresh(anon, thiefs["refresh_token"]).status_code == 401
 
 
-def test_an_owner_back_after_29_days_ends_the_session_a_thief_took_over():
-    alice = User.objects.create_user("alice@example.com")
+def test_an_owner_back_after_29_days_ends_the_session_a_thief_took_over(alice):
     at = timezone.now() - timedelta(days=29, hours=1)
     owners = services.start_session(alice, now=at)
     thiefs = services.refresh(owners.refresh_token, now=at + timedelta(hours=1))
@@ -224,17 +223,17 @@ def test_an_owner_back_after_29_days_ends_the_session_a_thief_took_over():
     assert events(alice) == ["login", "refresh_reused"]
 
 
-def test_a_reuse_keeps_its_revocation_although_it_raises(login, walid):
+def test_a_reuse_keeps_its_revocation_although_it_raises(login, alice):
     """Inside the test's transaction; the commit itself is test_refresh_race.py's."""
     services.refresh(login.refresh_token)
 
     with pytest.raises(InvalidRefreshToken):
         services.refresh(login.refresh_token)
 
-    assert Session.objects.get(user=walid).revoked_at is not None
+    assert Session.objects.get(user=alice).revoked_at is not None
 
 
-def test_a_reuse_event_has_the_address_and_request_id(anon, login, walid):
+def test_a_reuse_event_has_the_address_and_request_id(anon, login, alice):
     refresh(anon, login.refresh_token)
 
     anon.post(
@@ -244,12 +243,12 @@ def test_a_reuse_event_has_the_address_and_request_id(anon, login, walid):
         HTTP_X_REQUEST_ID="reuse-1",
     )
 
-    event = AccountEvent.objects.get(user=walid, action="refresh_reused")
+    event = AccountEvent.objects.get(user=alice, action="refresh_reused")
     assert (event.address, event.request_id) == ("198.51.100.9", "reuse-1")
 
 
 def test_a_reuse_is_logged_at_warning_with_the_user_and_session(
-    anon, login, walid, caplog
+    anon, login, alice, caplog
 ):
     refresh(anon, login.refresh_token)
     caplog.set_level(logging.INFO, logger="accounts.services")
@@ -258,11 +257,11 @@ def test_a_reuse_is_logged_at_warning_with_the_user_and_session(
 
     (record,) = [r for r in caplog.records if r.name == "accounts.services"]
     assert record.levelno == logging.WARNING
-    assert record.user_id == walid.pk
-    assert record.session_id == str(Session.objects.get(user=walid).pk)
+    assert record.user_id == alice.pk
+    assert record.session_id == str(Session.objects.get(user=alice).pk)
 
 
-def test_another_persons_session_is_untouched_by_a_reuse(anon, login, walid):
+def test_another_persons_session_is_untouched_by_a_reuse(anon, login, alice):
     bob = User.objects.create_user("bob@example.com")
     membership_of(bob)
     bobs = services.start_session(bob)
@@ -278,7 +277,7 @@ def test_another_persons_session_is_untouched_by_a_reuse(anon, login, walid):
 # Refused, nothing recorded
 
 
-def test_an_unknown_token_is_401_with_the_same_body_as_a_reuse(anon, login, walid):
+def test_an_unknown_token_is_401_with_the_same_body_as_a_reuse(anon, login, alice):
     unknown = refresh(anon, tokens.new_refresh_token())
     refresh(anon, login.refresh_token)
     reused = refresh(anon, login.refresh_token)
@@ -288,16 +287,16 @@ def test_an_unknown_token_is_401_with_the_same_body_as_a_reuse(anon, login, wali
     assert unknown.json() == REFUSED
 
 
-def test_an_unknown_token_ends_nothing(anon, login, walid):
+def test_an_unknown_token_ends_nothing(anon, login, alice):
     assert refresh(anon, tokens.new_refresh_token()).status_code == 401
 
-    assert Session.objects.get(user=walid).revoked_at is None
-    assert events(walid) == ["login"]
+    assert Session.objects.get(user=alice).revoked_at is None
+    assert events(alice) == ["login"]
     assert works(login.access_token)
 
 
-def test_a_refresh_token_past_its_own_end_in_an_open_session_is_401(anon, login, walid):
-    RefreshToken.objects.filter(session__user=walid).update(
+def test_a_refresh_token_past_its_own_end_in_an_open_session_is_401(anon, login, alice):
+    RefreshToken.objects.filter(session__user=alice).update(
         expires_at=timezone.now() - timedelta(seconds=1)
     )
 
@@ -305,37 +304,37 @@ def test_a_refresh_token_past_its_own_end_in_an_open_session_is_401(anon, login,
 
     assert response.status_code == 401
     assert response.json() == REFUSED
-    session = Session.objects.get(user=walid)
+    session = Session.objects.get(user=alice)
     assert session.revoked_at is None and session.expires_at > timezone.now()
     assert works(login.access_token)
-    assert events(walid) == ["login"]
+    assert events(alice) == ["login"]
 
 
 def test_past_the_sessions_end_its_refresh_and_access_tokens_are_401(
-    anon, login, walid
+    anon, login, alice
 ):
-    Session.objects.filter(user=walid).update(
+    Session.objects.filter(user=alice).update(
         expires_at=timezone.now() - timedelta(seconds=1)
     )
 
     assert refresh(anon, login.refresh_token).status_code == 401
     assert not works(login.access_token)
-    assert events(walid) == ["login"]
+    assert events(alice) == ["login"]
 
 
-def test_a_used_token_of_an_ended_session_records_nothing(anon, login, walid):
+def test_a_used_token_of_an_ended_session_records_nothing(anon, login, alice):
     refresh(anon, login.refresh_token)
-    Session.objects.filter(user=walid).update(revoked_at=timezone.now())
+    Session.objects.filter(user=alice).update(revoked_at=timezone.now())
 
     assert refresh(anon, login.refresh_token).status_code == 401
-    assert events(walid) == ["login"]
+    assert events(alice) == ["login"]
 
 
-def test_a_revoked_sessions_refresh_token_is_401(anon, login, walid):
-    Session.objects.filter(user=walid).update(revoked_at=timezone.now())
+def test_a_revoked_sessions_refresh_token_is_401(anon, login, alice):
+    Session.objects.filter(user=alice).update(revoked_at=timezone.now())
 
     assert refresh(anon, login.refresh_token).json() == REFUSED
-    assert events(walid) == ["login"]
+    assert events(alice) == ["login"]
 
 
 @pytest.mark.parametrize(

@@ -47,28 +47,28 @@ def ten_used_in_turn(user: User) -> list[services.Issued]:
 @pytest.mark.django_db
 class TestTheEleventhLogin:
     @pytest.fixture
-    def walid(self) -> User:
-        return User.objects.create_user("walid@example.com", PASSWORD)
+    def alice(self) -> User:
+        return User.objects.create_user("alice@example.com", PASSWORD)
 
-    def test_ends_the_session_unused_longest(self, walid):
-        logins = ten_used_in_turn(walid)
+    def test_ends_the_session_unused_longest(self, alice):
+        logins = ten_used_in_turn(alice)
         # Opened first, but used most recently: not the one to go.
         Session.objects.filter(pk=session_of(logins[0]).pk).update(
             created_at=timezone.now() - timedelta(days=20)
         )
 
-        services.start_session(walid)
+        services.start_session(alice)
 
-        assert open_sessions(walid) == 10
-        ended = Session.objects.get(user=walid, revoked_at__isnull=False)
+        assert open_sessions(alice) == 10
+        ended = Session.objects.get(user=alice, revoked_at__isnull=False)
         assert ended == session_of(logins[9])
 
-    def test_over_http_answers_200_and_the_ended_sessions_tokens_stop(self, walid):
-        logins = ten_used_in_turn(walid)
+    def test_over_http_answers_200_and_the_ended_sessions_tokens_stop(self, alice):
+        logins = ten_used_in_turn(alice)
         client = APIClient()
 
         response = client.post(
-            "/login", {"email": "walid@example.com", "password": PASSWORD}
+            "/login", {"email": "alice@example.com", "password": PASSWORD}
         )
 
         assert response.status_code == 200
@@ -78,35 +78,35 @@ class TestTheEleventhLogin:
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {logins[8].access_token}")
         assert client.get("/me/organizations").status_code == 200
 
-    def test_a_refresh_of_the_ended_session_is_401_and_not_a_reuse(self, walid):
-        logins = ten_used_in_turn(walid)
-        services.start_session(walid)
+    def test_a_refresh_of_the_ended_session_is_401_and_not_a_reuse(self, alice):
+        logins = ten_used_in_turn(alice)
+        services.start_session(alice)
 
         refreshed = APIClient().post(
             "/token/refresh", {"refresh_token": logins[9].refresh_token}
         )
 
         assert refreshed.status_code == 401
-        actions = AccountEvent.objects.filter(user=walid).values_list(
+        actions = AccountEvent.objects.filter(user=alice).values_list(
             "action", flat=True
         )
         assert set(actions) == {"login"}
 
-    def test_is_logged_with_the_user_and_the_ended_session(self, walid, caplog):
-        logins = ten_used_in_turn(walid)
+    def test_is_logged_with_the_user_and_the_ended_session(self, alice, caplog):
+        logins = ten_used_in_turn(alice)
         caplog.set_level(logging.INFO, logger="accounts.services")
 
-        services.start_session(walid)
+        services.start_session(alice)
 
         (line,) = [r for r in caplog.records if "limit" in r.getMessage()]
         assert line.levelname == "INFO"
-        assert line.user_id == walid.pk
+        assert line.user_id == alice.pk
         assert line.session_id == str(session_of(logins[9]).pk)
 
     def test_a_session_a_logout_ended_meanwhile_keeps_its_own_end(
-        self, walid, monkeypatch, caplog
+        self, alice, monkeypatch, caplog
     ):
-        logins = ten_used_in_turn(walid)
+        logins = ten_used_in_turn(alice)
         unused_longest = session_of(logins[9])
         logged_out_at = timezone.now() - timedelta(seconds=5)
         calls = []
@@ -127,61 +127,61 @@ class TestTheEleventhLogin:
         )
         caplog.set_level(logging.INFO, logger="accounts.services")
 
-        services.start_session(walid)
+        services.start_session(alice)
 
         unused_longest.refresh_from_db()
         assert unused_longest.revoked_at == logged_out_at
         assert not [r for r in caplog.records if "limit" in r.getMessage()]
 
-    def test_writes_no_event_but_the_login(self, walid):
-        ten_used_in_turn(walid)
+    def test_writes_no_event_but_the_login(self, alice):
+        ten_used_in_turn(alice)
 
-        services.start_session(walid)
+        services.start_session(alice)
 
-        actions = AccountEvent.objects.filter(user=walid).values_list(
+        actions = AccountEvent.objects.filter(user=alice).values_list(
             "action", flat=True
         )
         assert list(actions) == ["login"] * 11
 
-    def test_expired_and_revoked_sessions_do_not_count(self, walid):
+    def test_expired_and_revoked_sessions_do_not_count(self, alice):
         for _ in range(3):
-            services.start_session(walid, now=timezone.now() - timedelta(days=31))
-        revoked = services.start_session(walid)
+            services.start_session(alice, now=timezone.now() - timedelta(days=31))
+        revoked = services.start_session(alice)
         Session.objects.filter(pk=session_of(revoked).pk).update(
             revoked_at=timezone.now()
         )
         for _ in range(9):
-            services.start_session(walid)
+            services.start_session(alice)
 
-        services.start_session(walid)
+        services.start_session(alice)
 
-        assert open_sessions(walid) == 10
+        assert open_sessions(alice) == 10
         assert Session.objects.filter(revoked_at__isnull=False).count() == 1
 
-    def test_another_persons_sessions_are_not_counted_or_ended(self, walid):
+    def test_another_persons_sessions_are_not_counted_or_ended(self, alice):
         bob = User.objects.create_user("bob@example.com")
         bobs = services.start_session(bob)
         Session.objects.filter(pk=session_of(bobs).pk).update(
             last_used_at=timezone.now() - timedelta(days=29)
         )
         for _ in range(10):
-            services.start_session(walid)
+            services.start_session(alice)
 
-        assert open_sessions(walid) == 10
+        assert open_sessions(alice) == 10
         assert session_of(bobs).revoked_at is None
 
     def test_more_than_the_limit_already_open_leaves_exactly_the_limit(
-        self, walid, monkeypatch
+        self, alice, monkeypatch
     ):
         """If the limit is lowered, the next login brings a person back under it."""
-        logins = ten_used_in_turn(walid)
+        logins = ten_used_in_turn(alice)
         monkeypatch.setattr(services, "MAX_SESSIONS", 3)
 
-        services.start_session(walid)
+        services.start_session(alice)
 
-        assert open_sessions(walid) == 3
+        assert open_sessions(alice) == 3
         kept = set(
-            Session.objects.filter(user=walid, revoked_at__isnull=True).values_list(
+            Session.objects.filter(user=alice, revoked_at__isnull=True).values_list(
                 "pk", flat=True
             )
         )

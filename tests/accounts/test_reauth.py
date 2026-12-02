@@ -226,8 +226,8 @@ def test_no_log_line_holds_the_password_or_a_token(bob, caplog):
 
 def test_a_reauth_for_another_persons_session_changes_nothing(bob):
     """The service is only called with the caller's own claims, but checks anyway."""
-    walid = User.objects.create_user("walid@example.com", "walid's own passphrase")
-    theirs = services.start_session(walid)
+    alice = User.objects.create_user("alice@example.com", "alice's own passphrase")
+    theirs = services.start_session(alice)
     claims = verified(theirs)
 
     with pytest.raises(SessionEnded):
