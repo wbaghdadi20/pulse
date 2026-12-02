@@ -89,16 +89,16 @@ def test_it_can_run_twice(walid):
 
 
 def test_it_is_one_statement(walid):
-    """The refresh tokens go in the database (ON DELETE CASCADE), not row by row."""
+    """No row is read first, and the refresh tokens go in the database (ON DELETE
+    CASCADE), not row by row."""
     for _ in range(3):
         opened(walid, NOW - 40 * DAY, revoked=NOW - 31 * DAY)
 
     with CaptureQueriesContext(connection) as queries:
         services.delete_ended_sessions(now=NOW)
 
-    deletes = [q["sql"] for q in queries if q["sql"].startswith("DELETE")]
-    assert len(deletes) == 1, deletes
-    assert deletes[0].startswith('DELETE FROM "sessions"'), deletes
+    (statement,) = [q["sql"] for q in queries]
+    assert statement.startswith('DELETE FROM "sessions"'), statement
 
 
 def test_the_task_runs_in_public_and_logs_the_count(walid, caplog):
