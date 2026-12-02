@@ -580,3 +580,21 @@ Raised in review and left out on purpose. Each comes back on its trigger:
   `GET /me/sessions` the owner does not recognise), or outside users. Proposed as
   a ticket of its own, with ending a session after many wrong `/reauth`
   passwords.
+
+### The daily deletions are one `DELETE` each
+
+django-tenants connects receivers to every model's `pre_delete` and
+`post_delete`, so `QuerySet.delete()` never takes Django's fast path. It read
+every ended session into the worker, sent two signals for each, then deleted
+them by id. The amendment above promised one `DELETE`, and its test counted only
+`DELETE` statements. Both daily deletions now go through `core.db.delete_at_once`,
+one `DELETE`, and their tests count every statement.
+
+| Deleting many rows that no receiver needs to see | Gives | Costs |
+| --- | --- | --- |
+| **`QuerySet._raw_delete()`, behind `core.db.delete_at_once`** | one statement, the filter still written with the ORM, the database's cascades still run | a private Django method, in one place; the tests fail if it changes |
+| `QuerySet.delete()` | public API | every row read and two signals sent for each: a worker holding every old event at once on the first run |
+| `DELETE` written in SQL | no private method | the table and its columns named in strings, beside the ORM filters they repeat |
+
+When to revisit: a receiver that must see these deletions (an audit of deleted
+sessions, say), or a Django release that changes `_raw_delete`.
