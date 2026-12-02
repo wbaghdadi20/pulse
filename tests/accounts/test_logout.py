@@ -15,8 +15,8 @@ pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
-def walid() -> User:
-    user = User.objects.create_user("walid@example.com")
+def alice() -> User:
+    user = User.objects.create_user("alice@example.com")
     membership_of(user)
     return user
 
@@ -59,8 +59,8 @@ def actions_of(user: User) -> list[str]:
 # POST /logout
 
 
-def test_after_logout_the_access_token_and_its_refresh_token_answer_401(walid):
-    laptop = services.start_session(walid)
+def test_after_logout_the_access_token_and_its_refresh_token_answer_401(alice):
+    laptop = services.start_session(alice)
 
     response = with_token(laptop).post("/logout")
 
@@ -70,8 +70,8 @@ def test_after_logout_the_access_token_and_its_refresh_token_answer_401(walid):
     assert not refreshes(laptop)
 
 
-def test_logout_ends_only_its_own_session(walid):
-    laptop, phone = services.start_session(walid), services.start_session(walid)
+def test_logout_ends_only_its_own_session(alice):
+    laptop, phone = services.start_session(alice), services.start_session(alice)
 
     with_token(laptop).post("/logout")
 
@@ -79,19 +79,19 @@ def test_logout_ends_only_its_own_session(walid):
     assert refreshes(phone)
 
 
-def test_logout_writes_one_logout_event_with_the_address_and_request_id(walid):
-    laptop = services.start_session(walid)
+def test_logout_writes_one_logout_event_with_the_address_and_request_id(alice):
+    laptop = services.start_session(alice)
 
     response = with_token(laptop, REMOTE_ADDR="203.0.113.7").post("/logout")
 
-    assert actions_of(walid) == ["login", "logout"]
+    assert actions_of(alice) == ["login", "logout"]
     event = AccountEvent.objects.get(action="logout")
     assert event.address == "203.0.113.7"
     assert event.request_id == response.headers["X-Request-ID"]
 
 
-def test_logging_out_twice_with_one_access_token_answers_401_the_second_time(walid):
-    laptop = services.start_session(walid)
+def test_logging_out_twice_with_one_access_token_answers_401_the_second_time(alice):
+    laptop = services.start_session(alice)
     client = with_token(laptop)
     assert client.post("/logout").status_code == 204
 
@@ -99,20 +99,20 @@ def test_logging_out_twice_with_one_access_token_answers_401_the_second_time(wal
 
     assert second.status_code == 401
     assert second.json() == {"detail": "Invalid or expired token."}
-    assert actions_of(walid) == ["login", "logout"]
+    assert actions_of(alice) == ["login", "logout"]
 
 
-def test_a_refresh_of_a_logged_out_session_is_not_a_reuse(walid):
-    laptop = services.start_session(walid)
+def test_a_refresh_of_a_logged_out_session_is_not_a_reuse(alice):
+    laptop = services.start_session(alice)
     with_token(laptop).post("/logout")
 
     assert not refreshes(laptop)
 
-    assert actions_of(walid) == ["login", "logout"]
+    assert actions_of(alice) == ["login", "logout"]
 
 
-def test_logout_works_with_a_token_from_a_refresh(walid):
-    login = services.start_session(walid)
+def test_logout_works_with_a_token_from_a_refresh(alice):
+    login = services.start_session(alice)
     refreshed = services.refresh(login.refresh_token)
 
     assert with_token(refreshed).post("/logout").status_code == 204
@@ -120,8 +120,8 @@ def test_logout_works_with_a_token_from_a_refresh(walid):
     assert not works(refreshed)
 
 
-def test_logout_takes_no_body_and_ignores_one(walid):
-    laptop = services.start_session(walid)
+def test_logout_takes_no_body_and_ignores_one(alice):
+    laptop = services.start_session(alice)
 
     response = with_token(laptop).post(
         "/logout", {"session": "someone else's"}, format="json"
@@ -131,31 +131,31 @@ def test_logout_takes_no_body_and_ignores_one(walid):
     assert Session.objects.get().revoked_at is not None
 
 
-def test_logout_inside_an_organization_is_not_a_route(walid):
+def test_logout_inside_an_organization_is_not_a_route(alice):
     """Logging out is about the person, not an organization: outside /t/ only."""
-    laptop = services.start_session(walid)
+    laptop = services.start_session(alice)
 
     assert with_token(laptop).post("/t/acme/logout").status_code == 404
 
     assert works(laptop)
 
 
-def test_a_logout_that_lost_a_race_raises_nothing_and_writes_nothing(walid):
+def test_a_logout_that_lost_a_race_raises_nothing_and_writes_nothing(alice):
     """The second of two logouts with one token: its session is already ended."""
-    services.start_session(walid)
+    services.start_session(alice)
     session = Session.objects.get()
-    services.log_out(walid.pk, session.pk)
+    services.log_out(alice.pk, session.pk)
 
-    services.log_out(walid.pk, session.pk)
+    services.log_out(alice.pk, session.pk)
 
-    assert actions_of(walid) == ["login", "logout"]
+    assert actions_of(alice) == ["login", "logout"]
 
 
 # POST /logout/all
 
 
-def test_logout_all_from_one_device_ends_the_others_access_and_refresh(walid):
-    laptop, phone = services.start_session(walid), services.start_session(walid)
+def test_logout_all_from_one_device_ends_the_others_access_and_refresh(alice):
+    laptop, phone = services.start_session(alice), services.start_session(alice)
 
     response = with_token(phone).post("/logout/all")
 
@@ -167,19 +167,19 @@ def test_logout_all_from_one_device_ends_the_others_access_and_refresh(walid):
     assert not Session.objects.filter(revoked_at__isnull=True).exists()
 
 
-def test_logout_all_writes_one_logout_event(walid):
-    phone = services.start_session(walid)
-    services.start_session(walid)
-    services.start_session(walid)
+def test_logout_all_writes_one_logout_event(alice):
+    phone = services.start_session(alice)
+    services.start_session(alice)
+    services.start_session(alice)
 
     with_token(phone, REMOTE_ADDR="203.0.113.7").post("/logout/all")
 
-    assert actions_of(walid) == ["login", "login", "login", "logout"]
+    assert actions_of(alice) == ["login", "login", "login", "logout"]
     assert AccountEvent.objects.get(action="logout").address == "203.0.113.7"
 
 
-def test_logout_all_ends_nobody_elses_session(walid, bob):
-    phone = services.start_session(walid)
+def test_logout_all_ends_nobody_elses_session(alice, bob):
+    phone = services.start_session(alice)
     bobs = services.start_session(bob)
 
     with_token(phone).post("/logout/all")
@@ -189,9 +189,9 @@ def test_logout_all_ends_nobody_elses_session(walid, bob):
     assert actions_of(bob) == ["login"]
 
 
-def test_logout_all_leaves_an_ended_session_as_it_was(walid):
-    phone = services.start_session(walid)
-    old = services.start_session(walid)
+def test_logout_all_leaves_an_ended_session_as_it_was(alice):
+    phone = services.start_session(alice)
+    old = services.start_session(alice)
     with_token(old).post("/logout")
     revoked_at = Session.objects.get(revoked_at__isnull=False).revoked_at
 
@@ -204,8 +204,8 @@ def test_logout_all_leaves_an_ended_session_as_it_was(walid):
 
 
 @pytest.mark.parametrize("path", ["/logout", "/logout/all"])
-def test_logging_out_needs_an_access_token(anon, walid, path):
-    services.start_session(walid)
+def test_logging_out_needs_an_access_token(anon, alice, path):
+    services.start_session(alice)
 
     response = anon.post(path)
 
@@ -215,12 +215,12 @@ def test_logging_out_needs_an_access_token(anon, walid, path):
 
 
 def test_no_log_line_of_a_logout_an_eviction_or_the_cleanup_holds_a_token(
-    walid, caplog
+    alice, caplog
 ):
     caplog.set_level(logging.DEBUG)
     an_hour_ago = timezone.now() - timedelta(hours=1)
-    logins = [services.start_session(walid, now=an_hour_ago)]
-    logins += [services.start_session(walid) for _ in range(10)]
+    logins = [services.start_session(alice, now=an_hour_ago)]
+    logins += [services.start_session(alice) for _ in range(10)]
     with_token(logins[10]).post("/logout")
     with_token(logins[9]).post("/logout/all")
     deleted = services.delete_ended_sessions(now=timezone.now() + timedelta(days=31))

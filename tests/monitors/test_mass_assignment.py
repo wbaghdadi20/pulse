@@ -82,7 +82,7 @@ FORGED_ID = "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07"
 
 def test_signup_only_reads_what_it_asks_for(anon):
     body = {
-        "email": "walid@example.com",
+        "email": "alice@example.com",
         "password": "correct horse battery",
         "organization_name": "Initech",
         "slug": "initech",

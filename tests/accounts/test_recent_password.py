@@ -230,8 +230,8 @@ def test_a_thiefs_refreshed_token_cannot_end_the_owners_new_login(bob):
 
 
 def test_without_a_recent_password_any_other_id_is_403_before_the_lookup(bob):
-    walid = User.objects.create_user("walid@example.com")
-    theirs = services.start_session(walid)
+    alice = User.objects.create_user("alice@example.com")
+    theirs = services.start_session(alice)
     old = services.start_session(bob, now=ago(JUST_TOO_OLD))
 
     unknown = end(old.access_token, uuid.uuid4())
@@ -242,8 +242,8 @@ def test_without_a_recent_password_any_other_id_is_403_before_the_lookup(bob):
 
 
 def test_with_a_recent_password_the_404_of_another_id_is_unchanged(bob):
-    walid = User.objects.create_user("walid@example.com")
-    theirs = services.start_session(walid)
+    alice = User.objects.create_user("alice@example.com")
+    theirs = services.start_session(alice)
     fresh = services.start_session(bob)
     ended = services.start_session(bob)
     Session.objects.filter(pk=session_id_of(ended.access_token)).update(
