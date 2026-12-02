@@ -18,7 +18,7 @@ class Monitor(models.Model):
         HEAD = "HEAD"
 
     # A public.memberships id, or nobody. No database constraint across schemas:
-    # orgs.services.require_active_member stands in for one (docs/adr/0026).
+    # orgs.members.require_active_member stands in for one (docs/adr/0026).
     assignee = models.ForeignKey(
         "orgs.Membership",
         null=True,

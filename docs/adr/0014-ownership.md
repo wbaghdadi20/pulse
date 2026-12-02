@@ -62,7 +62,7 @@ A monitor belongs to an organization, and inside it is assigned to a membership
 - `Monitor.owner` became `Monitor.assignee`: a membership id with no database
   constraint (no foreign key crosses schemas), possibly empty. It is set from the
   caller's membership, never from the body.
-  `orgs.services.require_active_member` refuses a membership that is missing,
+  `orgs.members.require_active_member` refuses a membership that is missing,
   inactive or of another organization, and every service that sets an assignee
   calls it.
 - `services.get_monitor(pk, assignee)` and `services.list_monitors(assignee)`

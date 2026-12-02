@@ -15,6 +15,7 @@ from accounts.models import User
 from monitors.models import Monitor
 from orgs import lookup
 from orgs import services as orgs
+from orgs.members import add_member
 from orgs.models import Membership
 
 SLUG = "loadtest"
@@ -49,7 +50,7 @@ with transaction.atomic():
     # All in one organization, so each table is as big as before organizations and a
     # difference in the numbers is the cost of entering the organization's schema.
     org = orgs.create_organization("Load test", SLUG)
-    members = [orgs.add_member(org, user, Membership.Role.OWNER) for user in users]
+    members = [add_member(org, user, Membership.Role.OWNER) for user in users]
     with org:
         # Named per member: a monitor's name is unique in its organization.
         monitors = Monitor.objects.bulk_create(

@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 
 from accounts import services as accounts
 from accounts.models import User
-from orgs import services, template
+from orgs import members, template
 from orgs.errors import InvalidSlug, OrganizationsBusy, TemplateNotReady
 from orgs.models import Membership, Organization
 from tests.conftest import schemas_without_a_row
@@ -107,7 +107,7 @@ def test_the_schema_failing_to_be_created_leaves_no_account(monkeypatch):
 
 @pytest.mark.parametrize(
     ("module", "step"),
-    [(template, "restore_constraint_names"), (services, "add_member")],
+    [(template, "restore_constraint_names"), (members, "add_member")],
     ids=["renames", "membership"],
 )
 def test_a_failure_after_the_clone_leaves_no_account_and_no_schema(

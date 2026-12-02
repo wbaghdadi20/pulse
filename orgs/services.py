@@ -1,29 +1,20 @@
-"""Organizations and memberships. No HTTP in here; the template is in template.py."""
+"""Organizations. No HTTP in here; memberships are in members.py, the template in
+template.py."""
 
 import logging
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, OperationalError, connection, transaction
-from django.db.models import QuerySet
 
-from accounts.models import User, session_is_open
 from core.db import lock_not_granted, time_out_lock_waits, violated_constraint
 
 from . import lookup, schemas, slugs, template
-from .errors import (
-    InvalidSlug,
-    NotAnActiveMember,
-    OrganizationsBusy,
-    SchemaNameTaken,
-    SlugTaken,
-)
-from .models import Membership, Organization
-from .tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
+from .errors import InvalidSlug, OrganizationsBusy, SchemaNameTaken, SlugTaken
+from .models import Organization
+from .tenancy import PUBLIC_SCHEMA, in_public
 
 SLUG_CONSTRAINTS = {"uq_organization_slug"}
 
@@ -102,53 +93,9 @@ def _schema_name_taken(org: Organization, cause: Exception) -> SchemaNameTaken:
     return SchemaNameTaken(problem)
 
 
-def add_member(org: Organization, user: User, role: Membership.Role) -> Membership:
-    return Membership.objects.create(organization=org, user=user, role=role)
-
-
 def active_tenants() -> list[Organization]:
     """Every organization's tenant, oldest first."""
     return list(Organization.objects.exclude(schema_name=PUBLIC_SCHEMA).order_by("id"))
-
-
-def active_membership(
-    user_id: int, schema: str, session_id: uuid.UUID, now: datetime
-) -> Membership | None:
-    """The user's active membership in the organization of this schema, with the user
-    and the organization, while the user's session `session_id` is open at `now`: one
-    query, the session joined."""
-    return (
-        Membership.objects.active()
-        .select_related("user", "organization")
-        .filter(user_id=user_id, organization__schema_name=schema)
-        .filter(session_is_open(session_id, now, through="user__sessions__"))
-        .first()
-    )
-
-
-def memberships_of(user: User) -> QuerySet[Membership]:
-    """The user's active memberships with their organizations, by name: one query."""
-    return (
-        Membership.objects.active()
-        .select_related("organization")
-        .filter(user=user)
-        .order_by("organization__name", "organization__slug")
-    )
-
-
-def require_active_member(membership_id: int) -> None:
-    """Refuse a membership that is not active in the organization the connection is in.
-
-    Tenant rows reference memberships without a database constraint (no foreign key
-    crosses schemas), so every service that stores one calls this first.
-    """
-    if (
-        not in_organization()
-        or not Membership.objects.active()
-        .filter(pk=membership_id, organization__schema_name=current_schema())
-        .exists()
-    ):
-        raise NotAnActiveMember(membership_id)
 
 
 def has_tables_from_before_organizations() -> bool:
