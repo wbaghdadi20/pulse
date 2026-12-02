@@ -558,7 +558,7 @@ sequenceDiagram
             Note over S: authenticate hashes with argon2 even if no user was found
             alt wrong password or unknown email
                 S->>DB: an existing account: INSERT the login_failed event
-                S-->>Operator: 401, one message for both; the count stays
+                S-->>Operator: 401, one message for both, and the count stays
             else match
                 S->>C: DECR: a right password is not a failure
                 S->>DB: one transaction: lock the user's row (FOR NO KEY UPDATE), end the open sessions beyond the 9 most recently used, INSERT session (ends in 30 days), its first refresh token's sha256, the login event
@@ -637,12 +637,12 @@ sequenceDiagram
 
     Client->>T: POST /token/refresh, refresh_token, no access token
     T->>S: refresh(token), within the API's 60 a minute per address
-    S->>DB: BEGIN; UPDATE refresh_tokens SET used_at = now WHERE hash = sha256(token) AND used_at IS NULL AND not past its end, of a session not revoked and not past its end, RETURNING the session
+    S->>DB: BEGIN, then UPDATE refresh_tokens SET used_at = now WHERE hash = sha256(token) AND used_at IS NULL AND not past its end, of a session not revoked and not past its end, RETURNING the session
     alt a row came back: the first use
-        S->>DB: UPDATE sessions SET last_used_at WHERE still open; INSERT the next refresh token; COMMIT
+        S->>DB: UPDATE sessions SET last_used_at WHERE still open, INSERT the next refresh token, COMMIT
         S-->>Client: 200, a new access token (auth_time the login, via refresh) and refresh token
     else no row, and a SELECT finds the token used before, in an open session
-        S->>DB: UPDATE sessions SET revoked_at WHERE still open; INSERT refresh_reused with the address; COMMIT
+        S->>DB: UPDATE sessions SET revoked_at WHERE still open, INSERT refresh_reused with the address, COMMIT
         Note over S: WARNING with user id and session id
         S-->>Client: 401
     else unknown, expired, or of an ended session
