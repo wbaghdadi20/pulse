@@ -68,7 +68,8 @@ credentials at all.
   logins, wrong passwords on their email (`login_failed`) and on their sessions
   (`reauth_failed`), logouts, reused refresh tokens and confirmations, each with
   the address it came from. The address is stored for that view only, and never
-  logged with an email.
+  logged with an email. This answer and that of `GET /me/sessions` carry
+  `Cache-Control: no-store`, so no cache keeps the devices and addresses.
 - A person has at most 10 open sessions: the 11th login ends the one unused
   longest, logged at INFO with the user id and session id, so forgotten logins do
   not pile up. A session used within one access token's lifetime is spared, up to

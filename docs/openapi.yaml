@@ -687,6 +687,11 @@ paths:
       - bearerAuth: []
       responses:
         '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps your sessions or activity.'
           content:
             application/json:
               schema:
@@ -864,6 +869,11 @@ paths:
       - bearerAuth: []
       responses:
         '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps your sessions or activity.'
           content:
             application/json:
               schema:
