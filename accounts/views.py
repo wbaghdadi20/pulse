@@ -134,7 +134,8 @@ class MySessionsView(APIView):
         current = current_access(request).claims.session_id
         sessions = services.open_sessions(current_user(request).pk)
         return Response(
-            SessionSerializer(sessions, many=True, context={"current": current}).data
+            SessionSerializer(sessions, many=True, context={"current": current}).data,
+            headers={"Cache-Control": "no-store"},
         )
 
 
@@ -167,9 +168,11 @@ class MyActivityView(APIView):
         paginator = DefaultPagination()
         events = services.activity(current_user(request).pk)
         page = paginator.paginate_queryset(events, request, view=self)
-        return paginator.get_paginated_response(
+        response = paginator.get_paginated_response(
             AccountEventSerializer(page, many=True).data
         )
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 def tokens_answer(issued: services.Issued) -> Response:

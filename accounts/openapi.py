@@ -145,6 +145,9 @@ TOKENS_EXAMPLE = {
 NO_STORE = openapi.response_header(
     "Cache-Control", "`no-store`: no cache keeps the tokens.", 200
 )
+PERSONAL_NO_STORE = openapi.response_header(
+    "Cache-Control", "`no-store`: no cache keeps your sessions or activity.", 200
+)
 
 login = extend_schema(
     operation_id="login",
@@ -342,7 +345,7 @@ me_sessions_list = extend_schema(
         "recognise can be ended with `DELETE /me/sessions/<id>`."
     ),
     tags=["accounts"],
-    parameters=openapi.TOKEN_PARAMETERS,
+    parameters=[PERSONAL_NO_STORE, *openapi.TOKEN_PARAMETERS],
     responses={200: SessionSerializer(many=True), **openapi.TOKEN_ERRORS},
     examples=[
         OpenApiExample(
@@ -406,7 +409,12 @@ me_activity_list = extend_schema(
         "typed more than 5 minutes ago. Follow `next` until it is null."
     ),
     tags=["accounts"],
-    parameters=[*openapi.TOKEN_PARAMETERS, ACTIVITY_LIMIT, ACTIVITY_OFFSET],
+    parameters=[
+        PERSONAL_NO_STORE,
+        *openapi.TOKEN_PARAMETERS,
+        ACTIVITY_LIMIT,
+        ACTIVITY_OFFSET,
+    ],
     responses={200: AccountEventPageSerializer, **openapi.TOKEN_ERRORS},
     examples=[
         OpenApiExample(

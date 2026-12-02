@@ -344,6 +344,13 @@ def test_the_status_api_documents_its_cache_and_cors_headers(schema):
     assert "content" not in operation["responses"]["304"]
 
 
+@pytest.mark.parametrize("path", ["/me/sessions", "/me/activity"])
+def test_the_session_list_and_the_activity_document_no_store(schema, path):
+    answer = schema["paths"][path]["get"]["responses"]["200"]
+
+    assert "`no-store`" in answer["headers"]["Cache-Control"]["description"]
+
+
 def test_the_examples_hold_made_up_values_only():
     text = COMMITTED.read_text()
 
