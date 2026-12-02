@@ -739,6 +739,10 @@ A restore must not hand an organization's data or access to someone else
 - After a full restore, `make restore-clear-redis` empties the task queue, the
   cache and the locks, so no task or cached page from after the dump reaches the
   restored data.
+- A full restore brings back every session the dump held, a thief's ended since
+  included, and a refresh token used since works once more: `make end-sessions`,
+  run right after the restored Pulse starts, ends them all. An account a restore of
+  one organization brings back comes without its sessions and account events.
 
 ## What is still open
 

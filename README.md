@@ -218,8 +218,8 @@ the commands it runs, and they are the ones in the table above and in
 `NAME=value` after the target.
 
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
-(_Running one_), `make up`, `down`, `migrate`, `logs` and the backup and restore
-targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
+(_Running one_), `make up`, `down`, `migrate`, `logs`, `end-sessions` and the
+backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
 the released images, and leave `shop` alone.
 
 | Shortcut | What it does |
@@ -232,7 +232,7 @@ the released images, and leave `shop` alone.
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
-| `make end-sessions` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. Run twice, the second ends nothing |
+| `make end-sessions` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_, and after a full restore ([docs/RESTORE.md](docs/RESTORE.md), A7). Run twice, the second ends nothing |
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |

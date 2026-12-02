@@ -133,13 +133,21 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    Undo: none, and none needed: what it removes belongs to after the dump. After
    A5's undo, the tasks queued before A1 are gone too: an alert whose delivery was
    queued stays `pending`, since nothing sends pending alerts again yet.
-8. **A7. `make up`.** Applies the migrations the code has and the dump lacks
-   (`migrate_all`: the release's with `PULSE_VERSION`, the checkout's without), then
-   starts Pulse and `backup` (built again from the checkout). `backup` dumps the
-   restored database at once if its newest dump is older than an interval, or its
-   last dump failed; if that dump fails, `docker compose ps` shows it `unhealthy`
-   3 minutes later (`make logs SERVICE=backup` says why).
-   Undo: `make down`, then A5's undo.
+8. **A7. `make up`, then at once `make end-sessions`.** `make up` applies the
+   migrations the code has and the dump lacks (`migrate_all`: the release's with
+   `PULSE_VERSION`, the checkout's without), then starts Pulse and `backup` (built
+   again from the checkout). `backup` dumps the restored database at once if its
+   newest dump is older than an interval, or its last dump failed; if that dump
+   fails, `docker compose ps` shows it `unhealthy` 3 minutes later
+   (`make logs SERVICE=backup` says why). `make end-sessions` then ends every
+   session the dump brought back and prints how many: a session ended since the
+   dump, a thief's for instance, would be open again, and a refresh token used
+   since would work once more. Everyone logs in again. It runs in the running
+   `api`, so it comes after `make up`; until it ends, those sessions work. A release
+   from before sessions (in `PULSE_VERSION` after A0) has no `end_sessions`: run it
+   as soon as Pulse runs a release that has it.
+   Undo: `make down`, then A5's undo. Ending the sessions has none: people log in
+   again.
 9. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:
    its status page answers with its monitors, from the restored data.
    Undo: nothing changed.
@@ -195,7 +203,8 @@ dump.
    the schema with a comment naming this restore, for its undo. If the
    organization's row is gone too, the row comes back with its public id, its
    memberships, and those of its members' accounts that are missing, all with their
-   ids. If the row is still there, the shared tables are left as they are: a member
+   ids; an account that comes back has no sessions and no account events, and logs
+   in again. If the row is still there, the shared tables are left as they are: a member
    removed since stays removed, and a membership deleted along with the schema does
    not come back. Rows already there are never changed: an account that changed its
    password since keeps the new one. Signups wait for its last moments (Pulse's
