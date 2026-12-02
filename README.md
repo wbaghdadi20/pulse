@@ -12,6 +12,7 @@ request and task flows, the main decisions). Why it is built this way:
 [docs/adr/](docs/adr/). How it was attacked and fixed: [SECURITY.md](SECURITY.md).
 How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
 How to bring the data back from a backup: [docs/RESTORE.md](docs/RESTORE.md).
+Designs decided and not built yet, each with its ADRs: [docs/design/](docs/design/).
 
 ## Prerequisites
 
@@ -445,7 +446,8 @@ Every check result feeds a small state machine (`monitors/incidents.py`):
 - A monitor never has two open incidents of the same kind: the state machine won't
   ask for one, and the database forbids it anyway (see _Rules the database enforces_).
   Incidents carry a `kind`; `availability` is the only one so far, and the only one
-  the state machine opens.
+  the state machine opens. A second, `latency`, opened by a run of slow answers,
+  is planned and not built ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)).
 
 N and M are settings: `PULSE_FAIL_THRESHOLD` (default 3) and `PULSE_OK_THRESHOLD`
 (default 2). The decision function is pure (no Django, no database) and takes the
@@ -865,7 +867,12 @@ maintenance until then; `null` ends it now. While it lasts, checks still run and
 saved (uptime stays honest), but the state machine is skipped: no incident opens or
 resolves and no alert is sent. The first check after the window judges normally, so
 a service that is still down when the window ends gets its incident then. Opening an
-incident by hand is not affected.
+incident by hand is not affected. Planned, not built: checks run during maintenance
+are marked as such and left out of uptime, with the maintenance share shown next to
+it ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)); the public page
+shows `maintenance` ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)); and
+an end at most 92 days ahead, 24 hours for a team member
+([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)).
 
 ### catcher: the alert inbox
 
@@ -1036,7 +1043,10 @@ again: no rows either, and one check where there had been six.
 with `is_public` set, whoever it is assigned to, it returns `state` (`down` while an incident is open, otherwise `up`),
 `uptime_percent` and `p95_latency_ms` over the last 90 days, and its three latest
 incidents. It never returns a monitor's URL or assignee, and a private monitor is
-not on it at all.
+not on it at all. Two more values of `state`, `degraded` while a monitor's latency
+incident is open and `maintenance` during a maintenance window, are planned and not
+built ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)): a page that
+reads `state` should not assume `up` and `down` are the only values.
 
 ```bash
 curl -s localhost:8100/t/my-team/status | python -m json.tool
