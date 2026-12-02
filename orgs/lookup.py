@@ -10,13 +10,12 @@ import uuid
 
 from . import slugs
 from .models import Organization
-from .tenancy import PUBLIC_SCHEMA
 
 
 def routable(slug: str) -> Organization | None:
     """The organization /t/<slug>/ leads to: active ones only."""
     org: Organization | None = (
-        Organization.objects.exclude(schema_name=PUBLIC_SCHEMA)
+        Organization.objects.active()
         .filter(slug=slug)
         .only("id", "public_id", "schema_name", "slug")
         .first()
@@ -35,7 +34,7 @@ def find(
     """The organization in any state, by exactly one of its public id and slug."""
     if (public_id is None) == (slug is None):
         raise TypeError("find() takes public_id or slug, not both or neither")
-    organizations = Organization.objects.exclude(schema_name=PUBLIC_SCHEMA)
+    organizations = Organization.objects.any_state()
     found = (
         organizations.filter(public_id=public_id)
         if public_id is not None

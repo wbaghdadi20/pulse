@@ -14,7 +14,7 @@ from core.db import lock_not_granted, time_out_lock_waits, violated_constraint
 from . import lookup, schemas, slugs, template
 from .errors import InvalidSlug, OrganizationsBusy, SchemaNameTaken, SlugTaken
 from .models import Organization
-from .tenancy import PUBLIC_SCHEMA, in_public
+from .tenancy import in_public
 
 SLUG_CONSTRAINTS = {"uq_organization_slug"}
 
@@ -94,8 +94,8 @@ def _schema_name_taken(org: Organization, cause: Exception) -> SchemaNameTaken:
 
 
 def active_tenants() -> list[Organization]:
-    """Every organization's tenant, oldest first."""
-    return list(Organization.objects.exclude(schema_name=PUBLIC_SCHEMA).order_by("id"))
+    """Every active organization's tenant, oldest first."""
+    return list(Organization.objects.active().order_by("id"))
 
 
 def has_tables_from_before_organizations() -> bool:
