@@ -127,13 +127,24 @@ def dump_name(started: datetime) -> str:
     return f"{database()}-{started.strftime(STAMP)}.dump"
 
 
+def started_at(name: str) -> datetime | None:
+    """When the dump of that name started; None for a name no dump of this
+    database has, an impossible time (31 November) included."""
+    match = NAME.fullmatch(name)
+    if not match or match["database"] != database():
+        return None
+    try:
+        return datetime.strptime(match["stamp"], STAMP).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
 def dumps(directory: Path) -> list[Dump]:
     """Every complete dump in the directory, oldest first."""
     found = []
     for path in directory.iterdir():
-        match = NAME.fullmatch(path.name)
-        if match and path.is_file():
-            started = datetime.strptime(match["stamp"], STAMP).replace(tzinfo=UTC)
+        started = started_at(path.name)
+        if started and path.is_file():
             found.append(Dump(path, started))
     return sorted(found, key=lambda dump: dump.started)
 
@@ -439,8 +450,7 @@ def export(directory: Path, target: Path) -> str:
 def import_dump(directory: Path, source: Path) -> str:
     """Copy one dump of this database into the directory, as if it had been made
     here. Refused if one of that name is there."""
-    match = NAME.fullmatch(source.name)
-    if not match or match["database"] != database() or not source.is_file():
+    if not started_at(source.name) or not source.is_file():
         raise Refused(
             f"{source.name} is not a dump of {database()} "
             f"(named {database()}-<UTC time>.dump)"
@@ -528,14 +538,8 @@ def list_of(path: Path) -> str:
 
 def dump_named(directory: Path, name: str) -> Path:
     """A dump of this database in this directory, by the name `make backups` lists."""
-    match = NAME.fullmatch(name)
     path = directory / name
-    if (
-        not match
-        or Path(name).name != name
-        or match["database"] != database()
-        or not path.is_file()
-    ):
+    if not started_at(name) or Path(name).name != name or not path.is_file():
         raise Refused(f"No dump {name!r} in {directory}: make backups lists them")
     return path
 
@@ -1168,9 +1172,8 @@ ROLLBACK;
     for line in output.splitlines():
         kind, _, value = line.partition("|")
         found.setdefault(kind, []).append(value)
-    match = NAME.fullmatch(path.name)
-    assert match is not None
-    started = datetime.strptime(match["stamp"], STAMP).replace(tzinfo=UTC)
+    started = started_at(path.name)
+    assert started is not None
     return Plan(
         dump=Dump(path, started),
         org=org,
