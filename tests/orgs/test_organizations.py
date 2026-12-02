@@ -11,7 +11,7 @@ from django.test.utils import CaptureQueriesContext
 from django_tenants.clone import CloneSchema
 
 from core.db import violated_constraint
-from orgs import lookup, schemas, services
+from orgs import lookup, schemas, services, template
 from orgs.errors import (
     InvalidSlug,
     OrganizationsBusy,
@@ -193,7 +193,7 @@ def test_a_failure_after_the_clone_takes_the_schema_back_too(monkeypatch):
     def fails(schema):
         raise RuntimeError("renames failed")
 
-    monkeypatch.setattr(services, "restore_constraint_names", fails)
+    monkeypatch.setattr(template, "restore_constraint_names", fails)
 
     with pytest.raises(RuntimeError, match="renames failed"):
         services.create_organization("Initech", "initech")
@@ -221,9 +221,9 @@ def test_the_clones_own_error_is_the_one_raised(monkeypatch):
 
 
 def test_a_template_that_is_behind_the_code_is_never_cloned(monkeypatch):
-    on_disk = services._tenant_migrations()
+    on_disk = template._tenant_migrations()
     monkeypatch.setattr(
-        services,
+        template,
         "_tenant_migrations",
         lambda: on_disk | {("monitors", "9999_not_applied")},
     )
@@ -238,9 +238,9 @@ def test_a_template_that_is_behind_the_code_is_never_cloned(monkeypatch):
 
 def test_a_template_that_is_ahead_of_the_code_is_never_cloned(monkeypatch):
     """Old code still serving, after a deploy's migrate_all migrated the template."""
-    newest = max(services._tenant_migrations())
-    older_code = services._tenant_migrations() - {newest}
-    monkeypatch.setattr(services, "_tenant_migrations", lambda: older_code)
+    newest = max(template._tenant_migrations())
+    older_code = template._tenant_migrations() - {newest}
+    monkeypatch.setattr(template, "_tenant_migrations", lambda: older_code)
 
     with pytest.raises(TemplateNotReady) as refused:
         services.create_organization("Initech", "initech")

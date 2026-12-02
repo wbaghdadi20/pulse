@@ -58,7 +58,7 @@ STALLED_INTERVALS = 2
 # are not handed out again unless more than this many were.
 ID_GAP = 1_000_000
 RESTORE_LOCK_TIMEOUT = "5s"
-# orgs/services.py's: no signup creates an organization while one is restored.
+# orgs/template.py's: no signup creates an organization while one is restored.
 CLONE_LOCK = 7_011_985
 SHARED_TABLES = ("users", "organizations", "memberships")
 

@@ -53,7 +53,7 @@ organization's schema replaces `uq_monitor_owner_name`
 ([ADR 0026](0026-schema-per-tenant.md)). Two more named constraints decide races
 the same way: `uq_organization_slug` (a slug taken at signup is a 409) and
 `uq_membership_user_organization`. A new organization's schema is cloned, and the
-clone renames UNIQUE constraints, so `orgs.services.restore_constraint_names`
+clone renames UNIQUE constraints, so `orgs.template.restore_constraint_names`
 gives them back the names this ADR relies on.
 
 When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.

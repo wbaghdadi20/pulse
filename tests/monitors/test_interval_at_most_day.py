@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from core.db import violated_constraint
 from monitors.models import Monitor
-from orgs import services
+from orgs import services, template
 from orgs.models import Organization
 from tests.conftest import MONITOR_PAYLOAD, create_monitor
 
@@ -128,7 +128,7 @@ def constraints_named(schema: str, name: str) -> int:
 def test_an_organization_created_later_has_the_constraint_by_its_name():
     org = services.create_organization("Later", "later")
 
-    assert constraints_named(services.TEMPLATE_SCHEMA, CONSTRAINT) == 1
+    assert constraints_named(template.TEMPLATE_SCHEMA, CONSTRAINT) == 1
     assert constraints_named(org.schema_name, CONSTRAINT) == 1
 
 

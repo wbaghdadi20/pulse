@@ -26,7 +26,7 @@ from monitors.models import Check, CheckHour, Monitor
 from orgs import middleware
 from orgs.models import Membership, Organization
 from orgs.permissions import IsMember
-from orgs.services import _compose
+from orgs.template import _compose
 from orgs.tenancy import current_schema
 from tests.conftest import (
     MONITOR_PAYLOAD,

@@ -445,7 +445,7 @@ ordinary apostrophe was a syntax error.
 %s", [owner_id, name])`. The statement and the values travel separately and the
 database never parses a value. The Django ORM does this for every query, and so
 does every raw statement Pulse has: `seed_checks`, the roll-up, and since the Tenancy task
-the statements of `orgs/services.py`.
+the statements of `orgs/services.py` and `orgs/template.py`.
 
 **The test.** `tests/monitors/test_sql_injection.py` holds both versions and runs
 the same inputs through each. Through the API, the attack string is stored and

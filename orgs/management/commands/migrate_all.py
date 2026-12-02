@@ -8,7 +8,7 @@ from django.db.backends.signals import connection_created
 from django_tenants.signals import schema_pre_migration
 
 from core.db import lock_not_granted, time_out_lock_waits
-from orgs import services
+from orgs import services, template
 
 MIGRATE_LOCK_TIMEOUT_MS = 5000
 
@@ -64,8 +64,8 @@ class Command(BaseCommand):
                 (org.schema_name, f"{org.slug} ({org.public_id})")
                 for org in services.active_tenants()
             )
-            started.append(services.TEMPLATE_SCHEMA)  # its CREATE SCHEMA comes first
-            services.migrate_template(verbosity=verbosity)
+            started.append(template.TEMPLATE_SCHEMA)  # its CREATE SCHEMA comes first
+            template.migrate_template(verbosity=verbosity)
             call_command(
                 "migrate_schemas",
                 tenant=True,

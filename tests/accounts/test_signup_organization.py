@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 
 from accounts import services as accounts
 from accounts.models import User
-from orgs import services
+from orgs import services, template
 from orgs.errors import InvalidSlug, OrganizationsBusy, TemplateNotReady
 from orgs.models import Membership, Organization
 from tests.conftest import schemas_without_a_row
@@ -106,16 +106,20 @@ def test_the_schema_failing_to_be_created_leaves_no_account(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "step", ["restore_constraint_names", "add_member"], ids=["renames", "membership"]
+    ("module", "step"),
+    [(template, "restore_constraint_names"), (services, "add_member")],
+    ids=["renames", "membership"],
 )
-def test_a_failure_after_the_clone_leaves_no_account_and_no_schema(monkeypatch, step):
-    real = getattr(services, step)
+def test_a_failure_after_the_clone_leaves_no_account_and_no_schema(
+    monkeypatch, module, step
+):
+    real = getattr(module, step)
 
     def fails_afterwards(*args, **kwargs):
         real(*args, **kwargs)
         raise RuntimeError(f"{step} failed")
 
-    monkeypatch.setattr(services, step, fails_afterwards)
+    monkeypatch.setattr(module, step, fails_afterwards)
 
     with pytest.raises(RuntimeError, match="failed"):
         accounts.signup(**SIGNUP)
@@ -124,9 +128,9 @@ def test_a_failure_after_the_clone_leaves_no_account_and_no_schema(monkeypatch, 
 
 
 def test_a_template_that_does_not_match_the_code_creates_no_account(monkeypatch):
-    on_disk = services._tenant_migrations()
+    on_disk = template._tenant_migrations()
     monkeypatch.setattr(
-        services, "_tenant_migrations", lambda: on_disk | {("monitors", "9999_x")}
+        template, "_tenant_migrations", lambda: on_disk | {("monitors", "9999_x")}
     )
 
     with pytest.raises(TemplateNotReady):
@@ -138,9 +142,9 @@ def test_a_template_that_does_not_match_the_code_creates_no_account(monkeypatch)
 def test_signup_while_the_template_does_not_match_answers_503_without_details(
     anon, monkeypatch
 ):
-    on_disk = services._tenant_migrations()
+    on_disk = template._tenant_migrations()
     monkeypatch.setattr(
-        services, "_tenant_migrations", lambda: on_disk | {("monitors", "9999_x")}
+        template, "_tenant_migrations", lambda: on_disk | {("monitors", "9999_x")}
     )
 
     response = anon.post("/signup", SIGNUP, format="json")
