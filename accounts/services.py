@@ -369,9 +369,9 @@ def log_out_everywhere(
 def delete_ended_sessions(now: datetime | None = None) -> int:
     now = now or timezone.now()
     before = now - ENDED_SESSION_KEPT
-    deleted, _ = Session.objects.filter(
-        Q(revoked_at__lt=before) | Q(expires_at__lt=before)
-    ).delete()
+    deleted = delete_at_once(
+        Session.objects.filter(Q(revoked_at__lt=before) | Q(expires_at__lt=before))
+    )
     log.info("deleted %d ended sessions", deleted)
     return deleted
 
