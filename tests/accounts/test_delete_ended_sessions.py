@@ -22,8 +22,8 @@ DAY = timedelta(days=1)
 
 
 @pytest.fixture
-def walid() -> User:
-    return User.objects.create_user("walid@example.com")
+def alice() -> User:
+    return User.objects.create_user("alice@example.com")
 
 
 def opened(user: User, at: datetime, revoked: datetime | None = None) -> Session:
@@ -41,58 +41,58 @@ def left(user: User) -> set[Session]:
     return set(Session.objects.filter(user=user))
 
 
-def test_only_sessions_ended_more_than_30_days_ago_go(walid):
-    still_open = opened(walid, NOW - 5 * DAY)
-    revoked_31_days_ago = opened(walid, NOW - 40 * DAY, revoked=NOW - 31 * DAY)
-    revoked_29_days_ago = opened(walid, NOW - 40 * DAY, revoked=NOW - 29 * DAY)
-    revoked_30_days_ago = opened(walid, NOW - 40 * DAY, revoked=NOW - 30 * DAY)
-    expired_31_days_ago = opened(walid, NOW - 61 * DAY)
-    expired_29_days_ago = opened(walid, NOW - 59 * DAY)
-    expired_30_days_ago = opened(walid, NOW - 60 * DAY)
-    revoked_lately_expired_long_ago = opened(walid, NOW - 61 * DAY, revoked=NOW - DAY)
+def test_only_sessions_ended_more_than_30_days_ago_go(alice):
+    still_open = opened(alice, NOW - 5 * DAY)
+    revoked_31_days_ago = opened(alice, NOW - 40 * DAY, revoked=NOW - 31 * DAY)
+    revoked_29_days_ago = opened(alice, NOW - 40 * DAY, revoked=NOW - 29 * DAY)
+    revoked_30_days_ago = opened(alice, NOW - 40 * DAY, revoked=NOW - 30 * DAY)
+    expired_31_days_ago = opened(alice, NOW - 61 * DAY)
+    expired_29_days_ago = opened(alice, NOW - 59 * DAY)
+    expired_30_days_ago = opened(alice, NOW - 60 * DAY)
+    revoked_lately_expired_long_ago = opened(alice, NOW - 61 * DAY, revoked=NOW - DAY)
 
     assert services.delete_ended_sessions(now=NOW) == 3
 
-    assert left(walid) == {
+    assert left(alice) == {
         still_open,
         revoked_29_days_ago,
         revoked_30_days_ago,
         expired_29_days_ago,
         expired_30_days_ago,
     }
-    assert revoked_31_days_ago not in left(walid)
-    assert expired_31_days_ago not in left(walid)
-    assert revoked_lately_expired_long_ago not in left(walid), "ended when it expired"
+    assert revoked_31_days_ago not in left(alice)
+    assert expired_31_days_ago not in left(alice)
+    assert revoked_lately_expired_long_ago not in left(alice), "ended when it expired"
 
 
-def test_their_refresh_tokens_go_with_them_and_the_events_stay(walid):
-    kept = opened(walid, NOW - 5 * DAY)
-    opened(walid, NOW - 40 * DAY, revoked=NOW - 31 * DAY)
-    events = AccountEvent.objects.filter(user=walid).count()
+def test_their_refresh_tokens_go_with_them_and_the_events_stay(alice):
+    kept = opened(alice, NOW - 5 * DAY)
+    opened(alice, NOW - 40 * DAY, revoked=NOW - 31 * DAY)
+    events = AccountEvent.objects.filter(user=alice).count()
 
     services.delete_ended_sessions(now=NOW)
 
-    tokens = RefreshToken.objects.filter(session__user=walid)
+    tokens = RefreshToken.objects.filter(session__user=alice)
     assert set(tokens.values_list("session_id", flat=True)) == {kept.pk}
     assert tokens.count() == 2
-    assert AccountEvent.objects.filter(user=walid).count() == events
+    assert AccountEvent.objects.filter(user=alice).count() == events
 
 
-def test_it_can_run_twice(walid):
-    opened(walid, NOW - 40 * DAY, revoked=NOW - 31 * DAY)
-    opened(walid, NOW - 5 * DAY)
+def test_it_can_run_twice(alice):
+    opened(alice, NOW - 40 * DAY, revoked=NOW - 31 * DAY)
+    opened(alice, NOW - 5 * DAY)
     assert services.delete_ended_sessions(now=NOW) == 1
 
     assert services.delete_ended_sessions(now=NOW) == 0
 
-    assert len(left(walid)) == 1
+    assert len(left(alice)) == 1
 
 
-def test_it_is_one_statement(walid):
+def test_it_is_one_statement(alice):
     """No row is read first, and the refresh tokens go in the database (ON DELETE
     CASCADE), not row by row."""
     for _ in range(3):
-        opened(walid, NOW - 40 * DAY, revoked=NOW - 31 * DAY)
+        opened(alice, NOW - 40 * DAY, revoked=NOW - 31 * DAY)
 
     with CaptureQueriesContext(connection) as queries:
         services.delete_ended_sessions(now=NOW)
@@ -101,14 +101,14 @@ def test_it_is_one_statement(walid):
     assert statement.startswith('DELETE FROM "sessions"'), statement
 
 
-def test_the_task_runs_in_public_and_logs_the_count(walid, caplog):
-    opened(walid, timezone.now() - 40 * DAY, revoked=timezone.now() - 31 * DAY)
-    opened(walid, timezone.now() - 5 * DAY)
+def test_the_task_runs_in_public_and_logs_the_count(alice, caplog):
+    opened(alice, timezone.now() - 40 * DAY, revoked=timezone.now() - 31 * DAY)
+    opened(alice, timezone.now() - 5 * DAY)
     caplog.set_level(logging.INFO, logger="accounts.services")
 
     as_the_worker(tasks.delete_ended_sessions, "public")
 
-    assert len(left(walid)) == 1
+    assert len(left(alice)) == 1
     (line,) = [r for r in caplog.records if r.name == "accounts.services"]
     assert line.levelname == "INFO"
     assert line.getMessage() == "deleted 1 ended sessions"
