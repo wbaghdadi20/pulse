@@ -11,7 +11,7 @@ from monitors import clients, tasks
 from monitors.models import Alert, Incident, Monitor
 from orgs.errors import NoSuchOrganization
 from orgs.models import Organization
-from orgs.services import TEMPLATE_SCHEMA
+from orgs.template import TEMPLATE_SCHEMA
 from orgs.tenancy import current_schema
 from orgs.worker import OrganizationTask
 from tests.conftest import as_the_worker, create_monitor

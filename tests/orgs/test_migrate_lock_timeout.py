@@ -12,7 +12,7 @@ from django.db.migrations.loader import MigrationLoader
 from django_tenants.utils import schema_context
 
 from orgs.management.commands import migrate_all
-from orgs.services import _compose
+from orgs.template import _compose
 from orgs.tenancy import PUBLIC_SCHEMA
 from tests.conftest import (
     clean_public,

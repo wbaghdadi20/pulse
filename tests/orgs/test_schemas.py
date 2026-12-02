@@ -4,6 +4,7 @@ import pytest
 from django.db import connection
 
 from orgs import services
+from orgs.template import TEMPLATE_SCHEMA, restore_constraint_names
 
 pytestmark = pytest.mark.django_db
 
@@ -41,7 +42,7 @@ def catalog(schema: str) -> dict[str, set[tuple[object, ...]]]:
 def test_a_new_organizations_schema_matches_the_template():
     org = services.create_organization("Catalog", "catalog")
 
-    template, cloned = catalog(services.TEMPLATE_SCHEMA), catalog(org.schema_name)
+    template, cloned = catalog(TEMPLATE_SCHEMA), catalog(org.schema_name)
 
     assert cloned == template
     names = {name for _, name, *_ in cloned["constraints"]}
@@ -53,10 +54,10 @@ def test_constraint_names_are_restored_after_the_clone():
     monitor name would be a 500 in every new organization."""
     org = services.create_organization("Renamed", "renamed")
 
-    assert services.restore_constraint_names(org.schema_name) == 0, "already done"
+    assert restore_constraint_names(org.schema_name) == 0, "already done"
     with connection.cursor() as cursor:
         cursor.execute(
             f"ALTER TABLE {org.schema_name}.monitors"
             " RENAME CONSTRAINT uq_monitor_name TO x"
         )
-    assert services.restore_constraint_names(org.schema_name) == 1
+    assert restore_constraint_names(org.schema_name) == 1
