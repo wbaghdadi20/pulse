@@ -1,0 +1,285 @@
+# 37. A check's outcome is up, degraded or down, and the expected status is classes and codes
+
+- Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
+  comments in this pull request. Not built: the pull requests that build it ("A
+  check's outcome", then "Expected status classes and codes") record what was
+  built there. The project owner decided on 2026-12-01 that a slow but correct
+  answer counts as up (question Q5 of the design), and on 2026-12-02 how the
+  expected status is written and which codes are allowed, expected and recorded
+  (question Q4). A review of the open choices the same day added that a check
+  run during maintenance is recorded as such from "A check's outcome" on, and
+  left out of uptime with the maintenance share shown next to it (question
+  Q10).
+- Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
+  sections 5.1 to 5.3, 5.5 and 5.10. The threshold that makes a check
+  `degraded`, the `latency` incident and the counts kept per hour:
+  [ADR 0038](0038-slow-responses-and-status-codes.md).
+
+## Context
+
+Decided on 2026-12-01: monitoring signals beyond up and down, now: response time
+and HTTP status codes, by class (1xx to 5xx) and by specific code ("expect 200
+or 301; alert on 503"). The goal is to measure degrading endpoints, not only
+outages. The allowed values must be defined once in code and shown in the OpenAPI
+schema.
+
+Today `checks.probe()` both makes the call and decides `ok`
+(`monitors/checks.py:48-56`): with `assertions` set the body decides, otherwise
+the status code must equal the monitor's one `expected_status` (default 200). A
+check row stores that one boolean; the hourly roll-up counts `NOT ok` as
+`failures`; uptime is the share of `ok` checks. A boolean cannot say "answered
+correctly, but slowly".
+
+There is also a gap: the probe's total deadline is looked at between body chunks
+only (`monitors/checks.py:91-95`, [ADR 0010](0010-check-deadline.md)), so an
+answer with an empty body, or to a `HEAD`, can arrive after `timeout_s` and
+pass.
+
+**What a probe sees.** Pulse measures its own requests: one every `interval_s`
+seconds, from the machine Pulse runs on, to one URL. A 503 in Pulse's data means
+Pulse's request got a 503, not that 3% of the service's users did; a latency is
+the time Pulse waited, its own network included. These are the signals of a
+degrading endpoint and its trend, not an error rate or a latency percentile of
+real traffic, which belong to the service's own logs or metrics.
+
+Maintenance today (`Monitor.maintenance_until`): checks run and are saved like
+any other, and their failures count in uptime (the README's "uptime stays
+honest"); only the current end of a window is stored. Raw checks live 7 days and
+hourly rows keep totals, so after a week nothing can say which failures fell in
+a window.
+
+## Options
+
+Where the verdict is decided:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Inside the probe, as today | one place | the probe mixes I/O with rules, and a new rule (a threshold) needs the network to test |
+| **Observe, then judge, when the check is saved; the verdict stored with it** (chosen) | a pure function decides, tested as a table; history keeps the rule that was in force; reading costs nothing | raising a threshold does not restate last week (by design: each incident's cause names the threshold) |
+| Observe, store the observation, judge when reading | one rule over all history | raw checks are gone after 7 days, so old hours cannot be judged again anyway; every read pays for judging |
+
+How to store it:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Keep `ok`, add nothing | no change | no `degraded` |
+| Add `outcome` next to `ok`, a constraint keeping them in step | code reading `ok` keeps working | two columns saying one thing; the roll-up and the incident window must read `outcome` anyway, so the covering index changes regardless |
+| **Replace `ok` with `outcome`; the API keeps `ok`, computed** (chosen) | one stored truth; the covering index carries `outcome` instead of `ok` | every writer changes once, and so do the tests that create checks (about 70 lines set `ok`) |
+
+When Pulse could not tell whose fault a failure is:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| A fourth outcome, `invalid`, for `blocked` (the address guard refused the call), left out of uptime and incidents | Pulse's own refusal is not counted against the target | a private host is refused when the monitor is created (`monitors/serializers.py:135-151`), so a later `blocked` means the target's name now points at a private address, which its public users cannot reach either: `invalid` would silence that outage |
+| DNS failures as `invalid` too | none | Pulse cannot tell its own resolver failing from the target's DNS, and users would likely fail too |
+| **`blocked` stays `down`; `invalid` waits for a fault Pulse can show to be its own** (chosen) | no outage silenced; nothing stored that nothing produces | a Pulse-side failure that still writes a row counts against the target, as today |
+
+When Pulse cannot check at all (worker or scheduler stopped) it stores nothing;
+the planned `unknown` state turns that silence into a visible state.
+
+The expected answer (question Q4, decided 2026-12-02):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| One code, as today | simple | 204 or 301 fail unless configured; no "any 2xx" |
+| **A list of classes and a list of codes; an answer passes when its code is listed or its class is** (chosen) | "any 2xx", "200 or 301", "2xx or 404". Classes are an enum, codes an integer range, both visible in OpenAPI | two lists to explain |
+| The lists, plus codes that fail even inside an expected class ("2xx and 4xx, but 429 fails") | exceptions | a precedence rule for a case nobody has asked for. Additive later: one more array |
+| Ranges (`{"from": 200, "to": 299}`) | anything | classes become a convention, not values; harder to validate and to read in `/docs` |
+
+Which codes a person may expect (Q4, decided):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Any integer from 200 to 599, never checked against the registry; `1xx` refused, as a class and as codes 100 to 199** (chosen) | codes in real use but not registered work (Cloudflare's 520 to 526, nginx's 494 to 497); nothing to keep in step with the registry; a monitor cannot be set to something that never passes | a mistyped code inside the range (209 for 200) is not caught |
+| Registered codes only | typos caught | refuses codes in real use; the registry changes (104 is listed as temporary, past its date), so a code accepted one month is refused the next |
+| 100 to 599, `1xx` included, as the decision of 2026-12-01 lists the classes | the decision's literal list | a monitor expecting 1xx is `down` forever: a final answer is never 1xx (RFC 9110, section 15), and httpx handles `100 Continue` and `103 Early Hints` itself |
+| 100 to 999 | anything a server can send | nobody should expect a code the standard calls invalid |
+
+What Pulse records of the code that arrived (Q4, decided):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Store it as it arrived, 100 to 999 (`ck_check_status_code`); 600 to 999 always `down` with `wrong_status`, assertions included; names from Python's `http.HTTPStatus`, never the server's text** (chosen) | the evidence of a misbehaving server or proxy is kept; Pulse never reports `up` for an answer the standard calls invalid; nothing to maintain; the target cannot put text into Pulse's answers | a code Python does not name (520, 999) shows `null` |
+| Store nothing for a code outside 100 to 599 | no odd values | "what did the proxy answer?" has no answer |
+| Judge 600 to 999 by the expectation, as any code | nothing special | with assertions set, an invalid answer could be `up` |
+| Store the server's reason text | what the server said | arbitrary text from the target in Pulse's answers; servers may leave it out, and HTTP/2 has none |
+
+What uptime means once `degraded` exists:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Degraded counts as up; slowness has its own figure** (chosen) | uptime keeps meaning "answered correctly", and its formula does not change; as in Datadog (a WARN counts as OK in monitor SLOs) and Statuspage ("degraded performance" is not downtime). A latency target later uses the slow share | two numbers to read |
+| Degraded counts as down | one number punishes slowness | a slow day looks like an outage; changing a threshold rewrites the uptime story |
+| Weighted, as Apdex (slow counts half) | one blended score | hides which half moved; a formula to explain to every reader |
+
+Checks run during maintenance (question Q10, decided 2026-12-02 after the review
+of open choices). Statuspage and UptimeRobot leave maintenance out of uptime,
+Better Stack counts it apart, Datadog asks for an SLO correction:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Counted in uptime, not marked, as today | nothing to build | planned work spends the target: a 5-minute deploy every week is about 20 minutes a month (99.95%), nearly half of a 99.9% target's 43-minute budget; the public page's uptime drops for a deploy announced in advance |
+| Marked later, when a published figure is questioned (the design's first answer) | nothing now | the data is lost: after 7 days the failures that fell in a window cannot be told apart, so past figures can never be corrected |
+| **Marked on each check from "A check's outcome" on; uptime leaves them out; the maintenance share shown next to it** (chosen) | planned work does not spend the target; the data exists from the first window; a long window cannot quietly flatter uptime, because its share is shown beside it | one boolean on `checks` (in the covering index this change rebuilds anyway) and two counts per hour; the uptime formula changes |
+| Marked, still counted in uptime, the share shown | today's formula | uptime still punishes planned work; readers subtract by hand |
+
+## Decision
+
+- **Observe, then judge.** `checks.probe()` returns an observation (status code,
+  latency, the transport error if any, whether the assertions held). A pure
+  function, `monitors/verdict.judge(observation, monitor, threshold_ms)`,
+  returns the outcome and the `error_type`, in this order:
+  1. No answer read (timeout, DNS, refused, TLS or other error, `blocked`):
+     `down`, with that cause.
+  2. `latency_ms` above `timeout_s` × 1,000: `down`, `timeout`, keeping the
+     status code that came. This closes the gap above.
+  3. A code from 600 to 999: `down`, `wrong_status`, whatever is expected (Q4),
+     assertions included (an engineering reading of "judged down", for the
+     owner to check).
+  4. `assertions` set: the status code is ignored, as today; `down` with
+     `assertion_failed` unless every key holds.
+  5. Otherwise the code passes if it is in `codes` or `f"{code // 100}xx"` is
+     in `classes`; else `down` with `wrong_status`.
+  6. An answer that passed is `degraded` when an effective threshold is set
+     (ADR 0038) and `latency_ms` is above it; else `up`.
+- **`checks.outcome`** (`up`, `degraded` or `down`, `ck_check_outcome`) replaces
+  `checks.ok`. The API keeps `ok` as `outcome in (up, degraded)` and adds
+  `outcome` to `latest_check` and to the answer of check now. The covering index
+  becomes `(monitor_id, checked_at) INCLUDE (outcome, latency_ms,
+  during_maintenance)`, built concurrently
+  ([ADR 0022](0022-uptime-covering-index.md)).
+- **A check run during maintenance is recorded as such** (decided, Q10):
+  `checks.during_maintenance`, a boolean, not null, default false, true when
+  the monitor's `maintenance_until` is after the check's `checked_at`. The
+  hourly row counts `maintenance_checks` and `maintenance_failures` (`down`
+  checks in maintenance). Checks saved before this change are `false`: past
+  windows were never recorded. Maintenance still stops incidents from opening
+  or resolving, as today ([ADR 0004](0004-incident-detection.md)).
+- **`checks.status_code`** keeps whatever code arrived, with
+  `ck_check_status_code` (null, or 100 to 999: what h11, under httpx, lets
+  through). A code's name is `http.HTTPStatus(code).phrase`, looked up when an
+  answer is built, `null` where Python has none; the server's own reason text is
+  never stored or shown (Q4). The breakdown of ADR 0038 is the first answer that
+  shows names.
+- **`blocked` stays `down`.** `invalid` is defined here and not built.
+- **The expected status (decided, Q4).** `expected_status` becomes
+  `{"classes": [...], "codes": [...]}`, stored as `expected_status_classes`
+  (`2xx` to `5xx`) and `expected_status_codes` (200 to 599, at most 20, never
+  checked against the registry), with check constraints, and at least one of
+  either. `1xx`, as a class or as codes 100 to 199, is refused. Both
+  keys are required in a write, which replaces the pair; repeats are removed and
+  both lists are stored sorted. A new monitor expects `{"classes": ["2xx"],
+  "codes": []}`; an existing one keeps exactly its code (`{"classes": [],
+  "codes": [301]}` for 301), so the same answers pass after the migration; the
+  migration first refuses, naming each, a monitor that expects a code from 100
+  to 199, since it could never pass. "Alert on 503" needs nothing more: with
+  `2xx` expected, a 503 is `down`, and N of them in a row open an availability
+  incident.
+- **Uptime: `degraded` counts as up** (decided, Q5), **and checks in maintenance
+  are left out** (decided, Q10). `uptime_percent` = 100 × (checks − maintenance
+  checks − (down − maintenance failures)) / (checks − maintenance checks):
+  today's formula, with "not ok" read as `down`, over the checks outside
+  maintenance; null when there is none. `maintenance_percent` = 100 ×
+  maintenance checks / checks is shown next to every `uptime_percent` (the
+  uptime endpoint, the status page, the breakdown). The share of slow answers is
+  ADR 0038's `slow_percent`.
+- **The roll-up**: `failures` counts `down` checks, which is what "not ok" meant;
+  new `degraded`, `maintenance_checks` and `maintenance_failures` counts sit next
+  to it ([ADR 0024](0024-check-retention.md), ADR 0038).
+- **Allowed values are `TextChoices` in code**: `Check.Outcome`,
+  `StatusClass`. Their constraints, serializers and OpenAPI enums come from
+  them, under fixed component names (`CheckOutcomeEnum`, `StatusClassEnum`) in
+  `SPECTACULAR_SETTINGS["ENUM_NAME_OVERRIDES"]`; components that exist today
+  keep their names (design, 6.1). Expected specific codes are integers with
+  `minimum: 200` and `maximum: 599`, not an enum.
+- Every endpoint that reports outcomes or codes says in its description that
+  they come from Pulse's own probes, not from the service's users.
+
+Why, in plain words:
+
+- **Observe, then judge, stored once**: the rule is a pure function, tested as a
+  table without a network, and history keeps the rule that was in force.
+  Example: a team that raises its threshold from 800 to 1,500 ms on Monday does
+  not see last week's slow checks turn fast.
+- **Classes and codes, 200 to 599, no registry, no `1xx` (Q4)**: the standard asks
+  a client to understand any code by its class, and real servers answer codes
+  the registry does not list. Example: a service behind Cloudflare that answers
+  522 while its origin is down is alerted on like any 5xx, and can be expected
+  if someone wants that; a monitor set to expect `102` is refused at once
+  instead of being down forever.
+- **600 to 999 recorded and `down`; names from `http.HTTPStatus` (Q4)**: Pulse
+  keeps the evidence and never calls an invalid answer `up`, and no text from
+  the target reaches Pulse's answers. Example: a proxy that answers
+  `HTTP/1.1 999 Back Soon` makes the check `down` with `wrong_status` and
+  `status_code` 999; the breakdown shows it with `"name": null`, and "Back Soon"
+  appears nowhere.
+- **Degraded counts as up (Q5)**: slowness and outages are different problems,
+  and one number would hide which one happened. Example: 100 checks, 4 down and
+  6 slow give uptime 96.00 and a slow share of 6.25; with degraded as down,
+  uptime would read 90.00 though 96 checks were answered correctly.
+- **Maintenance recorded now, left out of uptime (Q10)**: recording later cannot
+  bring the data back, and planned work announced in advance is not an outage.
+  Example: a client's ERP deploy at 22:00 answers 502 for 3 minutes, checked
+  every 30 s: 6 failed checks marked `during_maintenance`, no incident, and the
+  month's uptime is not lowered; the monitor's `maintenance_percent` shows the
+  6 checks.
+
+## Consequences
+
+- One stored verdict per check, decided once. A threshold or an expected status
+  changed today applies to checks from now on.
+- Until a threshold is set (ADR 0038), no check is `degraded`, so uptime and
+  incidents are the same as today for every existing monitor.
+- The migration runs in every organization's schema: `outcome` filled from `ok`
+  for the raw checks kept (7 days at most), the new index built concurrently,
+  then `ok` dropped. On production data that is two releases.
+- An answer slower than `timeout_s` with an empty body is now `down`; a monitor
+  that passed that way starts failing, correctly.
+- `1xx` is a class Pulse reports (a key of the breakdown, normally 0), not one a
+  monitor can expect: this refines the decision of 2026-12-01, which listed the
+  classes 1xx to 5xx. Redirects are not followed, so a URL that redirects
+  should expect `3xx` or the code ([ADR 0015](0015-ssrf-guard.md)).
+- A check answered with a code from 600 to 999 is `down` even when its
+  assertions hold.
+- A code the registry does not list, such as 522, is expected or alerted on like
+  any other.
+- A Pulse-side failure that still writes a row (a resolver of Pulse's that
+  fails) counts against the target, as today.
+- The query in ADR 0004's "When to revisit" reads `checks.ok`; it becomes
+  `outcome <> 'down'` with this change.
+- One vantage point: a slow network at Pulse's host makes many monitors slow at
+  once.
+- Uptime changes meaning for checks in maintenance: a failure during a window no
+  longer lowers it. A monitor kept in maintenance shows a high
+  `maintenance_percent` next to its uptime, and with every check in maintenance
+  its uptime is null, never 100.
+- Figures from before this change still count maintenance; nothing can correct
+  them.
+
+## When to revisit
+
+- **Pulse can show a failure to be its own**, through a self-check against a
+  known target or a second probe location: add `invalid`, left out of uptime and
+  of the incident windows, with its own count per hour. Every part of it is
+  additive.
+- **Many monitors of different teams fail in the same minute**: more than a
+  quarter of an organization's monitors in one minute, more than once a week
+  (from `checks`, grouped by minute). Build the self-check first; it is what
+  makes `invalid` possible.
+- **Someone asks to fail on a code inside an expected class** (429 among 4xx):
+  a deny list, one more array; or "429 is degraded", a list of degraded codes.
+- **Someone needs invalid codes (600 to 999) told apart from wrong ones in
+  alerts or routes**: a cause of their own in `Check.ErrorType` instead of
+  `wrong_status`.
+- **Someone asks for a code's name next to `latest_check` or the answer of check
+  now**: the same `http.HTTPStatus` lookup there, one read-only field.
+- **A published uptime figure is questioned**: two decimals round 99.995% up to
+  100.0%, and the figure is per check, not per minute; each is a change to
+  `monitors/uptime.py`.
+- **Maintenance stands in for a pause**: a monitor with a `maintenance_percent`
+  above 5% over 30 days, or windows set more than an hour before the deploy
+  (scheduled starts asked for). Build pausing (no checks) or scheduled windows
+  (design, 10.3).
+- **History must be judged again after a rule change** (a customer contract
+  measured on the new threshold): store observations only and judge when reading,
+  within the 7 days of raw checks.

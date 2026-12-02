@@ -1,0 +1,252 @@
+# 38. Slow responses open their own incident, and status codes are kept per hour
+
+- Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
+  comments in this pull request. Not built: the pull requests that build it
+  ("Status codes and causes kept per hour", "Slow responses: a degraded state and
+  its own incident", "Status codes and outcomes through the API") record what
+  was built and the sizes measured there. The project owner decided on
+  2026-12-02 that the public status page shows `degraded` and publishes a
+  latency incident's cause (question Q7 of the design), and that codes from 600
+  to 999 count under a class of their own, `other` (question Q4). A review of
+  the open choices the same day added that the public page shows a monitor in
+  maintenance as `maintenance` (question Q10).
+- Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
+  sections 5.4 and 5.6 to 5.11, 6.3. The outcome of a check and what uptime
+  means: [ADR 0037](0037-check-outcomes-and-expected-status.md).
+
+## Context
+
+Decided on 2026-12-01: response time and status codes are signals now, and the
+goal is to measure degrading endpoints, not only outages. Teams differ in what
+they consider slow ([ADR 0034](0034-teams.md)).
+
+Today:
+
+- Incidents have a `kind`, and `availability` is the only one:
+  `uq_one_open_incident_per_kind` already allows one open incident per monitor
+  and kind, the alert payload already carries `incident_kind`, and a tripwire
+  test (`tests/monitors/test_incident_kinds.py`) asks for a new kind to be added
+  on purpose. `incidents.decide()` is a pure function over a list of booleans
+  ([ADR 0004](0004-incident-detection.md)).
+- Raw checks are kept 7 days; after that only the hourly rows remain, for 91
+  days: checks, failures and latency buckets
+  ([ADR 0024](0024-check-retention.md)). Status codes and causes are lost after 7
+  days, and they cannot be rebuilt later.
+
+The limit of every number here: they are Pulse's own probes, one every
+`interval_s`, from one place. At one check a minute an hour holds 60 samples, so
+an hour's p95 is its 4th-slowest check. They show an endpoint getting slower or
+failing more often; they are not the error rate or the latency of the service's
+real traffic.
+
+## Options
+
+Where the slow-response threshold is set:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| On each monitor only | one place to look | forty ERP monitors are forty edits, and teams differ in exactly this |
+| **On the monitor, else the team's default** (chosen) | the team sets its norm once and a monitor overrides it; two levels, no deeper | no organization-wide default; "Slow responses" waits for team management to set the default (it can ship the monitor's threshold first) |
+| Monitor, else team, else organization | a default for teams that set none | a third place to look, for organizations with few teams |
+
+What a run of slow answers does:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Nothing: slowness is only counted | no new alerts | a degrading endpoint is found by someone reading a report, which is what the decision wants to avoid |
+| Slow checks count as failing for the availability incident | no new kind | a slow service is reported "down", and the status page says so; one alert for two different problems |
+| **Its own kind, `latency`, by the same rule as availability** (chosen) | a slow service is reported as slow; its alert says `incident_kind: latency`, so routes can treat it apart; the machinery for kinds is there | two incidents can be open at once on one monitor |
+
+How strict the latency rule is:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **N slow in a row opens, M fast in a row resolves** (chosen) | the rule, the function and the settings of availability; nothing new to explain | intermittent slowness (slow, fast, slow, fast) never opens an incident; it shows in the counts only |
+| K of the last N (CloudWatch's "3 of 5") | catches intermittent problems | one more number per rule; `decide()` and its property and mutation tests change |
+| A share or a p95 over a time window | what is used on real traffic | few samples per window at probe rates; a rule engine |
+
+What a `down` check means to the latency rule:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Left out: the rule judges the answers among the same last checks** (chosen) | one window for both rules, so still two queries per check; the availability rule owns failures; with N at least M (the defaults), slow answers on both sides of an outage never open a latency incident | with M above N, slow answers on both sides of a short outage can open one (an availability incident is then open too, and the page shows the worse); "up, down, up" resolves an open latency incident as two fast answers in a row |
+| It breaks the run: a `down` check is neither slow nor fast | a latency incident needs N slow answers with nothing between | two filters instead of one, so `decide()` is no longer reused as it is; a monitor failing every other check never resolves a latency incident |
+| It counts as slow | one list, no filter | an outage opens a latency incident next to the availability one, two alerts for one failure |
+
+What an hourly row keeps:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| As today | nothing to build | codes and causes gone after 7 days |
+| Counts per class (five integers) | small | "500 or 503?" cannot be answered after a week; classes are sums of codes, so codes cannot come back from them |
+| **Counts per code, per cause and per outcome, and latency buckets of correct answers only** (chosen) | the finest level kept 91 days; classes summed when read; the p95 of correct answers, which an outage's timeouts do not swamp | about 60 to 150 bytes more per hourly row (estimate, to be measured) |
+| A row per monitor, hour and code | plain columns | several rows where there is one, giving back much of what the roll-up saves |
+
+What the public status page shows of slowness (question Q7, decided 2026-12-02):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **`degraded` shown while a latency incident is open and no availability incident is; the latency incident's cause published, as availability causes are** (chosen) | visitors see what they feel, slow and not down; the cause of an automatic incident is written by Pulse from the threshold, not typed by a person | the threshold and where it comes from ("(team default)") become public text; pages that embed the status JSON must handle a third value |
+| `degraded` shown as `up` on the public page | two states, as today | the page says "up" while visitors wait seconds; the team knows more than its page tells |
+| `degraded` shown, a latency incident's cause kept private | no threshold made public | amber with no explanation |
+
+What the public status page shows during maintenance (question Q10, decided
+2026-12-02 after the review of open choices). Today `state` is `down` only while
+an incident is open, so a monitor failing during a deploy shows `up` while its
+uptime drops:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| As today: nothing marks maintenance | no new value | a silence nobody notices; `up` shown during a deploy that answers 502 |
+| **`maintenance` while `maintenance_until` is ahead, unless an incident is open, which wins** (chosen) | visitors see planned work as planned; a long silence is visible to anyone, which is a guard of its own (ADR 0035); an outage that began before the window still shows | one more value of `state`; pages that embed the status JSON must handle it |
+| `maintenance` whenever a window is open, even with an incident open | simple | hides an outage that started before the window |
+
+How the breakdown counts codes the standard calls invalid (question Q4, decided):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **A sixth class key, `other`, for 600 to 999; each code listed with its name from `http.HTTPStatus`** (chosen) | class totals add up to the codes; a misbehaving proxy is visible; no copy of the registry to keep | a key that is almost always 0; `null` names for codes Python does not know |
+| Five keys only | the classes of the standard | 600 to 999 appear in the codes and vanish from the class totals |
+
+## Decision
+
+- **The threshold.** `monitors.degraded_latency_ms` (null: the team's) and
+  `teams.degraded_latency_ms` (null: no default). Neither set: the monitor is
+  never `degraded`. On a monitor, at least 1 and below `timeout_s` × 1,000
+  (`ck_monitor_degraded_below_timeout`, a 400 on the field); on a team, 1 to
+  29,999. `monitors/thresholds.degraded_latency(monitor)` resolves it, and the
+  monitor's answer shows the result read-only, `"latency_threshold": {"ms": 800,
+  "source": "team"}`, or `null` when neither is set. The scheduled check loads
+  the monitor with its team, so resolving costs no query. The help text of both
+  fields says that a threshold turns on latency incidents, alerted where the
+  monitor's availability incidents are.
+- **The `latency` incident.** `Incident.Kind` gains `latency` (with
+  `ck_incident_kind`). `services.evaluate_incidents` runs two rules over the same
+  last max(N, M) checks, each with `decide()` unchanged (the table below).
+
+| Kind | "Failing" | Opens | Resolves |
+| --- | --- | --- | --- |
+| `availability` | `down` | N failing in a row | M passing in a row |
+| `latency` | `degraded`, with `down` checks left out | N in a row, only while a threshold is set | M `up` in a row |
+
+- **The latency rule leaves `down` checks out.** A `down` check in the window
+  leaves it fewer answers to judge: with N at least M (the defaults, 3 and 2),
+  fewer than N, so no latency incident opens until that check has left the
+  window. No scan back through an outage, and slow answers from before an outage
+  do not join those after it to open one. With M above N (each threshold is
+  bounded on its own) they can; see the options above. Still two queries per check: the window
+  and the open incidents of both kinds. Maintenance stops both kinds from
+  opening or resolving. A latency incident's cause names the threshold and where
+  it came from ("3 checks in a row slower than 800 ms (team default)"). Alerts
+  are queued as for availability, with `incident_kind: latency`;
+  `downtime_seconds` is the incident's duration for either kind, and its
+  description says so until the payload's version allows a rename.
+- **The status page `state`** (decided, Q7 and Q10): `down` while an
+  availability incident is open, else `degraded` while a latency incident is
+  open, else `maintenance` while the monitor's `maintenance_until` is ahead,
+  else `up` (the planned `unknown` sits between `maintenance` and `up`). The
+  public page shows it; the live page draws `degraded` amber and `maintenance`
+  blue. `GET /t/<slug>/monitors/?in_maintenance=true` lists the monitors in
+  maintenance for members. A latency incident's cause is
+  published like an availability one's; an incident opened by hand on a public
+  monitor, whose cause a person types, still needs a lead or above (ADR 0035).
+  The status description and the `state` help text say, from then on, that
+  values may be added; they say nothing of it today.
+- **Each hourly row also keeps** `degraded` (a count), `status_counts`
+  (`{"200": 57, "503": 3}`), `error_counts` (`{"timeout": 2}`) and
+  `passing_latency_buckets` (`up` and `degraded` checks only), filled by the same
+  single, repeatable `INSERT ... SELECT ... ON CONFLICT DO UPDATE`. Hours rolled
+  up before have `{}`; only development and load-test databases have such hours.
+- **`GET /t/<slug>/monitors/<id>/breakdown/?days=7|30|90`**, with `&per=day`,
+  for whoever may read the monitor (ADR 0036): `outcomes`, `uptime_percent` and
+  `maintenance_percent` (ADR 0037), `slow_percent` (= 100 × degraded / (up + degraded): of the correct answers, the
+  share that was slow; null with no correct answer), `status_classes` (six
+  keys: `1xx` to `5xx`, and `other` for 600 to 999, summed from the codes when
+  read) and `status_codes` (codes received, whatever the outcome, each as
+  `{"code", "name", "checks"}`, the name from `http.HTTPStatus` or `null`),
+  `errors`,
+  `no_response` (checks with no status code), and `p95_latency_ms` of all checks
+  (`all`) and of correct answers (`passing`). Read like uptime: a window within the raw checks' 7 days from them,
+  exactly; a longer one from the hourly rows plus the newest raw checks. A fixed
+  number of queries, whatever the number of checks.
+- `Incident.Kind`, the status page's `state` and the threshold's `source` are
+  `TextChoices`. In OpenAPI, `KindEnum` and `StateEnum` keep the names they have
+  today; `StateEnum` gains `degraded` and `maintenance`, so its values stay
+  apart from a check's outcome (two names for one set of values fail the schema
+  build), and the planned `unknown` state adds its value when it is built.
+  `ThresholdSourceEnum` is new.
+
+Why, in plain words:
+
+- **A threshold on the monitor, else its team's**: the team that runs a service
+  knows what slow means for it, and sets it once. Example: ERP sets 800 ms for
+  its forty monitors; `erp-report`, slow by nature, sets 2,000 ms of its own.
+- **A `latency` incident by the same rule**: a slow service is reported as slow,
+  not down, with nothing new to learn. Example: three answers in a row in
+  1,200 ms against 800 ms open a latency incident; the availability incident
+  stays closed, and uptime does not move.
+- **Counts per code kept 91 days**: "how many 503s last month" stays answerable
+  after the raw checks are gone, and the classes, `other` included, are sums of
+  the codes, so nothing is stored twice.
+- **The public page shows `degraded` and the latency cause (Q7)**: a status
+  page is for the service's users, and slowness is what they feel; "degraded
+  performance" is the usual word on public pages (Statuspage). Example:
+  `erp-login`, public, answers in 1.2 s three times: the page shows amber with
+  "3 checks in a row slower than 800 ms (team default)", and visitors know the
+  service is slow, not down.
+
+## Consequences
+
+- A slow but correct service is reported, alerted on and shown as slow, not as
+  down; uptime does not move (ADR 0037).
+- Both kinds can be open at once; the status page shows the worse.
+- The status API's `state` gains two values: a page that handles only `up` and
+  `down` must handle `degraded` and `maintenance`. The release notes name them.
+- A window set by anyone who may change a monitor is public text: visitors see
+  that the monitor is in maintenance (not why; a reason is deferred).
+- Storage, estimated: at 500 monitors, 500 × 24 × 91 ≈ 1.1 million hourly rows,
+  so about 65 to 165 MB more in all. The roll-up still reads one hour of raw
+  checks and now groups them four ways. Both are measured on the load-test copy
+  in the pull request, as ADR 0024 was.
+- One vantage point: a slow network at Pulse's host makes every monitor
+  `degraded` at once and pages every team; visible in the breakdown as many
+  monitors slowing together.
+- A threshold changed today applies from now on; stored outcomes are not judged
+  again. An open latency incident whose threshold is removed resolves after M
+  new checks, all `up`.
+- A monitor cannot switch its team's default off, only set a higher value of its
+  own.
+- `time_to_detect_s` and `time_to_resolve_s` mean the same for both kinds.
+
+## When to revisit
+
+- **Intermittent problems go unreported**: monitors with more than 5% slow or
+  failed checks over 7 days and no incident in that time (from the breakdown).
+  Build "K of N" for both kinds, together with the planned time-based
+  confirmation with quick re-checks, which changes the same function.
+- **Latency incidents flap**: on more than a fifth of them, one reopens within 2
+  × M × `interval_s` of resolving (the query of ADR 0004's amendment, filtered
+  by kind). A windowed rule, or a higher M for latency.
+- **Every team of an organization sets the same default**: an organization
+  layer in `thresholds.degraded_latency()`.
+- **A monitor of a slow team is wrongly degraded**: an explicit "off" on the
+  monitor, one more column.
+- **Many monitors of different teams degrade in the same minute**: more than a
+  quarter of an organization's monitors with a threshold, in one minute, more
+  than once a week (from `checks`, grouped by minute). A self-check against a
+  known target before a latency incident opens.
+- **The measured size of an hourly row is well above the estimate** (more than
+  about 500 bytes, from `pg_column_size` on the load-test copy): keep the top
+  codes only, or move the counts to their own table.
+- **A team asks to keep a monitor's slowness off its public page**: a
+  per-monitor choice of which incident kinds the page shows.
+- **Visitors ask why a monitor is in maintenance**: a reason, free text on the
+  public page, which then needs `PUBLISH_MONITOR` like any text the page shows.
+- **Subscribers ask to be told of maintenance ahead**: scheduled windows (a
+  start as well as an end) and a notification on start, once delivery events
+  exist.
+- **Real users' error rates or latencies are needed**: read them from the
+  service's logs or metrics; probes cannot give them.
+- **Production data exists before "Status codes and causes kept per hour"
+  ships**: a field saying from which hour the counts are complete, and a one-off
+  roll-up again of the hours still covered by raw checks.
