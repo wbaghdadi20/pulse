@@ -1,0 +1,283 @@
+# 35. Roles in two scopes: the organization and the team
+
+- Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
+  comments in this pull request. Not built: the pull request that builds it
+  ("Roles and who may do what") records what was built there. The shape, two
+  scopes (option A below), was decided by the project owner on 2026-12-01
+  (question Q1 of the design); what a member in no team, a team member and a
+  lead may do on 2026-12-02 (question Q6). A review of the open choices the
+  same day added: only the owner and admins change a monitor that is in no
+  team (question Q3), and maintenance is capped at 92 days for everyone
+  (question Q10).
+- Takes the place of ADR 0031, "Three roles, and one table of who may do what",
+  which is on the parked branch `feat/roles` (closed PR #43) and was never
+  merged. What it decided and still holds is kept below; what changes is said.
+- Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
+  sections 3.1, 4.1 and 4.3 to 4.6. Teams: [ADR 0034](0034-teams.md). Who sees
+  what: [ADR 0036](0036-visibility-inside-an-organization.md).
+
+## Context
+
+Today every membership is an owner: `memberships.role` has one value, `owner`.
+Through the API an organization has one person, who signed it up; only the
+load-test seed puts several owners in one. Decided on 2026-12-01:
+
+- A new role, team lead. The order of power: **owner > admin > team lead >
+  member**.
+- A person can be in several teams of one organization, with a part in each,
+  and in several organizations.
+
+Earlier decisions that still hold: one owner per organization; admins equal to
+each other; only the owner makes or unmakes admins; the role is read from the
+database on every request; 403 for an action the role does not allow.
+
+The project owner and the mentor had agreed that teams exist, not how the tables
+are shaped. The project owner had sketched the data as "membership =
+(organization, team) instead of just organization"; the comparison below is the
+one the two-scope answer was given on. Example for the rest of this record: in
+Acme, Alice is the owner, Bob an admin in no team, Erin leads ERP, Dan is a
+member of ERP and leads Payroll, Carol is a member of Acme in no team.
+
+## Options
+
+The shape of a membership (question Q1, decided 2026-12-01):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **A. Two scopes: the membership keeps an organization role (owner, admin, member), and a team membership has a team role (lead, member)** (chosen) | every rule and query that exists stays: one membership per person per organization, one row from authentication. A person joins any number of teams with a role in each. Owners and admins need no team. A team role never contradicts an organization role: they answer different questions | two places to read a person's powers, so one function combines them. The ladder becomes "owner > admin > (lead > member, inside a team)", which takes a sentence to explain |
+| B. One membership per (person, organization, team), one role on the ladder owner > admin > lead > member; the team empty for owners and admins (the project owner's sketch) | one table, one role per row; the ladder read literally | Dan, in ERP and Payroll, holds two Acme memberships that can carry different organization roles: which one applies to "invite a member"? `uq_membership_user_organization` goes, and its replacement on (person, organization, team) needs `NULLS NOT DISTINCT` or two indexes. Everything that asks for "the caller's membership here" gets several rows: the authentication query (`orgs.members.active_membership`, which also checks the session), `IsMember`, `current_membership`, `GET /me/organizations`, invites, removal, and the monitor's contact, which would point at one of a person's rows for no reason. A `public` table would reference a team in a tenant schema, or teams would move to `public` (ADR 0034) |
+| C. One ladder on the membership (owner, admin, lead, member), team rows without a role | the four words are one column | a lead is a lead of every team they are in: Dan cannot lead Payroll and be a plain member of ERP. Making someone lead of one team changes an organization-wide role. Ends up needing A's team role as soon as two teams exist |
+
+What a team member may change (question Q6, decided 2026-12-02):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **A team member creates and changes the team's monitors (their thresholds and expected status included), checks now, opens an incident by hand on one that is not public, sets maintenance up to 24 hours ahead and, once built, acknowledges incidents** (chosen) | the people who run a service set up and operate its monitoring without asking; the person on call can act at night | every member of a team can change every monitor of it (each change in the audit log, once recording is built) |
+| A team member reads only; the lead reads and changes (the project owner's earlier lean, with team-scoped reading) | changes go through one person per team, who answers for them | the lead does every change for the team, or there are many leads; engineers on call cannot adjust a monitor at night |
+
+Whether a person who joins an organization starts in a team (Q6, decided):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **In no team until a lead or an admin adds them; meanwhile they read everything and change nothing** (chosen) | nobody can change monitors of a team they were not put in; a newcomer can look around and see what to ask for; a viewer's behaviour without a viewer role | two steps to onboard (invite, then add to a team); in an organization with no team yet, a new member changes nothing until an admin creates one and adds them |
+| Every new member joins a default team | one step | the default team becomes a catch-all, where everyone may change everything, once an organization has several teams. Inviting straight into a named team is the better fix, and is deferred |
+| A member in no team sees nothing | least privilege | consistent only with team-scoped reading, which ADR 0036 did not take; a newcomer cannot see what to ask for |
+
+Who may delete a team's monitors, change the text the public status page shows,
+set the team's defaults, choose a monitor's alert destinations, and add or remove
+the team's members (Q6, decided):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Any member of the team, as members delete their own monitors today (Datadog and Checkly bundle deleting with editing) | fewer steps | anyone in a team can switch off the team's monitoring, write on the organization's public page (a monitor's name, an incident's cause), change every monitor's threshold at once, send incident data to any URL, or grant changes to anyone. ADR 0031 left the public page open |
+| **The lead, admins and the owner** (chosen) | each of these reaches beyond one monitor's daily work, or cannot be undone yet, and becomes the lead's call | a member asks the lead; until soft delete makes a deleted monitor restorable, even a monitor a member created |
+
+Who may change a monitor that is in no team, an organization-level monitor (Q3, decided 2026-12-02 with the optional team, ADR 0034):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The owner and admins; every member reads it** (chosen) | the rule the role table already gives a team action checked without a team: `require` falls back to the organization table, so no new code; a team that wants to run a shared monitor asks for it to be moved, which keeps monitors from piling up at organization level | a team member on call cannot adjust an organization-level monitor at night; an admin does it, or moves it into the team |
+| Every member of the organization | nobody waits for an admin | anyone, a member in no team included, could change or silence the website's monitor; "a member in no team changes nothing" would no longer hold |
+| Every team's lead | leads share the load | which lead answers for it is unclear, and a lead's powers would no longer stop at the edge of their team |
+
+How far ahead maintenance may be set (Q6 decided that a team member's is limited in time; the value, 24 hours, is an engineering choice taken from the research's example; the 92-day cap for everyone was added by the review of open choices, Q10):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| No limit, as today | fewer steps | anyone who may change a monitor can set `maintenance_until` years ahead, silencing it as surely as deleting it, which members may not do; a mistyped year silences it too |
+| **Up to 24 hours ahead for a team member; further for a lead, an admin or the owner; at most 92 days for everyone** (chosen) | a deploy or a night is covered without asking; a long silence needs the lead; a wrong year typed by anyone is refused; 92 days still allows a client's monitors to stay in maintenance for 91 days while they move to the client's organization (ADR 0036) | one comparison, one validator and one more action (`LONG_MAINTENANCE`); a weekend migration's window needs the lead |
+| 12 hours for a team member | a shorter silence | misses an overnight batch |
+| 72 hours for a team member | covers a weekend | lets a member hide a weekend of failures |
+| One limit for everyone (24 hours) | no silence longer than a day | blocks a planned long window even for the lead |
+
+The 24-hour limit guards against mistakes, not abuse. A team member can silence a monitor in other ways the role allows: point `url` at something that always answers, set `interval_s` to a day (an incident then takes three days to open), or expect `5xx`. The real guards are the audit trail (who changed `maintenance_until`, from what to what) and visibility: the public page shows `maintenance` ([ADR 0038](0038-slow-responses-and-status-codes.md)) and `?in_maintenance=true` lists every monitor in it.
+
+Engineering choices:
+
+| Who makes leads | Gives | Costs |
+| --- | --- | --- |
+| A lead, for their own team | teams run themselves | any lead can make more leads, who can make more: nobody above chooses them. ADR 0031 refused the same shape for admins |
+| **Admins and the owner** (chosen) | the people with power over a team are chosen one level up, as admins are by the owner | an admin is needed to add a second lead |
+
+| How a lead names the person to add | Gives | Costs |
+| --- | --- | --- |
+| By membership id, from the organization's member list | the id style of the rest of the API | leads would need the member list, which the invites work gives to the owner and admins only |
+| **By email** (chosen) | no member list needed; the answer says plainly when no active member has that email | a lead learns whether an email belongs to a member of the organization |
+
+| A read-only role | Gives | Costs |
+| --- | --- | --- |
+| A fourth organization role, `viewer`, now | the role tools give to client staff and stakeholders | a fourth value in every rule, for people nobody has asked to invite |
+| **None now** (chosen): an organization member in no team changes nothing but their own personal settings | the same effect with nothing new | if organization members gain organization-wide powers later, a real viewer becomes the way to withhold them |
+
+Kept from ADR 0031, with its reasons: only the owner makes admins (any admin
+could otherwise make a new admin in two steps); the rule lives in one function
+over one mapping, `orgs/policy.py`, not in comparisons spread over views (one
+forgotten comparison is a hole) nor in Django's per-user permissions (not per
+organization, and rows to keep in sync); the role is read from the membership
+with the token's session on every request, not from a claim in the token (a
+demoted admin would keep their power for 15 minutes).
+
+## Decision
+
+Decided by the project owner (Q1, Q6; Q3 and Q10 after the review of open
+choices) and engineering choices:
+
+- **Two scopes.** `memberships.role` is `owner`, `admin` or `member`
+  (`ck_membership_role`). One owner per organization:
+  `uq_membership_one_owner`, a partial unique index on `(organization_id)` where
+  `role = 'owner'`; the services keep at least one. Existing rows keep `owner`.
+  `team_members.role` is `lead` or `member` (`ck_team_member_role`, ADR 0034).
+- **The owner** may do everything. **Admins** may do everything but the owner's
+  own actions (inviting, promoting, demoting or removing an admin, transferring
+  ownership, deleting or restoring the organization), in every team, without
+  being in it. Only owners and admins create and delete teams, make or unmake
+  leads, move a monitor between teams, invite and remove members, and manage
+  the organization's destinations. A **lead** may, in their team, rename it and
+  set its defaults, and add and remove its members (not its leads). Powers add
+  up across teams: Dan has a lead's powers in Payroll and a member's in ERP.
+- **`orgs/policy.py` holds the whole table**: each action has a scope
+  (organization or team); `ORGANIZATION_TABLE` maps an organization role to its
+  actions and `TEAM_TABLE` a team role to its team actions; an `Actor` is the
+  caller's membership and, read when first needed, their team roles.
+  `allows(actor, action, team_id)` asks the organization table first, then,
+  for a team action on a known team, the caller's role in that team.
+  `require(...)` raises `RoleNotAllowed`, a `ForbiddenError` with code
+  `role_not_allowed`, which the central handler maps to 403. For a member, a
+  team action checked without its team falls back to the organization table and
+  so is refused, never allowed by mistake. `orgs.permissions.Allows(action)` is
+  the DRF permission class for an organization action. The design lists every
+  action with its scope (4.4).
+- **Every write service checks its own action** (ADR 0036): the action is bound
+  to the operation inside the service, so a view can neither skip it nor name
+  the wrong one; a per-role test is built from the map of routes to actions.
+- **Publishing is one action**, `PUBLISH_MONITOR`: making a monitor public or
+  private, renaming a public one, opening an incident by hand on a public one,
+  every change to the text the public page shows. A lead's or above (Q6).
+- **What each role may do on a team's monitors** (Q6):
+  - an organization member in no team reads everything and changes nothing but
+    their own personal destinations and stepping down as a monitor's contact;
+  - a team member creates and changes the team's monitors (their latency
+    threshold and expected status included), checks now, opens an incident by
+    hand on one that is not public, sets `maintenance_until` up to 24 hours after
+    the request (`MEMBER_MAINTENANCE_LIMIT`, a constant in `orgs/policy.py`) or
+    ends it, and, once acknowledging is built, acknowledges the team's incidents
+    (`ACKNOWLEDGE_INCIDENT`, added by that work);
+  - a lead, an admin or the owner also deletes and publishes the team's
+    monitors, sets their contact (`SET_CONTACT`, ADR 0034), changes
+    `maintenance_until` to a time further ahead (the action
+    `LONG_MAINTENANCE`), sets the team's defaults, chooses
+    a monitor's alert destinations and tests them
+    (`MANAGE_MONITOR_DESTINATIONS`, added by "Personal and monitor
+    destinations"), and adds or removes the team's members, not its leads.
+- **A monitor in no team is the organization's** (Q3, ADR 0034): every action on
+  it is checked with no team, so the organization table decides. The owner and
+  admins create, change, publish, delete and move it, set its contact and its
+  maintenance; every member reads it; a lead or a team member gets 403 on a
+  change, as a member in no team does.
+- **Maintenance has two limits** (Q6, Q10): a new `maintenance_until` more than
+  24 hours after the request needs `LONG_MAINTENANCE`; one more than 92 days
+  after it (`MAX_MAINTENANCE`, a constant next to `MEMBER_MAINTENANCE_LIMIT`)
+  is refused for everyone, 400 on `maintenance_until`. Sending back the stored
+  value unchanged needs nothing more, and ending maintenance (`null`) is always
+  allowed to whoever may change the monitor. Every change of
+  `maintenance_until` is audited with its old and new end, once "Audit
+  recording" is built.
+- **Leads are made by admins and the owner. A lead adds a member by email**, as
+  `{"email", "role": "member"}`.
+- **Invites give an organization role only**; joining a team is a second step.
+- **The caller's team roles** are read with one indexed query on
+  `team_members.membership_id` the first time a request needs them, and kept on
+  the request. Owners, admins and reads never need them.
+- **Inside a transaction that changes people** (invites, roles, team
+  memberships, removal), the caller's roles and the target's are read again
+  after the organization's row lock, so a role changed in between is caught.
+  Monitor writes read the role once.
+
+Why, in plain words. Two scopes (Q1): they keep what authentication, sessions
+and invites already rely on, and the ladder still holds as an order of power.
+Dan leads Payroll and is a plain member of ERP: under A that is two rows of the
+team table and one Acme membership; under C it cannot be said; under B Dan has
+two Acme memberships, and nothing says which one answers "may Dan invite
+someone?".
+
+What each role may do (Q6): everyday work on one monitor stays with the people
+who run the service; whatever reaches beyond one monitor, or cannot be undone
+yet, is the lead's call. Deleting removes the team's coverage and is not
+restorable yet; publishing writes on the public page; a team default changes
+every monitor of the team; a destination decides who is woken up and sends
+incident data to a URL; team membership grants changes; a maintenance years
+ahead is a delete that keeps the row. Example: Carol, once added to ERP as a
+member, deploys at 22:00. She sets maintenance for 30 minutes, checks `erp-login`
+now after the deploy, and raises `erp-report`'s threshold to 1,500 ms because
+that report is slow by nature: all 200. Deleting `erp-login`, making it public,
+or a maintenance of three days answers 403 `role_not_allowed` for her and 200
+for Erin, who leads ERP. A member in no team reads everything and changes nothing, so
+Carol, before she was added, could read ERP's breakdown and see what to ask
+Erin for, without being able to change it.
+
+The rows of `TEAM_TABLE` are the decision; another answer later is a change to
+those rows and the tests written from them, not to the shape.
+
+What changes from ADR 0031: the table gains a team scope; visibility is no
+longer by role but by ADR 0036 (0031 gave owners and admins every monitor and
+members their own); its open point, a member writing on the public page, becomes
+the action `PUBLISH_MONITOR`, a lead's or above; its `PATCH /t/<slug>/` for
+allowed origins is gone with the origin list (2026-11-25,
+[ADR 0027](0027-cors-for-the-status-api.md)).
+
+## Consequences
+
+- One membership per person per organization stays, and so do the
+  authentication query, `IsMember`, `GET /me/organizations` and the monitor's
+  contact.
+- A role change applies from the next request; nothing is cached across
+  requests.
+- `tests/orgs/test_policy.py` writes the table out a second time, one test per
+  cell (organization role × the caller's role in the team, if any × action), and
+  a test fails when an action has no scope.
+- A member changes nothing until added to a team; in an organization with no
+  team yet, only the owner and admins change monitors. A member no longer
+  deletes a monitor they created; the lead does.
+- A team member cannot change an organization-level monitor, even on call; an
+  admin does, or moves it into the team.
+- A team member's `maintenance_until` more than 24 hours ahead answers 403; a
+  lead, an admin or the owner sets it. Nobody sets one more than 92 days ahead
+  (400).
+- The maintenance limit stops mistakes, not a member set on silencing a
+  monitor: changing its URL, its interval or its expected status does the same
+  within the role. The audit trail and the public `maintenance` state are what
+  make such a silence visible.
+- An admin is needed to add a second lead to a team.
+- A lead can tell whether an email belongs to a member of their organization.
+- Postgres enforces the role values and one owner, not the table: nothing in the
+  database stops code from writing `admin` where `member` was meant.
+- A load-test database seeded before roles has 50 owners in one organization;
+  the one-owner index cannot be built there, and it is seeded again.
+
+## When to revisit
+
+- **A client's staff log in**, to the client's own organization (ADR 0036), and
+  some of them should only look: a `viewer` organization role, which then also
+  withholds personal destinations.
+- **Leads ask for co-leads often**: once audit recording exists, more than one
+  "make lead" by an admin a week in an organization, at a lead's request; before
+  that, the request itself. One row of `TEAM_TABLE` lets a lead make leads of
+  their team.
+- **"Everyone must be in exactly one team"**: a rule over A ("an organization
+  member is in at least one team"), not a change of shape to B.
+- **New people are added to a team right after joining, most of the time**
+  (from the audit log, once it exists): invites name a team.
+- **Soft-deleted monitors can be restored** ("Soft-deleted monitors" is built):
+  open deleting to team members, one row of `TEAM_TABLE`.
+- **Team members ask leads to extend maintenance more than once a week** (from
+  the audit log, once it exists): raise the 24 hours, or make it a setting.
+- **A team member silences monitors by other means**: from the audit log, a
+  member changing a monitor's `url`, `interval_s` or expected status and
+  changing it back within a day, more than once a month. Then those fields join
+  the lead's actions, or such changes notify the lead.
+- **Pausing a monitor (no checks) is built**: lower the 92-day cap to 30 days,
+  since long windows were for moves that a pause then serves.
+- **Leads ask admins for alert routes often**: a team layer of destinations,
+  managed by leads.
+- **A lead asks "who changed my team's monitor"**: leads read their team's
+  audit entries.
