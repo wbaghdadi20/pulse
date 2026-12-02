@@ -11,6 +11,14 @@ alternatives are in [`docs/adr/`](docs/adr/).
 Box notation: **name**, [type: technology], what it does. Arrow labels: what
 travels, [protocol].
 
+Sections headed **Planned** show a design that is decided and not built: teams,
+roles in two scopes, signals beyond up and down, and limits read through one
+function with API keys ([ADRs 0034 to 0039](docs/adr/), accepted on 2026-12-02;
+the whole design in
+[docs/design/teams-roles-and-signals.md](docs/design/teams-roles-and-signals.md)).
+In their diagrams a dashed border marks what is new. Everything outside them
+describes Pulse as it runs today.
+
 ## Level 1: system context
 
 Who uses Pulse and what it talks to.
@@ -46,6 +54,58 @@ they reach an organization only as one of its members, and every query runs in
 that organization's schema, so another organization's rows are not there to be
 read. Inside it, a member sees the monitors assigned to them. A monitor's URL is untrusted input that Pulse itself will request,
 so the host is resolved and judged before every check ([SECURITY.md](SECURITY.md)).
+
+### Planned: people inside an organization (ADRs 0034 to 0036)
+
+An organization gets teams, which own its monitors
+([ADR 0034](docs/adr/0034-teams.md)). A person keeps one membership per
+organization, with an organization role (owner, admin, member), and may be in
+any number of its teams with a team role in each (lead, member)
+([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)). A monitor is in at most
+one team; one in no team is the organization's, changed by the owner and admins
+only. The person to ask about a monitor is its `contact`, today's assignee
+renamed, with no rights. The organization stays the wall between parties: a
+client whose staff log in gets an organization of its own.
+
+Every member reads everything in the organization, through one read function,
+so a per-team "members only" switch can be added later; it is not built now
+([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)). A monitor URL
+with a user name or password is refused, since every member reads it.
+
+```mermaid
+flowchart TB
+    admins["<b>Owner and admins</b><br/>[Person]<br/>Planned roles: people, teams and<br/>every monitor of the organization.<br/>Only the owner makes admins"]
+    lead["<b>Team lead</b><br/>[Person]<br/>Planned: the team's people and defaults;<br/>publishes and deletes the team's monitors,<br/>sets their contact, chooses their destinations"]
+    member["<b>Team member</b><br/>[Person]<br/>Planned: creates and changes the team's<br/>monitors, checks now, maintenance<br/>up to 24 hours"]
+    reader["<b>Member in no team</b><br/>[Person]<br/>Planned: reads every monitor<br/>of the organization, changes none"]
+    visitor["<b>Visitor</b><br/>[Person]<br/>Reads the public status page"]
+    pulse["<b>Pulse</b><br/>[Software system]<br/>Planned: teams own monitors; each check<br/>judged up, degraded or down; a run of slow<br/>answers opens a latency incident; status<br/>codes and causes counted per hour, 91 days"]
+    targets["<b>Monitored services</b><br/>[External systems]"]
+    receiver["<b>Alert receiver</b><br/>[External system]"]
+
+    admins -- "people, teams, every monitor<br/>[JSON over HTTP, bearer token]" --> pulse
+    lead -- "their team's people and monitors<br/>[JSON over HTTP, bearer token]" --> pulse
+    member -- "reads all; changes their team's monitors<br/>[JSON over HTTP, bearer token]" --> pulse
+    reader -- "reads the organization and every monitor<br/>[JSON over HTTP, bearer token]" --> pulse
+    visitor -- "GET /t/{slug}/status: up, degraded or down<br/>[JSON over HTTP]" --> pulse
+    pulse -- "checks<br/>[HTTP GET or HEAD]" --> targets
+    pulse -- "availability and latency incidents<br/>[signed webhook, HTTP POST]" --> receiver
+
+    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff
+    classDef external fill:#6b6b6b,stroke:#4a4a4a,color:#ffffff
+    classDef planned stroke:#d97706,stroke-width:3px,stroke-dasharray: 6 4
+    class admins,lead,member,reader,visitor person
+    class pulse system
+    class targets,receiver external
+    class admins,lead,member,reader planned
+```
+
+The order "owner > admin > team lead > member", decided on 2026-12-01, holds as
+an order of power: the owner and admins may do everything a lead may, in every
+team; a lead's extra powers stop at the edge of their team. Powers add up: a
+person who leads Payroll and is a member of ERP has a lead's powers in Payroll
+and a member's in ERP.
 
 ## Level 2: containers
 
@@ -107,6 +167,36 @@ and if that check opens an incident, the alert is queued from the request.
 `api` keeps nothing between requests: the token sent with each request names a
 session kept in Postgres, so any replica can answer any request. Only `api` checks tokens and counts requests.
 `worker` acts for the system and for every organization, each in its own schema.
+
+### Planned: what each container takes on (ADRs 0034 to 0039)
+
+No container is added or removed; `beat` and `redis` do not change.
+
+```mermaid
+flowchart TB
+    people["<b>Owner, admins, leads, members</b><br/>[Person]"]
+
+    subgraph pulse ["Pulse: the planned changes only"]
+        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: /t/{slug}/teams/ and their rosters,<br/>moving a monitor to another team,<br/>a monitor's breakdown of outcomes and codes;<br/>every change checked against the<br/>caller's role in the monitor's team.<br/>Check now judges as the worker does.<br/>API keys counted per key and per<br/>organization, limits read from limits_of"]
+        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Planned: judges each scheduled check up,<br/>degraded or down; opens availability and<br/>latency incidents; the hourly roll-up also<br/>counts status codes, causes and outcomes"]
+        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>Planned: public: memberships with the roles<br/>owner, admin and member, an organization's<br/>limits. Each organization's schema:<br/>teams, team_members, api_keys")]
+    end
+
+    people -- "REST calls with a bearer token<br/>[JSON over HTTP, host port 8100]" --> api
+    api -- "the caller's membership, then their<br/>team roles when a change needs them<br/>[SQL, psycopg]" --> postgres
+    worker -- "checks with their outcome,<br/>hourly rows with their counts<br/>[SQL, psycopg]" --> postgres
+
+    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
+    classDef store fill:#438dd5,stroke:#2e6295,color:#ffffff
+    class people person
+    class api,worker container
+    class postgres store
+```
+
+Teams live in each organization's schema, not in `public`: a forgotten filter
+cannot show one organization another's teams, and a monitor's team is a real
+foreign key ([ADR 0034](docs/adr/0034-teams.md)).
 
 ### Deployment: every service, and who talks to whom
 
@@ -392,6 +482,86 @@ settings, the public and the tenant URLs, `config/urls_schema.py` (both, the ten
 ones under `t/<slug>/`, used only to build the schema), the schema's description,
 the Celery app, typed environment readers.
 
+### Planned: components (ADRs 0034 to 0039)
+
+Only the components that are added or change, and the arrows between them; the
+rest of the diagram above stays as it is. A new tenant app, `teams`, sits next to
+`monitors`. The team services read memberships from `orgs/members.py`, where
+the refactor of `orgs` by subject put them.
+
+```mermaid
+flowchart TB
+    subgraph entry ["Entry points: no business rules"]
+        teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>Planned: teams, their rosters,<br/>moving a monitor to another team"]
+        views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Planned: reads, the breakdown;<br/>each change through a write service<br/>that checks its own action"]
+    end
+
+    subgraph domain ["Domain: no HTTP in, no Celery in"]
+        policy["<b>orgs/policy.py</b><br/>Planned: the role table in two scopes,<br/>organization and team; allows, require.<br/>RoleNotAllowed is a 403"]
+        members["<b>orgs/members.py</b><br/>Memberships: active_membership,<br/>require_active_member"]
+        teamservices["<b>teams/services.py</b><br/>Planned: create, rename and delete teams;<br/>add a member by email, change a role,<br/>remove, leave"]
+        services["<b>monitors/services.py</b><br/>Planned: every write service takes the<br/>actor and checks its action; check_monitor<br/>judges; evaluate_incidents runs two rules"]
+        checks["<b>monitors/checks.py</b><br/>probe. Planned: returns what it saw,<br/>no verdict"]
+        verdict["<b>monitors/verdict.py</b><br/>[Pure function]<br/>Planned: judge: up, degraded or down,<br/>and the cause"]
+        thresholds["<b>monitors/thresholds.py</b><br/>Planned: the slow-response threshold,<br/>the monitor's or else its team's"]
+        incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide, unchanged, called once per kind"]
+        retention["<b>monitors/retention.py</b><br/>The hourly roll-up. Planned: also counts<br/>codes, causes and outcomes"]
+        breakdown["<b>The breakdown read</b><br/>Planned: outcomes, classes, codes and<br/>causes over 7, 30 or 90 days, read<br/>like the uptime aggregates"]
+        statuspage["<b>monitors/status_page.py</b><br/>Planned: a degraded state while<br/>a latency incident is open"]
+    end
+
+    subgraph infra ["Infrastructure"]
+        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Planned: Team, TeamMember,<br/>in each organization's schema"]
+        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Planned: Monitor.team, Check.outcome,<br/>the counts of CheckHour, Incident kind latency"]
+    end
+
+    teamviews --> policy
+    teamviews --> teamservices
+    views --> policy
+    views --> services
+    views --> breakdown
+    teamservices --> policy
+    teamservices -- "an active member,<br/>under the organization's lock" --> members
+    teamservices --> teammodels
+    services --> policy
+    services --> checks
+    services --> thresholds
+    services --> verdict
+    services --> incidents
+    services --> models
+    services -. "invalidate after commit" .-> statuspage
+    thresholds --> models
+    retention --> models
+    breakdown --> models
+    models -- "a monitor's team" --> teammodels
+
+    classDef planned stroke:#d97706,stroke-width:3px,stroke-dasharray: 6 4
+    class teamviews,policy,teamservices,verdict,thresholds,breakdown,teammodels planned
+```
+
+| Rule (planned)                                               | Kept by                                              |
+| ------------------------------------------------------------ | ---------------------------------------------------- |
+| Only `orgs/policy.py` decides by role                        | one mapping per scope; `tests/orgs/test_policy.py` writes the table out again, one test per cell; a test fails for an action without a scope |
+| A change reaches a monitor only after its own action is checked | every write service (`update_monitor`, `delete_monitor`, `check_monitor_now`, `open_incident_by_hand`, `move_monitor`, `create_monitor`) takes the actor and calls `policy.require` for its action before writing; the tenancy test gains a member in no team, who gets 403 on every unsafe method of every route under `/t/<slug>/` but a written list; a per-role test built from the map of routes to actions catches a wrong action |
+| A team action checked without its team fails closed          | `require` then falls back to the organization table: for a member, a 403 |
+| `verdict.judge` has no I/O                                   | it takes the observation, the monitor and the threshold, and returns the outcome and its cause |
+| A team membership's membership id is an active member here   | `teams.services` checks it under the organization's row lock; removal deletes the person's team rows in the same transaction; `team_member_problems()` after every lifecycle test |
+| A monitor in no team is changed by the owner and admins only | every action on it is checked with no team, so the organization table decides; the per-role test includes such a monitor |
+
+### Planned: limits and API keys (ADR 0039)
+
+Built after the teams work, by "API keys for scripts", "Quotas per organization"
+and "Rate limits per person"
+([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)).
+
+| Rule (planned) | Kept by |
+| -------------- | ------- |
+| Every limit that can differ per organization is read through `orgs.limits.limits_of(organization)` | no feature compares against a number of its own; limits that protect Pulse as a whole or concern a person (the per-person rate, owned organizations, sign-ups) stay settings; `require_below` raises the one 409, `limit_reached`; defaults in code, values per organization from "Quotas per organization" |
+| What the operator sets lives on `public.organizations`; what an organization's admins choose lives in its schema | the operator's limits (quotas, rates, later a plan) cannot be changed by the organization, nor by restoring one organization's dump; its own settings (later an organization latency default) travel with its data |
+| Requests are counted at one point, the throttle, after authentication | it knows the organization and the actor: a person per person, a key per key (`apikey:<organization id>:<key id>`), and both against the organization's ceiling, never a key per address |
+| A key is `pulse_key_` + 46 base62 characters, the last 6 a CRC32 checksum | the checksum is checked before any database read; the key is stored as its sha256 and shown once; a gitleaks rule matches the prefix |
+| Kinds of keys are rows of `KEY_RULES[kind]`, next to the role tables in `orgs/policy.py` | one row today, the service key of the organization or a team; a key goes through the role table with its role, and never acts on people, keys or ownership |
+
 ## Data model
 
 `users`, `sessions`, `refresh_tokens`, `account_events`, `organizations` and
@@ -541,6 +711,92 @@ lifetime, and never more than 20. A check is kept
 for a week and its hour's sums for 91 days, so `checks` and `check_hours` depend on
 the number of monitors and not on how long Pulse has run
 ([ADR 0024](docs/adr/0024-check-retention.md)).
+
+### Planned: the data model (ADRs 0034, 0035, 0037 and 0038)
+
+Only the new tables and the columns that change; everything else stays as
+drawn above. `memberships` stays in `public`; `teams` and `team_members` are in
+each organization's schema, next to `monitors`.
+
+```mermaid
+erDiagram
+    ORGANIZATION ||--o{ MEMBERSHIP : "has"
+    MEMBERSHIP ||--o{ TEAM_MEMBER : "is in teams, across schemas"
+    TEAM ||--o{ TEAM_MEMBER : "has"
+    TEAM |o--o{ MONITOR : "owns, or none"
+    MEMBERSHIP |o--o{ MONITOR : "is the contact, across schemas"
+    MONITOR ||--o{ CHECK : "is checked by"
+    MONITOR ||--o{ CHECK_HOUR : "is summed up in"
+    MONITOR ||--o{ INCIDENT : "has"
+
+    MEMBERSHIP {
+        bigint id PK
+        varchar role "owner, admin or member; one owner"
+    }
+    TEAM {
+        bigint id PK
+        varchar name "unique ignoring case, trimmed"
+        int degraded_latency_ms "nullable: the team's slow-response default"
+        timestamptz created_at
+    }
+    TEAM_MEMBER {
+        bigint id PK
+        bigint team_id FK "cascade, in Postgres"
+        bigint membership_id "a memberships id, no constraint"
+        varchar role "lead or member"
+        timestamptz created_at
+    }
+    MONITOR {
+        bigint id PK
+        bigint team_id FK "nullable: the organization's; protect"
+        bigint contact_id "assignee_id renamed; the person to ask"
+        varchar expected_status_classes "array of 2xx to 5xx; replaces expected_status"
+        smallint expected_status_codes "array of 200 to 599, at most 20"
+        int degraded_latency_ms "nullable: the team's"
+    }
+    CHECK {
+        bigint id PK
+        varchar outcome "up, degraded or down; replaces ok"
+        smallint status_code "100 to 999, as it arrived"
+        boolean during_maintenance "left out of uptime"
+    }
+    CHECK_HOUR {
+        bigint id PK
+        int failures "down checks"
+        int degraded
+        int maintenance_checks
+        int maintenance_failures "down checks in maintenance"
+        jsonb status_counts "status code to count"
+        jsonb error_counts "error_type to count"
+        jsonb passing_latency_buckets "up and degraded checks only"
+    }
+    INCIDENT {
+        bigint id PK
+        varchar kind "availability or latency"
+    }
+```
+
+| Table          | Index or constraint (planned)                                                  | Serves                                         |
+| -------------- | ------------------------------------------------------------------------------ | ---------------------------------------------- |
+| `memberships`  | `ck_membership_role`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner, the services keeping at least one |
+| `teams`        | `uq_team_name` unique index on `lower(name)`; `ck_team_name_trimmed`; `ck_team_degraded_latency_range` (1 to 29,999) | "ERP" and "erp" are one team, a 409; an index, so a clone keeps its name |
+| `team_members` | `uq_team_member` unique `(team_id, membership_id)`; index on `(membership_id)` | one role per person per team; the caller's team roles, and removing a person |
+| `monitors`     | `team_id` foreign key, nullable, `PROTECT`, indexed                            | no monitor in a team that does not exist, no team deleted under its monitors; a team's monitors, and `?team=none` |
+| `monitors`     | `ck_monitor_status_classes_valid`, `ck_monitor_status_codes_valid` (at most 20), `ck_monitor_expects_a_status`, `ck_monitor_degraded_below_timeout` | only allowed classes and codes, at least one; a threshold below `timeout_s` × 1,000 |
+| `checks`       | `checks_monitor_checked_outcome` on `(monitor_id, checked_at)`, carrying `outcome`, `latency_ms` and `during_maintenance`, in place of `checks_monitor_checked_cover`; `ck_check_outcome`; `ck_check_status_code` (100 to 999) | the uptime query still answered from the index alone; any code a server can send, stored as it came |
+| `incidents`    | `ck_incident_kind`                                                             | `availability` or `latency`, nothing else      |
+
+Existing rows (ADRs 0034 and 0037): no team is created and nothing is
+backfilled. Every monitor stays with no team, at organization level, and keeps
+its checks, hours, incidents and contact (its assignee, renamed); admins create
+teams and move monitors into them. A monitor's `expected_status` X becomes the code list `[X]` with no
+class, so the same answers pass; new monitors expect `2xx`. The migrations
+refuse to run, naming each monitor, while one expects a code from 100 to 199 or
+has a user name or password in its URL. `checks.ok` becomes `outcome` (`up`
+or `down`) for the raw checks kept, and `during_maintenance` is false for them:
+past windows were never recorded. Hours rolled up before the new columns have
+`{}` for their counts. The steps, and how each splits into two releases on
+production data, are in the design, 3.7.
 
 ## Flows
 
@@ -884,6 +1140,106 @@ so a cached page still costs no query, and since they never vary there is no
 `Vary: Origin`. `OPTIONS` is the browser's preflight, a 204. No other view sends
 CORS headers ([ADR 0027](docs/adr/0027-cors-for-the-status-api.md)).
 
+### Planned: a change checked against the caller's role (ADRs 0035 and 0036)
+
+Today a request reaches a monitor only if it is assigned to the caller (the
+first flow above). Planned: every member reads every monitor of the
+organization (ADR 0036), and every service that changes a monitor checks its
+own action before writing. Erin leads ERP, and
+monitor 41 is one of ERP's.
+
+```mermaid
+sequenceDiagram
+    actor Erin as Erin, lead of ERP
+    participant MW as orgs.TenantMiddleware
+    participant A as JWTAuthentication and IsMember
+    participant V as MonitorDetailView.patch
+    participant S as monitors.services
+    participant P as orgs.policy
+    participant DB as Postgres
+
+    Erin->>MW: PATCH /t/acme/monitors/41/ with is_public true
+    MW->>A: the connection is in org_17
+    A->>DB: user, active membership and open session, one query as today
+    A->>V: request.auth.membership, organization role member
+    V->>S: get_monitor(41, caller)
+    S->>DB: monitor 41 with its team, contact and latest check, one query
+    S-->>V: monitor 41
+    V->>S: update_monitor(actor, monitor, is_public true)
+    S->>P: require(actor, CHANGE_MONITOR, team 3)
+    P->>DB: the team roles of membership 12, one query, the first time only
+    alt none of the caller's roles allows it
+        P-->>V: RoleNotAllowed, through the service
+        V-->>Erin: 403 role_not_allowed, from core/exception_handler.py
+    else lead of team 3
+        P-->>S: allowed
+        S->>P: require(actor, PUBLISH_MONITOR, team 3), roles already read
+        S->>DB: UPDATE, then drop the cached status page after commit
+        V-->>Erin: 200 with the monitor
+    end
+```
+
+A read (`GET /t/acme/monitors/41/`) stops after the monitor's query: no role is
+read, and it costs no more queries than today. Every read goes through
+`_monitors(caller)`, where a per-team "members only" switch would add its
+filter if it is ever built. Owners and admins never need
+their team roles; the organization table already allows them everything a team
+role could.
+
+### Planned: a check judged, and a run of slow answers (ADRs 0037 and 0038)
+
+The scheduled check and check now keep their path (above) up to the probe.
+Planned: the probe only observes, a pure function judges, and the outcome is
+stored with the check.
+
+```mermaid
+flowchart TD
+    A["Observation: status code, latency,<br/>transport error, assertions held?"] --> C{"An answer read,<br/>within timeout_s?"}
+    C -- "no: timeout, dns, refused, blocked, error" --> DOWN["down"]
+    C -- yes --> X{"code from<br/>600 to 999?"}
+    X -- yes --> DOWN
+    X -- no --> D{"assertions set?"}
+    D -- yes --> E{"every key holds?"}
+    E -- no --> DOWN
+    D -- no --> F{"code listed, or its class listed?"}
+    F -- no --> DOWN
+    E -- yes --> G{"a threshold set,<br/>and latency_ms above it?"}
+    F -- yes --> G
+    G -- yes --> DEG["degraded"]
+    G -- no --> UP["up"]
+```
+
+The threshold is the monitor's `degraded_latency_ms`, else its team's; with
+neither, no check is `degraded`. Three slow answers in a row from a monitor of
+ERP, whose team default is 800 ms:
+
+```mermaid
+sequenceDiagram
+    participant R0 as Redis db 0, queue
+    participant W as worker
+    participant T as Target
+    participant DB as Postgres, org_17
+    participant R1 as Redis db 1
+
+    R0->>W: run_check(41), in the header's schema
+    W->>DB: SELECT monitor 41 with its team
+    W->>T: GET to the judged address
+    T-->>W: 200 after 1,200 ms
+    Note over W: judge: 200 is in 2xx, as expected. Threshold 800 ms from the team, 1,200 ms is above it: degraded
+    W->>DB: INSERT check, outcome degraded, then UPDATE last_checked_at
+    W->>DB: SELECT the last max(N, M) checks: degraded, degraded, degraded
+    W->>DB: SELECT the open incidents of both kinds: none
+    Note over W: availability: none is down, decide says nothing. Latency: no down check to leave out, three slow in a row, decide says OPEN
+    W->>DB: one transaction: INSERT incident, kind latency, INSERT alert opened
+    W->>R1: after commit, drop the cached status page
+    W->>R0: after commit, send_alert(alert id)
+```
+
+Still two queries to judge incidents, as today: one window serves both rules,
+and one query finds the open incidents of both kinds. The webhook that
+`send_alert` delivers carries `incident_kind: latency`. The status page now shows
+this monitor `degraded`; two fast answers in a row resolve the incident.
+
 ## State machines
 
 ### Incident, per monitor and kind
@@ -900,6 +1256,44 @@ stateDiagram-v2
 N is `PULSE_FAIL_THRESHOLD` (3), M is `PULSE_OK_THRESHOLD` (2). The state is not a
 column: a monitor is in `Open` when it has an incident row with `resolved_at IS
 NULL`. During a maintenance window no transition happens.
+
+### Planned: a second kind, `latency` (ADR 0038)
+
+The machine above becomes the `availability` kind, unchanged: a failed check is a
+`down` one. A second machine runs beside it on the same checks, for each monitor
+with a slow-response threshold:
+
+```mermaid
+stateDiagram-v2
+    [*] --> NoIncident
+    NoIncident --> Open: last N answers all degraded, or opened by hand
+    Open --> NoIncident: last M answers all up
+    NoIncident --> NoIncident: anything else
+    Open --> Open: anything else
+```
+
+An answer is a check that is not `down`: the latency rule reads the same last
+max(N, M) checks and leaves the `down` ones out, since the availability rule owns
+them. With N at least M, as by default, no latency incident opens while a `down`
+check is among them. It opens only while a threshold is set; one whose threshold
+is removed resolves after M new checks, all `up`. Both kinds can be open at once,
+and maintenance stops both.
+
+The state a public monitor shows on the status page:
+
+| Open incidents                     | Today  | Planned    |
+| ---------------------------------- | ------ | ---------- |
+| an `availability` one              | `down` | `down`     |
+| a `latency` one only               | (none) | `degraded`, with the latency incident's cause, on the public page too |
+| none, during maintenance           | `up`   | `maintenance` (ADR 0038) |
+| none                               | `up`   | `up`       |
+
+An open incident wins over maintenance: an outage that began before the window
+is still an outage. Checks run during maintenance are stored with
+`during_maintenance` and left out of uptime, with the maintenance share next to
+it ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)). The later
+"`unknown` state" ticket adds `unknown`, for a monitor not checked when it
+should have been, between `maintenance` and `up`.
 
 ### Alert
 
@@ -1070,35 +1464,44 @@ table after them lists every record.
 | [0001](docs/adr/0001-shared-http-clients.md) | One shared HTTP client per process, keep-alive off for checks |
 | [0002](docs/adr/0002-layering.md) | Thin views and tasks over a service layer, the ORM as the repository |
 | [0003](docs/adr/0003-database-enforced-rules.md) | Rules that can race are enforced by Postgres constraints |
-| [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect |
+| [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect; a change accepted, planned, ADR 0038 |
 | [0005](docs/adr/0005-scheduling.md) | Celery with Redis, one beat tick that queues what is due |
 | [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery; amended: repeats told apart by `organization_id`, for now |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
 | [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis |
 | [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes |
-| [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait |
+| [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; a change accepted, planned, ADR 0037 |
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset |
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor |
 | [0013](docs/adr/0013-authentication.md) | Email accounts, a signed token per request, and no Django admin; amended: the token names a session |
-| [0014](docs/adr/0014-ownership.md) | A monitor is looked up together with its owner; amended: with the caller's membership, inside its organization |
+| [0014](docs/adr/0014-ownership.md) | A monitor is looked up together with its owner; amended: with the caller's membership, inside its organization; a change accepted, planned, ADR 0036 |
 | [0015](docs/adr/0015-ssrf-guard.md) | Checks resolve the host themselves and connect only to an address they judged |
-| [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles; amended: wrong passwords counted per email at `/login` and per session at `/reauth`; amended: a counter expiring mid-count, and why a flood on an email still keeps its owner out |
+| [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles; amended: wrong passwords counted per email at `/login` and per session at `/reauth`; amended: a counter expiring mid-count, and why a flood on an email still keeps its owner out; a change accepted, planned, ADR 0039 |
 | [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker; amended: lines name their organization by public id and slug |
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them |
 | [0019](docs/adr/0019-image-stages-and-requirements.md) | One Dockerfile with a dev and a runtime target, and requirements split the same way |
 | [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image |
 | [0021](docs/adr/0021-early-ack-and-grace-period.md) | Tasks are acknowledged when taken; stopping waits for them instead |
-| [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index |
+| [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index; a change accepted, planned, ADR 0037 |
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code |
-| [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets |
-| [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed |
-| [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids |
+| [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; a change accepted, planned, ADR 0038 |
+| [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed; a change accepted, planned, ADR 0038 |
+| [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; a change accepted, planned, ADR 0034 |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 | [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone |
 | [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
+| [0034](docs/adr/0034-teams.md) | Accepted, not built: teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
+| [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, not built: roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
+| [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, not built: every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
+| [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, not built: a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime |
+| [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, not built: a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance`; status codes, causes and outcomes kept per hour for 91 days, read with `other` and names from `http.HTTPStatus` |
+| [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
+
+0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
+not on this branch.
 
 ## Known limits
 
@@ -1106,6 +1509,7 @@ table after them lists every record.
 | ----- | ------ | --------------------- |
 | A slot waits for the next 10 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (15 s: 20 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 10 s, or a `timeout_s` more than 10 s below `interval_s` |
 | The check deadline is only looked at between reads | a connect and a first read can add up to twice `timeout_s`, and trickled headers run to the 75 s kill, which records no check; either can skip slots (ADR 0010) | not scheduled: an async client under one deadline |
+| An answer with no body is never held to `timeout_s` | the deadline is looked at after each chunk of the body, so an empty body, or the answer to a `HEAD`, that comes after `timeout_s` passes | planned: judged a timeout (ADR 0037) |
 | A worker that crashes mid-check leaves its lock for up to 90 s | that monitor is not checked until the lock expires | accepted: the price of a TTL that never expires under a live check |
 | A crash between claiming a monitor and queueing its check | that interval's check is lost, the next one runs | accepted: at most once per interval |
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
@@ -1122,6 +1526,12 @@ table after them lists every record.
 | The used refresh tokens of an open session are kept | a session refreshed every 15 minutes holds about 2,880 rows, about 0.85 MB, for at most 60 days, and one refreshed sooner holds more: nothing caps a session's rows but the general limit, 60 refreshes a minute per address; deleting them sooner would let a thief who took over a session keep it when its owner comes back later than that | accepted: ADR 0030, amendment "Review follow-ups" |
 | A client that refreshes twice at once, or loses a refresh's answer, logs itself out | strict reuse detection cannot tell it from a theft | accepted: ADR 0030 |
 | Checks do not follow redirects | a URL that redirects records the 3xx | not scheduled: judge every hop, ADR 0015 |
+| A monitor expects exactly one status code | 204 or 301 fail unless set; nothing says "any 2xx" | planned: classes and codes (ADR 0037) |
+| A slow but correct answer is `ok` | nothing marks an endpoint getting slower until it times out | planned: a `degraded` outcome and a `latency` incident (ADRs 0037 and 0038) |
+| Status codes and error causes are kept a week | the hourly rows keep counts of checks and failures and the latencies, so "how many 503s last month" has no answer | planned: counts per code and per cause in each hourly row, 91 days (ADR 0038) |
+| Nothing groups monitors inside an organization | no team owns a monitor or is the one to hear about it; the assignee is the only link | planned: teams (ADR 0034) |
+| Checks run during maintenance count in uptime | a planned deploy that answers 502 lowers the monitor's uptime, and past windows are not recorded, so the figure can never be corrected | planned: marked per check and left out of uptime, with the maintenance share shown (ADR 0037) |
+| Every limit is a number of its own feature, and requests are counted per address | a per-customer limit means changing code; colleagues behind one address share one count | planned: limits read through one function, counting per person, key and organization (ADR 0039) |
 | The rate limit is a fixed window per client address | twice the limit across a minute boundary; many addresses get many counts | accepted: ADR 0016. A proxy in front is the next layer |
 | No web UI for the data | rows are read with `manage.py shell` or `psql` | accepted: ADR 0013 says how to bring the admin back |
 | Pulse cannot alert about its own Postgres | with it down nothing is queued or recorded, so a monitor on its own `/ready` stays silent. Redis carries the queue, so the same is expected there; only Postgres was measured | not scheduled: an outside watcher or a heartbeat, ADR 0018 |
@@ -1136,9 +1546,25 @@ table after them lists every record.
 | Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
 | The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; the Roles and members task adds the lifecycle check |
 | No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | the Roles and members task: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: later |
-| A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | the Roles and members task: roles |
+| A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | the Roles and members task: planned, every member reads every monitor (ADR 0036) |
 | `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's claim gives up after 1 s, `migrate_all` after 5 s and the roll-up after 1 s (ADR 0029), but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | the Reliability task: a lock timeout on the worker's connections, or the tick on its own queue |
 | Backups are daily `pg_dump`s on the same disk | a restore loses up to a day of writes; locally a lost disk takes the dumps too | accepted: production copies them elsewhere (README, _Backups_); WAL archiving is a research note (ADR 0029) |
 | A dump holds a lock on every table and sequence | 12 per organization and 186 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 4,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
 | Nobody outside Docker is told when dumps fail | `backup` turns unhealthy from a failed dump until one succeeds, or after two intervals without a dump, and restarts if it stops; nothing watches either | until a monitor of the host exists (ADR 0029, amended 2026-12-01) |
 | A dump is told from another stack's by its name only | its prefix is `POSTGRES_DB`, `pulse` everywhere: a development dump imported on the production host would be restored there | until a second environment's dumps can reach the host (ADR 0029, amended 2026-12-01); `make restore-check` names every organization in the dump first |
+
+### Planned: limits the planned design keeps (ADRs 0034 to 0039)
+
+| Limit | Effect | Where it is addressed |
+| ----- | ------ | --------------------- |
+| Probes measure Pulse's own requests | one request every `interval_s` from Pulse's host: a 503 count is Pulse's requests that got a 503, not a share of the service's users, and an hour's p95 at one check a minute is its 4th-slowest check | accepted: real traffic's error rates and latencies belong to the service's logs or metrics; every endpoint that reports them says so |
+| One vantage point | a slow network at Pulse's host makes many monitors `degraded` at once and pages every team | later: a self-check against a known target before a latency incident opens (ADR 0038) |
+| Intermittent problems open no incident | a monitor slow or failing one check in three never has N in a row; it shows in the breakdown only | later: "K of N" for both kinds (ADR 0038) |
+| Every member reads everything (ADR 0036) | every member, one in no team included, reads every monitor's URL and assertions and every team roster's emails: a token in a URL's query string is seen by the whole organization; a user name or password in the URL is refused | accepted: the `url` help text warns; later, the per-team "members only" switch, and credentials in write-only fields (ADR 0036) |
+| A target that needs credentials cannot be monitored | the URL may not carry a user name or password, and no other credential field exists | later: authenticated checks, with write-only credential fields (ADR 0036) |
+| A team member's maintenance is limited to 24 hours ahead, and anyone's to 92 days | a longer window needs a lead, an admin or the owner; a client move longer than 92 days needs its window renewed | accepted: ADR 0035, with the signal to raise it; pausing is later |
+| The maintenance limit stops mistakes, not a member set on silencing a monitor | a team member can change a monitor's URL, interval or expected status instead | accepted: the audit trail and the public `maintenance` state show it (ADR 0035) |
+| A monitor in no team is changed by the owner and admins only | a team member on call cannot adjust the website's monitor at night | accepted: move it into a team; `?team=none` and the summary's count show them (ADR 0034) |
+| Checks from before the maintenance mark count their windows | figures over those days include planned work | accepted: nothing can tell them apart (ADR 0037) |
+| Hours rolled up before the counts per code exist have none | their status codes and causes are `{}` | accepted: only development and load-test databases have such hours (ADR 0038) |
+| A monitor moved to another team brings its past hours | a report per team counts them for the new team | later, with per-team targets: the team written into each hourly row (ADR 0034) |
