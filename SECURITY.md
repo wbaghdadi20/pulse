@@ -246,8 +246,8 @@ Who may change what:
 | --- | ---------- |
 | The owner | everything; alone: inviting, promoting, demoting or removing an admin, transferring ownership, deleting or restoring the organization |
 | An admin | everything else, in every team: teams, leads, members and invites, every monitor, moving a monitor to another team, the organization's destinations. With the owner, alone: the monitors in no team, which are the organization's |
-| A team's lead | the team's members (not its leads) and default thresholds; its monitors, including deleting, setting their contact, making one public, renaming a public one, opening an incident by hand on a public one, maintenance more than 24 hours ahead, and choosing and testing their alert destinations |
-| A team's member | the team's monitors: create, change (their thresholds and expected status included), check now, maintenance up to 24 hours ahead, an incident by hand on one that is not public, and, once built, acknowledging incidents |
+| A team's lead | the team's members (not its leads) and default thresholds; its monitors, including deleting, setting their contact, making one public, renaming a public one, opening an incident by hand on a public one, maintenance longer than 24 hours, and choosing and testing their alert destinations |
+| A team's member | the team's monitors: create, change (their thresholds and expected status included), check now, maintenance for up to 24 hours from the window's start, shortening or ending any window, an incident by hand on one that is not public, and, once built, acknowledging incidents |
 | A member in no team | nothing but stepping down as a monitor's contact, and their personal destinations |
 
 - A refused change on a monitor the caller can read is 403 `{"detail": "Your
@@ -266,16 +266,25 @@ Who may change what:
   grants nothing: being a monitor's contact gives no right over it.
 - Maintenance as a way to silence a monitor. A `maintenance_until` years ahead
   switches the monitor's incidents off as surely as deleting it. A team member
-  may set it at most 24 hours ahead; a lead or above further; nobody more than
-  92 days ahead (400), which also catches a mistyped year. The 24-hour limit
-  stops mistakes, not a member set on silencing a monitor: the role also lets
-  them change its URL, its interval or its expected status. What makes any such
-  silence visible is the audit entry (who, the old end, the new end, once audit
+  may set it at most 24 hours after the window's start, which is stored, so
+  moving the end forward every day stops there; a lead or above further; nobody
+  more than 92 days ahead (400), which also catches a mistyped year. The
+  24-hour limit stops mistakes, not a member set on silencing a monitor: the
+  role also lets them end the window and open another, or change its URL, its
+  interval or its expected status. What makes any such silence visible is the
+  audit entry (who, the window's start, the old end, the new end, once audit
   recording is built), the public page, which shows `maintenance`, and
   `?in_maintenance=true` for members. Checks run during maintenance are still
   stored, marked as such, and left out of uptime with the maintenance share
-  shown next to it, so a long window cannot quietly raise the figure
+  shown next to it, so a long window cannot quietly raise the figure, and a
+  check made while an availability incident opened before the window is open is
+  not marked, so a window set during an outage does not hide the rest of it
   ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)).
+- Text on the public page. Only a lead or above makes a monitor public, renames
+  a public one or opens an incident by hand on one, and the page lists only the
+  incidents opened since a monitor was last made public, so a cause a team
+  member typed while it was private never reaches the page when it is
+  published.
 - Roles are read from the database on every request, as the membership is
   today: a demoted lead loses the lead's powers from their next request.
 - Given away, on purpose: every member reads every monitor's URL and
@@ -720,7 +729,12 @@ as possible:
   on people, keys or ownership, nor on anything that asks for a recent password,
   so a leaked key cannot widen its own access.
 - Counted per key and per organization, never per address, so a leaked key
-  cannot take more than its organization's share of the servers.
+  cannot take more than its organization's share of the servers. Failures are
+  the exception: authentication runs before the throttle, and anyone can
+  compute a CRC32, so a key with a valid checksum that matches no usable key
+  (unknown, revoked, expired) counts one of 10 attempts a minute for the
+  client address, and over it every key request from that address answers 429
+  before any lookup.
 - A gitleaks rule for `pulse_key_` and its 46 characters runs in pre-commit and
   CI, so a key pasted into a commit is caught before it is pushed. A leaked key
   is revoked (`DELETE /t/<slug>/api-keys/<id>/`, 401 from its next request);

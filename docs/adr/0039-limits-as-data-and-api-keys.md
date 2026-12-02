@@ -7,7 +7,9 @@
   code; "Quotas per organization", which stores values per organization; "Rate
   limits per person and limits on new organizations", which counts people
   against the same organization ceiling) record what was built and measured
-  there.
+  there. The reviewer's review the same day changed no decision and added three
+  rules for keys: failed attempts counted per address, a key as an actor with no
+  membership, and no team deleted while it has keys.
 - Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
   0.2 (Q11, Q12) and 9.1. Roles a key holds: [ADR 0035](0035-roles-in-two-scopes.md).
   Rate limiting today: [ADR 0016](0016-rate-limiting.md).
@@ -82,7 +84,8 @@ How a request made with a key is counted:
 | Option | Gives | Costs |
 | --- | --- | --- |
 | Per address, as every request today, plus per key (the draft) | nothing new for addresses | a runner stops at 60 a minute: the per-key limit is unreachable |
-| **Per key, and per organization; not per address** (chosen) | each key has its own count; an organization's people and keys share one ceiling, so many keys cannot multiply its share of the servers | one more counter per request made with a key |
+| Per key, and per organization; not per address (the first answer) | each key has its own count; an organization's people and keys share one ceiling, so many keys cannot multiply its share of the servers | one more counter per request made with a key; a key with a valid checksum but no match costs a lookup and, since DRF authenticates before it throttles, is counted nowhere |
+| **The same, and failed attempts per address** (chosen; failures added after the reviewer's review) | the above, and the lookups of guessed keys are bounded, as wrong passwords are at `/login` | a runner that shares its address with someone sending bad keys is refused (429) while the failures go on, as colleagues behind one address share a count today |
 | Per key only | one counter | an organization with 50 keys has 50 times the rate |
 
 Where a limit's value comes from (question Q12):
@@ -150,7 +153,10 @@ Decided by the project owner on 2026-12-02 (Q11, Q12), with engineering choices:
 - **API keys**, one kind today, the service key:
   - It belongs to the organization (role `admin` or `member`) or to one team
     (`lead` or `member`) and goes through the role table like a person with
-    that role; an organization key with `member` is the read-only key.
+    that role; an organization key with `member` is the read-only key. The
+    request's `Actor` ([ADR 0035](0035-roles-in-two-scopes.md)) carries the key
+    instead of a membership: an organization key's role as its organization
+    role, a team key's as its one team role with no organization role.
     `KEY_RULES[kind]` in `orgs/policy.py` holds, per kind, who creates it (the
     owner and admins), its longest expiry (365 days), the name of its rate
     limit, and the actions it may never take (`KEY_NEVER`: people, keys,
@@ -158,6 +164,13 @@ Decided by the project owner on 2026-12-02 (Q11, Q12), with engineering choices:
   - Format `pulse_key_` + 8 shown + 32 random + 6 checksum characters, all
     base62; the checksum, a CRC32 of everything before it, is checked before any
     database read, and a key that fails it is a 401 with no query.
+  - A key that passes its checksum but matches no usable key (unknown, revoked,
+    expired) counts one failure for the client address, under
+    `badkey:<address>`, against `PULSE_WRONG_KEY_LIMIT_PER_MINUTE` (10, as
+    wrong passwords); over it, a request with a key from that address answers
+    429 before any lookup. Anyone can compute a CRC32, so the checksum alone
+    does not bound the lookups. Only failures are counted per address; a
+    working key never is.
   - Stored as the sha256 of the whole key, looked up by that hash, shown once,
     never logged, revocable, with an optional expiry.
   - Counted per key under `apikey:<organization id>:<key id>` against
@@ -165,6 +178,11 @@ Decided by the project owner on 2026-12-02 (Q11, Q12), with engineering choices:
     `organization_requests_per_minute`, a count people share; a request made
     with a key is not counted per address. At most `max_api_keys` keys that are
     not revoked per organization.
+  - A team that has keys that are neither revoked nor expired cannot be
+    deleted (409, naming how many), as one that has monitors (ADR 0034); its
+    ended keys are deleted with it. Revoking them with an audit entry instead
+    was set aside: a pipeline would stop because a team was deleted, with
+    nobody having chosen to stop it.
   - Rotation is documented, with no endpoint: create a new key, deploy it, wait
     until the old key's `last_used_at` stops moving, revoke the old one.
   - A gitleaks rule for `pulse_key_` and its 46 characters, in pre-commit and
@@ -198,7 +216,8 @@ is stopped by gitleaks; one who mistypes it gets a 401 without a database read.
   people, and the 429 says which limit was reached.
 - Keys never share a counter across organizations.
 - A key with a bad checksum costs no query; a leaked one is recognisable by
-  scanners by its prefix.
+  scanners by its prefix. Guessed keys with a valid checksum cost one lookup
+  each, 10 a minute per address at most.
 - Rotation relies on people following the README; nothing stops revoking a key
   still in use, but `last_used_at` shows it.
 

@@ -558,7 +558,9 @@ and "Rate limits per person"
 | -------------- | ------- |
 | Every limit that can differ per organization is read through `orgs.limits.limits_of(organization)` | no feature compares against a number of its own; limits that protect Pulse as a whole or concern a person (the per-person rate, owned organizations, sign-ups) stay settings; `require_below` raises the one 409, `limit_reached`; defaults in code, values per organization from "Quotas per organization" |
 | What the operator sets lives on `public.organizations`; what an organization's admins choose lives in its schema | the operator's limits (quotas, rates, later a plan) cannot be changed by the organization, nor by restoring one organization's dump; its own settings (later an organization latency default) travel with its data |
-| Requests are counted at one point, the throttle, after authentication | it knows the organization and the actor: a person per person, a key per key (`apikey:<organization id>:<key id>`), and both against the organization's ceiling, never a key per address |
+| Requests are counted at one point, the throttle, after authentication | it knows the organization and the actor: a person per person, a key per key (`apikey:<organization id>:<key id>`), and both against the organization's ceiling, never a key per address. Authentication runs before the throttle, so the key authentication counts its own failures: a key with a valid checksum and no match costs one of 10 attempts a minute for the address, and over it key requests from there answer 429 before any lookup |
+| A key acts through the role table as a person with the same roles, and never beyond | the `Actor` holds an organization role (none for a team key), team roles and who acts, a membership or a key; `allows()` decides by the roles and, for a key, then refuses what `KEY_RULES` forbids every key (people, keys, ownership, anything that asks for a recent password) |
+| A team with monitors, or with keys neither revoked nor expired, is not deleted | `PROTECT` on `monitors.team_id`, and `delete_team` counting the team's usable keys first: 409, so neither its monitors nor a pipeline's key changes silently |
 | A key is `pulse_key_` + 46 base62 characters, the last 6 a CRC32 checksum | the checksum is checked before any database read; the key is stored as its sha256 and shown once; a gitleaks rule matches the prefix |
 | Kinds of keys are rows of `KEY_RULES[kind]`, next to the role tables in `orgs/policy.py` | one row today, the service key of the organization or a team; a key goes through the role table with its role, and never acts on people, keys or ownership |
 
@@ -753,12 +755,14 @@ erDiagram
         varchar expected_status_classes "array of 2xx to 5xx; replaces expected_status"
         smallint expected_status_codes "array of 200 to 599, at most 20"
         int degraded_latency_ms "nullable: the team's"
+        timestamptz maintenance_started_at "start of the last window"
+        timestamptz public_since "nullable: private"
     }
     CHECK {
         bigint id PK
         varchar outcome "up, degraded or down; replaces ok"
         smallint status_code "100 to 999, as it arrived"
-        boolean during_maintenance "left out of uptime"
+        boolean during_maintenance "left out of uptime; false during an earlier outage"
     }
     CHECK_HOUR {
         bigint id PK
@@ -766,6 +770,7 @@ erDiagram
         int degraded
         int maintenance_checks
         int maintenance_failures "down checks in maintenance"
+        int maintenance_degraded "degraded checks in maintenance"
         jsonb status_counts "status code to count"
         jsonb error_counts "error_type to count"
         jsonb passing_latency_buckets "up and degraded checks only"
@@ -790,9 +795,11 @@ Existing rows (ADRs 0034 and 0037): no team is created and nothing is
 backfilled. Every monitor stays with no team, at organization level, and keeps
 its checks, hours, incidents and contact (its assignee, renamed); admins create
 teams and move monitors into them. A monitor's `expected_status` X becomes the code list `[X]` with no
-class, so the same answers pass; new monitors expect `2xx`. The migrations
-refuse to run, naming each monitor, while one expects a code from 100 to 199 or
-has a user name or password in its URL. `checks.ok` becomes `outcome` (`up`
+class, so the same answers pass; new monitors expect `2xx`. `migrate_all`
+refuses to migrate any schema while a monitor of any organization expects a
+code from 100 to 199 or has a user name or password in its URL, and names every
+one (a preflight over every organization; each migration keeps the refusal as a
+backstop). `checks.ok` becomes `outcome` (`up`
 or `down`) for the raw checks kept, and `during_maintenance` is false for them:
 past windows were never recorded. Hours rolled up before the new columns have
 `{}` for their counts. The steps, and how each splits into two releases on
@@ -1259,8 +1266,8 @@ NULL`. During a maintenance window no transition happens.
 
 ### Planned: a second kind, `latency` (ADR 0038)
 
-The machine above becomes the `availability` kind, unchanged: a failed check is a
-`down` one. A second machine runs beside it on the same checks, for each monitor
+The machine above becomes the `availability` kind: a failed check is a `down`
+one, and maintenance acts on it as described below. A second machine runs beside it on the same checks, for each monitor
 with a slow-response threshold:
 
 ```mermaid
@@ -1276,8 +1283,12 @@ An answer is a check that is not `down`: the latency rule reads the same last
 max(N, M) checks and leaves the `down` ones out, since the availability rule owns
 them. With N at least M, as by default, no latency incident opens while a `down`
 check is among them. It opens only while a threshold is set; one whose threshold
-is removed resolves after M new checks, all `up`. Both kinds can be open at once,
-and maintenance stops both.
+is removed resolves after M new checks, all `up`. Both kinds can be open at once.
+During a maintenance window neither kind opens, but an incident opened before
+the window is still judged and may resolve (one opened by hand during it waits
+for its end, as today); when opening, a rule judges only the checks after the
+newest one marked as in maintenance, so after a window an incident needs N
+failing (or slow) checks in a row made after it (ADR 0037).
 
 The state a public monitor shows on the status page:
 
@@ -1291,7 +1302,11 @@ The state a public monitor shows on the status page:
 An open incident wins over maintenance: an outage that began before the window
 is still an outage. Checks run during maintenance are stored with
 `during_maintenance` and left out of uptime, with the maintenance share next to
-it ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)). The later
+it, except while an availability incident opened before the window is open,
+for the same reason
+([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)). The page lists
+only the incidents opened since a monitor was last made public, so a cause typed
+while it was private never appears ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)). The later
 "`unknown` state" ticket adds `unknown`, for a monitor not checked when it
 should have been, between `maintenance` and `up`.
 
@@ -1562,8 +1577,8 @@ not on this branch.
 | Intermittent problems open no incident | a monitor slow or failing one check in three never has N in a row; it shows in the breakdown only | later: "K of N" for both kinds (ADR 0038) |
 | Every member reads everything (ADR 0036) | every member, one in no team included, reads every monitor's URL and assertions and every team roster's emails: a token in a URL's query string is seen by the whole organization; a user name or password in the URL is refused | accepted: the `url` help text warns; later, the per-team "members only" switch, and credentials in write-only fields (ADR 0036) |
 | A target that needs credentials cannot be monitored | the URL may not carry a user name or password, and no other credential field exists | later: authenticated checks, with write-only credential fields (ADR 0036) |
-| A team member's maintenance is limited to 24 hours ahead, and anyone's to 92 days | a longer window needs a lead, an admin or the owner; a client move longer than 92 days needs its window renewed | accepted: ADR 0035, with the signal to raise it; pausing is later |
-| The maintenance limit stops mistakes, not a member set on silencing a monitor | a team member can change a monitor's URL, interval or expected status instead | accepted: the audit trail and the public `maintenance` state show it (ADR 0035) |
+| A team member's maintenance is limited to 24 hours from the window's start, and anyone's to 92 days ahead | a longer window needs a lead, an admin or the owner, and renewing one does not get around it; a client move longer than 92 days needs its window renewed | accepted: ADR 0035, with the signal to raise it; pausing is later |
+| The maintenance limit stops mistakes, not a member set on silencing a monitor | a team member can end a window and open another, or change a monitor's URL, interval or expected status instead | accepted: the audit trail and the public `maintenance` state show it (ADR 0035) |
 | A monitor in no team is changed by the owner and admins only | a team member on call cannot adjust the website's monitor at night | accepted: move it into a team; `?team=none` and the summary's count show them (ADR 0034) |
 | Checks from before the maintenance mark count their windows | figures over those days include planned work | accepted: nothing can tell them apart (ADR 0037) |
 | Hours rolled up before the counts per code exist have none | their status codes and causes are `{}` | accepted: only development and load-test databases have such hours (ADR 0038) |

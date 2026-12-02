@@ -2,7 +2,7 @@
 
 - Status: accepted, amended 2026-11-25 (thresholds that fit the kept checks, and
   each monitor's time to detect); the refusal's trade-off edited 2026-11-25
-  (ADR 0032); a change accepted 2026-12-02, planned (a second kind, `latency`, ADR 0038)
+  (ADR 0032); a change accepted 2026-12-02, planned (a second kind, `latency`, ADR 0038; what maintenance does to incidents, ADR 0037)
 - Date: 2026-11-05 (D4), recorded 2026-11-10
 
 ## Context
@@ -227,7 +227,7 @@ for the organization looked at: its schema is named after its id (ADR 0033).
 - **`MAX_INTERVAL_S` or the retention changes**: the check reads both, so it
   follows; reread the table above if the prune stops cutting at the top of an hour.
 
-## Accepted 2026-12-02, planned: a second kind, `latency` ([ADR 0038](0038-slow-responses-and-status-codes.md))
+## Accepted 2026-12-02, planned: a second kind, `latency` ([ADR 0038](0038-slow-responses-and-status-codes.md)), and incidents around maintenance ([ADR 0037](0037-check-outcomes-and-expected-status.md))
 
 Not built yet. When ADR 0038 is built, `evaluate_incidents` runs two rules over the
 same last max(N, M) checks, each with `decide()` unchanged: `availability`
@@ -235,9 +235,14 @@ same last max(N, M) checks, each with `decide()` unchanged: `availability`
 with `down` checks left out, and only while a slow-response threshold is set).
 N and M stay global and the same for both kinds; it is still two queries per
 check. The tripwire in `tests/monitors/test_incident_kinds.py` is changed with
-it. Maintenance still stops both kinds from opening or resolving; with ADR 0037
-the checks run during it are marked `during_maintenance` and left out of
-uptime. Nothing in this ADR's decision changes. With
+it. With ADR 0037 the checks run during maintenance are marked
+`during_maintenance` (not while an availability incident opened before the
+window is open) and left out of uptime, and maintenance acts on both kinds
+differently from today: no incident opens during a window, but one opened
+before it is still judged and may resolve in it (one opened by hand during it
+still waits for its end), and a rule with no incident open judges only the
+checks after the newest marked one, so after a window an incident needs N
+failing checks in a row made after it. `decide()` itself does not change. With
 [ADR 0037](0037-check-outcomes-and-expected-status.md) `checks.ok` becomes
 `checks.outcome`, so the query under "When to revisit" reads
 `outcome <> 'down'` where it reads `ok`.

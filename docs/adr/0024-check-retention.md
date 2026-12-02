@@ -131,10 +131,13 @@ Not built yet. When ADRs 0037 and 0038 are built, `failures` counts `down` check
 (what "not ok" meant), and each hourly row also keeps `degraded` (a count),
 `status_counts` per code received, `error_counts` per cause and
 `passing_latency_buckets` (correct answers only), and, from ADR 0037,
-`maintenance_checks` and `maintenance_failures` (checks run during maintenance,
-and the `down` ones among them), in the same single, repeatable statement. A code from 600 to 999 is counted like any other; the breakdown sums
+`maintenance_checks`, `maintenance_failures` and `maintenance_degraded` (checks
+run during maintenance, and the `down` and `degraded` ones among them), in the
+same single, repeatable statement. A code from 600 to 999 is counted like any other; the breakdown sums
 those under `other` when it reads them. Hours rolled up before have `{}`. The estimate, to be measured on the
-load-test copy as this ADR's numbers were: 60 to 150 bytes more per row, 65 to
-165 MB more at 500 monitors. Retention does not change.
+load-test copy as this ADR's numbers were, the measurement deciding: 150 to 250
+bytes more per row (`passing_latency_buckets` is about as large as
+`latency_buckets`), 165 to 275 MB more at 500 monitors. Retention does not
+change.
 
 When to revisit: when ADRs 0037 and 0038 are built (their pull requests amend this note with what was built and measured) or reopened; this note makes no choice of its own.

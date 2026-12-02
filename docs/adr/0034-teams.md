@@ -131,6 +131,8 @@ choices; Q8):
   2. Only the owner and admins change organization-level monitors (above).
   3. A team that still has monitors cannot be deleted (409, `PROTECT`):
      deleting a team never moves its monitors to organization level silently.
+     From "API keys for scripts" on, the same holds for a team that has keys
+     that are neither revoked nor expired ([ADR 0039](0039-limits-as-data-and-api-keys.md)).
   4. The leftovers stay visible: `GET /t/<slug>/monitors/?team=none` lists the
      organization-level monitors, and the organization summary counts them.
 - **`assignee` is renamed `contact`**: the optional person to ask about the
@@ -147,8 +149,13 @@ do not spell them out):
   its foreign keys `DEFERRABLE INITIALLY DEFERRED`, checked at commit, so the
   services that write `team_id` or delete a team (`create_monitor`,
   `move_monitor`, `delete_team`) start their transaction with
-  `SET CONSTRAINTS ALL IMMEDIATE`, and a violation (SQLSTATE 23503) maps to 409
-  on a delete and to 400 on `team_id` on a create or move. Once soft-deleted
+  `SET CONSTRAINTS <that foreign key> IMMEDIATE`, naming the one constraint
+  (`ALL` would also make every other deferred foreign key the transaction
+  writes immediate), and a violation (SQLSTATE 23503, matched by that name)
+  maps to 409 on a delete and to 400 on `team_id` on a create or move. The name
+  is Django's, kept as a constant; a new organization's schema keeps it, since
+  django-tenants' clone adds each foreign key under the template's name, which
+  `tests/orgs/test_schemas.py` already checks for every constraint. Once soft-deleted
   monitors exist, those awaiting their purge count too. One migration: the
   tables, the nullable column and its index; no data step.
 - **Moving a monitor** is its own call, `PUT /t/<slug>/monitors/<id>/team/`, by

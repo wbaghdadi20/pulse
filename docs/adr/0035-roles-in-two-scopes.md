@@ -8,7 +8,11 @@
   lead may do on 2026-12-02 (question Q6). A review of the open choices the
   same day added: only the owner and admins change a monitor that is in no
   team (question Q3), and maintenance is capped at 92 days for everyone
-  (question Q10).
+  (question Q10). The reviewer's review the same day changed no decision and
+  settled four details: a team member's 24 hours count from the window's start,
+  the public page lists only incidents opened while a monitor was public, the
+  `Actor` does not assume a membership (for API keys), and a team may be left
+  with no lead.
 - Takes the place of ADR 0031, "Three roles, and one table of who may do what",
   which is on the parked branch `feat/roles` (closed PR #43) and was never
   merged. What it decided and still holds is kept below; what changes is said.
@@ -52,7 +56,7 @@ What a team member may change (question Q6, decided 2026-12-02):
 
 | Option | Gives | Costs |
 | --- | --- | --- |
-| **A team member creates and changes the team's monitors (their thresholds and expected status included), checks now, opens an incident by hand on one that is not public, sets maintenance up to 24 hours ahead and, once built, acknowledges incidents** (chosen) | the people who run a service set up and operate its monitoring without asking; the person on call can act at night | every member of a team can change every monitor of it (each change in the audit log, once recording is built) |
+| **A team member creates and changes the team's monitors (their thresholds and expected status included), checks now, opens an incident by hand on one that is not public, sets maintenance for up to 24 hours and, once built, acknowledges incidents** (chosen) | the people who run a service set up and operate its monitoring without asking; the person on call can act at night | every member of a team can change every monitor of it (each change in the audit log, once recording is built) |
 | A team member reads only; the lead reads and changes (the project owner's earlier lean, with team-scoped reading) | changes go through one person per team, who answers for them | the lead does every change for the team, or there are many leads; engineers on call cannot adjust a monitor at night |
 
 Whether a person who joins an organization starts in a team (Q6, decided):
@@ -85,12 +89,13 @@ How far ahead maintenance may be set (Q6 decided that a team member's is limited
 | Option | Gives | Costs |
 | --- | --- | --- |
 | No limit, as today | fewer steps | anyone who may change a monitor can set `maintenance_until` years ahead, silencing it as surely as deleting it, which members may not do; a mistyped year silences it too |
-| **Up to 24 hours ahead for a team member; further for a lead, an admin or the owner; at most 92 days for everyone** (chosen) | a deploy or a night is covered without asking; a long silence needs the lead; a wrong year typed by anyone is refused; 92 days still allows a client's monitors to stay in maintenance for 91 days while they move to the client's organization (ADR 0036) | one comparison, one validator and one more action (`LONG_MAINTENANCE`); a weekend migration's window needs the lead |
+| **Up to 24 hours from the window's start for a team member; further for a lead, an admin or the owner; at most 92 days ahead for everyone** (chosen) | a deploy or a night is covered without asking; a long silence needs the lead, also one built by moving the end forward every day; a team member may still shorten or end any window; a wrong year typed by anyone is refused; 92 days still allows a client's monitors to stay in maintenance for 91 days while they move to the client's organization (ADR 0036) | one column (`monitors.maintenance_started_at`), one comparison, one validator and one more action (`LONG_MAINTENANCE`); a weekend migration's window needs the lead |
+| Up to 24 hours after each request (the first answer, changed after the reviewer's review) | no column | a team member renews the window every day and keeps a monitor silent for good without ever asking a lead, so the signal "members ask leads to extend maintenance" could never fire; a member could end a lead's long window but not shorten it |
 | 12 hours for a team member | a shorter silence | misses an overnight batch |
 | 72 hours for a team member | covers a weekend | lets a member hide a weekend of failures |
 | One limit for everyone (24 hours) | no silence longer than a day | blocks a planned long window even for the lead |
 
-The 24-hour limit guards against mistakes, not abuse. A team member can silence a monitor in other ways the role allows: point `url` at something that always answers, set `interval_s` to a day (an incident then takes three days to open), or expect `5xx`. The real guards are the audit trail (who changed `maintenance_until`, from what to what) and visibility: the public page shows `maintenance` ([ADR 0038](0038-slow-responses-and-status-codes.md)) and `?in_maintenance=true` lists every monitor in it.
+The 24-hour limit guards against mistakes, not abuse. A team member can silence a monitor in other ways the role allows: end the window and open another (two audit entries minutes apart), point `url` at something that always answers, set `interval_s` to a day (an incident then takes three days to open), or expect `5xx`. The real guards are the audit trail (who changed `maintenance_until`, from what to what) and visibility: the public page shows `maintenance` ([ADR 0038](0038-slow-responses-and-status-codes.md)) and `?in_maintenance=true` lists every monitor in it.
 
 Engineering choices:
 
@@ -103,6 +108,12 @@ Engineering choices:
 | --- | --- | --- |
 | By membership id, from the organization's member list | the id style of the rest of the API | leads would need the member list, which the invites work gives to the owner and admins only |
 | **By email** (chosen) | no member list needed; the answer says plainly when no active member has that email | a lead learns whether an email belongs to a member of the organization |
+
+| A team left with no lead (when its last lead leaves or is demoted) | Gives | Costs |
+| --- | --- | --- |
+| **Allowed; the owner and admins act for it** (chosen) | nothing new: every team starts with no lead until an admin names one, and the owner and admins hold every lead power; removing or deactivating a person who is a team's last lead, which cannot wait, is never refused | the team's lead-only work waits for an admin until a new lead is named; `"leads": []` in the team list is the only sign |
+| The last lead cannot leave or be demoted (409), as for the one owner | every team keeps someone in charge | removal from the organization and deactivation need an exception; a team would need its first lead when it is created |
+| Allowed, with a count of teams with no lead in the organization summary | admins see it | a field nobody has asked for yet |
 
 | A read-only role | Gives | Costs |
 | --- | --- | --- |
@@ -137,8 +148,14 @@ choices) and engineering choices:
   up across teams: Dan has a lead's powers in Payroll and a member's in ERP.
 - **`orgs/policy.py` holds the whole table**: each action has a scope
   (organization or team); `ORGANIZATION_TABLE` maps an organization role to its
-  actions and `TEAM_TABLE` a team role to its team actions; an `Actor` is the
-  caller's membership and, read when first needed, their team roles.
+  actions and `TEAM_TABLE` a team role to its team actions. An `Actor` holds an
+  organization role (none for a team key), team roles (a person's read when
+  first needed; a team key's one team), and who acts, a membership or a key
+  ([ADR 0039](0039-limits-as-data-and-api-keys.md)); `allows()` decides by the
+  roles, and for a key then applies `KEY_RULES`, which refuses what no key may
+  do, so a key is allowed at most what a person with the same roles is. The
+  shape is settled here, before keys exist, so keys add a constructor and their
+  rules, not a new shape.
   `allows(actor, action, team_id)` asks the organization table first, then,
   for a team action on a known team, the caller's role in that team.
   `require(...)` raises `RoleNotAllowed`, a `ForbiddenError` with code
@@ -152,19 +169,26 @@ choices) and engineering choices:
   the wrong one; a per-role test is built from the map of routes to actions.
 - **Publishing is one action**, `PUBLISH_MONITOR`: making a monitor public or
   private, renaming a public one, opening an incident by hand on a public one,
-  every change to the text the public page shows. A lead's or above (Q6).
+  every change to the text the public page shows. A lead's or above (Q6). The
+  page lists only the incidents opened while a monitor was public
+  (`monitors.public_since`, set when it becomes public), so a cause a team member
+  typed while it was private never reaches the page when a lead publishes it.
+  Two other fixes were set aside: a lead for every cause typed by hand takes
+  from team members a power Q6 gave them; clearing typed causes on publishing
+  deletes the team's own record and needs a mark incidents do not have.
 - **What each role may do on a team's monitors** (Q6):
   - an organization member in no team reads everything and changes nothing but
     their own personal destinations and stepping down as a monitor's contact;
   - a team member creates and changes the team's monitors (their latency
     threshold and expected status included), checks now, opens an incident by
     hand on one that is not public, sets `maintenance_until` up to 24 hours after
-    the request (`MEMBER_MAINTENANCE_LIMIT`, a constant in `orgs/policy.py`) or
-    ends it, and, once acknowledging is built, acknowledges the team's incidents
-    (`ACKNOWLEDGE_INCIDENT`, added by that work);
+    the window's start (`MEMBER_MAINTENANCE_LIMIT`, a constant in
+    `orgs/policy.py`), shortens or ends any window and, once acknowledging is
+    built, acknowledges the team's incidents (`ACKNOWLEDGE_INCIDENT`, added by
+    that work);
   - a lead, an admin or the owner also deletes and publishes the team's
     monitors, sets their contact (`SET_CONTACT`, ADR 0034), changes
-    `maintenance_until` to a time further ahead (the action
+    `maintenance_until` to a time further from the window's start (the action
     `LONG_MAINTENANCE`), sets the team's defaults, chooses
     a monitor's alert destinations and tests them
     (`MANAGE_MONITOR_DESTINATIONS`, added by "Personal and monitor
@@ -174,14 +198,22 @@ choices) and engineering choices:
   admins create, change, publish, delete and move it, set its contact and its
   maintenance; every member reads it; a lead or a team member gets 403 on a
   change, as a member in no team does.
-- **Maintenance has two limits** (Q6, Q10): a new `maintenance_until` more than
-  24 hours after the request needs `LONG_MAINTENANCE`; one more than 92 days
-  after it (`MAX_MAINTENANCE`, a constant next to `MEMBER_MAINTENANCE_LIMIT`)
-  is refused for everyone, 400 on `maintenance_until`. Sending back the stored
-  value unchanged needs nothing more, and ending maintenance (`null`) is always
-  allowed to whoever may change the monitor. Every change of
-  `maintenance_until` is audited with its old and new end, once "Audit
-  recording" is built.
+- **Maintenance has two limits** (Q6, Q10): `monitors.maintenance_started_at`
+  is set to the request's time by a write that opens a window (no window open
+  before it) and kept while the window is open; a new `maintenance_until` later
+  than both the current end and 24 hours after that start needs
+  `LONG_MAINTENANCE`; one more than 92 days after the request
+  (`MAX_MAINTENANCE`, a constant next to `MEMBER_MAINTENANCE_LIMIT`) is refused
+  for everyone, 400 on `maintenance_until`. So shortening a window, sending
+  back the stored value and ending maintenance (`null`) need nothing more than
+  changing the monitor, and moving the end forward every day stops at 24 hours
+  from the start. Answers show `maintenance_started_at`, read-only; it also
+  tells incidents opened before a window from those opened during it
+  ([ADR 0037](0037-check-outcomes-and-expected-status.md)). Every
+  change of `maintenance_until` is audited with the window's start and its old
+  and new end, once "Audit recording" is built.
+- **A team may be left with no lead**: the owner and admins act for it (the
+  options above).
 - **Leads are made by admins and the owner. A lead adds a member by email**, as
   `{"email", "role": "member"}`.
 - **Invites give an organization role only**; joining a team is a second step.
@@ -240,12 +272,15 @@ allowed origins is gone with the origin list (2026-11-25,
   deletes a monitor they created; the lead does.
 - A team member cannot change an organization-level monitor, even on call; an
   admin does, or moves it into the team.
-- A team member's `maintenance_until` more than 24 hours ahead answers 403; a
-  lead, an admin or the owner sets it. Nobody sets one more than 92 days ahead
-  (400).
+- A team member's `maintenance_until` more than 24 hours after the window's
+  start answers 403, however the window was renewed; a lead, an admin or the
+  owner sets it. A team member may still shorten or end a lead's window. Nobody
+  sets one more than 92 days ahead (400).
+- The public page no longer lists incidents from before a monitor was last
+  made public; one still open still sets its state.
 - The maintenance limit stops mistakes, not a member set on silencing a
-  monitor: changing its URL, its interval or its expected status does the same
-  within the role. The audit trail and the public `maintenance` state are what
+  monitor: ending a window and opening another, or changing its URL, its
+  interval or its expected status, does the same within the role. The audit trail and the public `maintenance` state are what
   make such a silence visible.
 - An admin is needed to add a second lead to a team.
 - A lead can tell whether an email belongs to a member of their organization.
@@ -271,6 +306,11 @@ allowed origins is gone with the origin list (2026-11-25,
   open deleting to team members, one row of `TEAM_TABLE`.
 - **Team members ask leads to extend maintenance more than once a week** (from
   the audit log, once it exists): raise the 24 hours, or make it a setting.
+- **A team member ends a window and opens another within 10 minutes**, more
+  than once a month (from the audit log): limit a member's maintenance per
+  monitor per day rather than per window.
+- **Admins do lead-only work in a team with no lead more than once a week**
+  (from the audit log): the organization summary counts teams with no lead.
 - **A team member silences monitors by other means**: from the audit log, a
   member changing a monitor's `url`, `interval_s` or expected status and
   changing it back within a day, more than once a month. Then those fields join

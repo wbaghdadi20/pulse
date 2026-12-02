@@ -9,7 +9,10 @@
   (question Q4). A review of the open choices the same day added that a check
   run during maintenance is recorded as such from "A check's outcome" on, and
   left out of uptime with the maintenance share shown next to it (question
-  Q10).
+  Q10). The reviewer's review the same day settled which checks count as in
+  maintenance and what maintenance does to incidents (the second table under
+  Options); that a check made during an outage that began before the window is
+  not left out of uptime narrows Q10, and is for the owner to confirm.
 - Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
   sections 5.1 to 5.3, 5.5 and 5.10. The threshold that makes a check
   `degraded`, the `latency` incident and the counts kept per hour:
@@ -123,6 +126,19 @@ Better Stack counts it apart, Datadog asks for an SLO correction:
 | **Marked on each check from "A check's outcome" on; uptime leaves them out; the maintenance share shown next to it** (chosen) | planned work does not spend the target; the data exists from the first window; a long window cannot quietly flatter uptime, because its share is shown beside it | one boolean on `checks` (in the covering index this change rebuilds anyway) and two counts per hour; the uptime formula changes |
 | Marked, still counted in uptime, the share shown | today's formula | uptime still punishes planned work; readers subtract by hand |
 
+Which checks are in maintenance, and what they do to incidents (settled after
+the reviewer's review of 2026-12-02). Today `evaluate_incidents` returns at once
+during a window (`monitors/services.py:175`), and after it reads the last
+max(N, M) checks, whatever they were:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Every check in a window is marked; incidents frozen during it and judged on every check after it (the first answer, today's behaviour) | nothing new | maintenance set after an outage began takes the rest of it out of uptime while the page still shows `down`; an outage fixed during the window stays open, and the page `down`, until the window ends; failures at the end of a window join the first failure after it and open an incident at once |
+| **A check made while an availability incident opened before the window is open is not marked; no incident opens during a window; one opened before it is still judged and may resolve, one opened by hand during it (a planned outage) waits for its end; when opening, a rule judges only the checks after the newest marked one** (chosen) | uptime follows the page's rule: an outage that began before the window still counts; a recovery during the window ends the incident, and the page shows `maintenance`; a planned outage announced by hand during a window behaves as the API documents today and stays out of uptime; after a window an incident needs N failing checks in a row made after it, the rule's protection against blips, also with M above N; the window query does not change | a deploy that ends broken is found N checks after its window rather than at the first; the window's start must be kept (`monitors.maintenance_started_at`, shared with ADR 0035's limit); during a window the open incidents are read before the check is saved (one query, reused by `evaluate_incidents`); the uptime exception narrows what Q10 leaves out, for the owner to confirm |
+| The same, with every incident open at the window's start, or opened during it, unmarking checks and resolving in the window | no window start to keep | an incident opened by hand to announce planned work would put that work back into uptime and resolve as soon as checks pass, where the API promises it stays open until the window ends |
+| Marked checks left out of both opening and resolving | one filter | an incident open before the window still cannot resolve during it |
+| When opening, every marked check dropped, the rest kept | one filter | with M above N, failures before and after a window join: N = 2, M = 4, [fail, marked, marked, fail] leaves two failures in a row |
+
 ## Decision
 
 - **Observe, then judge.** `checks.probe()` returns an observation (status code,
@@ -152,9 +168,19 @@ Better Stack counts it apart, Datadog asks for an SLO correction:
   `checks.during_maintenance`, a boolean, not null, default false, true when
   the monitor's `maintenance_until` is after the check's `checked_at`. The
   hourly row counts `maintenance_checks` and `maintenance_failures` (`down`
-  checks in maintenance). Checks saved before this change are `false`: past
-  windows were never recorded. Maintenance still stops incidents from opening
-  or resolving, as today ([ADR 0004](0004-incident-detection.md)).
+  checks in maintenance) and `maintenance_degraded` (`degraded` ones, read by
+  nothing yet, kept for a later target on the slow share). A check made while an
+  availability incident opened before the window (`opened_at` before
+  `monitors.maintenance_started_at`) is open is not marked: maintenance set
+  after an outage began does not take the rest of it out of uptime. Checks
+  saved before this change are `false`: past windows were never recorded.
+- **Incidents and maintenance** ([ADR 0004](0004-incident-detection.md)): no
+  incident opens during a window, as today. One opened before the window is
+  still judged, on every check, and resolves after M passing ones; one opened
+  by hand during it waits for the window to end, as today. A rule with no
+  incident of its kind open judges only the checks after the newest marked one
+  among the last max(N, M), so after a window an incident opens only after N
+  failing checks in a row made after it.
 - **`checks.status_code`** keeps whatever code arrived, with
   `ck_check_status_code` (null, or 100 to 999: what h11, under httpx, lets
   through). A code's name is `http.HTTPStatus(code).phrase`, looked up when an
@@ -184,8 +210,8 @@ Better Stack counts it apart, Datadog asks for an SLO correction:
   uptime endpoint, the status page, the breakdown). The share of slow answers is
   ADR 0038's `slow_percent`.
 - **The roll-up**: `failures` counts `down` checks, which is what "not ok" meant;
-  new `degraded`, `maintenance_checks` and `maintenance_failures` counts sit next
-  to it ([ADR 0024](0024-check-retention.md), ADR 0038).
+  new `degraded`, `maintenance_checks`, `maintenance_failures` and
+  `maintenance_degraded` counts sit next to it ([ADR 0024](0024-check-retention.md), ADR 0038).
 - **Allowed values are `TextChoices` in code**: `Check.Outcome`,
   `StatusClass`. Their constraints, serializers and OpenAPI enums come from
   them, under fixed component names (`CheckOutcomeEnum`, `StatusClassEnum`) in
@@ -255,6 +281,11 @@ Why, in plain words:
   its uptime is null, never 100.
 - Figures from before this change still count maintenance; nothing can correct
   them.
+- Maintenance set while a monitor is down does not raise its uptime: the
+  outage keeps counting until its incident resolves.
+- After a window, an outage is detected N checks after the window, like any
+  other, and no longer at the first failure after it; an outage fixed during a
+  window resolves then.
 
 ## When to revisit
 
