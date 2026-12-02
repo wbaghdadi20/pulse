@@ -267,7 +267,7 @@ flowchart TB
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
         accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person<br/>besides those in use, 20 in all), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session, logout and ending<br/>a session, activity, deleting ended<br/>sessions and old events"]
-        orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template.<br/>orgs/lookup.py: every lookup by slug or public id"]
+        orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template; active_tenants.<br/>orgs/lookup.py: every lookup by slug or public id"]
         orgmembers["<b>orgs/members.py</b><br/>active_membership (the session joined),<br/>memberships_of, add_member,<br/>require_active_member"]
         orgtemplate["<b>orgs/template.py</b><br/>The template schema: migrate_template,<br/>check_template; lock_for_clone (its lock<br/>shared, then the clone lock), clone_into<br/>(the schema, constraint names restored)"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
@@ -284,7 +284,7 @@ flowchart TB
 
     subgraph infra ["Infrastructure"]
         accmodels["<b>accounts/models.py</b><br/>[Django ORM, argon2]<br/>User: email and password hash;<br/>Session, RefreshToken, AccountEvent"]
-        orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization, Membership,<br/>in public"]
+        orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization (objects.active(): those<br/>that can be served), Membership, in public"]
         models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its assignee, Check,<br/>Incident, Alert, in each organization's schema"]
         clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>probe_client, webhook_client,<br/>redis_client"]
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
@@ -338,6 +338,7 @@ flowchart TB
     task --> tasks
     task -. "task id, the request id from the<br/>message headers, the organization<br/>from its schema" .-> logs
     tasks --> services
+    tasks -- "each organization" --> orgservices
     tasks --> accservices
     tasks --> alerting
     tasks --> locks
