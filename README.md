@@ -869,9 +869,12 @@ resolves and no alert is sent. The first check after the window judges normally,
 a service that is still down when the window ends gets its incident then. Opening an
 incident by hand is not affected. Planned, not built: checks run during maintenance
 are marked as such and left out of uptime, with the maintenance share shown next to
-it ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)); the public page
+it, unless an outage began before the window; an incident opened before the window
+can resolve during it; after the window, an incident opens after N failing checks in
+a row made after it, no longer at the first failure
+([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)); the public page
 shows `maintenance` ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)); and
-an end at most 92 days ahead, 24 hours for a team member
+an end at most 92 days ahead, 24 hours from the window's start for a team member
 ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)).
 
 ### catcher: the alert inbox

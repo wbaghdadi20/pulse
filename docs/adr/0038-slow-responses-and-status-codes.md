@@ -9,7 +9,9 @@
   latency incident's cause (question Q7 of the design), and that codes from 600
   to 999 count under a class of their own, `other` (question Q4). A review of
   the open choices the same day added that the public page shows a monitor in
-  maintenance as `maintenance` (question Q10).
+  maintenance as `maintenance` (question Q10). The reviewer's review the same
+  day changed no decision; it corrected the storage estimate and settled how
+  maintenance acts on latency incidents and which incidents the page lists.
 - Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
   sections 5.4 and 5.6 to 5.11, 6.3. The outcome of a check and what uptime
   means: [ADR 0037](0037-check-outcomes-and-expected-status.md).
@@ -79,7 +81,7 @@ What an hourly row keeps:
 | --- | --- | --- |
 | As today | nothing to build | codes and causes gone after 7 days |
 | Counts per class (five integers) | small | "500 or 503?" cannot be answered after a week; classes are sums of codes, so codes cannot come back from them |
-| **Counts per code, per cause and per outcome, and latency buckets of correct answers only** (chosen) | the finest level kept 91 days; classes summed when read; the p95 of correct answers, which an outage's timeouts do not swamp | about 60 to 150 bytes more per hourly row (estimate, to be measured) |
+| **Counts per code, per cause and per outcome, and latency buckets of correct answers only** (chosen) | the finest level kept 91 days; classes summed when read; the p95 of correct answers, which an outage's timeouts do not swamp | about 150 to 250 bytes more per hourly row, half as much again to nearly double today's 300 (an estimate; the measurement decides) |
 | A row per monitor, hour and code | plain columns | several rows where there is one, giving back much of what the roll-up saves |
 
 What the public status page shows of slowness (question Q7, decided 2026-12-02):
@@ -135,8 +137,10 @@ How the breakdown counts codes the standard calls invalid (question Q4, decided)
   window. No scan back through an outage, and slow answers from before an outage
   do not join those after it to open one. With M above N (each threshold is
   bounded on its own) they can; see the options above. Still two queries per check: the window
-  and the open incidents of both kinds. Maintenance stops both kinds from
-  opening or resolving. A latency incident's cause names the threshold and where
+  and the open incidents of both kinds. Maintenance acts on both kinds as
+  ADR 0037 says: nothing opens during a window, an incident opened before it
+  may resolve in it, and a rule with no incident open judges only the checks
+  after the newest one marked as in maintenance. A latency incident's cause names the threshold and where
   it came from ("3 checks in a row slower than 800 ms (team default)"). Alerts
   are queued as for availability, with `incident_kind: latency`;
   `downtime_seconds` is the incident's duration for either kind, and its
@@ -149,7 +153,10 @@ How the breakdown counts codes the standard calls invalid (question Q4, decided)
   blue. `GET /t/<slug>/monitors/?in_maintenance=true` lists the monitors in
   maintenance for members. A latency incident's cause is
   published like an availability one's; an incident opened by hand on a public
-  monitor, whose cause a person types, still needs a lead or above (ADR 0035).
+  monitor, whose cause a person types, still needs a lead or above, and the page
+  lists only the incidents opened since the monitor was last made public, so a
+  cause typed while it was private never appears (ADR 0035). An incident from
+  before still sets `state`, which Pulse computes.
   The status description and the `state` help text say, from then on, that
   values may be added; they say nothing of it today.
 - **Each hourly row also keeps** `degraded` (a count), `status_counts`
@@ -160,7 +167,9 @@ How the breakdown counts codes the standard calls invalid (question Q4, decided)
 - **`GET /t/<slug>/monitors/<id>/breakdown/?days=7|30|90`**, with `&per=day`,
   for whoever may read the monitor (ADR 0036): `outcomes`, `uptime_percent` and
   `maintenance_percent` (ADR 0037), `slow_percent` (= 100 × degraded / (up + degraded): of the correct answers, the
-  share that was slow; null with no correct answer), `status_classes` (six
+  share that was slow, maintenance included; null with no correct answer; the
+  hourly `maintenance_degraded` of ADR 0037 lets a later target leave
+  maintenance out), `status_classes` (six
   keys: `1xx` to `5xx`, and `other` for 600 to 999, summed from the codes when
   read) and `status_codes` (codes received, whatever the outcome, each as
   `{"code", "name", "checks"}`, the name from `http.HTTPStatus` or `null`),
@@ -204,10 +213,12 @@ Why, in plain words:
   `down` must handle `degraded` and `maintenance`. The release notes name them.
 - A window set by anyone who may change a monitor is public text: visitors see
   that the monitor is in maintenance (not why; a reason is deferred).
-- Storage, estimated: at 500 monitors, 500 × 24 × 91 ≈ 1.1 million hourly rows,
-  so about 65 to 165 MB more in all. The roll-up still reads one hour of raw
-  checks and now groups them four ways. Both are measured on the load-test copy
-  in the pull request, as ADR 0024 was.
+- Storage, estimated: four integers and three `jsonb` columns, one of them
+  (`passing_latency_buckets`) about as large as today's `latency_buckets`;
+  at 500 monitors, 500 × 24 × 91 ≈ 1.1 million hourly rows, so about 165 to
+  275 MB more in all. The roll-up still reads one hour of raw checks and now
+  groups them four ways. Both are measured on the load-test copy in the pull
+  request, as ADR 0024 was, and the measurement, not this estimate, decides.
 - One vantage point: a slow network at Pulse's host makes every monitor
   `degraded` at once and pages every team; visible in the breakdown as many
   monitors slowing together.
@@ -236,8 +247,8 @@ Why, in plain words:
   than once a week (from `checks`, grouped by minute). A self-check against a
   known target before a latency incident opens.
 - **The measured size of an hourly row is well above the estimate** (more than
-  about 500 bytes, from `pg_column_size` on the load-test copy): keep the top
-  codes only, or move the counts to their own table.
+  about 600 bytes, twice today's, from `pg_column_size` on the load-test copy):
+  keep the top codes only, or move the counts to their own table.
 - **A team asks to keep a monitor's slowness off its public page**: a
   per-monitor choice of which incident kinds the page shows.
 - **Visitors ask why a monitor is in maintenance**: a reason, free text on the

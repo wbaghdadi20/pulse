@@ -105,9 +105,11 @@ and, later, who is alerted.
 - **No credentials in monitor URLs.** `validate_http_url` refuses a URL with a
   user name or password, on create and on a change of `url`, with a 400 on
   `url`. Its help text says every member of the organization reads the URL and a
-  token must not be put in it. A data migration refuses to run while a monitor
-  of any organization has one, and names each, so none is left readable by the
-  whole organization when reads open.
+  token must not be put in it. `migrate_all` refuses to migrate any schema
+  while a monitor of any organization has one, and names each (a preflight over
+  every organization, with the same refusal kept in the data migration as a
+  backstop), so none is left readable by the whole organization when reads
+  open.
 - **Every credential field added later is write-only**: never returned (a
   `"set": true` marker instead), kept when an update sends `null`, never logged
   or sent in an alert, encrypted at rest, and no role can reveal it. A header
@@ -131,7 +133,8 @@ monitor only. And `https://deploy:s3cret@erp.example.com/health` answers 400 on
   `policy.require` for its own action on the monitor's team before writing:
   `update_monitor` (`CHANGE_MONITOR`, plus `PUBLISH_MONITOR` when `is_public`
   changes or a public monitor is renamed, and `LONG_MAINTENANCE` when
-  `maintenance_until` changes to a time more than 24 hours ahead),
+  `maintenance_until` changes to a time later than both the current end and 24
+  hours after the window's start),
   `delete_monitor`,
   `check_monitor_now`, `open_incident_by_hand` (plus `PUBLISH_MONITOR` on a
   public monitor), `move_monitor`; `create_monitor` checks `CREATE_MONITOR` on
