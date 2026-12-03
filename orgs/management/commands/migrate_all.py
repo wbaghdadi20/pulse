@@ -8,9 +8,13 @@ from django.db.backends.signals import connection_created
 from django_tenants.signals import schema_pre_migration
 
 from core.db import lock_not_granted, time_out_lock_waits
-from orgs import services, template
+from orgs import preflight, services, template
+from orgs.errors import PreflightFailed
+from orgs.preflight import Check, Refusal
 
 MIGRATE_LOCK_TIMEOUT_MS = 5000
+# A migration that refuses rows brings its check here (orgs/preflight.py).
+PREFLIGHT_CHECKS: tuple[Check, ...] = ()
 
 
 def time_out_migration_lock_waits(
@@ -23,12 +27,20 @@ def time_out_migration_lock_waits(
 class Command(BaseCommand):
     help = (
         "Migrate public, then the template new organizations are cloned from, then "
-        "every organization, oldest first. Stops at the first schema that fails, "
-        f"or that waits more than {MIGRATE_LOCK_TIMEOUT_MS} ms for a lock."
+        "every organization, oldest first, once no organization holds what a "
+        "migration would refuse. Stops at the first schema that fails, or that "
+        f"waits more than {MIGRATE_LOCK_TIMEOUT_MS} ms for a lock."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument("--no-input", action="store_false", dest="interactive")
+        parser.add_argument(
+            "--preflight",
+            action="store_true",
+            help="Only look for what a migration would refuse, in every "
+            "organization, and migrate nothing: run it with the new code before it "
+            "starts.",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         if services.has_tables_from_before_organizations():
@@ -39,7 +51,39 @@ class Command(BaseCommand):
                 "it (README, Releases, First install, or upgrading from v0.1.0)."
             )
         verbosity = options["verbosity"]
-        interactive = options["interactive"]
+        connection_created.connect(time_out_migration_lock_waits, weak=False)
+        if connection.connection is not None:
+            time_out_migration_lock_waits(connection=connection)
+        try:
+            self.run_preflight(verbosity, alone=options["preflight"])
+            if not options["preflight"]:
+                self.migrate_every_schema(verbosity, options["interactive"])
+        finally:
+            connection_created.disconnect(time_out_migration_lock_waits)
+            # A failed migration can leave the connection open: called in-process
+            # (tests, a shell), it must not keep the setting.
+            if connection.connection is not None and not connection.in_atomic_block:
+                with connection.cursor() as cursor:
+                    cursor.execute("RESET lock_timeout")
+
+    def run_preflight(self, verbosity: int, *, alone: bool) -> None:
+        try:
+            report = preflight.run(PREFLIGHT_CHECKS)
+        except PreflightFailed as exc:
+            problem = problem_of(
+                exc.__cause__, holder="a migration or a schema being dropped"
+            )
+            raise CommandError(
+                f"The preflight failed in {exc.organization}; migrate_all changed "
+                f"nothing: {problem}"
+            ) from exc
+        if report.refusals:
+            raise CommandError(refusal_message(report.refusals, migrating=not alone))
+        if verbosity or alone:
+            organizations = plural(report.organizations, "organization")
+            self.stdout.write(f"Nothing to refuse in {organizations}.")
+
+    def migrate_every_schema(self, verbosity: int, interactive: bool) -> None:
         started: list[str] = []
         # Filled once public is migrated: before, the table may lack public_id.
         named: dict[str, str] = {}
@@ -50,9 +94,6 @@ class Command(BaseCommand):
                 self.stdout.write(f"{schema_name}: {named[schema_name]}")
 
         schema_pre_migration.connect(note, weak=False)
-        connection_created.connect(time_out_migration_lock_waits, weak=False)
-        if connection.connection is not None:
-            time_out_migration_lock_waits(connection=connection)
         try:
             call_command(
                 "migrate_schemas",
@@ -76,22 +117,35 @@ class Command(BaseCommand):
             failed = started[-1] if started else "public"
             if failed in named:
                 failed = f"{failed}, {named[failed]},"
-            problem = (
-                f"a lock was not granted within {MIGRATE_LOCK_TIMEOUT_MS} ms (a "
-                "backup or a long transaction holds the table); run it again once "
-                "that is over"
-                if lock_not_granted(exc)
-                else str(exc)
-            )
             raise CommandError(
                 f"Migrating {failed} failed; the schemas after it were not migrated: "
-                f"{problem}"
+                f"{problem_of(exc, holder='a backup or a long transaction')}"
             ) from exc
         finally:
             schema_pre_migration.disconnect(note)
-            connection_created.disconnect(time_out_migration_lock_waits)
-            # A failed migration can leave the connection open: called in-process
-            # (tests, a shell), it must not keep the setting.
-            if connection.connection is not None and not connection.in_atomic_block:
-                with connection.cursor() as cursor:
-                    cursor.execute("RESET lock_timeout")
+
+
+def problem_of(exc: BaseException | None, *, holder: str) -> str:
+    if exc is not None and lock_not_granted(exc):
+        return (
+            f"a lock was not granted within {MIGRATE_LOCK_TIMEOUT_MS} ms ({holder} "
+            "holds the table); run it again once that is over"
+        )
+    return str(exc)
+
+
+def refusal_message(refusals: list[Refusal], *, migrating: bool) -> str:
+    outcome = "changed nothing" if migrating else "would migrate nothing"
+    monitors = len({(refusal.organization, refusal.monitor) for refusal in refusals})
+    return "\n".join(
+        [
+            f"migrate_all {outcome}: this version refuses "
+            f"{plural(monitors, 'monitor')}. Change or delete each with the "
+            "version that is running, then run it again (README, Troubleshooting):",
+            *(f"  {refusal}" for refusal in refusals),
+        ]
+    )
+
+
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"

@@ -40,6 +40,7 @@ from django.core.management.color import no_style
 from django.db import connection, models
 from django.test.utils import setup_databases, teardown_databases
 from django.urls import Resolver404, resolve
+from django_tenants.signals import schema_pre_migration
 from django_tenants.utils import schema_context
 from hypothesis import settings as hypothesis_settings
 from psycopg import sql
@@ -366,6 +367,19 @@ def committed(django_db_setup, django_db_blocker) -> Iterator[Organization]:
             finally:
                 empty_tenant_tables()
         assert clean_public(before) == []
+
+
+@pytest.fixture
+def schemas_migrated() -> Iterator[list[str]]:
+    """Each schema migrate_schemas starts on during the test, in order."""
+    started: list[str] = []
+
+    def note(schema_name: str, **kwargs: object) -> None:
+        started.append(schema_name)
+
+    schema_pre_migration.connect(note, weak=False)
+    yield started
+    schema_pre_migration.disconnect(note)
 
 
 @pytest.fixture

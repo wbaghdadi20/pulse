@@ -3,6 +3,7 @@
 import threading
 import time
 from collections.abc import Callable, Iterator
+from typing import Any, LiteralString
 
 import pytest
 from django.core.management import call_command
@@ -12,6 +13,7 @@ from django.db.migrations.loader import MigrationLoader
 from django_tenants.utils import schema_context
 
 from orgs.management.commands import migrate_all
+from orgs.preflight import Check
 from orgs.template import _compose
 from orgs.tenancy import PUBLIC_SCHEMA
 from tests.conftest import (
@@ -53,11 +55,9 @@ def globex_behind(autocommit) -> Iterator[None]:
         call_command("migrate_all", "--no-input", verbosity=0)
 
 
-@pytest.fixture
-def globex_monitors_read(globex_behind) -> Iterator[Callable[[], None]]:
-    """Another connection holds Globex's monitors in ACCESS SHARE mode, the lock
-    pg_dump takes on every table for its whole run, until the function it gives is
-    called (at most 15 s)."""
+def lock_globex_monitors(mode: LiteralString) -> Iterator[Callable[[], None]]:
+    """Another connection holds Globex's monitors in this mode until the function it
+    gives is called (at most 15 s)."""
     taken, done = threading.Event(), threading.Event()
 
     def hold() -> None:
@@ -65,8 +65,7 @@ def globex_monitors_read(globex_behind) -> Iterator[Callable[[], None]]:
             with transaction.atomic(), connection.cursor() as cursor:
                 cursor.execute(
                     _compose(
-                        "LOCK TABLE {}.monitors IN ACCESS SHARE MODE",
-                        schema_of("globex"),
+                        f"LOCK TABLE {{}}.monitors IN {mode} MODE", schema_of("globex")
                     )
                 )
                 taken.set()
@@ -83,6 +82,18 @@ def globex_monitors_read(globex_behind) -> Iterator[Callable[[], None]]:
     assert taken.wait(5)
     yield release
     release()
+
+
+@pytest.fixture
+def globex_monitors_read(globex_behind) -> Iterator[Callable[[], None]]:
+    """The lock pg_dump takes on every table for its whole run."""
+    yield from lock_globex_monitors("ACCESS SHARE")
+
+
+@pytest.fixture
+def globex_monitors_locked(globex_behind) -> Iterator[Callable[[], None]]:
+    """The lock a migration of the table takes, or a schema being dropped."""
+    yield from lock_globex_monitors("ACCESS EXCLUSIVE")
 
 
 def lock_timeout() -> str:
@@ -114,6 +125,35 @@ def test_a_migration_behind_a_backup_gives_up_names_its_schema_and_applies_after
     call_command("migrate_all", "--no-input", verbosity=0)
 
     assert last_monitors_migration(schema_of("globex")) == newest[1]
+
+
+def reads_monitors(cursor: Any) -> list[int]:
+    cursor.execute("SELECT id FROM monitors")
+    return []
+
+
+def test_the_preflight_behind_a_lock_gives_up_names_the_organization_and_migrates_nothing(
+    globex_monitors_locked, monkeypatch
+):
+    monkeypatch.setattr(migrate_all, "MIGRATE_LOCK_TIMEOUT_MS", 300)
+    monkeypatch.setattr(
+        migrate_all,
+        "PREFLIGHT_CHECKS",
+        [Check(("monitors", "9999_not_written"), "unused", reads_monitors)],
+    )
+    started = time.monotonic()
+
+    with pytest.raises(CommandError) as error:
+        call_command("migrate_all", "--preflight", verbosity=0)
+
+    assert time.monotonic() - started < 5, "the lock timeout, not the 15 s held"
+    assert str(error.value) == (
+        "The preflight failed in globex; migrate_all changed nothing: a lock was not "
+        "granted within 300 ms (a migration or a schema being dropped holds the "
+        "table); run it again once that is over"
+    )
+    assert last_monitors_migration(schema_of("globex")) == BEFORE
+    assert lock_timeout() == "0", "the connection does not keep the setting"
 
 
 def test_connections_opened_after_the_command_have_no_timeout(autocommit):
