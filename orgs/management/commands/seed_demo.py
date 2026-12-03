@@ -8,16 +8,27 @@ from accounts.models import User
 from monitors import services as monitors
 from monitors.models import Monitor
 from orgs import lookup, members, services
-from orgs.models import Membership
+from orgs.models import Membership, Organization
 from orgs.policy import Actor
+from teams.models import Team, TeamMember, TeamRole
 
 # Development only: these accounts and passwords are in the repository.
 ORGANIZATIONS = [
     ("acme", "Acme", "owner@acme.test", "acme demo passphrase"),
     ("globex", "Globex", "owner@globex.test", "globex demo passphrase"),
 ]
-# The D10 demo, in acme: shop with and without its dependencies (README, shop).
+# The demo organization: one account per kind of power (docs/design, Q9). Each is
+# <name>@<slug>.test, password "<slug> <name> demo passphrase".
 DEMO_ORG = "acme"
+DEMO_TEAM = "ERP"
+PEOPLE: list[tuple[str, Membership.Role, TeamRole | None]] = [
+    ("admin", Membership.Role.ADMIN, None),
+    ("lead", Membership.Role.MEMBER, TeamRole.LEAD),
+    ("dev", Membership.Role.MEMBER, TeamRole.MEMBER),
+    ("member", Membership.Role.MEMBER, None),
+]
+# The D10 demo: shop with and without its dependencies (README, shop), the
+# organization's own, created by its owner.
 DEMO_MONITORS: list[dict[str, Any]] = [
     {
         "name": "shop",
@@ -40,12 +51,19 @@ DEMO_MONITORS: list[dict[str, Any]] = [
         },
     },
 ]
+TEAM_MONITOR: dict[str, Any] = {
+    "name": "flaky",
+    "url": "http://flaky:8000/",
+    "timeout_s": 5,
+    "interval_s": 30,
+}
 
 
 class Command(BaseCommand):
     help = (
-        "Two development organizations with an owner each, and the shop monitors in "
-        "acme."
+        "Two development organizations with an owner each; in acme an admin, a lead "
+        "and a member of team ERP and a member in no team, the shop monitors and "
+        "flaky."
     )
 
     def handle(self, *args: Any, **options: Any) -> None:
@@ -53,24 +71,47 @@ class Command(BaseCommand):
         if not settings.DEBUG:
             raise CommandError("Development only: DJANGO_DEBUG is off.")
         for slug, name, email, password in ORGANIZATIONS:
-            membership = self._organization(slug, name, email, password)
+            owner = self._organization(slug, name, email, password)
             self.stdout.write(f"/t/{slug}/  owner {email}  password {password!r}")
             if slug == DEMO_ORG:
-                with membership.organization:
-                    self._monitors(membership)
+                self._demo(owner)
 
     @staticmethod
     @transaction.atomic
     def _organization(slug: str, name: str, email: str, password: str) -> Membership:
-        user = User.objects.filter(email=email).first() or User.objects.create_user(
-            email, password
-        )
         org = lookup.routable(slug) or services.create_organization(name, slug)
-        existing = Membership.objects.filter(user=user, organization=org).first()
-        return existing or members.add_member(org, user, Membership.Role.OWNER)
+        return _member(org, email, password, Membership.Role.OWNER)
 
-    def _monitors(self, owner: Membership) -> None:
-        for fields in DEMO_MONITORS:
-            if not Monitor.objects.filter(name=fields["name"]).exists():
-                monitors.create_monitor(Actor.of(owner), dict(fields))
-                self.stdout.write(f"  monitor {fields['name']!r}")
+    def _demo(self, owner: Membership) -> None:
+        org = owner.organization
+        people = {}
+        for name, role, _ in PEOPLE:
+            email = f"{name}@{org.slug}.test"
+            password = f"{org.slug} {name} demo passphrase"
+            people[name] = _member(org, email, password, role)
+            self.stdout.write(f"/t/{org.slug}/  {name} {email}  password {password!r}")
+        with org:
+            team, _ = Team.objects.get_or_create(name=DEMO_TEAM)
+            for name, _, team_role in PEOPLE:
+                if team_role is not None:
+                    TeamMember.objects.get_or_create(
+                        team=team, membership=people[name], defaults={"role": team_role}
+                    )
+            for fields in DEMO_MONITORS:
+                self._monitor(Actor.of(owner), fields)
+            self._monitor(Actor.of(people["dev"]), {**TEAM_MONITOR, "team_id": team.pk})
+
+    def _monitor(self, actor: Actor, fields: dict[str, Any]) -> None:
+        if not Monitor.objects.filter(name=fields["name"]).exists():
+            monitors.create_monitor(actor, dict(fields))
+            self.stdout.write(f"  monitor {fields['name']!r}")
+
+
+def _member(
+    org: Organization, email: str, password: str, role: Membership.Role
+) -> Membership:
+    user = User.objects.filter(email=email).first() or User.objects.create_user(
+        email, password
+    )
+    existing = Membership.objects.filter(user=user, organization=org).first()
+    return existing or members.add_member(org, user, role)
