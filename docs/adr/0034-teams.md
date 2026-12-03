@@ -141,8 +141,8 @@ choices; Q8):
   creator by default; a monitor created with an API key has none unless its
   body names one.
 
-Engineering, following Q3 and Q8 (for the owner to check, since the decisions
-do not spell them out):
+Engineering, following Q3 and Q8 (the decisions do not spell them out;
+confirmed by the owner on 2026-12-02):
 
 - **`monitors.team_id`**, null, a foreign key with `on_delete=PROTECT` and an
   index (Postgres indexes nulls, so `team_id IS NULL` uses it). Django creates

@@ -12,7 +12,7 @@
   Q10). The reviewer's review the same day settled which checks count as in
   maintenance and what maintenance does to incidents (the second table under
   Options); that a check made during an outage that began before the window is
-  not left out of uptime narrows Q10, and is for the owner to confirm.
+  not left out of uptime narrows Q10, as the owner confirmed on 2026-12-02.
 - Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
   sections 5.1 to 5.3, 5.5 and 5.10. The threshold that makes a check
   `degraded`, the `latency` incident and the counts kept per hour:
@@ -134,7 +134,7 @@ max(N, M) checks, whatever they were:
 | Option | Gives | Costs |
 | --- | --- | --- |
 | Every check in a window is marked; incidents frozen during it and judged on every check after it (the first answer, today's behaviour) | nothing new | maintenance set after an outage began takes the rest of it out of uptime while the page still shows `down`; an outage fixed during the window stays open, and the page `down`, until the window ends; failures at the end of a window join the first failure after it and open an incident at once |
-| **A check made while an availability incident opened before the window is open is not marked; no incident opens during a window; one opened before it is still judged and may resolve, one opened by hand during it (a planned outage) waits for its end; when opening, a rule judges only the checks after the newest marked one** (chosen) | uptime follows the page's rule: an outage that began before the window still counts; a recovery during the window ends the incident, and the page shows `maintenance`; a planned outage announced by hand during a window behaves as the API documents today and stays out of uptime; after a window an incident needs N failing checks in a row made after it, the rule's protection against blips, also with M above N; the window query does not change | a deploy that ends broken is found N checks after its window rather than at the first; the window's start must be kept (`monitors.maintenance_started_at`, shared with ADR 0035's limit); during a window the open incidents are read before the check is saved (one query, reused by `evaluate_incidents`); the uptime exception narrows what Q10 leaves out, for the owner to confirm |
+| **A check made while an availability incident opened before the window is open is not marked; no incident opens during a window; one opened before it is still judged and may resolve, one opened by hand during it (a planned outage) waits for its end; when opening, a rule judges only the checks after the newest marked one** (chosen) | uptime follows the page's rule: an outage that began before the window still counts; a recovery during the window ends the incident, and the page shows `maintenance`; a planned outage announced by hand during a window behaves as the API documents today and stays out of uptime; after a window an incident needs N failing checks in a row made after it, the rule's protection against blips, also with M above N; the window query does not change | a deploy that ends broken is found N checks after its window rather than at the first; the window's start must be kept (`monitors.maintenance_started_at`, shared with ADR 0035's limit); during a window the open incidents are read before the check is saved (one query, reused by `evaluate_incidents`); the uptime exception narrows what Q10 leaves out, confirmed by the owner on 2026-12-02 |
 | The same, with every incident open at the window's start, or opened during it, unmarking checks and resolving in the window | no window start to keep | an incident opened by hand to announce planned work would put that work back into uptime and resolve as soon as checks pass, where the API promises it stays open until the window ends |
 | Marked checks left out of both opening and resolving | one filter | an incident open before the window still cannot resolve during it |
 | When opening, every marked check dropped, the rest kept | one filter | with M above N, failures before and after a window join: N = 2, M = 4, [fail, marked, marked, fail] leaves two failures in a row |
@@ -150,8 +150,8 @@ max(N, M) checks, whatever they were:
   2. `latency_ms` above `timeout_s` × 1,000: `down`, `timeout`, keeping the
      status code that came. This closes the gap above.
   3. A code from 600 to 999: `down`, `wrong_status`, whatever is expected (Q4),
-     assertions included (an engineering reading of "judged down", for the
-     owner to check).
+     assertions included (an engineering reading of "judged down", confirmed
+     by the owner on 2026-12-02).
   4. `assertions` set: the status code is ignored, as today; `down` with
      `assertion_failed` unless every key holds.
   5. Otherwise the code passes if it is in `codes` or `f"{code // 100}xx"` is
