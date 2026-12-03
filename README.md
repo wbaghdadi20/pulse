@@ -1310,7 +1310,13 @@ all missed and all built the page.
 
 A check is kept as its own row for a week. Before it goes, its hour is summed up
 into one row of `check_hours` per monitor: how many checks, how many failed, and
-their latencies counted in buckets. The hourly rows are kept for 91 days, one
+their latencies counted in buckets. The row also counts each status code received
+(`status_counts`, `{"200": 57, "503": 3}`) and each cause of failure
+(`error_counts`, `{"timeout": 2}`), and keeps the latencies of correct answers apart
+(`passing_latency_buckets`, `up` and `degraded` checks), so an outage's timeouts do
+not hide how fast the endpoint answers. No endpoint reads these three yet. Hours
+rolled up before they existed have `{}` in them; only development and load-test
+databases have such hours. The hourly rows are kept for 91 days, one
 more than the longest window the status page and the uptime endpoint read, so neither
 table grows with time. Each of the two deletions is one `DELETE`: no row passes
 through the worker, and a week of checks of 500 monitors goes in under a second.
@@ -2155,6 +2161,35 @@ writes `ok` into every raw check and holds each organization's `checks` while it
 does: about 6 s per million. From the second
 step until the older version runs, the newer code's checks fail and record
 nothing.
+
+Between versions with organizations: going back to one without status codes and
+causes per hour (`monitors.0022`) needs one step first, while the newer version
+still runs:
+
+```bash
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0021 --schema=tenant_template
+```
+
+It unapplies it from the template, which has no rows: without it, every signup on
+the older version answers 503, since the template would hold a migration it does
+not have. The organizations keep their three columns and the counts in them; the
+older code neither reads nor writes them, so the hours it rolls up get `{}`, like
+hours from before. The next `migrate_all` adds the columns where they are missing.
+
+To go back later past that older version as well (past `monitors.0021`), first
+unapply it in every organization too, with this version's image, which has the
+migration:
+
+```bash
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0021
+```
+
+It drops the three columns and the counts in them: nothing brings those back. The
+older images cannot unapply a migration they do not have, so without this step
+it stays recorded above the ones they unapply, and the next `migrate_all` of a
+newer version stops in the first organization with `InconsistentMigrationHistory`.
+Postgres keeps the dropped bytes in each hourly row until the row is deleted, at
+most 91 days later.
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,

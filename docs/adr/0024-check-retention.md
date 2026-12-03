@@ -1,7 +1,7 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"); the thresholds line
-  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02, planned (an hour keeps status codes and causes, ADR 0038); amended 2026-12-03 (each deletion is one statement)
+  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02 (an hour keeps status codes and causes, ADR 0038), built 2026-12-03; amended 2026-12-03 (each deletion is one statement)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -159,6 +159,8 @@ change.
 
 When to revisit: when ADRs 0037 and 0038 are built (their pull requests amend this note with what was built and measured) or reopened; this note makes no choice of its own.
 
+Built: the amendment of 2026-12-03, "an hour keeps status codes and causes", below.
+
 ## Amended 2026-12-03: each deletion is one statement
 
 Since the tenancy amendment, django-tenants connects receivers to every model's
@@ -192,3 +194,23 @@ foreign key to `checks` or `check_hours`; a Django release that changes
 `_raw_delete` (the tests fail); `roll_up_checks` taking more than about 5 s on a
 run that is not catching up (Celery's `succeeded in` line in the worker's log):
 daily partitions, option 5.
+
+## Amended 2026-12-03: an hour keeps status codes and causes ([ADR 0038](0038-slow-responses-and-status-codes.md))
+
+Built by "Status codes and causes kept per hour". Each hourly row also keeps
+`status_counts` (checks per status code received), `error_counts` (checks per
+cause) and `passing_latency_buckets` (the latency buckets of `up` and `degraded`
+checks only), written by the same single, repeatable statement, which still scans
+the raw checks once. Hours rolled up before have `{}`. Retention does not change.
+
+Measured on 1,092,000 hourly rows, 91 days of 500 monitors, each against the same
+rows without the three columns (another week of checks than the 255 B of the
+amendment of 2026-12-02): a row is 449 bytes where it was 244 (`pg_column_size`),
+530 where it was 317 with its indexes, for checks made as `loadtest/seed.py` makes
+them; 528 where it was 254, 611 where it was 327, for a check a minute with
+several codes and causes. The table with its indexes went from 330 to 552 MB, and from 341 to 637
+MB. The first run over a week of 1,008,000 checks takes 2.6 to 3.2 s where it took
+1.7 to 2.1; a later run of one hour the same 35 to 55 ms. Options, the other
+numbers and the signals: ADR 0038's amendment of 2026-12-03.
+
+When to revisit: this note makes no choice of its own; the signals are ADR 0038's.
