@@ -17,6 +17,7 @@ from .policy import Action
 from .serializers import (
     InviteCreateSerializer,
     InviteSerializer,
+    InviteTokenSerializer,
     MembershipSerializer,
     NewInviteSerializer,
     OrganizationSerializer,
@@ -30,6 +31,21 @@ class MyOrganizationsView(APIView):
     def get(self, request: Request) -> Response:
         memberships = members.memberships_of(current_user(request))
         return Response(MembershipSerializer(memberships, many=True).data)
+
+
+class AcceptInviteView(APIView):
+    """/invites/accept : an existing account joins an invite's organization."""
+
+    @openapi.invites_accept
+    def post(self, request: Request) -> Response:
+        serializer = InviteTokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        membership = invites.accept_invite(
+            current_user(request), serializer.validated_data["token"]
+        )
+        return Response(
+            MembershipSerializer(membership).data, status=status.HTTP_201_CREATED
+        )
 
 
 class OrganizationView(APIView):

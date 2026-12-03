@@ -7,7 +7,7 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -15,7 +15,7 @@ from accounts.errors import ReauthRequired
 from accounts.models import User
 
 from . import members, policy
-from .errors import AlreadyAMember, InviteNotFound
+from .errors import AlreadyAMember, InvalidInvite, InviteNotFound
 from .models import Invite, Membership, Organization
 from .policy import Action
 
@@ -113,4 +113,65 @@ def revoke_invite(caller: Membership, pk: int, now: datetime | None = None) -> N
         Invite.objects.filter(pk=invite.pk).update(revoked_at=now)
     members.log_change(
         "invite_revoked", actor.user_id, f"invite {invite.pk} as {invite.role}", org
+    )
+
+
+def claim(token: str, email: str, field: str, now: datetime) -> Invite:
+    """The pending invite of this token for this email, locked with its organization
+    until the transaction ends, so a token works once. Anything else is the same
+    InvalidInvite on `field`."""
+    assert connection.in_atomic_block, "the locks last one transaction"
+    digest = token_hash(token)
+    org_id = (
+        Invite.objects.filter(token_hash=digest)
+        .values_list("organization_id", flat=True)
+        .first()
+    )
+    if org_id is None:
+        raise InvalidInvite(field)
+    org = members.lock_organization(org_id)
+    # Read again after the lock: a use or a revocation committed meanwhile wins.
+    invite = (
+        Invite.objects.pending(now)
+        .select_for_update()
+        .filter(token_hash=digest, organization=org)
+        .first()
+    )
+    if invite is None or invite.email != User.objects.normalize_email(email):
+        raise InvalidInvite(field)
+    invite.organization = org
+    return invite
+
+
+def join(invite: Invite, user: User, now: datetime) -> Membership:
+    """The user becomes a member with the invite's role, in no team, and the invite
+    is used. An active member already: AlreadyAMember, and the invite stays
+    pending."""
+    org = invite.organization
+    if members.members_of(org).filter(user=user).exists():
+        raise AlreadyAMember
+    membership = members.add_member(
+        org, user, Membership.Role(invite.role), invited_by_id=invite.created_by_id
+    )
+    Invite.objects.filter(pk=invite.pk).update(used_at=now)
+    return membership
+
+
+def accept_invite(user: User, token: str, now: datetime | None = None) -> Membership:
+    """An existing account joins the invite's organization. Its other organizations
+    are untouched."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        invite = claim(token, user.email, "token", now)
+        membership = join(invite, user, now)
+    log_joined(invite, membership)
+    return membership
+
+
+def log_joined(invite: Invite, membership: Membership) -> None:
+    members.log_change(
+        "invite_accepted",
+        membership.user_id,
+        f"invite {invite.pk}, membership {membership.pk} as {membership.role}",
+        invite.organization,
     )

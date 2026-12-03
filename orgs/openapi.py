@@ -1,4 +1,5 @@
-"""The OpenAPI description of /me/organizations, /t/<slug>/, and its invites."""
+"""The OpenAPI description of /me/organizations, /invites/accept, /t/<slug>/, and its
+invites."""
 
 from drf_spectacular.utils import (
     OpenApiExample,
@@ -13,6 +14,7 @@ from . import slugs
 from .serializers import (
     InviteCreateSerializer,
     InvitePageSerializer,
+    InviteTokenSerializer,
     MembershipSerializer,
     NewInviteSerializer,
     OrganizationSerializer,
@@ -237,4 +239,48 @@ invites_destroy = extend_schema(
             no_invite="Invite 7 not found.",
         ),
     },
+)
+
+invites_accept = extend_schema(
+    operation_id="invites_accept",
+    summary="Accept an invite",
+    description=(
+        "You join the invite's organization with its role, in no team; your other "
+        "organizations are untouched. Log in first: your account's email must be "
+        "the invite's. Someone without an account signs up with the token instead "
+        "(`POST /signup` with `invite_token`).\n\n"
+        "A token that is unknown, used, revoked or expired, or for another email, "
+        "answers the same `400`: it never says which. An active member of that "
+        "organization already: `409`, and the invite is not used."
+    ),
+    tags=["organizations"],
+    request=InviteTokenSerializer,
+    parameters=openapi.TOKEN_PARAMETERS,
+    responses={
+        201: MembershipSerializer,
+        400: openapi.field_errors(
+            "The token does not work, whatever the reason; or it is missing.",
+            not_valid={"token": ["This invite is not valid."]},
+        ),
+        409: openapi.error(
+            "You are an active member of that organization already. The invite is "
+            "not used.",
+            member=ALREADY_A_MEMBER,
+        ),
+        **openapi.TOKEN_ERRORS,
+    },
+    examples=[
+        OpenApiExample("A token", request_only=True, value={"token": "k9Vb..."}),
+        OpenApiExample(
+            "Joined Acme",
+            response_only=True,
+            status_codes=[201],
+            value={
+                "organization_id": ACME_ID,
+                "slug": "acme",
+                "name": "Acme",
+                "role": "member",
+            },
+        ),
+    ],
 )

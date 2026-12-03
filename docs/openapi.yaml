@@ -180,17 +180,18 @@ paths:
   /signup:
     post:
       operationId: signup
-      description: 'Creates your account and an organization with you as its owner,
-        together: both, or neither. The slug is in every URL of the organization and
-        never changes. Then `POST /login` with the same email and password.'
-      summary: 'Sign up: an account and its organization'
+      description: |-
+        Creates your account and an organization with you as its owner, together: both, or neither. The slug is in every URL of the organization and never changes. Then `POST /login` with the same email and password.
+
+        With `invite_token` instead of `organization_name` and `slug`, it creates your account and makes you a member of the invite's organization with the invite's role, in no team; no organization is created. The email must be the invite's. A token that is unknown, used, revoked or expired, or for another email, answers the same `400`: it never says which. Someone with an account accepts the invite instead (`POST /invites/accept`).
+      summary: 'Sign up: an account and its organization, or an invite''s'
       tags:
       - accounts
       requestBody:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SignupRequest'
+              $ref: '#/components/schemas/SignupOrInviteRequest'
             examples:
               Acme:
                 value:
@@ -198,7 +199,12 @@ paths:
                   password: a long passphrase only Acme knows
                   organization_name: Acme
                   slug: acme
-        required: true
+              InvitedToAcme:
+                value:
+                  email: new.dev@acme.example
+                  password: a long passphrase only the new developer knows
+                  invite_token: k9Vb...
+                summary: Invited to Acme
       responses:
         '201':
           content:
@@ -216,6 +222,17 @@ paths:
                       slug: acme
                       name: Acme
                       role: owner
+                InvitedToAcme:
+                  value:
+                    id: 4
+                    email: new.dev@acme.example
+                    created_at: '2026-12-03T10:00:00Z'
+                    organization:
+                      organization_id: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
+                      slug: acme
+                      name: Acme
+                      role: member
+                  summary: Invited to Acme
           description: ''
         '400':
           content:
@@ -233,8 +250,19 @@ paths:
                     password:
                     - This password is too common.
                   summary: weak password
+                InviteNotValid:
+                  value:
+                    invite_token:
+                    - This invite is not valid.
+                  summary: invite not valid
+                OrganizationWithInvite:
+                  value:
+                    slug:
+                    - Not allowed with invite_token.
+                  summary: organization with invite
           description: A field is missing or refused, the password too weak among
-            them.
+            them; the invite does not work; or `organization_name` or `slug` was sent
+            with `invite_token`.
         '409':
           content:
             application/json:
@@ -988,6 +1016,106 @@ paths:
                   summary: bad token
           description: No token, an invalid or expired one, or one whose session has
             ended.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /invites/accept:
+    post:
+      operationId: invites_accept
+      description: |-
+        You join the invite's organization with its role, in no team; your other organizations are untouched. Log in first: your account's email must be the invite's. Someone without an account signs up with the token instead (`POST /signup` with `invite_token`).
+
+        A token that is unknown, used, revoked or expired, or for another email, answers the same `400`: it never says which. An active member of that organization already: `409`, and the invite is not used.
+      summary: Accept an invite
+      tags:
+      - organizations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteTokenRequest'
+            examples:
+              AToken:
+                value:
+                  token: k9Vb...
+                summary: A token
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+              examples:
+                JoinedAcme:
+                  value:
+                    organization_id: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
+                    slug: acme
+                    name: Acme
+                    role: member
+                  summary: Joined Acme
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                NotValid:
+                  value:
+                    token:
+                    - This invite is not valid.
+                  summary: not valid
+          description: The token does not work, whatever the reason; or it is missing.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Member:
+                  value:
+                    detail: Already an active member of this organization.
+                  summary: member
+          description: You are an active member of that organization already. The
+            invite is not used.
         '429':
           headers:
             Retry-After:
@@ -3488,6 +3616,44 @@ components:
       - admin
       - member
       type: string
+    InviteSignupRequest:
+      type: object
+      description: |-
+        A new account that joins the organization of an invite, with the invite's
+        role. The email must be the invite's; the password follows the rules of
+        sign-up.
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 254
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+        invite_token:
+          type: string
+          minLength: 1
+          description: 'The token of an invite, as its inviter handed it over. With
+            it, no organization is created: leave out `organization_name` and `slug`.'
+          maxLength: 128
+      required:
+      - email
+      - invite_token
+      - password
+    InviteTokenRequest:
+      type: object
+      description: An invite's token, as its inviter handed it over.
+      properties:
+        token:
+          type: string
+          minLength: 1
+          description: From the answer to `POST /t/<slug>/invites/`.
+          maxLength: 128
+      required:
+      - token
     KindEnum:
       enum:
       - availability
@@ -4094,7 +4260,8 @@ components:
       - last_used_at
     SignedUp:
       type: object
-      description: The new account, and the organization it now owns.
+      description: The new account, and the organization it now owns or the invite's
+        it joined.
       properties:
         id:
           type: integer
@@ -4111,6 +4278,10 @@ components:
       - email
       - id
       - organization
+    SignupOrInviteRequest:
+      anyOf:
+      - $ref: '#/components/schemas/SignupRequest'
+      - $ref: '#/components/schemas/InviteSignupRequest'
     SignupRequest:
       type: object
       description: |-

@@ -43,6 +43,7 @@ OPERATIONS = {
     ("delete", "/me/sessions/{session_id}"): "me_sessions_destroy",
     ("get", "/me/activity"): "me_activity_list",
     ("get", "/me/organizations"): "me_organizations_list",
+    ("post", "/invites/accept"): "invites_accept",
     ("get", "/t/{slug}/"): "organization_retrieve",
     ("get", "/t/{slug}/invites/"): "invites_list",
     ("post", "/t/{slug}/invites/"): "invites_create",
@@ -74,6 +75,7 @@ ERRORS = {
     "me_sessions_destroy": {"401", "403", "404", "429"},
     "me_activity_list": {"401", "429"},
     "me_organizations_list": {"401", "429"},
+    "invites_accept": {"400", "401", "409", "429"},
     "organization_retrieve": {"401", "404", "429"},
     "invites_list": {"401", "403", "404", "429"},
     "invites_create": {"400", "401", "403", "404", "409", "429"},
@@ -628,6 +630,20 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         (client_for(reader).get("/invites/"), "get", "/t/{slug}/invites/"),
         (api.get("/invites/"), "get", "/t/{slug}/invites/"),
         (api.delete("/invites/999999/"), "delete", "/t/{slug}/invites/{id}/"),
+        (
+            client_for(reader).post("/invites/accept", {"token": "x"}, "json"),
+            "post",
+            "/invites/accept",
+        ),
+        (
+            anon.post(
+                "/signup",
+                {"email": "x@acme.example", "password": "p", "invite_token": "x"},
+                "json",
+            ),
+            "post",
+            "/signup",
+        ),
         (anon.get("/health"), "get", "/health"),
         (anon.get("/ready"), "get", "/ready"),
     ]

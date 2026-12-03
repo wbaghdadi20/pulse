@@ -6,7 +6,7 @@ from rest_framework import serializers
 
 from orgs.models import NAME_MAX_LENGTH as MAX_ORGANIZATION_NAME_LENGTH
 from orgs.models import Membership
-from orgs.serializers import MembershipSerializer
+from orgs.serializers import MAX_TOKEN_LENGTH, MembershipSerializer
 from orgs.slugs import MAX_LENGTH as MAX_SLUG_LENGTH
 from orgs.slugs import MIN_LENGTH as MIN_SLUG_LENGTH
 from orgs.slugs import validate_slug
@@ -53,16 +53,45 @@ class SignupSerializer(CredentialsSerializer):
     )
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        try:
-            # AUTH_PASSWORD_VALIDATORS; the user lets it reject "password = my email".
-            validate_password(attrs["password"], user=User(email=attrs["email"]))
-        except DjangoValidationError as exc:
-            raise serializers.ValidationError({"password": exc.messages}) from exc
-        return attrs
+        return with_a_strong_password(attrs)
+
+
+def with_a_strong_password(attrs: dict[str, Any]) -> dict[str, Any]:
+    try:
+        # AUTH_PASSWORD_VALIDATORS; the user lets it reject "password = my email".
+        validate_password(attrs["password"], user=User(email=attrs["email"]))
+    except DjangoValidationError as exc:
+        raise serializers.ValidationError({"password": exc.messages}) from exc
+    return attrs
+
+
+# Not sent with an invite: the invitee joins the invite's organization.
+ORGANIZATION_FIELDS = ("organization_name", "slug")
+
+
+class InviteSignupSerializer(CredentialsSerializer):
+    """A new account that joins the organization of an invite, with the invite's
+    role. The email must be the invite's; the password follows the rules of
+    sign-up."""
+
+    invite_token = serializers.CharField(
+        max_length=MAX_TOKEN_LENGTH,
+        trim_whitespace=False,
+        help_text="The token of an invite, as its inviter handed it over. With it, "
+        "no organization is created: leave out `organization_name` and `slug`.",
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        sent = [name for name in ORGANIZATION_FIELDS if name in self.initial_data]
+        if sent:
+            raise serializers.ValidationError(
+                {name: ["Not allowed with invite_token."] for name in sent}
+            )
+        return with_a_strong_password(attrs)
 
 
 class SignedUpSerializer(serializers.ModelSerializer[Membership]):
-    """The new account, and the organization it now owns."""
+    """The new account, and the organization it now owns or the invite's it joined."""
 
     id = serializers.IntegerField(source="user.id")
     email = serializers.EmailField(source="user.email")
