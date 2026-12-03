@@ -11,7 +11,14 @@ from django.urls import reverse
 from accounts.models import User
 from monitors.models import Monitor
 from orgs.models import Membership
-from tests.conftest import MONITOR_PAYLOAD, client_for, create_monitor, membership_of
+from teams.models import TeamRole
+from tests.conftest import (
+    MONITOR_PAYLOAD,
+    client_for,
+    create_monitor,
+    create_team,
+    membership_of,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -148,3 +155,33 @@ def test_signup_only_reads_what_it_asks_for(anon):
     assert membership.role == "owner"
     assert membership.organization.schema_name == f"org_{membership.organization_id}"
     assert str(membership.organization.public_id) != FORGED_ID
+
+
+def test_a_team_member_cannot_move_date_or_reassign_by_editing(victim, membership):
+    """Moving, publishing's date and the contact are no team member's to change:
+    PATCH does not read them, whatever role sends them."""
+    erp = create_team("ERP", {victim: TeamRole.MEMBER})
+    payroll = create_team("Payroll")
+    monitor = create_monitor(name="erp-login", team=erp)
+    assert victim.user is not None
+
+    response = client_for(victim.user).patch(
+        reverse("monitor-detail", args=[monitor.pk]),
+        {
+            "team_id": payroll.pk,
+            "team": {"id": payroll.pk, "name": "Payroll"},
+            "public_since": "2000-01-01T00:00:00Z",
+            "contact": victim.pk,
+            "interval_s": 60,
+        },
+        format="json",
+    )
+
+    assert response.status_code == 200
+    stored = Monitor.objects.get()
+    assert (stored.team, stored.public_since, stored.contact, stored.interval_s) == (
+        erp,
+        None,
+        membership,
+        60,
+    )
