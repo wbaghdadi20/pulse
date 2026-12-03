@@ -1,0 +1,256 @@
+"""The role table (orgs/policy.py), written out here a second time so a change to it
+has to be made in both places: one test per cell, organization role × the caller's
+place in the team acted on × action. Then how an Actor reads its team roles, and
+how Allows orders a role's 403."""
+
+from datetime import timedelta
+
+import pytest
+from django.utils import timezone
+from rest_framework.response import Response
+from rest_framework.test import APIRequestFactory
+from rest_framework.views import APIView
+
+from accounts.models import User
+from accounts.permissions import sensitive
+from orgs import policy
+from orgs.errors import RoleNotAllowed
+from orgs.models import Membership
+from orgs.permissions import Allows
+from orgs.policy import Action, Actor, Scope
+from teams.models import TeamRole
+from tests.conftest import (
+    create_team,
+    membership_of,
+    schema_of,
+    token_for,
+)
+
+pytestmark = pytest.mark.django_db
+
+OWNER, ADMIN, MEMBER = "owner", "admin", "member"
+LEAD, IN_TEAM, NOT_IN_TEAM = "lead", "team member", "not in the team"
+TEAM, OTHER_TEAM = 3, 4
+
+# Who may do what (design 4.3 and 4.4): the organization roles, and the team roles
+# of the team acted on. An organization member not in that team is in no column.
+EVERY_MONITOR_CHANGE = {OWNER, ADMIN, LEAD, IN_TEAM}
+LEADS_AND_ABOVE = {OWNER, ADMIN, LEAD}
+OWNER_AND_ADMIN = {OWNER, ADMIN}
+EXPECTED: dict[Action, set[str]] = {
+    Action.CREATE_TEAM: OWNER_AND_ADMIN,
+    Action.DELETE_TEAM: OWNER_AND_ADMIN,
+    Action.SET_TEAM_LEAD: OWNER_AND_ADMIN,
+    Action.MOVE_MONITOR: OWNER_AND_ADMIN,
+    Action.CHANGE_TEAM: LEADS_AND_ABOVE,
+    Action.ADD_TEAM_MEMBER: LEADS_AND_ABOVE,
+    Action.REMOVE_TEAM_MEMBER: LEADS_AND_ABOVE,
+    Action.CREATE_MONITOR: EVERY_MONITOR_CHANGE,
+    Action.CHANGE_MONITOR: EVERY_MONITOR_CHANGE,
+    Action.CHECK_MONITOR: EVERY_MONITOR_CHANGE,
+    Action.OPEN_INCIDENT: EVERY_MONITOR_CHANGE,
+    Action.PUBLISH_MONITOR: LEADS_AND_ABOVE,
+    Action.DELETE_MONITOR: LEADS_AND_ABOVE,
+    Action.SET_CONTACT: LEADS_AND_ABOVE,
+    Action.LONG_MAINTENANCE: LEADS_AND_ABOVE,
+}
+ORGANIZATION_ACTIONS = {
+    Action.CREATE_TEAM,
+    Action.DELETE_TEAM,
+    Action.SET_TEAM_LEAD,
+    Action.MOVE_MONITOR,
+}
+
+# The caller's roles in TEAM, the team acted on. Not in it: a lead of another team.
+PLACES = {
+    LEAD: {TEAM: TeamRole.LEAD},
+    IN_TEAM: {TEAM: TeamRole.MEMBER, OTHER_TEAM: TeamRole.LEAD},
+    NOT_IN_TEAM: {OTHER_TEAM: TeamRole.LEAD},
+}
+CELLS = [
+    (role, place, action)
+    for action in Action
+    for role in (OWNER, ADMIN, MEMBER)
+    for place in PLACES
+]
+
+
+def actor(role: str | None, team_roles=None) -> Actor:
+    return Actor(role, team_roles or {}, membership_id=1)
+
+
+def expected(role: str, place: str, action: Action) -> bool:
+    if role != MEMBER:
+        return role in EXPECTED[action]
+    return place in EXPECTED[action]
+
+
+def test_every_action_has_its_row_here_and_a_scope():
+    assert set(EXPECTED) == set(policy.SCOPE) == set(Action)
+    assert {a for a, s in policy.SCOPE.items() if s is Scope.ORGANIZATION} == (
+        ORGANIZATION_ACTIONS
+    )
+    assert set(policy.ORGANIZATION_TABLE) == set(Membership.Role.values)
+    assert set(policy.TEAM_TABLE) == set(TeamRole.values)
+
+
+def test_no_team_role_holds_an_organization_action():
+    for actions in policy.TEAM_TABLE.values():
+        assert not actions & ORGANIZATION_ACTIONS
+
+
+@pytest.mark.parametrize(
+    ("role", "place", "action"), CELLS, ids=[f"{r}-{p}-{a}" for r, p, a in CELLS]
+)
+def test_each_cell(role, place, action):
+    caller = actor(role, PLACES[place])
+
+    assert policy.allows(caller, action, TEAM) is expected(role, place, action)
+
+
+@pytest.mark.parametrize("action", list(Action))
+@pytest.mark.parametrize("role", [OWNER, ADMIN, MEMBER])
+def test_with_no_team_the_organization_role_decides(role, action):
+    """A monitor in no team, or a team action asked without its team: a lead of
+    every team who is a member of the organization is refused."""
+    leads_everywhere = actor(role, {TEAM: TeamRole.LEAD, OTHER_TEAM: TeamRole.LEAD})
+
+    assert policy.allows(leads_everywhere, action) is (role in EXPECTED[action])
+
+
+def test_powers_add_up_across_teams():
+    dan = actor(MEMBER, {TEAM: TeamRole.MEMBER, OTHER_TEAM: TeamRole.LEAD})
+
+    assert policy.allows(dan, Action.DELETE_MONITOR, OTHER_TEAM)
+    assert not policy.allows(dan, Action.DELETE_MONITOR, TEAM)
+    assert policy.allows(dan, Action.CHANGE_MONITOR, TEAM)
+
+
+@pytest.mark.parametrize("role", ["", "Owner", "superowner", "owner ", "lead", None])
+def test_an_organization_role_not_in_the_table_allows_nothing(role):
+    assert not any(policy.allows(actor(role), action, TEAM) for action in Action)
+
+
+@pytest.mark.parametrize("team_role", ["", "Lead", "owner", "admin"])
+def test_a_team_role_not_in_the_table_allows_nothing(team_role):
+    caller = actor(MEMBER, {TEAM: team_role})
+
+    assert not any(policy.allows(caller, action, TEAM) for action in Action)
+
+
+def test_a_team_key_holds_its_team_role_only():
+    """The shape API keys will use: no organization role, one team."""
+    key = Actor(None, {TEAM: TeamRole.MEMBER}, membership_id=None, key_id=7)
+
+    assert policy.allows(key, Action.CHANGE_MONITOR, TEAM)
+    assert not policy.allows(key, Action.CHANGE_MONITOR, OTHER_TEAM)
+    assert not policy.allows(key, Action.CHANGE_MONITOR)
+    assert not policy.allows(key, Action.DELETE_MONITOR, TEAM)
+
+
+@pytest.mark.parametrize(("membership_id", "key_id"), [(None, None), (1, 7)])
+def test_an_actor_is_one_membership_or_one_key(membership_id, key_id):
+    with pytest.raises(ValueError, match="one membership or one key"):
+        Actor(MEMBER, {}, membership_id=membership_id, key_id=key_id)
+
+
+def test_require_refuses_with_role_not_allowed_and_allows_silently():
+    with pytest.raises(RoleNotAllowed) as refused:
+        policy.require(actor(MEMBER, PLACES[IN_TEAM]), Action.DELETE_MONITOR, TEAM)
+
+    assert (str(refused.value), refused.value.code) == (
+        "Your role does not allow this.",
+        "role_not_allowed",
+    )
+    policy.require(actor(MEMBER, PLACES[IN_TEAM]), Action.CHANGE_MONITOR, TEAM)
+
+
+# A person's Actor.
+
+
+def person(email: str, role: str) -> Membership:
+    """A new account with this role in acme."""
+    return membership_of(User.objects.create_user(email), role=Membership.Role(role))
+
+
+def test_an_actor_reads_its_team_roles_in_one_query_the_first_time(
+    acme, django_assert_num_queries
+):
+    dan = person("dan@example.com", MEMBER)
+    erp = create_team("ERP", {dan: TeamRole.MEMBER})
+    payroll = create_team("Payroll", {dan: TeamRole.LEAD})
+    create_team("Sales")
+
+    with django_assert_num_queries(0):
+        caller = Actor.of(dan)
+    with django_assert_num_queries(1):
+        assert policy.allows(caller, Action.CHANGE_MONITOR, erp.pk)
+    with django_assert_num_queries(0):
+        assert policy.allows(caller, Action.DELETE_MONITOR, payroll.pk)
+        assert not policy.allows(caller, Action.DELETE_MONITOR, erp.pk)
+    assert dict(caller.team_roles) == {erp.pk: "member", payroll.pk: "lead"}
+
+
+@pytest.mark.parametrize("role", [OWNER, ADMIN])
+def test_an_owner_or_an_admin_never_reads_team_roles(
+    acme, role, django_assert_num_queries
+):
+    caller = Actor.of(person(f"{role}@example.com", role))
+    team = create_team("ERP")
+
+    with django_assert_num_queries(0):
+        assert all(policy.allows(caller, action, team.pk) for action in Action)
+        assert all(policy.allows(caller, action) for action in Action)
+
+
+def test_an_actor_reads_the_team_roles_of_the_organization_it_is_in(acme, globex):
+    """Team ids are per schema: acme's team 1 is not globex's team 1."""
+    alice = person("alice@example.com", MEMBER)
+    erp = create_team("ERP", {alice: TeamRole.LEAD})
+    with globex:
+        assert not policy.allows(Actor.of(alice), Action.DELETE_MONITOR, erp.pk)
+    assert policy.allows(Actor.of(alice), Action.DELETE_MONITOR, erp.pk)
+
+
+# The permission of an organization action.
+
+
+class CreateTeam(APIView):
+    """A stand-in for an organization action."""
+
+    permission_classes = sensitive(Allows(Action.CREATE_TEAM))
+
+    def post(self, request):
+        return Response(status=204)
+
+
+def ask(caller: Membership, minutes_since_login: int = 0):
+    user = caller.user
+    assert user is not None
+    login = timezone.now() - timedelta(minutes=minutes_since_login)
+    request = APIRequestFactory().post(
+        "/t/acme/teams", HTTP_AUTHORIZATION=f"Bearer {token_for(user, now=login)}"
+    )
+    request.tenant_schema = schema_of("acme")  # type: ignore[attr-defined]  # as the middleware
+    return CreateTeam.as_view()(request)
+
+
+def test_the_role_is_refused_with_its_403_before_the_password_is_asked_for(acme):
+    bob = person("bob@example.com", ADMIN)
+    erin = person("erin@example.com", MEMBER)
+    create_team("ERP", {erin: TeamRole.LEAD})
+
+    refused = ask(erin)
+    assert refused.status_code == 403
+    assert refused.data == {
+        "detail": "Your role does not allow this.",
+        "code": "role_not_allowed",
+    }
+    assert ask(erin, minutes_since_login=10).data["code"] == "role_not_allowed"
+    assert ask(bob, minutes_since_login=10).data["code"] == "reauth_required"
+    assert ask(bob).status_code == 204
+
+
+def test_allows_is_one_class_per_action():
+    assert Allows(Action.CREATE_TEAM) is Allows(Action.CREATE_TEAM)
+    assert Allows(Action.CREATE_TEAM) is not Allows(Action.DELETE_TEAM)

@@ -1,4 +1,9 @@
-from core.errors import ConflictError, InvalidInputError, UnavailableError
+from core.errors import (
+    ConflictError,
+    ForbiddenError,
+    InvalidInputError,
+    UnavailableError,
+)
 
 
 class SlugTaken(ConflictError):
@@ -23,6 +28,15 @@ class PublicIdChanged(Exception):
 class SchemaNameTaken(Exception):
     """The schema name of a new organization's id is taken: the id sequence moved
     back, or a stray schema. Not the slug's fault, so a 500, never a 409."""
+
+
+class RoleNotAllowed(ForbiddenError):
+    """The caller's roles, in the organization and in the team acted on, do not
+    allow the action (orgs/policy.py). Its code tells it apart from reauth_required:
+    confirming the password would not help."""
+
+    def __init__(self) -> None:
+        super().__init__("Your role does not allow this.", "role_not_allowed")
 
 
 class NotAnActiveMember(InvalidInputError):
