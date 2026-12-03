@@ -17,7 +17,7 @@ from orgs import members, template
 from orgs.errors import InvalidSlug, OrganizationsBusy, TemplateNotReady
 from orgs.models import Membership, Organization
 from teams.models import Team, TeamMember
-from tests.conftest import schemas_without_a_row
+from tests.conftest import owner_problems, schemas_without_a_row
 from tests.orgs.test_organizations import next_id
 from tests.orgs.test_slugs import HOSTILE
 
@@ -50,6 +50,7 @@ def test_signing_up_creates_an_organization_with_me_as_its_owner(anon):
     assert (membership.role, org.slug) == ("owner", "initech")
     assert org.schema_name == f"org_{org.pk}"
     assert schema_exists(org.schema_name)
+    assert owner_problems() == []
 
 
 def test_the_new_owner_can_use_their_organization_straight_away(anon):

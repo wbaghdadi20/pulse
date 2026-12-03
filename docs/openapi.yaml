@@ -3371,6 +3371,8 @@ components:
     RoleEnum:
       enum:
       - owner
+      - admin
+      - member
       type: string
     RosterEntry:
       type: object

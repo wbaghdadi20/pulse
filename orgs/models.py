@@ -2,7 +2,7 @@
 shared, in public: the request needs them before it can enter a schema."""
 
 import uuid
-from typing import Any
+from typing import Any, TypeAlias
 
 from django.db import models
 from django.db.models.functions import Cast, Concat
@@ -98,9 +98,16 @@ class MembershipQuerySet(models.QuerySet["Membership"]):
         return self.filter(user__isnull=False)
 
 
+class MembershipRole(models.TextChoices):
+    """What each may do is orgs/policy.py's."""
+
+    OWNER = "owner"
+    ADMIN = "admin"
+    MEMBER = "member"
+
+
 class Membership(models.Model):
-    class Role(models.TextChoices):
-        OWNER = "owner"
+    Role: TypeAlias = MembershipRole
 
     # Nullable, SET_NULL: the membership, and what tenant rows say about it, outlive
     # a purged account.
@@ -126,6 +133,16 @@ class Membership(models.Model):
             # this one starts with user_id.
             models.UniqueConstraint(
                 fields=["user", "organization"], name="uq_membership_user_organization"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(role__in=MembershipRole.values),
+                name="ck_membership_role",
+            ),
+            # At most one; the services keep at least one (docs/adr/0035).
+            models.UniqueConstraint(
+                fields=["organization"],
+                condition=models.Q(role=MembershipRole.OWNER),
+                name="uq_membership_one_owner",
             ),
         ]
 

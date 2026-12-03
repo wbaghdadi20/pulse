@@ -492,15 +492,22 @@ def assert_in_acme(what: str) -> None:
     )
 
 
-def membership_of(user: User, org: Organization | None = None) -> Membership:
+def membership_of(
+    user: User, org: Organization | None = None, role: Membership.Role | None = None
+) -> Membership:
     """The user's membership in `org`, by default the one the connection is in,
-    created as an owner if there is none: owner is the only role so far."""
+    created if there is none: with `role`, or else as the owner while the
+    organization has none, and as a member after (one owner each)."""
     if org is None:
         assert in_organization(), "not inside an organization"
         org = Organization.objects.get(schema_name=current_schema())
-    membership, _ = Membership.objects.get_or_create(
-        user=user, organization=org, defaults={"role": Membership.Role.OWNER}
-    )
+    membership = Membership.objects.filter(user=user, organization=org).first()
+    if membership is None:
+        if role is None:
+            has_owner = org.memberships.filter(role=Membership.Role.OWNER).exists()
+            role = Membership.Role.MEMBER if has_owner else Membership.Role.OWNER
+        membership = Membership.objects.create(user=user, organization=org, role=role)
+    assert role in (None, membership.role), f"{user.email} is {membership.role}"
     return membership
 
 
@@ -569,6 +576,22 @@ def team_member_problems() -> list[str]:
                     problems.append(
                         f"{org.slug}: team {team} -> membership {membership}"
                     )
+    return problems
+
+
+def owner_problems() -> list[str]:
+    """Every organization has exactly one owner, whose account exists. One line per
+    organization that breaks it. The test database's acme and globex have no member
+    until a test adds one: they are left out until then."""
+    problems = []
+    for org in Organization.objects.active():
+        memberships = Membership.objects.filter(organization=org)
+        if org.slug in TENANT_SLUGS and not memberships.exists():
+            continue
+        owners = memberships.filter(role=Membership.Role.OWNER)
+        if owners.count() != 1 or not owners.active().exists():
+            emails = sorted(str(o.user.email if o.user else None) for o in owners)
+            problems.append(f"{org.slug}: owners {emails}")
     return problems
 
 
