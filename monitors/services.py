@@ -129,6 +129,7 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
         monitor = Monitor(contact=contact, team=team, **fields)
         if monitor.is_public:
             policy.require(actor, Action.PUBLISH_MONITOR, team_id)
+            monitor.public_since = timezone.now()
         _save(monitor)
     if monitor.is_public:
         status_page.invalidate()
@@ -159,7 +160,11 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
         was_public = monitor.is_public
         for field, value in changes.items():
             setattr(monitor, field, value)
-        _save(monitor, update_fields=list(changes))
+        fields = list(changes)
+        if monitor.is_public != was_public:
+            monitor.public_since = _database_clock() if monitor.is_public else None
+            fields.append("public_since")
+        _save(monitor, update_fields=fields)
     # A monitor made private must leave the page now, not when the cache expires.
     if was_public or monitor.is_public:
         status_page.invalidate()
@@ -192,7 +197,6 @@ def _require_to_change(actor: Actor, monitor: Monitor, changes: dict[str, Any]) 
 
 
 def _changes_the_public_page(monitor: Monitor, changes: dict[str, Any]) -> bool:
-    """Made public or private, or renamed while public: text the page shows."""
     if changes.get("is_public", monitor.is_public) != monitor.is_public:
         return True
     return monitor.is_public and changes.get("name", monitor.name) != monitor.name
@@ -218,14 +222,17 @@ def open_incident_by_hand(
     cause: str = "",
     kind: str = Incident.Kind.AVAILABILITY,
 ) -> Incident:
-    """The monitor's row is locked first: published meanwhile, the cause would be
-    text on the public page, and needs PUBLISH_MONITOR."""
+    """The monitor's row is locked first. A lead publishing it meanwhile waits, and
+    this incident opened before `public_since` is never listed; published before,
+    the cause is text on the public page, and needs PUBLISH_MONITOR."""
     with transaction.atomic():
         _read_again_locked(monitor)
         policy.require(actor, Action.OPEN_INCIDENT, monitor.team_id)
         if monitor.is_public:
             policy.require(actor, Action.PUBLISH_MONITOR, monitor.team_id)
-        return open_incident_for(monitor, cause=cause, kind=kind)
+        return open_incident_for(
+            monitor, cause=cause, kind=kind, opened_at=_database_clock()
+        )
 
 
 _GUARDED = (
@@ -235,6 +242,16 @@ _GUARDED = (
     "maintenance_until",
     "maintenance_started_at",
 )
+
+
+def _database_clock() -> datetime:
+    """The database's clock now (clock_timestamp(), not now(), which is when the
+    transaction began): the one clock `public_since` and an incident opened by hand
+    are compared on, whatever process each was written by."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT clock_timestamp()")
+        now: datetime = cursor.fetchone()[0]
+    return now
 
 
 def _read_again_locked(monitor: Monitor) -> None:
@@ -425,7 +442,10 @@ def get_uptime(
 
 
 def open_incident_for(
-    monitor: Monitor, cause: str = "", kind: str = Incident.Kind.AVAILABILITY
+    monitor: Monitor,
+    cause: str = "",
+    kind: str = Incident.Kind.AVAILABILITY,
+    opened_at: datetime | None = None,
 ) -> Incident:
     """Open an incident, unless one of this kind is already open for this monitor.
 
@@ -434,7 +454,12 @@ def open_incident_for(
     """
     try:
         with transaction.atomic():
-            incident = Incident.objects.create(monitor=monitor, kind=kind, cause=cause)
+            incident = Incident.objects.create(
+                monitor=monitor,
+                kind=kind,
+                cause=cause,
+                opened_at=opened_at or timezone.now(),
+            )
             alerting.queue_alert(incident, Alert.Kind.OPENED)
             status_page.invalidate()
             return incident

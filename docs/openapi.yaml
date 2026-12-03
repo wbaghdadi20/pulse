@@ -1103,7 +1103,7 @@ paths:
     get:
       operationId: status_retrieve
       description: |-
-        Each public monitor's state, uptime, share of checks run during maintenance and p95 latency over 90 days, and its latest incidents. Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise; an incident opened or resolved shows at once.
+        Each public monitor's state, uptime, share of checks run during maintenance and p95 latency over 90 days, and its latest incidents opened since it was last made public. Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise; an incident opened or resolved shows at once.
 
         Send the `ETag` of your copy back in `If-None-Match`: while nothing has changed the answer is a `304` with no body.
 
@@ -3136,7 +3136,9 @@ components:
             its value. null: judge by `expected_status`.'
         is_public:
           type: boolean
-          description: Shown on the organization's public status page.
+          description: Shown on the organization's public status page, with the incidents
+            opened since it was last made public. Changing it, or `name` while it
+            is true, needs the lead of the monitor's team, an admin or the owner.
         created_at:
           type: string
           format: date-time
@@ -3278,7 +3280,9 @@ components:
             its value. null: judge by `expected_status`.'
         is_public:
           type: boolean
-          description: Shown on the organization's public status page.
+          description: Shown on the organization's public status page, with the incidents
+            opened since it was last made public. Changing it, or `name` while it
+            is true, needs the lead of the monitor's team, an admin or the owner.
         maintenance_until:
           type: string
           format: date-time
@@ -3395,7 +3399,9 @@ components:
             its value. null: judge by `expected_status`.'
         is_public:
           type: boolean
-          description: Shown on the organization's public status page.
+          description: Shown on the organization's public status page, with the incidents
+            opened since it was last made public. Changing it, or `name` while it
+            is true, needs the lead of the monitor's team, an admin or the owner.
         maintenance_until:
           type: string
           format: date-time
@@ -3639,7 +3645,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/StatusIncident'
-          description: The latest three, newest first.
+          description: The latest three opened since it was last made public, newest
+            first. One opened before still sets `state` while it is open.
       required:
       - id
       - incidents

@@ -156,7 +156,10 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             },
             "interval_s": {"help_text": "Seconds between checks, up to a day."},
             "is_public": {
-                "help_text": "Shown on the organization's public status page."
+                "help_text": "Shown on the organization's public status page, with "
+                "the incidents opened since it was last made public. Changing it, "
+                "or `name` while it is true, needs the lead of the monitor's team, "
+                "an admin or the owner."
             },
             "last_checked_at": {"help_text": "null before the first check."},
             "next_check_at": {"help_text": "When the next check is due."},
@@ -359,7 +362,9 @@ class StatusMonitorSerializer(serializers.Serializer[Any]):
     )
     p95_latency_ms = serializers.IntegerField(allow_null=True)
     incidents = StatusIncidentSerializer(
-        many=True, help_text="The latest three, newest first."
+        many=True,
+        help_text="The latest three opened since it was last made public, newest "
+        "first. One opened before still sets `state` while it is open.",
     )
 
 

@@ -108,14 +108,18 @@ def _uptime(totals: uptime.Totals | None) -> dict[str, Any]:
 
 
 def _recent_incidents() -> QuerySet[Incident]:
-    """Each monitor's latest incidents, newest first, in one query (a window function)."""
+    """Each monitor's latest incidents opened since it was made public, newest first,
+    in one query (a window function). One opened while it was private, whose cause
+    a team member may have typed, is never listed; still open, it sets the state."""
     newest_first = Window(
         RowNumber(),
         partition_by=F("monitor_id"),
         order_by=[F("opened_at").desc(), F("id").desc()],
     )
     return (
-        Incident.objects.filter(monitor__is_public=True)
+        Incident.objects.filter(
+            monitor__is_public=True, opened_at__gte=F("monitor__public_since")
+        )
         .annotate(position=newest_first)
         .filter(position__lte=RECENT_INCIDENTS)
         .order_by("monitor_id", "position")
