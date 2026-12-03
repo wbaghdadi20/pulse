@@ -92,7 +92,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down migrate migrate-orgs-back seed test openapi release-check end-sessions logs psql explain status rollup \
+.PHONY: help up down migrate preflight migrate-orgs-back seed test openapi release-check end-sessions logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
@@ -117,6 +117,9 @@ down: ## Stop Pulse and shop (database data is kept)
 
 migrate: ## Apply migrations to public, the template schema and every organization
 	$(STACK) exec api python manage.py migrate_all
+
+preflight: ## Before starting new code: list every monitor of every organization its migrations would refuse; migrates nothing
+	$(STACK) run --build --rm api python manage.py migrate_all --preflight
 
 migrate-orgs-back: ## With every process stopped, undo the orgs migrations after TO: make migrate-orgs-back TO=0005. Undo: make up
 	@test -n "$(TO)" || { echo "Name the migration to go back to: make migrate-orgs-back TO=0005"; exit 1; }

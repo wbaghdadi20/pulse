@@ -56,6 +56,12 @@ class TemplateNotReady(UnavailableError):
         self.detail = detail
 
 
+class PreflightFailed(Exception):
+    def __init__(self, organization: str) -> None:
+        super().__init__(f"The preflight could not read {organization}.")
+        self.organization = organization
+
+
 class NoSuchOrganization(Exception):
     """A task's message names a schema that is no organization's: forged, or left
     from one that is gone. The task runs nowhere."""
