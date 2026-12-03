@@ -1409,8 +1409,9 @@ paths:
       description: 'Pulse checks it within about 10 seconds, then every `interval_s`.
         You are its contact. `team_id` is required: the id of one of the organization''s
         teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the organization''s
-        own, in no team. Its URL''s host must not be on a private or internal address;
-        a host that does not resolve yet is accepted.'
+        own, in no team. Its URL holds no user name or password, since every member
+        of the organization can read it, and its host must not be on a private or
+        internal address; a host that does not resolve yet is accepted.'
       summary: Create a monitor
       parameters:
       - in: path
@@ -1550,6 +1551,12 @@ paths:
                     - This host is on a private or internal address, which Pulse does
                       not check.
                   summary: private address
+                CredentialsInUrl:
+                  value:
+                    url:
+                    - 'A URL must not hold a user name or password: every member of
+                      the organization can read it.'
+                  summary: credentials in url
           description: A field is refused. Every field refused on its own is named
             at once; `timeout_s` is compared with `interval_s`, and `team_id` with
             the organization's teams, only once the others are valid.
@@ -1855,6 +1862,12 @@ paths:
                     - This host is on a private or internal address, which Pulse does
                       not check.
                   summary: private address
+                CredentialsInUrl:
+                  value:
+                    url:
+                    - 'A URL must not hold a user name or password: every member of
+                      the organization can read it.'
+                  summary: credentials in url
           description: A field is refused. Every field refused on its own is named
             at once; `timeout_s` is compared with `interval_s` only once both are
             valid.
@@ -2945,8 +2958,10 @@ components:
           maxLength: 100
         url:
           type: string
-          description: 'http or https. Its host must not be on a private or internal
-            address. Redirects are not followed: a check sees the 3xx.'
+          description: 'http or https. Every member of the organization can read it:
+            put no token or other secret in it. A user name or password before the
+            host (`user:password@`) is refused. Its host must not be on a private
+            or internal address. Redirects are not followed: a check sees the 3xx.'
           maxLength: 2048
         team:
           allOf:
@@ -3107,8 +3122,10 @@ components:
         url:
           type: string
           minLength: 1
-          description: 'http or https. Its host must not be on a private or internal
-            address. Redirects are not followed: a check sees the 3xx.'
+          description: 'http or https. Every member of the organization can read it:
+            put no token or other secret in it. A user name or password before the
+            host (`user:password@`) is refused. Its host must not be on a private
+            or internal address. Redirects are not followed: a check sees the 3xx.'
           maxLength: 2048
         method:
           $ref: '#/components/schemas/MethodEnum'
@@ -3216,8 +3233,10 @@ components:
         url:
           type: string
           minLength: 1
-          description: 'http or https. Its host must not be on a private or internal
-            address. Redirects are not followed: a check sees the 3xx.'
+          description: 'http or https. Every member of the organization can read it:
+            put no token or other secret in it. A user name or password before the
+            host (`user:password@`) is refused. Its host must not be on a private
+            or internal address. Redirects are not followed: a check sees the 3xx.'
           maxLength: 2048
         method:
           $ref: '#/components/schemas/MethodEnum'

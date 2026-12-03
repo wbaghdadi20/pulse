@@ -2,6 +2,11 @@ from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
 
+CREDENTIALS_REFUSED = (
+    "A URL must not hold a user name or password: every member of the "
+    "organization can read it."
+)
+
 
 def validate_http_url(value: str) -> None:
     """Accept any http(s) URL with a hostname, including Docker service names.
@@ -15,6 +20,8 @@ def validate_http_url(value: str) -> None:
         raise ValidationError("Enter a valid URL.") from None
     if parts.scheme not in ("http", "https"):
         raise ValidationError("URL must start with 'http://' or 'https://'.")
+    if "@" in parts.netloc:
+        raise ValidationError(CREDENTIALS_REFUSED)
     if not parts.hostname:
         raise ValidationError("URL must include a hostname.")
     try:
