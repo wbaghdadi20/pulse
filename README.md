@@ -127,8 +127,9 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
    again with the first block.
 
    Or, instead of this step and the next, `make seed` creates two development
-   organizations with their owners, `acme` (with the `shop` monitors) and `globex`,
-   and prints how to log in as each (_Shortcuts_).
+   organizations with their owners, `acme` (with an account for each kind of
+   role, team `ERP` and the `shop` and `flaky` monitors) and `globex`, and prints
+   how to log in as each (_Shortcuts_).
 
 9. Add a monitor. This one checks `shop` every 10 seconds and is shown on the
    status page:
@@ -233,7 +234,7 @@ the released images, and leave `shop` alone.
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
 | `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none. Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
 | `make migrate-orgs-back TO=0005` | With every process stopped (`make down` first), `manage.py migrate orgs <TO>` in a one-off `api` container: undoes the migrations of `orgs` after `TO`. Only for going back to before schemas were named after ids (_Troubleshooting_). Undo: `make up` |
-| `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`; it prints their passwords), and the `shop` and `shop deep` monitors, public, in `acme`. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
+| `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`), and in `acme` one account per kind of role, to try each by hand: `admin@acme.test` (admin), `lead@acme.test` (lead of team `ERP`), `dev@acme.test` (member of `ERP`) and `member@acme.test` (in no team); it prints every password. In `acme` too: the `shop` and `shop deep` monitors, public and in no team, and `flaky` (`http://flaky:8000/`), private, in `ERP`, with `dev@acme.test` as its contact. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
@@ -485,9 +486,10 @@ curl -s "localhost:8100/t/my-team/monitors/?team=none" -H "Authorization: Bearer
 
 The first answers `{"count": 0, "next": null, "previous": null, "results": []}`
 in a new organization: no call creates a team or adds someone to one yet ("Team
-leads and team members"), and sign-up, `make seed` and the migration create none,
-so every existing monitor is in no team. To try teams in development, create one in
-`my-team` from the shell; it prints the new team's id:
+leads and team members"), and sign-up and the migration create none, so every
+existing monitor is in no team. `make seed` creates `ERP` in `acme`, with its lead
+and a member. To try teams in another organization, create one in `my-team` from
+the shell; it prints the new team's id:
 
 ```bash
 docker compose exec api python manage.py shell -c 'from orgs.lookup import routable; from teams.models import Team; routable("my-team").activate(); print(Team.objects.create(name="ERP").pk)'
