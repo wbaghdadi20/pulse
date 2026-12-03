@@ -9,7 +9,7 @@ schema: other organizations' monitors are not in reach at all.
 """
 
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
@@ -36,8 +36,8 @@ from orgs.models import Membership
 from teams.errors import UnknownTeam
 from teams.services import given_team
 
-from . import alerting, incidents, status_page, uptime
-from .checks import CheckResult, probe
+from . import alerting, incidents, status_page, uptime, verdict
+from .checks import probe
 from .errors import (
     IncidentAlreadyOpen,
     MonitorNameTaken,
@@ -51,6 +51,15 @@ from .models import TEAM_FOREIGN_KEY, Alert, Check, Incident, Monitor
 CLAIM_LOCK_TIMEOUT_MS = 1000
 # ?team=none: the monitors in no team, the organization's own.
 NO_TEAM = "none"
+
+
+class CheckResult(TypedDict):
+    """The answer of "check now"."""
+
+    ok: bool
+    status_code: int | None
+    latency_ms: int
+    error_type: str | None
 
 
 def _monitors(caller: Membership) -> QuerySet[Monitor]:
@@ -193,8 +202,15 @@ def claim_due_monitors(now: datetime | None = None) -> list[tuple[int, int]]:
 
 
 def check_monitor(monitor: Monitor) -> CheckResult:
-    """Check once, record the result, then let the state machine react to it."""
-    result = probe(monitor)
+    """Check once, judge and record the result, then let the state machine react."""
+    observation = probe(monitor)
+    found = verdict.judge(observation, monitor)
+    result: CheckResult = {
+        "ok": verdict.passed(found.outcome),
+        "status_code": observation.status_code,
+        "latency_ms": observation.latency_ms,
+        "error_type": found.error_type,
+    }
     check = Check.objects.create(monitor=monitor, **result)
     Monitor.objects.filter(pk=monitor.pk).update(last_checked_at=check.checked_at)
     evaluate_incidents(monitor)

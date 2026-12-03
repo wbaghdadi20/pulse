@@ -1,4 +1,5 @@
-"""probe() against a fake HTTP transport: no network, no database.
+"""probe() against a fake HTTP transport: no network, no database. It observes;
+test_verdict.py covers what an observation means.
 
 httpx.MockTransport calls our handler instead of opening a socket. The handler
 either returns a Response or raises the same exception httpx would raise.
@@ -11,7 +12,8 @@ import pytest
 
 from monitors import clients
 from monitors.checks import probe
-from monitors.models import Monitor
+from monitors.models import CheckOutcome, Monitor
+from monitors.verdict import Observation, Verdict, judge
 
 
 def make_monitor(**overrides) -> Monitor:
@@ -40,29 +42,18 @@ def raising(exc_factory):
     return handler
 
 
-def test_matching_status_is_ok():
+def test_an_answer_is_observed():
     client = fake_client(lambda request: httpx.Response(200))
     result = probe(make_monitor(), client)
-    assert result == {
-        "ok": True,
-        "status_code": 200,
-        "latency_ms": result["latency_ms"],  # measured, not asserted
-        "error_type": None,
-    }
-    assert result["latency_ms"] >= 0
+    assert result == Observation(status_code=200, latency_ms=result.latency_ms)
+    assert result.latency_ms >= 0
 
 
-def test_wrong_status():
-    client = fake_client(lambda request: httpx.Response(500))
+@pytest.mark.parametrize("status_code", [500, 204, 999])
+def test_any_status_is_recorded_as_it_came(status_code):
+    client = fake_client(lambda request: httpx.Response(status_code))
     result = probe(make_monitor(), client)
-    assert result["ok"] is False
-    assert result["status_code"] == 500
-    assert result["error_type"] == "wrong_status"
-
-
-def test_expected_status_is_configurable():
-    client = fake_client(lambda request: httpx.Response(204))
-    assert probe(make_monitor(expected_status=204), client)["ok"] is True
+    assert (result.status_code, result.transport_error) == (status_code, None)
 
 
 def test_timeout():
@@ -70,9 +61,22 @@ def test_timeout():
         raising(lambda req: httpx.ReadTimeout("timed out", request=req))
     )
     result = probe(make_monitor(), client)
-    assert result["ok"] is False
-    assert result["status_code"] is None
-    assert result["error_type"] == "timeout"
+    assert (result.status_code, result.transport_error) == (None, "timeout")
+
+
+def test_an_empty_answer_after_timeout_s_is_judged_a_timeout():
+    """The deadline is looked at between body chunks: with no body, an answer can
+    come back late and whole. The verdict reads its latency."""
+
+    def late(request):
+        time.sleep(1.05)
+        return httpx.Response(200)
+
+    monitor = make_monitor(timeout_s=1)
+    observed = probe(monitor, fake_client(late))
+
+    assert (observed.status_code, observed.transport_error) == (200, None)
+    assert judge(observed, monitor) == Verdict(CheckOutcome.DOWN, "timeout")
 
 
 def test_connection_refused():
@@ -83,7 +87,7 @@ def test_connection_refused():
         ) from ConnectionRefusedError()
 
     assert (
-        probe(make_monitor(), fake_client(handler))["error_type"]
+        probe(make_monitor(), fake_client(handler)).transport_error
         == "connection_refused"
     )
 
@@ -98,21 +102,21 @@ def test_dns_failure(dns):
 
     result = probe(make_monitor(), fake_client(handler))
 
-    assert (result["ok"], result["error_type"]) == (False, "dns")
+    assert (result.status_code, result.transport_error) == (None, "dns")
     assert sent == [], "there is no address to send a request to"
 
 
 def test_other_network_error_is_classified_as_error():
     # e.g. a TLS failure: a ConnectError with no refused/dns cause underneath
     client = fake_client(raising(lambda req: httpx.ConnectError("tls", request=req)))
-    assert probe(make_monitor(), client)["error_type"] == "error"
+    assert probe(make_monitor(), client).transport_error == "error"
 
 
 def test_without_a_client_it_uses_the_shared_probe_client(monkeypatch):
     shared = fake_client(lambda request: httpx.Response(200))
     monkeypatch.setattr(clients, "probe_client", lambda: shared)
 
-    assert probe(make_monitor())["ok"] is True
+    assert probe(make_monitor()).status_code == 200
     assert not shared.is_closed, "the shared client outlives the check"
 
 
@@ -123,7 +127,7 @@ def test_building_the_client_is_not_counted_as_latency(monkeypatch):
 
     monkeypatch.setattr(clients, "probe_client", slow_to_build)
 
-    assert probe(make_monitor())["latency_ms"] < 50
+    assert probe(make_monitor()).latency_ms < 50
 
 
 def test_sends_the_monitors_timeout():
@@ -152,10 +156,8 @@ def test_a_response_that_keeps_trickling_past_the_timeout_is_a_timeout():
 
     result = probe(make_monitor(timeout_s=1), client)
 
-    assert result["ok"] is False
-    assert result["error_type"] == "timeout"
-    assert result["status_code"] is None
-    assert 1000 <= result["latency_ms"] < 1500
+    assert (result.status_code, result.transport_error) == (None, "timeout")
+    assert 1000 <= result.latency_ms < 1500
 
 
 def test_a_slow_response_that_finishes_within_the_timeout_is_fine():
@@ -163,7 +165,8 @@ def test_a_slow_response_that_finishes_within_the_timeout_is_fine():
         lambda request: httpx.Response(200, content=dripping(0.02, chunks=3))
     )
 
-    assert probe(make_monitor(timeout_s=1), client)["ok"] is True
+    result = probe(make_monitor(timeout_s=1), client)
+    assert (result.status_code, result.transport_error) == (200, None)
 
 
 def test_latency_is_measured_in_milliseconds():
@@ -171,7 +174,7 @@ def test_latency_is_measured_in_milliseconds():
         time.sleep(0.02)
         return httpx.Response(200)
 
-    latency = probe(make_monitor(), fake_client(slow))["latency_ms"]
+    latency = probe(make_monitor(), fake_client(slow)).latency_ms
     assert 20 <= latency < 1000
 
 
@@ -188,13 +191,18 @@ def json_response(status: int, body) -> httpx.Response:
     return httpx.Response(status, json=body)
 
 
-def test_assertions_judge_the_body_not_the_status():
+def test_assertions_are_read_from_the_body_whatever_the_status():
     # The deep check answers 500 because storage is down, but the keys we care about are OK.
     client = fake_client(lambda request: json_response(500, HEALTHY))
     result = probe(make_monitor(assertions=DEEP), client)
-    assert result["ok"] is True
-    assert result["status_code"] == 500  # still recorded, for the operator
-    assert result["error_type"] is None
+    assert result.assertions_held is True
+    assert result.status_code == 500  # still recorded, for the operator
+    assert result.transport_error is None
+
+
+def test_without_assertions_none_are_read():
+    client = fake_client(lambda request: json_response(200, HEALTHY))
+    assert probe(make_monitor(), client).assertions_held is None
 
 
 @pytest.mark.parametrize(
@@ -211,14 +219,13 @@ def test_assertions_judge_the_body_not_the_status():
 def test_assertions_fail_when_a_key_is_wrong_or_missing(body):
     client = fake_client(lambda request: json_response(200, body))
     result = probe(make_monitor(assertions=DEEP), client)
-    assert result["ok"] is False
-    assert result["error_type"] == "assertion_failed"
+    assert result.assertions_held is False
 
 
 def test_assertions_fail_on_a_non_json_body():
     client = fake_client(lambda request: httpx.Response(200, text="<html>fine</html>"))
     result = probe(make_monitor(assertions=DEEP), client)
-    assert result["error_type"] == "assertion_failed"
+    assert result.assertions_held is False
 
 
 def test_assertions_ask_for_json_and_plain_checks_do_not():
@@ -236,7 +243,8 @@ def test_assertions_ask_for_json_and_plain_checks_do_not():
 
 def test_network_errors_still_classify_with_assertions():
     client = fake_client(raising(lambda req: httpx.ReadTimeout("t", request=req)))
-    assert probe(make_monitor(assertions=DEEP), client)["error_type"] == "timeout"
+    result = probe(make_monitor(assertions=DEEP), client)
+    assert (result.transport_error, result.assertions_held) == ("timeout", None)
 
 
 def test_uses_the_monitors_method_host_and_path():
@@ -262,7 +270,7 @@ def test_uses_the_monitors_method_host_and_path():
 def test_never_raises(exc_factory):
     client = fake_client(raising(exc_factory))
     result = probe(make_monitor(), client)  # must not raise
-    assert result["ok"] is False
+    assert result.transport_error is not None
 
 
 def test_a_url_httpx_cannot_parse_is_a_failed_check_not_a_crash():
@@ -270,4 +278,4 @@ def test_a_url_httpx_cannot_parse_is_a_failed_check_not_a_crash():
 
     result = probe(make_monitor(url="http://[not-an-address]/"), client)
 
-    assert (result["ok"], result["error_type"]) == (False, "error")
+    assert (result.status_code, result.transport_error) == (None, "error")

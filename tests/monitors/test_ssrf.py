@@ -306,12 +306,7 @@ def test_a_host_that_now_resolves_to_an_internal_address_is_not_called(dns):
 
     result = probe(monitor_for("http://rebind.attacker.example/"), target.client)
 
-    assert result == {
-        "ok": False,
-        "status_code": None,
-        "latency_ms": result["latency_ms"],
-        "error_type": "blocked",
-    }
+    assert (result.status_code, result.transport_error) == (None, "blocked")
     assert target.requests == []
 
 
@@ -352,7 +347,7 @@ def test_the_name_is_looked_up_once_per_check_so_the_answer_cannot_change(dns):
         patch.setattr(ssrf, "resolve", rebinding)
         result = probe(monitor_for("http://rebind.attacker.example/"), target.client)
 
-    assert result["ok"] is True
+    assert (result.status_code, result.transport_error) == (200, None)
     assert lookups == ["rebind.attacker.example"]
     assert [request.url.host for request in target.requests] == ["93.184.216.34"]
 
@@ -363,7 +358,7 @@ def test_a_redirect_to_an_internal_address_is_not_followed():
 
     result = probe(monitor_for("http://example.com/"), target.client)
 
-    assert (result["status_code"], result["error_type"]) == (302, "wrong_status")
+    assert (result.status_code, result.transport_error) == (302, None)
     assert len(target.requests) == 1
 
 
@@ -380,7 +375,7 @@ def test_a_blocked_check_is_recorded_like_any_other_failure(monitor, dns):
 
     result = services.check_monitor(monitor)
 
-    assert result["error_type"] == "blocked"
+    assert (result["ok"], result["error_type"]) == (False, "blocked")
     assert Check.objects.get().error_type == Check.ErrorType.BLOCKED
 
 
