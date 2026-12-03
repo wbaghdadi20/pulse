@@ -1,10 +1,10 @@
 from typing import Any
 
-from django.db import IntegrityError
+from django.db import IntegrityError, connection
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Aggregate, CharField, FloatField, QuerySet
 from django.db.models.expressions import Combinable
-from psycopg import errors
+from psycopg import errors, sql
 
 
 class PercentileCont(Aggregate):
@@ -42,6 +42,20 @@ class FixedCharField(CharField):  # type: ignore[type-arg]
         # char(n) under its other name. bulk_create casts to the type cut at "(":
         # a bare char is char(1) and truncates, a bare bpchar has no length.
         return f"bpchar({self.max_length})"
+
+
+def check_at_each_statement(constraint: str) -> None:
+    """Until the transaction ends, Postgres checks this deferred constraint at each
+    statement instead of at the commit, where a violation would escape every
+    service's try. Only this one: ALL would also change every other deferred
+    constraint the transaction writes afterwards."""
+    assert connection.in_atomic_block, "SET CONSTRAINTS lasts one transaction"
+    with connection.cursor() as cursor:
+        cursor.execute(
+            sql.SQL("SET CONSTRAINTS {} IMMEDIATE")
+            .format(sql.Identifier(constraint))
+            .as_string()
+        )
 
 
 def delete_at_once(rows: QuerySet[Any]) -> int:

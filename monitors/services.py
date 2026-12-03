@@ -29,9 +29,8 @@ from django.db.models import (
 from django.db.models.functions import JSONObject
 from django.db.models.lookups import GreaterThan
 from django.utils import timezone
-from psycopg import sql
 
-from core.db import violated_constraint
+from core.db import check_at_each_statement, violated_constraint
 from orgs import policy
 from orgs.members import require_active_member
 from orgs.policy import Action, Actor
@@ -123,7 +122,7 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
     fields = _with_window_start(dict(data), None)
     team_id = fields.pop("team_id")
     with transaction.atomic():
-        _team_foreign_key_immediate()
+        check_at_each_statement(TEAM_FOREIGN_KEY)
         team = None if team_id is None else given_team(team_id, "team_id")
         policy.require(actor, Action.CREATE_MONITOR, team_id)
         if _past_member_limit(fields, None):
@@ -136,19 +135,6 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
     if monitor.is_public:
         status_page.invalidate()
     return monitor
-
-
-def _team_foreign_key_immediate() -> None:
-    """Until the transaction ends, Postgres checks the team foreign key at each
-    statement instead of at the commit, holding the team row it found: a team
-    deleted since it was read fails the INSERT, where _save can name it. Only that
-    constraint: ALL would change every other deferred one written afterwards."""
-    with connection.cursor() as cursor:
-        cursor.execute(
-            sql.SQL("SET CONSTRAINTS {} IMMEDIATE")
-            .format(sql.Identifier(TEAM_FOREIGN_KEY))
-            .as_string()
-        )
 
 
 def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> Monitor:
