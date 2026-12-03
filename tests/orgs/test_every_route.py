@@ -58,6 +58,8 @@ READER_MAY_CHANGE: set[tuple[str, str]] = set()
 READER_MAY_NOT_READ = {
     ("invite-list", "get"),
     ("invite-list", "head"),
+    ("member-list", "get"),
+    ("member-list", "head"),
 }
 REFUSED = {"detail": "Your role does not allow this.", "code": "role_not_allowed"}
 NOT_FOUND = {"detail": "Not found."}
@@ -93,6 +95,11 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("invite-list", "post"): Case(201, {"email": "new@example.com", "role": "admin"}),
     ("invite-detail", "delete"): Case(204),
     ("invite-detail", "options"): Case(200),
+    ("member-list", "get"): Case(200),
+    ("member-list", "head"): Case(200),
+    ("member-list", "options"): Case(200),
+    ("member-detail", "patch"): Case(200, {"role": "admin"}),
+    ("member-detail", "options"): Case(200),
     ("monitor-list", "get"): Case(200),
     ("monitor-list", "head"): Case(200),
     ("monitor-list", "options"): Case(200),
@@ -181,6 +188,7 @@ class Rows:
     incident: Incident
     team: Team
     invite: Invite
+    colleague: Membership
     # The member's session: someone else's to the other callers, so theirs is a 404.
     member_session: uuid.UUID
     # Per caller: the token of an invite into a third organization.
@@ -195,6 +203,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "pk": lambda rows: rows.monitor.pk,
     "team-detail pk": lambda rows: rows.team.pk,
     "invite-detail pk": lambda rows: rows.invite.pk,
+    "member-detail pk": lambda rows: rows.colleague.pk,
     "session_id": lambda rows: rows.member_session,
 }
 
@@ -249,6 +258,11 @@ def rows(callers, acme, globex, fake_check) -> Rows:
     invite = invites.create_invite(
         member, "acme-invitee@example.com", Membership.Role.MEMBER, recent_password=True
     ).invite
+    colleague = membership_of(
+        User.objects.create_user("acme-colleague@example.com"),
+        acme,
+        Membership.Role.MEMBER,
+    )
     with globex:
         theirs = Membership.objects.get(organization=globex)
         create_team("globex-payroll", {theirs: TeamRole.LEAD})
@@ -272,6 +286,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         incident,
         team,
         invite,
+        colleague,
         Session.objects.get(user__email="member@example.com").pk,
         tokens,
         secrets={
@@ -283,6 +298,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
                 "acme-outage",
                 "acme-erp",
                 "acme-invitee@example.com",
+                "acme-colleague@example.com",
             },
             "globex": {
                 "globex",

@@ -101,3 +101,18 @@ class InviteNotFound(NotFoundError):
     def __init__(self, pk: int) -> None:
         super().__init__(f"Invite {pk} not found.")
         self.pk = pk
+
+
+class MemberNotFound(NotFoundError):
+    """No active member of this organization has this membership id."""
+
+    def __init__(self, pk: int) -> None:
+        super().__init__(f"Member {pk} not found.")
+        self.pk = pk
+
+
+class OwnerRoleFixed(InvalidInputError):
+    def __init__(self) -> None:
+        super().__init__(
+            "Only a transfer of ownership makes or unmakes an owner.", field="role"
+        )

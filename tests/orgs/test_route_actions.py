@@ -231,6 +231,22 @@ ORGANIZATION_USES = [
         204,
         path=lambda rows: {"pk": rows.invites[Membership.Role.ADMIN]},
     ),
+    OrganizationUse(
+        "member-detail",
+        "patch",
+        frozenset({C.SET_ADMIN}),
+        200,
+        {"role": "admin"},
+        path=lambda rows: {"pk": rows.targets[Membership.Role.MEMBER]},
+    ),
+    OrganizationUse(
+        "member-detail",
+        "patch",
+        frozenset({C.SET_ADMIN}),
+        200,
+        {"role": "member"},
+        path=lambda rows: {"pk": rows.targets[Membership.Role.ADMIN]},
+    ),
 ]
 
 # Each caller's organization role, and their place in ERP, the team acted on.
@@ -262,6 +278,7 @@ class Rows:
     clients: dict[str, APIClient]
     monitors: dict[tuple[bool, bool], Monitor]  # (in ERP, public)
     invites: dict[str, int]  # a pending invite's id, by the role it gives
+    targets: dict[str, int]  # a membership no caller holds, by its role
 
 
 @pytest.fixture
@@ -295,7 +312,13 @@ def rows(acme, fake_check) -> Rows:
         ).invite.pk
         for role in (Membership.Role.MEMBER, Membership.Role.ADMIN)
     }
-    return Rows(clients, monitors, pending)
+    targets = {
+        str(role): membership_of(
+            User.objects.create_user(f"target-{role}@example.com"), role=role
+        ).pk
+        for role in (Membership.Role.MEMBER, Membership.Role.ADMIN)
+    }
+    return Rows(clients, monitors, pending, targets)
 
 
 def call(client: APIClient, use: Use, monitor: Monitor) -> Any:

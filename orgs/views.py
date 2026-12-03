@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 
 from accounts import services as accounts
 from accounts.authentication import current_access, current_user
+from accounts.permissions import sensitive
 from core.pagination import DefaultPagination
 
 from . import invites, members, openapi
@@ -20,7 +21,9 @@ from .serializers import (
     InviteTokenSerializer,
     MembershipSerializer,
     NewInviteSerializer,
+    OrganizationMemberSerializer,
     OrganizationSerializer,
+    RoleChangeSerializer,
 )
 
 
@@ -117,3 +120,38 @@ class InviteDetailView(ActionsByMethod):
     def delete(self, request: Request, pk: int) -> Response:
         invites.revoke_invite(current_membership(request), pk)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class MemberListView(ActionsByMethod):
+    """/t/<slug>/members/ : the organization's members."""
+
+    actions = {"GET": Action.SEE_MEMBERS, "HEAD": Action.SEE_MEMBERS}
+
+    @openapi.members_list
+    def get(self, request: Request) -> Response:
+        paginator = DefaultPagination()
+        people = members.members_of(current_membership(request).organization)
+        page = paginator.paginate_queryset(people, request, view=self)
+        response = paginator.get_paginated_response(
+            OrganizationMemberSerializer(page, many=True).data
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MemberDetailView(APIView):
+    """/t/<slug>/members/<pk>/ : promoting a member or demoting an admin."""
+
+    def get_permissions(self) -> list[Any]:
+        if self.request.method == "PATCH":
+            return [permission() for permission in sensitive(Allows(Action.SET_ADMIN))]
+        return list(super().get_permissions())
+
+    @openapi.members_partial_update
+    def patch(self, request: Request, pk: int) -> Response:
+        serializer = RoleChangeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        member = members.change_role(
+            current_membership(request), pk, serializer.validated_data["role"]
+        )
+        return Response(OrganizationMemberSerializer(member).data)

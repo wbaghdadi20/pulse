@@ -2,6 +2,8 @@ from typing import Any
 
 from rest_framework import serializers
 
+from core.serializers import WholeOnPatch
+
 from .models import INVITE_ROLES, Invite, Membership
 from .tenancy import current_schema
 
@@ -147,4 +149,52 @@ class InviteTokenSerializer(serializers.Serializer[Any]):
         max_length=MAX_TOKEN_LENGTH,
         trim_whitespace=False,
         help_text="From the answer to `POST /t/<slug>/invites/`.",
+    )
+
+
+class OrganizationMemberSerializer(serializers.ModelSerializer[Membership]):
+    """A person in the organization, their role there, and who invited them."""
+
+    email = serializers.EmailField(source="user.email", read_only=True)
+    joined_at = serializers.DateTimeField(source="created_at", read_only=True)
+    invited_by = serializers.EmailField(
+        source="invited_by.email",
+        allow_null=True,
+        read_only=True,
+        help_text="Who made the invite they joined by; null for the owner who "
+        "signed up, or once that account is gone.",
+    )
+
+    class Meta:
+        model = Membership
+        fields = ["id", "email", "role", "joined_at", "invited_by"]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            "id": {
+                "help_text": "Their membership in this organization: `PATCH "
+                "/t/<slug>/members/<id>/` changes its role."
+            },
+            "role": {"help_text": "`owner` (one), `admin` or `member`."},
+        }
+
+
+# DRF's LimitOffsetPagination, for GET /t/<slug>/members/.
+class OrganizationMemberPageSerializer(serializers.Serializer[Any]):
+    """A page of members, by id."""
+
+    count = serializers.IntegerField(help_text="How many there are in all.")
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = OrganizationMemberSerializer(many=True)
+
+
+class RoleChangeSerializer(WholeOnPatch, serializers.Serializer[Any]):
+    """The member's new role. `owner` is refused: ownership moves only by a
+    transfer."""
+
+    role = serializers.ChoiceField(
+        choices=INVITE_ROLES,
+        help_text="`admin`: changes everything in every team, and invites "
+        "members. `member`: reads everything, and changes the monitors of the teams "
+        "they are in. Their teams and team roles stay as they are.",
     )

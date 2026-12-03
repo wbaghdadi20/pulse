@@ -1,18 +1,25 @@
-"""Accepts at the same moment need two connections, so what they write is committed:
-no test transaction here, and the fixture cleans up."""
+"""Changes to an organization's people at the same moment need two connections, so
+what they write is committed: no test transaction here, and the fixture cleans up.
+Each change takes the organization's row lock first, so they take turns."""
 
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 
 from accounts.models import User
-from orgs import invites
-from orgs.errors import AlreadyAMember, InvalidInvite
+from orgs import invites, members
+from orgs.errors import AlreadyAMember, InvalidInvite, RoleNotAllowed
 from orgs.models import Invite, Membership, Organization
 
-EMAILS = ["race-owner@example.com", "race-invitee@example.com"]
+EMAILS = [
+    "race-owner@example.com",
+    "race-invitee@example.com",
+    "race-admin@example.com",
+]
+MEMBER = Membership.Role.MEMBER
 
 
 def clean_up() -> None:
@@ -93,3 +100,86 @@ def test_two_invites_for_one_email_accepted_at_the_same_moment_make_one_membersh
     assert accepted_together(invitee, tokens) == ["already a member", "joined"]
     assert Membership.objects.filter(user=invitee, organization=at_once).count() == 1
     assert Invite.objects.filter(email=EMAILS[1], used_at__isnull=True).count() == 1
+
+
+def in_a_thread(work: Callable[[], object]) -> tuple[threading.Thread, list[str]]:
+    """`work` started on a connection of its own; the list gets what became of it."""
+    outcome: list[str] = []
+
+    def run() -> None:
+        try:
+            work()
+            outcome.append("done")
+        except RoleNotAllowed:
+            outcome.append("role not allowed")
+        except Exception as exc:
+            outcome.append(f"{type(exc).__name__}: {exc}")
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, outcome
+
+
+def waits_for_a_lock(thread: threading.Thread) -> bool:
+    """True once another connection to this database waits for a lock, False if
+    the thread ends first."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and thread.is_alive():
+        with connection.cursor() as cursor:
+            # Inside a transaction Postgres answers pg_stat_activity from the
+            # snapshot of its first read, unless told to take a new one.
+            cursor.execute("SELECT pg_stat_clear_snapshot()")
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+                " AND datname = current_database() AND pid <> pg_backend_pid()"
+            )
+            if cursor.fetchone()[0]:
+                return True
+        time.sleep(0.02)
+    return False
+
+
+def owner_and_admin(org: Organization) -> tuple[Membership, Membership]:
+    return Membership.objects.create(
+        organization=org,
+        user=User.objects.create_user(EMAILS[0]),
+        role=Membership.Role.OWNER,
+    ), Membership.objects.create(
+        organization=org,
+        user=User.objects.create_user(EMAILS[2]),
+        role=Membership.Role.ADMIN,
+    )
+
+
+def test_an_invite_made_while_its_maker_is_demoted_waits_and_is_refused(at_once):
+    owner, admin = owner_and_admin(at_once)
+
+    with transaction.atomic():
+        members.change_role(owner, admin.pk, MEMBER)
+        thread, outcome = in_a_thread(
+            lambda: invites.create_invite(
+                admin, EMAILS[1], MEMBER, recent_password=True
+            )
+        )
+        assert waits_for_a_lock(thread), "the invite did not wait for the demotion"
+    thread.join(10)
+
+    assert outcome == ["role not allowed"]
+    assert not Invite.objects.filter(email=EMAILS[1]).exists()
+
+
+def test_a_demotion_while_its_admin_makes_an_invite_waits_and_revokes_it(at_once):
+    owner, admin = owner_and_admin(at_once)
+
+    with transaction.atomic():
+        new = invites.create_invite(admin, EMAILS[1], MEMBER, recent_password=True)
+        thread, outcome = in_a_thread(
+            lambda: members.change_role(owner, admin.pk, MEMBER)
+        )
+        assert waits_for_a_lock(thread), "the demotion did not wait for the invite"
+    thread.join(10)
+
+    assert outcome == ["done"]
+    assert Invite.objects.get(pk=new.invite.pk).revoked_at is not None

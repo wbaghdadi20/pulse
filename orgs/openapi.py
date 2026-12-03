@@ -1,5 +1,5 @@
 """The OpenAPI description of /me/organizations, /invites/accept, /t/<slug>/, and its
-invites."""
+invites and members."""
 
 from drf_spectacular.utils import (
     OpenApiExample,
@@ -17,7 +17,10 @@ from .serializers import (
     InviteTokenSerializer,
     MembershipSerializer,
     NewInviteSerializer,
+    OrganizationMemberPageSerializer,
+    OrganizationMemberSerializer,
     OrganizationSerializer,
+    RoleChangeSerializer,
 )
 
 SAME_404 = (
@@ -281,6 +284,106 @@ invites_accept = extend_schema(
                 "name": "Acme",
                 "role": "member",
             },
+        ),
+    ],
+)
+
+MEMBER_ID = OpenApiParameter(
+    "id",
+    int,
+    OpenApiParameter.PATH,
+    description="The member's `id` (their membership), from `GET /t/<slug>/members/`.",
+    examples=[OpenApiExample("4", value=4)],
+)
+
+OWNER = {
+    "id": 1,
+    "email": "owner@acme.example",
+    "role": "owner",
+    "joined_at": "2026-11-25T09:00:00Z",
+    "invited_by": None,
+}
+NEW_DEV = {
+    "id": 4,
+    "email": "new.dev@acme.example",
+    "role": "member",
+    "joined_at": "2026-12-03T10:00:00Z",
+    "invited_by": "owner@acme.example",
+}
+
+members_list = extend_schema(
+    operation_id="members_list",
+    summary="List the members",
+    description=(
+        "Everyone in this organization, with their role, when they joined and who "
+        "invited them. By id. For the owner and admins; every member reads the "
+        "people of each team in `GET /t/<slug>/teams/<id>/`."
+    ),
+    tags=["organizations"],
+    parameters=[
+        PEOPLE_NO_STORE,
+        *TENANT_PARAMETERS,
+        openapi.limit_parameter("Members"),
+        openapi.offset_parameter("by id"),
+    ],
+    responses={
+        200: OrganizationMemberPageSerializer,
+        403: ROLE_NOT_ALLOWED,
+        **TENANT_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "The owner and a new developer",
+            response_only=True,
+            value={
+                "count": 2,
+                "next": None,
+                "previous": None,
+                "results": [OWNER, NEW_DEV],
+            },
+        ),
+    ],
+)
+
+members_partial_update = extend_schema(
+    operation_id="members_partial_update",
+    summary="Promote or demote a member",
+    description=(
+        "`admin` makes a member an admin; `member` makes an admin a member. The role "
+        "they have already: `200`, nothing changes. The owner's role changes only by "
+        "a transfer of ownership: `owner`, or the owner's own entry, is a `400`. "
+        "Their teams and their roles in them do not change.\n\n"
+        "A demoted admin has a member's access from their next request, and the "
+        "invites they made that are still pending are revoked. For the owner only, "
+        "with the password typed in the last 5 minutes."
+    ),
+    tags=["organizations"],
+    parameters=[*TENANT_PARAMETERS, MEMBER_ID],
+    request=RoleChangeSerializer,
+    responses={
+        200: OrganizationMemberSerializer,
+        400: openapi.field_errors(
+            "The role is missing or refused, or this is the owner.",
+            owner={"role": ['"owner" is not a valid choice.']},
+            the_owner={
+                "role": ["Only a transfer of ownership makes or unmakes an owner."]
+            },
+        ),
+        403: ROLE_OR_REAUTH,
+        **openapi.TOKEN_ERRORS,
+        404: openapi.error(
+            f"{SAME_404} Or no active member of this organization has this id.",
+            no_organization="Not found.",
+            no_member="Member 4 not found.",
+        ),
+    },
+    examples=[
+        OpenApiExample("Made an admin", request_only=True, value={"role": "admin"}),
+        OpenApiExample(
+            "Made an admin",
+            response_only=True,
+            status_codes=[200],
+            value={**NEW_DEV, "role": "admin"},
         ),
     ],
 )
