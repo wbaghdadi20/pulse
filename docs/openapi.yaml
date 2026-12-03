@@ -1626,6 +1626,297 @@ paths:
                   summary: throttled
           description: Over the rate limit. `Retry-After` says in how many seconds
             to try again.
+  /t/{slug}/members/:
+    get:
+      operationId: members_list
+      description: Everyone in this organization, with their role, when they joined
+        and who invited them. By id. For the owner and admins; every member reads
+        the people of each team in `GET /t/<slug>/teams/<id>/`.
+      summary: List the members
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Members per page, 20 unless given. Above 100 counts as 100; 0,
+          a negative number or not a number counts as 20.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+        description: How many to skip, by id. Not a number counts as 0.
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps these people''s emails.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationMemberPage'
+              examples:
+                TheOwnerAndANewDeveloper:
+                  value:
+                    count: 2
+                    next: null
+                    previous: null
+                    results:
+                    - id: 1
+                      email: owner@acme.example
+                      role: owner
+                      joined_at: '2026-11-25T09:00:00Z'
+                      invited_by: null
+                    - id: 4
+                      email: new.dev@acme.example
+                      role: member
+                      joined_at: '2026-12-03T10:00:00Z'
+                      invited_by: owner@acme.example
+                  summary: The owner and a new developer
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: Your role here does not allow this.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/members/{id}/:
+    patch:
+      operationId: members_partial_update
+      description: |-
+        `admin` makes a member an admin; `member` makes an admin a member. The role they have already: `200`, nothing changes. The owner's role changes only by a transfer of ownership: `owner`, or the owner's own entry, is a `400`. Their teams and their roles in them do not change.
+
+        A demoted admin has a member's access from their next request, and the invites they made that are still pending are revoked. For the owner only, with the password typed in the last 5 minutes.
+      summary: Promote or demote a member
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The member's `id` (their membership), from `GET /t/<slug>/members/`.
+        required: true
+        examples:
+          '4':
+            value: 4
+      tags:
+      - organizations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleChangeRequest'
+            examples:
+              MadeAnAdmin:
+                value:
+                  role: admin
+                summary: Made an admin
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationMember'
+              examples:
+                MadeAnAdmin:
+                  value:
+                    id: 4
+                    email: new.dev@acme.example
+                    role: admin
+                    joined_at: '2026-12-03T10:00:00Z'
+                    invited_by: owner@acme.example
+                  summary: Made an admin
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Owner:
+                  value:
+                    role:
+                    - '"owner" is not a valid choice.'
+                  summary: owner
+                TheOwner:
+                  value:
+                    role:
+                    - Only a transfer of ownership makes or unmakes an owner.
+                  summary: the owner
+          description: The role is missing or refused, or this is the owner.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+          description: '`role_not_allowed`: your role here does not allow this; confirming
+            the password would not help. `reauth_required`: This action needs your
+            password typed in the last 5 minutes: at a login, or with `POST /reauth`,
+            which answers a token that does. A token from `POST /token/refresh` never
+            does. Confirm, then send the action again with the new token.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMember:
+                  value:
+                    detail: Member 4 not found.
+                  summary: no member
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no active member of
+            this organization has this id.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
   /t/{slug}/status:
     get:
       operationId: status_retrieve
@@ -4061,6 +4352,66 @@ components:
       - organization_id
       - role
       - slug
+    OrganizationMember:
+      type: object
+      description: A person in the organization, their role there, and who invited
+        them.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: 'Their membership in this organization: `PATCH /t/<slug>/members/<id>/`
+            changes its role.'
+        email:
+          type: string
+          format: email
+          readOnly: true
+        role:
+          allOf:
+          - $ref: '#/components/schemas/RoleEnum'
+          readOnly: true
+          description: '`owner` (one), `admin` or `member`.'
+        joined_at:
+          type: string
+          format: date-time
+          readOnly: true
+        invited_by:
+          type: string
+          format: email
+          readOnly: true
+          nullable: true
+          description: Who made the invite they joined by; null for the owner who
+            signed up, or once that account is gone.
+      required:
+      - email
+      - id
+      - invited_by
+      - joined_at
+      - role
+    OrganizationMemberPage:
+      type: object
+      description: A page of members, by id.
+      properties:
+        count:
+          type: integer
+          description: How many there are in all.
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrganizationMember'
+      required:
+      - count
+      - next
+      - previous
+      - results
     PasswordRequest:
       type: object
       description: The caller's password, typed again.
@@ -4182,6 +4533,20 @@ components:
           maxLength: 128
       required:
       - refresh_token
+    RoleChangeRequest:
+      type: object
+      description: |-
+        The member's new role. `owner` is refused: ownership moves only by a
+        transfer.
+      properties:
+        role:
+          allOf:
+          - $ref: '#/components/schemas/AdminOrMemberEnum'
+          description: '`admin`: changes everything in every team, and invites members.
+            `member`: reads everything, and changes the monitors of the teams they
+            are in. Their teams and team roles stay as they are.'
+      required:
+      - role
     RoleEnum:
       enum:
       - owner

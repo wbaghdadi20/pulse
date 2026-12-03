@@ -15,8 +15,8 @@ from accounts.errors import ReauthRequired
 from accounts.models import User
 
 from . import members, policy
-from .errors import AlreadyAMember, InvalidInvite, InviteNotFound
-from .models import Invite, Membership, Organization
+from .errors import AlreadyAMember, InvalidInvite, InviteNotFound, OwnerRoleFixed
+from .models import INVITE_ROLES, Invite, Membership, Organization
 from .policy import Action
 
 INVITE_TTL = timedelta(days=7)
@@ -57,6 +57,8 @@ def create_invite(
     caller's password typed recently. The same answer whether or not the email has
     an account; AlreadyAMember only for an active member here, whom the caller can
     see in the member list anyway."""
+    if role not in INVITE_ROLES:
+        raise OwnerRoleFixed
     now = now or timezone.now()
     email = User.objects.normalize_email(email)
     token = new_token()

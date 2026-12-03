@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from orgs import invites
-from orgs.errors import RoleNotAllowed
+from orgs.errors import OwnerRoleFixed, RoleNotAllowed
 from orgs.models import Invite, Membership
 from teams.models import TeamRole
 from tests.conftest import create_team, membership_of, owner_problems
@@ -182,6 +182,13 @@ def test_the_role_is_read_again_inside_the_transaction(bob):
 
     with pytest.raises(RoleNotAllowed):
         made(bob, "dan@example.com")
+
+    assert not Invite.objects.exists()
+
+
+def test_the_service_itself_invites_no_owner(alice):
+    with pytest.raises(OwnerRoleFixed):
+        made(alice, "dan@example.com", Membership.Role.OWNER)
 
     assert not Invite.objects.exists()
 

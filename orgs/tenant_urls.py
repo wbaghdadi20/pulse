@@ -2,10 +2,18 @@
 
 from django.urls import path
 
-from .views import InviteDetailView, InviteListView, OrganizationView
+from .views import (
+    InviteDetailView,
+    InviteListView,
+    MemberDetailView,
+    MemberListView,
+    OrganizationView,
+)
 
 urlpatterns = [
     path("", OrganizationView.as_view(), name="organization"),
     path("invites/", InviteListView.as_view(), name="invite-list"),
     path("invites/<int:pk>/", InviteDetailView.as_view(), name="invite-detail"),
+    path("members/", MemberListView.as_view(), name="member-list"),
+    path("members/<int:pk>/", MemberDetailView.as_view(), name="member-detail"),
 ]

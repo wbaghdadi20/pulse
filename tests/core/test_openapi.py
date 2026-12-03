@@ -48,6 +48,8 @@ OPERATIONS = {
     ("get", "/t/{slug}/invites/"): "invites_list",
     ("post", "/t/{slug}/invites/"): "invites_create",
     ("delete", "/t/{slug}/invites/{id}/"): "invites_destroy",
+    ("get", "/t/{slug}/members/"): "members_list",
+    ("patch", "/t/{slug}/members/{id}/"): "members_partial_update",
     ("get", "/t/{slug}/monitors/"): "monitors_list",
     ("post", "/t/{slug}/monitors/"): "monitors_create",
     ("get", "/t/{slug}/monitors/{id}/"): "monitors_retrieve",
@@ -80,6 +82,8 @@ ERRORS = {
     "invites_list": {"401", "403", "404", "429"},
     "invites_create": {"400", "401", "403", "404", "409", "429"},
     "invites_destroy": {"401", "403", "404", "429"},
+    "members_list": {"401", "403", "404", "429"},
+    "members_partial_update": {"400", "401", "403", "404", "429"},
     "monitors_list": {"400", "401", "404", "429"},
     "monitors_create": {"400", "401", "403", "404", "409", "429"},
     "monitors_retrieve": {"401", "404", "429"},
@@ -300,6 +304,7 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
             ("monitors", "Monitor 5"),
             ("teams", "Team 3"),
             ("invites", "Invite 7"),
+            ("members", "Member 4"),
         ):
             if path.startswith(f"/t/{{slug}}/{kind}/{{id}}/"):
                 (pk,) = [p for p in operation["parameters"] if p["name"] == "id"]
@@ -309,12 +314,23 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
                 assert details == {"Not found.", f"{example} not found."}, where
 
 
+def test_a_role_change_requires_its_role_though_it_is_a_patch(schema):
+    operation = schema["paths"]["/t/{slug}/members/{id}/"]["patch"]
+    body = operation["requestBody"]
+
+    assert body["required"] is True
+    assert resolve(schema, body["content"]["application/json"]["schema"])[
+        "required"
+    ] == ["role"]
+
+
 def test_each_role_field_has_its_own_enum_by_name(schema):
     """Two fields named `role`, two sets of values: each keeps the name it has."""
     components = schema["components"]["schemas"]
 
     assert components["RoleEnum"]["enum"] == ["owner", "admin", "member"]
     assert components["TeamRoleEnum"]["enum"] == ["lead", "member"]
+    assert components["AdminOrMemberEnum"]["enum"] == ["admin", "member"]
 
 
 def test_both_outcome_fields_share_the_enum_of_its_decided_name(schema):
@@ -519,7 +535,7 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
     )
     one = "/t/{slug}/monitors/{id}/"
     reader = User.objects.create_user("reader@acme.example")
-    membership_of(reader)  # in no team
+    reader_membership = membership_of(reader)  # in no team
     calls = [
         (
             anon.post("/login", {"email": "owner@acme.example", "password": "x"}),
@@ -630,6 +646,23 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         (client_for(reader).get("/invites/"), "get", "/t/{slug}/invites/"),
         (api.get("/invites/"), "get", "/t/{slug}/invites/"),
         (api.delete("/invites/999999/"), "delete", "/t/{slug}/invites/{id}/"),
+        (api.get("/members/"), "get", "/t/{slug}/members/"),
+        (client_for(reader).get("/members/"), "get", "/t/{slug}/members/"),
+        (
+            api.patch(f"/members/{reader_membership.pk}/", {"role": "admin"}, "json"),
+            "patch",
+            "/t/{slug}/members/{id}/",
+        ),
+        (
+            api.patch(f"/members/{reader_membership.pk}/", {"role": "x"}, "json"),
+            "patch",
+            "/t/{slug}/members/{id}/",
+        ),
+        (
+            api.patch("/members/999999/", {"role": "admin"}, "json"),
+            "patch",
+            "/t/{slug}/members/{id}/",
+        ),
         (
             client_for(reader).post("/invites/accept", {"token": "x"}, "json"),
             "post",

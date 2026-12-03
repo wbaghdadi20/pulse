@@ -9,14 +9,15 @@ import logging
 import uuid
 from datetime import datetime
 
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import QuerySet
+from django.utils import timezone
 
 from accounts.models import User, session_is_open
 
 from . import policy
-from .errors import NotAnActiveMember, RoleNotAllowed
-from .models import Membership, Organization
+from .errors import MemberNotFound, NotAnActiveMember, OwnerRoleFixed, RoleNotAllowed
+from .models import INVITE_ROLES, Invite, Membership, Organization
 from .tenancy import current_schema, in_organization
 
 log = logging.getLogger(__name__)
@@ -123,3 +124,43 @@ def log_change(
             "organization": org.slug,
         },
     )
+
+
+def change_role(
+    caller: Membership,
+    pk: int,
+    role: Membership.Role,
+    now: datetime | None = None,
+) -> Membership:
+    """Make a member an admin, or an admin a member; the same role again changes
+    nothing. A demoted admin's pending invites are revoked with it: they were made
+    with a power the person no longer has."""
+    if role not in INVITE_ROLES:
+        raise OwnerRoleFixed
+    now = now or timezone.now()
+    with transaction.atomic():
+        org = lock_organization(caller.organization_id)
+        actor = require_again(caller, policy.Action.SET_ADMIN)
+        target = members_of(org).filter(pk=pk).first()
+        if target is None:
+            raise MemberNotFound(pk)
+        if target.role == Membership.Role.OWNER:
+            raise OwnerRoleFixed
+        if target.role == role:
+            return target
+        revoked = 0
+        if role == Membership.Role.MEMBER:
+            revoked = (
+                Invite.objects.pending(now)
+                .filter(organization=org, created_by_id=target.user_id)
+                .update(revoked_at=now)
+            )
+        Membership.objects.filter(pk=target.pk).update(role=role)
+        target.role = role
+    log_change(
+        "member_role_changed",
+        actor.user_id,
+        f"membership {target.pk} to {role}, {revoked} invites revoked",
+        org,
+    )
+    return target

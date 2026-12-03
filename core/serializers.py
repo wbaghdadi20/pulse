@@ -8,6 +8,20 @@ from rest_framework import serializers
 from .readiness import CHECKS
 
 
+class WholeOnPatch:
+    """A PATCH body validated whole, as DRF does unless a view passes
+    partial=True. drf-spectacular documents every PATCH body as partial, its
+    required fields optional, by setting `partial` on a copy: here it stays False."""
+
+    @property
+    def partial(self) -> bool:
+        return False
+
+    @partial.setter
+    def partial(self, value: bool) -> None:
+        pass
+
+
 class HealthSerializer(serializers.Serializer[Any]):
     """The process answers."""
 
