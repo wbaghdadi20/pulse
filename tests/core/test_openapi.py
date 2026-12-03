@@ -47,6 +47,8 @@ OPERATIONS = {
     ("get", "/t/{slug}/monitors/{id}/uptime/"): "monitors_uptime",
     ("post", "/t/{slug}/monitors/{id}/incidents/"): "monitors_incidents_create",
     ("get", "/t/{slug}/status"): "status_retrieve",
+    ("get", "/t/{slug}/teams/"): "teams_list",
+    ("get", "/t/{slug}/teams/{id}/"): "teams_retrieve",
 }
 # The errors each operation can answer, and nothing else: 405, 415 and 500 are in
 # the schema's description, once.
@@ -73,9 +75,11 @@ ERRORS = {
     "monitors_uptime": {"400", "401", "404", "429"},
     "monitors_incidents_create": {"400", "401", "404", "409", "429"},
     "status_retrieve": {"404"},
+    "teams_list": {"401", "404", "429"},
+    "teams_retrieve": {"401", "404", "429"},
 }
 PUBLIC = {"health", "ready", "signup", "login", "token_refresh", "status_retrieve"}
-TAGS = {"accounts", "organizations", "monitors", "status", "health"}
+TAGS = {"accounts", "organizations", "monitors", "teams", "status", "health"}
 # Not in the schema, and named in its description.
 NOT_DOCUMENTED = {"status-live", "schema", "docs"}
 
@@ -278,12 +282,21 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
             "of answer the same 404." in slug["description"]
         ), where
         assert operation["responses"]["404"]["description"].startswith(SAME_404), where
-        if path.startswith("/t/{slug}/monitors/{id}/"):
-            (pk,) = [p for p in operation["parameters"] if p["name"] == "id"]
-            assert pk["schema"] == {"type": "integer"}, where
-            examples = operation["responses"]["404"]["content"]["application/json"]
-            details = {e["value"]["detail"] for e in examples["examples"].values()}
-            assert details == {"Not found.", "Monitor 5 not found."}, where
+        for kind, example in (("monitors", "Monitor 5"), ("teams", "Team 3")):
+            if path.startswith(f"/t/{{slug}}/{kind}/{{id}}/"):
+                (pk,) = [p for p in operation["parameters"] if p["name"] == "id"]
+                assert pk["schema"] == {"type": "integer"}, where
+                examples = operation["responses"]["404"]["content"]["application/json"]
+                details = {e["value"]["detail"] for e in examples["examples"].values()}
+                assert details == {"Not found.", f"{example} not found."}, where
+
+
+def test_each_role_field_has_its_own_enum_by_name(schema):
+    """Two fields named `role`, two sets of values: each keeps the name it has."""
+    components = schema["components"]["schemas"]
+
+    assert components["RoleEnum"]["enum"] == ["owner"]
+    assert components["TeamRoleEnum"]["enum"] == ["lead", "member"]
 
 
 def test_the_monitor_fields_show_the_models_limits(schema):
@@ -559,6 +572,10 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
             one + "incidents/",
         ),
         (anon.get("/status"), "get", "/t/{slug}/status"),
+        (api.get("/teams/"), "get", "/t/{slug}/teams/"),
+        (anon.get("/teams/"), "get", "/t/{slug}/teams/"),
+        (api.get(f"/teams/{team.pk}/"), "get", "/t/{slug}/teams/{id}/"),
+        (api.get("/teams/999999/"), "get", "/t/{slug}/teams/{id}/"),
         (anon.get("/health"), "get", "/health"),
         (anon.get("/ready"), "get", "/ready"),
     ]

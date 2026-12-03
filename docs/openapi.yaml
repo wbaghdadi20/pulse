@@ -2406,6 +2406,234 @@ paths:
                   summary: throttled
           description: Over the rate limit. `Retry-After` says in how many seconds
             to try again.
+  /t/{slug}/teams/:
+    get:
+      operationId: teams_list
+      description: Every team of this organization, by name, with how many people
+        are in each and its leads. Every member may read them. No call creates a team
+        yet.
+      summary: List the teams
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Teams per page, 20 unless given. Above 100 counts as 100; 0,
+          a negative number or not a number counts as 20.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+        description: How many to skip, by name. Not a number counts as 0.
+      tags:
+      - teams
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamPage'
+              examples:
+                ERP:
+                  value:
+                    count: 1
+                    next: null
+                    previous: null
+                    results:
+                    - id: 3
+                      name: ERP
+                      members: 2
+                      leads:
+                      - id: 13
+                        email: lead@acme.example
+                      created_at: '2026-12-01T09:00:00Z'
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/teams/{id}/:
+    get:
+      operationId: teams_retrieve
+      description: 'One team of this organization, and everyone in it with their role:
+        `lead` or `member`. Every member may read it.'
+      summary: Get a team
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The team's id.
+        required: true
+        examples:
+          '3':
+            value: 3
+      tags:
+      - teams
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamDetail'
+              examples:
+                ERP:
+                  value:
+                    id: 3
+                    name: ERP
+                    members: 2
+                    leads:
+                    - id: 13
+                      email: lead@acme.example
+                    created_at: '2026-12-01T09:00:00Z'
+                    roster:
+                    - id: 14
+                      email: dev@acme.example
+                      role: member
+                      added_at: '2026-12-01T09:05:00Z'
+                    - id: 13
+                      email: lead@acme.example
+                      role: lead
+                      added_at: '2026-12-01T09:01:00Z'
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoTeam:
+                  value:
+                    detail: Team 3 not found.
+                  summary: no team
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such team.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
 components:
   schemas:
     AccessToken:
@@ -3080,6 +3308,34 @@ components:
       enum:
       - owner
       type: string
+    RosterEntry:
+      type: object
+      description: Someone in the team, with their role in it.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: Their membership in this organization.
+        email:
+          type: string
+          nullable: true
+          readOnly: true
+          description: null once their account is gone.
+        role:
+          allOf:
+          - $ref: '#/components/schemas/TeamRoleEnum'
+          readOnly: true
+          description: '`lead` or `member`: their role in this team.'
+        added_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: When they joined the team.
+      required:
+      - added_at
+      - email
+      - id
+      - role
     Session:
       type: object
       description: 'One open session: a login, on one device or client, until it is
@@ -3252,6 +3508,104 @@ components:
       - generated_at
       - monitors
       - window_days
+    Team:
+      type: object
+      description: 'A team of the organization: a group of its people that owns monitors.'
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          readOnly: true
+          description: Unique in the organization, ignoring case.
+        members:
+          type: integer
+          readOnly: true
+          description: How many people are in it.
+        leads:
+          type: array
+          items:
+            $ref: '#/components/schemas/Member'
+          readOnly: true
+          description: Its leads, by email. `[]` for none.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - leads
+      - members
+      - name
+    TeamDetail:
+      type: object
+      description: A team of the organization, and who is in it.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          readOnly: true
+          description: Unique in the organization, ignoring case.
+        members:
+          type: integer
+          readOnly: true
+          description: How many people are in it.
+        leads:
+          type: array
+          items:
+            $ref: '#/components/schemas/Member'
+          readOnly: true
+          description: Its leads, by email. `[]` for none.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        roster:
+          type: array
+          items:
+            $ref: '#/components/schemas/RosterEntry'
+          readOnly: true
+          description: Everyone in the team, by email.
+      required:
+      - created_at
+      - id
+      - leads
+      - members
+      - name
+      - roster
+    TeamPage:
+      type: object
+      description: A page asked for with `limit` and `offset`.
+      properties:
+        count:
+          type: integer
+          description: How many there are in all.
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Team'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    TeamRoleEnum:
+      enum:
+      - lead
+      - member
+      type: string
     TeamSummary:
       type: object
       description: A team, by its id and name.
@@ -3331,6 +3685,8 @@ tags:
   description: Your organizations.
 - name: monitors
   description: What Pulse checks, and the results.
+- name: teams
+  description: The teams of an organization, and who is in them.
 - name: status
   description: The public status API.
 - name: health

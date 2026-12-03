@@ -6,6 +6,7 @@ from django.urls import include, path
 urlpatterns = [
     path("", include("orgs.tenant_urls")),
     path("", include("monitors.urls")),
+    path("", include("teams.urls")),
 ]
 
 # JSON, not Django's HTML pages, for errors outside DRF's views (core/views.py).
