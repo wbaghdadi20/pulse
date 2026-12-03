@@ -1,6 +1,7 @@
 """monitors 0023 on a database with monitors in two organizations and the template:
 each monitor's one expected code becomes its list of codes, so it passes and fails
-the same answers; while a monitor expects a code outside 200 to 599, the migration
+the same answers; while a monitor of any organization expects a code outside 200 to
+599, migrate_all names every one and migrates nothing, and the migration alone
 refuses in its schema; and it undoes."""
 
 from typing import Any
@@ -141,6 +142,45 @@ def test_new_monitors_expect_any_2xx_everywhere(behind):
 
 
 # --- refused -------------------------------------------------------------------------
+
+
+def test_a_monitor_expecting_1xx_in_any_organization_stops_every_schema(
+    behind, schemas_migrated
+):
+    acme, globex = behind
+    in_acme = monitors_in(acme, fine=200, hints=103)
+    in_globex = monitors_in(globex, processing=102, odd=600)
+
+    with pytest.raises(CommandError) as error:
+        call_command("migrate_all", "--no-input", verbosity=0)
+
+    assert str(error.value).splitlines() == [
+        "migrate_all changed nothing: this version refuses 3 monitors. Change or "
+        "delete each with the version that is running, then run it again (README, "
+        "Troubleshooting):",
+        f"  acme, monitor {in_acme['hints']}: {PROBLEM}",
+        f"  globex, monitor {in_globex['processing']}: {PROBLEM}",
+        f"  globex, monitor {in_globex['odd']}: {PROBLEM}",
+    ]
+    assert schemas_migrated == []
+    assert_still_behind(acme, globex)
+
+
+def test_the_preflight_alone_names_them_and_changes_nothing(behind, schemas_migrated):
+    acme, globex = behind
+    in_acme = monitors_in(acme, processing=102)
+    in_globex = monitors_in(globex, hints=103)
+
+    with pytest.raises(CommandError) as error:
+        call_command("migrate_all", "--preflight", verbosity=0)
+
+    assert str(error.value).startswith("migrate_all would migrate nothing:")
+    assert str(error.value).splitlines()[1:] == [
+        f"  acme, monitor {in_acme['processing']}: {PROBLEM}",
+        f"  globex, monitor {in_globex['hints']}: {PROBLEM}",
+    ]
+    assert schemas_migrated == []
+    assert_still_behind(acme, globex)
 
 
 def test_once_they_are_changed_every_schema_is_migrated(behind):
