@@ -21,7 +21,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -81,6 +81,7 @@ MONITOR_PAYLOAD = {
     "team_id": None,
 }
 OWNER_EMAIL = "owner@example.com"
+PUBLIC_SINCE = datetime(2000, 1, 1, tzinfo=UTC)
 TENANT_SLUGS = ("acme", "globex")
 # Each kept organization's schema in this process's test database.
 _schemas: dict[str, str] = {}
@@ -516,14 +517,17 @@ def create_monitor(
 ) -> Monitor:
     """A saved monitor: MONITOR_PAYLOAD with `fields` on top, in no team unless they
     give one (`team=`). What it adds: unless the test says otherwise its contact is
-    the default owner's membership, created if needed (None: nobody). It skips the
-    services' checks."""
+    the default owner's membership, created if needed (None: nobody), and a public
+    one has been public since PUBLIC_SINCE, before any incident a test opens. It
+    skips the services' checks."""
     if contact == "default":
         assert_in_acme("the default contact")
         contact = membership_of(default_owner())
     values = {**MONITOR_PAYLOAD, **fields}
     if "team" in fields:
         del values["team_id"]
+    if values.get("is_public"):
+        values.setdefault("public_since", PUBLIC_SINCE)
     return Monitor.objects.create(contact=contact, **values)
 
 

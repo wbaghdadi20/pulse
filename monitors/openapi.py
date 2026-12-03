@@ -516,10 +516,11 @@ status_retrieve = extend_schema(
     summary="The public status page",
     description=(
         "Each public monitor's state, uptime, share of checks run during "
-        "maintenance and p95 latency over 90 days, and its latest incidents. Needs "
-        "no token, and anyone may read it: a token sent along is not read. Not rate "
-        "limited. Kept for up to 15 s, unless the server is set otherwise; an "
-        "incident opened or resolved shows at once.\n\n"
+        "maintenance and p95 latency over 90 days, and its latest incidents "
+        "opened since it was last made public. Needs no token, and anyone may "
+        "read it: a token sent along is not read. Not rate limited. Kept for up "
+        "to 15 s, unless the server is set otherwise; an incident opened or "
+        "resolved shows at once.\n\n"
         "Send the `ETag` of your copy back in `If-None-Match`: while nothing has "
         "changed the answer is a `304` with no body.\n\n"
         "A page on any website may read it from a browser: every answer carries "

@@ -44,6 +44,9 @@ class Monitor(models.Model):
     url = models.CharField(max_length=2048, validators=[validate_http_url])
     # Shown on the public status page. Off unless someone turns it on.
     is_public = models.BooleanField(default=False)
+    # When it was last made public, null while private: the page lists only the
+    # incidents opened since, so none opened while it was private (docs/adr/0035).
+    public_since = models.DateTimeField(null=True, blank=True)
     method = models.CharField(max_length=4, choices=Method.choices, default=Method.GET)
     expected_status = models.PositiveSmallIntegerField(
         default=200, validators=[MinValueValidator(100), MaxValueValidator(599)]
@@ -87,6 +90,13 @@ class Monitor(models.Model):
             models.CheckConstraint(
                 condition=Q(interval_s__lte=MAX_INTERVAL_S),
                 name="ck_monitor_interval_at_most_day",
+            ),
+            # A writer that skips the services cannot make a public monitor whose
+            # page lists no incident, or a private one with a date.
+            models.CheckConstraint(
+                condition=Q(is_public=True, public_since__isnull=False)
+                | Q(is_public=False, public_since__isnull=True),
+                name="ck_monitor_public_since",
             ),
         ]
         indexes = [

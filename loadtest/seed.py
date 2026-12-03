@@ -8,8 +8,11 @@ owner with none, who never logs in. Every monitor has a check every 5 minutes fo
 last 30 days; the 20 public ones have 90 days, the window of the status page.
 """
 
+from datetime import timedelta
+
 from django.contrib.auth.hashers import make_password
 from django.db import connection, transaction
+from django.utils import timezone
 
 from accounts.models import User
 from monitors.models import Monitor
@@ -71,7 +74,10 @@ with transaction.atomic():
         public = [
             monitor.pk for monitor in monitors[:: len(monitors) // PUBLIC_MONITORS]
         ]
-        Monitor.objects.filter(pk__in=public).update(is_public=True)
+        # Public since before their incidents, which the status page then lists.
+        Monitor.objects.filter(pk__in=public).update(
+            is_public=True, public_since=timezone.now() - timedelta(days=91)
+        )
         with connection.cursor() as cursor:
             # ORDER BY the time, not the monitor: rows land in the table in the order a
             # running Pulse writes them, one monitor's checks scattered among the others'.
