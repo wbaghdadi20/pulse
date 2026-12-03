@@ -1,6 +1,6 @@
 # 29. Backups: a daily pg_dump of the whole database, kept a week, restored by make targets
 
-- Status: accepted, amended 2026-12-01 (after review), 2026-12-02 (sessions) and 2026-12-02 (teams: the locks of a dump)
+- Status: accepted, amended 2026-12-01 (after review), 2026-12-02 (sessions), 2026-12-02 (teams: the locks of a dump) and 2026-12-03 (invites)
 - Date: 2026-11-27 (Backups and a tried restore)
 
 ## Context
@@ -397,3 +397,50 @@ organization carry its teams with its monitors, as a test of the restore showed
 **When to revisit:** as above, with these numbers: raise the setting before the
 organizations near 3,200, or before the next tables per organization bring the
 count per organization up again.
+
+## Amended 2026-12-03: invites
+
+"Invites and role changes" ([ADR 0040](0040-invites-without-email.md)) adds a
+shared table, `invites` (an organization's invites, each naming the account that
+made it), and a column, `memberships.invited_by_id`.
+
+| An organization a restore of one organization brings back | Gives | Costs |
+| --- | --- | --- |
+| **Without its invites; the undo's delete of the organization takes those made since with it (`ON DELETE CASCADE`), and its delete of an account empties their `created_by_id` (`ON DELETE SET NULL`)** | an invite used or revoked after the dump never works again; `backup.py` unchanged | the pending invites from before the loss are gone: the owner and admins make them again |
+| With them | the pending invites come back | an invite revoked since works again until it expires, and `backup.py` gains a fourth table, its conflicts and its undo |
+
+`tests/orgs/test_backup_shared_tables.py` names `invites` as left out, and now
+accepts a reference the database empties (`DB_SET_NULL`) as well as one it
+deletes: neither stops the undo.
+
+`memberships.invited_by_id` travels with the memberships, which `backup.py` copies
+whole. It names an account that was a member of the organization when it invited,
+so that account is among the members' accounts the restore brings back, or it is
+null. A dump made before this release has no such column: `make restore-tenant`
+refuses it as from another version of Pulse, as for any change of a shared table's
+columns. For the 7 days the dumps are kept, restore such a dump whole, or wait for
+one made after the release.
+
+**A full restore** brings invites back as the dump had them: an invite revoked after
+the dump works again until it expires, at most 7 days after it was made, and one
+used since works again for the same person, whose membership the restore removed.
+A7 of the runbook says so: the owner and admins see the pending invites in `GET
+/t/<slug>/invites/` and revoke any they had revoked.
+
+A dump also locks `invites` and its sequence: `public` now holds 23 tables and
+sequences (counted in `pg_class`, against the 21 measured above), so a dump needs
+16 x organizations + 197 locks.
+
+### When to revisit
+
+- **A full restore of a dump younger than 7 days in production, or a revoked
+  invite reported working after one**: revoke every pending invite as a step of
+  A7, as `make end-sessions` ends the sessions.
+- **Owners ask for their pending invites after a restore of their organization**:
+  restore the invites not used or revoked since, which needs the running
+  database's view of them.
+- **Members can be removed** ("Remove, leave, rejoin, deactivate"): a membership's
+  `invited_by_id` may then name an account that is no member of the organization,
+  which `make restore-tenant` does not bring back, and the restore would fail on
+  the foreign key at commit. Bring back those accounts too, or empty the column
+  for accounts the database lacks.

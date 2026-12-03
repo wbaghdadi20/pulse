@@ -4,7 +4,8 @@
   comments in this pull request. Built, amended 2026-12-02 three times: the
   organization roles, one owner per organization, and the role table with its
   `Actor`; then the table applied to every monitor write, publishing and the
-  public page, and the seed; then the maintenance limits (below). The routes
+  public page, and the seed; then the maintenance limits (below). Amended
+  2026-12-03: the owner's own actions on people, with invites. The routes
   that manage teams and their people check their actions as they are built. The shape, two
   scopes (option A below), was decided by the project owner on 2026-12-01
   (question Q1 of the design); what a member in no team, a team member and a
@@ -550,3 +551,31 @@ cap, for a value stored before it (above).
 leads to extend maintenance more than once a week; a window ended and reopened
 within minutes more than once a month. A client refused for sending back an old
 end beyond 92 days: exempt the stored value in the serializer.
+
+## Amended 2026-12-03: the owner's own actions on people, built
+
+"Invites and role changes" ([ADR 0040](0040-invites-without-email.md)) adds four
+organization actions to `orgs/policy.py`, and with them the first difference
+between the owner's row and the admins':
+
+| Action | What it covers | Who |
+| --- | --- | --- |
+| `SEE_MEMBERS` | the member list and the pending invites | owner, admins |
+| `INVITE_MEMBER` | inviting a member, revoking a member's invite | owner, admins |
+| `INVITE_ADMIN` | inviting an admin, revoking an admin's invite | owner |
+| `SET_ADMIN` | promoting a member, demoting an admin | owner |
+
+`_OWNER_ONLY` holds the last two, and `ORGANIZATION_TABLE` gives admins every
+action but those; no team role holds any of the four. Revoking an invite takes the
+action of the role the invite gives, so whoever may make an invite may revoke it.
+Why one action per power and not one per verb: [ADR 0040](0040-invites-without-email.md).
+
+`members.require_again(caller, action)` reads the caller's membership again after
+the organization's row lock and checks the action on an `Actor` built from it, as
+the Decision above says of services that change people. The rows of
+`tests/orgs/test_policy.py` grow by four, and `tests/orgs/test_route_actions.py`
+calls the routes of organization actions once per kind of caller.
+
+**When to revisit**: as in ADR 0040 for invites; and when the owner's next own
+actions land (removing an admin, transferring ownership, deleting the
+organization), they join `_OWNER_ONLY`.

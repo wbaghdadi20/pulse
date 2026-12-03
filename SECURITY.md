@@ -4,7 +4,8 @@ Eight attacks on Pulse, each one tried against the running stack before it was f
 The outputs are copied from those runs. Decisions and their alternatives are in
 ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiting.md),
 [0027](docs/adr/0027-cors-for-the-status-api.md),
-[0028](docs/adr/0028-api-documentation.md) and [0030](docs/adr/0030-sessions.md).
+[0028](docs/adr/0028-api-documentation.md), [0030](docs/adr/0030-sessions.md) and,
+for invites, [0040](docs/adr/0040-invites-without-email.md).
 
 | # | Attack | Fixed by |
 | - | ------ | -------- |
@@ -259,7 +260,7 @@ Who may change what (the whole table, one row per action, is `orgs/policy.py`):
 
 | Who | May change |
 | --- | ---------- |
-| The owner, an admin | every monitor, in every team and in none. Admins equal the owner until the owner's own actions are built (inviting or promoting an admin, transferring ownership, deleting the organization) |
+| The owner, an admin | every monitor, in every team and in none; the organization's people: the member list, inviting members and revoking their invites. The owner alone invites an admin, revokes an admin's invite, promotes and demotes, each but revoking with a password typed in the last 5 minutes; transferring ownership and deleting the organization join these when built |
 | A team's lead | the team's monitors: as its members, and also deleting one, making one public or private, renaming a public one, opening an incident by hand on a public one |
 | A team's member | the team's monitors: create, change (every field but `is_public`, and the name while public), check now, open an incident by hand on one that is not public |
 | A member in no team | nothing: in effect a viewer |
@@ -331,6 +332,40 @@ opened before the window is open is not marked, so a window set during an outage
 does not hide the rest of it
 ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md), amended
 2026-12-02).
+
+**Since invites (2026-12-03): joining an organization.**
+[ADR 0040](docs/adr/0040-invites-without-email.md). Pulse sends no email: the
+owner or an admin makes an invite for one email and a role, gets a token once, and
+hands it over; the invitee signs up with it or, with an account, logs in and
+accepts it.
+
+- Who may invite whom, from `orgs/policy.py`: a member, the owner and admins; an
+  admin, the owner alone, with a recent password. A lead is a member of the
+  organization and may not; a member in no team neither. The invite's role is
+  never `owner` (`ck_invite_role`).
+- The token: 32 random bytes from `secrets`, 43 URL-safe characters, shown in
+  the answer that makes it only (`Cache-Control: no-store`), stored as its
+  sha256 (`uq_invite_token_hash`), sent in request bodies only, never in a URL,
+  so it is in no access log. It is in no log line, error or list:
+  `tests/orgs/test_invites.py` and `tests/orgs/test_joining.py` read every
+  captured log record for it and for its hash.
+- Expiry and reuse: it works 7 days and once. Using it locks the organization's
+  row, then reads the invite again: of two accepts at the same moment on two
+  connections, one joins and the other gets the 400
+  (`tests/orgs/test_invite_race.py`). A revoked invite stops at once; a demoted
+  admin's pending invites are revoked with the demotion.
+- Enumeration: making an invite answers the same, headers included, whether or
+  not the email has an account; a 409 comes only for an active member of this
+  organization, whom the inviter can list anyway. A token that is unknown, used,
+  revoked, expired or for another email answers one 400, the same bytes, at
+  sign-up and at accept. At sign-up a working token for an email that has an
+  account answers sign-up's 409, so the inviter, who holds the token, can learn
+  it; anyone can at plain `POST /signup` (_What is still open_).
+- The member list and the pending invites answer `Cache-Control: no-store`: no
+  browser cache keeps their emails.
+- What the invitee gets: the invite's role, in no team, so a new member reads
+  everything and changes nothing until a lead or an admin adds them to a team.
+  Their other organizations are untouched.
 
 Given away, on purpose: every member reads every monitor's URL and assertions and
 every roster; a refused change confirms, inside the organization only, that a
@@ -847,7 +882,7 @@ The logs are JSON on stdout and are read by whoever operates Pulse, so they must
 not become a second place where secrets live. Never logged: query strings,
 request headers (the `Authorization` token among them) and request bodies (the
 password on `/login`, `/reauth` and `/signup`, the refresh token on
-`/token/refresh`). The
+`/token/refresh`, an invite's token on `/signup` and `/invites/accept`). The
 line per request has the path only;
 monitors are logged by id; httpx's line per outgoing request, which has the full
 URL, is off. `tests/core/test_request_id.py` checks that a password, a token and a
@@ -954,6 +989,10 @@ A restore must not hand an organization's data or access to someone else
 | No API call deletes or deactivates an account | the Roles and members task brings deactivation; deleting an account comes later |
 | A client that refreshes twice at once logs itself out | strict reuse detection cannot tell that from a theft; clients must refresh one at a time ([ADR 0030](docs/adr/0030-sessions.md)) |
 | Signup answers 409 for a registered email | it reveals who has an account. Hiding that needs email verification |
+| An invite's token is the only proof | whoever holds the token and controls an account with the invite's email joins; nothing verifies that the invitee owns the email. The inviter carries the token to the person, and a token sent where others read it (a shared channel) can be used by them with that email ([ADR 0040](docs/adr/0040-invites-without-email.md)) |
+| Used, revoked and expired invites are kept | each keeps the invitee's email until the organization is deleted, as the record of who invited whom until audit recording keeps one |
+| After a full restore, an invite revoked since the dump works again | until it expires, at most 7 days after it was made; the runbook's A7 tells owners to check their pending invites ([ADR 0029](docs/adr/0029-backups.md), amended 2026-12-03) |
+| Nothing caps the invites of an organization | an owner or admin can make as many as the request limit of their address allows; no email is sent, so it costs only rows |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | A slug will be able to change hands once purging is built, and the API is addressed by slug | a person in an old `acme` and in a new one, with a script that kept only the slug, acts on the new one: not unauthorized (access is the caller's membership), but the wrong target. `GET /t/<slug>/` answers `organization_id`, and the README tells script authors to keep it and compare it before acting. Addresses by public id are later ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)) |
 | Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are the Limits task's |

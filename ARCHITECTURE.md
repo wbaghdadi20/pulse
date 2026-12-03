@@ -358,9 +358,9 @@ flowchart TB
         coreviews["<b>core/views.py</b><br/>[PublicAPIView]<br/>GET /health, GET /ready"]
         docs["<b>core/docs.py</b><br/>[drf-spectacular views]<br/>GET /schema, /docs (Swagger UI):<br/>public, rate limited,<br/>the page under a CSP"]
         openapi["<b>core/openapi.py, each app's openapi.py</b><br/>[drf-spectacular]<br/>extend_schema on every view method;<br/>shared errors (core), the slug (orgs);<br/>the generator over config/urls_schema.py"]
-        accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView, DRF APIView]<br/>POST /signup, POST /login,<br/>POST /token/refresh (public);<br/>POST /reauth, POST /logout, POST /logout/all,<br/>GET /me/sessions, DELETE /me/sessions/{id},<br/>GET /me/activity; RecentPassword (permissions.py)"]
+        accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView, DRF APIView]<br/>POST /signup (with an invite's token too), POST /login,<br/>POST /token/refresh (public);<br/>POST /reauth, POST /logout, POST /logout/all,<br/>GET /me/sessions, DELETE /me/sessions/{id},<br/>GET /me/activity; RecentPassword (permissions.py)"]
         views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller<br/>(orgs/permissions.py current_actor),<br/>shape the response; CORS on the status API"]
-        orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations, GET /t/{slug}/"]
+        orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations, POST /invites/accept,<br/>GET /t/{slug}/, the invites and members<br/>under it; Allows(action) by method"]
         teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /t/{slug}/teams/,<br/>GET /t/{slug}/teams/{id}/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
@@ -370,7 +370,8 @@ flowchart TB
     subgraph domain ["Domain: no HTTP in, no Celery in"]
         accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person<br/>besides those in use, 20 in all), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session, logout and ending<br/>a session, activity, deleting ended<br/>sessions and old events"]
         orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template; active_tenants.<br/>orgs/lookup.py: every lookup by slug or public id"]
-        orgmembers["<b>orgs/members.py</b><br/>active_membership (the session joined),<br/>memberships_of, add_member,<br/>require_active_member"]
+        orgmembers["<b>orgs/members.py</b><br/>active_membership (the session joined),<br/>memberships_of, add_member,<br/>require_active_member; members_of,<br/>lock_organization, require_again (the<br/>role read again after the lock), change_role"]
+        orginvites["<b>orgs/invites.py</b><br/>create, list and revoke invites; claim<br/>(a token's invite, once, under the<br/>organization's lock), join, accept_invite"]
         policy["<b>orgs/policy.py</b><br/>The role table in two scopes: Action,<br/>its Scope, Actor, allows, require.<br/>A member's team roles read once,<br/>when an action first needs them"]
         orgtemplate["<b>orgs/template.py</b><br/>The template schema: migrate_template,<br/>check_template; lock_for_clone (its lock<br/>shared, then the clone lock), clone_into<br/>(the schema, constraint names restored)"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
@@ -389,7 +390,7 @@ flowchart TB
 
     subgraph infra ["Infrastructure"]
         accmodels["<b>accounts/models.py</b><br/>[Django ORM, argon2]<br/>User: email and password hash;<br/>Session, RefreshToken, AccountEvent"]
-        orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization (objects.active(): those<br/>that can be served), Membership, in public"]
+        orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization (objects.active(): those<br/>that can be served), Membership, Invite,<br/>in public"]
         models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, Incident,<br/>Alert, in each organization's schema"]
         teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team, TeamMember (a membership id<br/>and a role), in each organization's schema"]
         clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>probe_client, webhook_client,<br/>redis_client"]
@@ -431,9 +432,15 @@ flowchart TB
     orgmembers --> accmodels
     orgservices -. "raises SlugTaken, InvalidSlug,<br/>OrganizationsBusy" .-> handler
     orgtemplate -. "raises TemplateNotReady" .-> handler
-    orgmembers -. "raises NotAnActiveMember" .-> handler
+    orgmembers -. "raises NotAnActiveMember,<br/>MemberNotFound, OwnerRoleFixed" .-> handler
     http --> orgviews
     orgviews --> orgmembers
+    orgviews --> orginvites
+    accservices -- "signup with an invite" --> orginvites
+    orginvites --> orgmembers
+    orginvites --> orgmodels
+    orgmembers -- "require(actor, action)" --> policy
+    orginvites -. "raises InvalidInvite, AlreadyAMember,<br/>InviteNotFound" .-> handler
     http --> teamviews
     teamviews --> teamservices
     teamservices --> teammodels
@@ -593,8 +600,8 @@ and "Rate limits per person"
 
 ## Data model
 
-`users`, `sessions`, `refresh_tokens`, `account_events`, `organizations` and
-`memberships` are in `public`. Every other table is in each organization's schema, and in the template
+`users`, `sessions`, `refresh_tokens`, `account_events`, `organizations`,
+`memberships` and `invites` are in `public`. Every other table is in each organization's schema, and in the template
 schema new organizations are cloned from. A tenant table may point at a shared
 one, by id and without a foreign key (`monitors.contact_id`,
 `team_members.membership_id`); a shared one never points into a tenant.
@@ -606,6 +613,9 @@ erDiagram
     SESSION ||--o{ REFRESH_TOKEN : "rotates"
     USER ||--o{ ACCOUNT_EVENT : "has"
     ORGANIZATION ||--o{ MEMBERSHIP : "has"
+    ORGANIZATION ||--o{ INVITE : "has"
+    USER |o--o{ INVITE : "made"
+    USER |o--o{ MEMBERSHIP : "invited"
     MEMBERSHIP |o--o{ MONITOR : "is the contact of, across schemas"
     MEMBERSHIP ||--o{ TEAM_MEMBER : "is in teams as, across schemas"
     TEAM ||--o{ TEAM_MEMBER : "has"
@@ -660,6 +670,19 @@ erDiagram
         bigint organization_id FK
         varchar role "owner, admin or member; one owner"
         timestamptz created_at
+        bigint invited_by_id FK "nullable, SET NULL: whose invite it joined by"
+    }
+    INVITE {
+        bigint id PK
+        bigint organization_id FK "ON DELETE CASCADE"
+        varchar email "lowercase"
+        varchar role "admin or member, never owner"
+        char token_hash UK "sha256 hex; the token is never stored"
+        bigint created_by_id FK "nullable, ON DELETE SET NULL"
+        timestamptz created_at
+        timestamptz expires_at "created_at plus 7 days"
+        timestamptz used_at "nullable; set once"
+        timestamptz revoked_at "nullable"
     }
     TEAM {
         bigint id PK
@@ -743,6 +766,7 @@ erDiagram
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
 | `memberships` | `ck_membership_role` check `owner`, `admin` or `member`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner (sign-up makes the first; at least one is the services' to keep) |
+| `invites`   | `uq_invite_token_hash` unique `(token_hash)`; `ck_invite_email_lowercase`; `ck_invite_role` check `admin` or `member`; indexes on `(organization_id)` and `(created_by_id)` | a token finds its invite by hash, and two invites never share one; an organization's pending invites; a demoted admin's pending invites, revoked |
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; index on `(session_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
@@ -764,7 +788,9 @@ erDiagram
 Nothing in `public` reaches into a tenant schema: deleting a user deletes their
 sessions, refresh tokens and account events (in the database: `ON DELETE
 CASCADE`, so an SQL `DELETE` does too), and would keep their memberships, with `user_id` set to null, their monitors, whose contact
-those memberships stay, and their places in teams. No API call deletes an account (Known limits). Deleting a
+those memberships stay, and their places in teams; the invites they made stay, with
+`created_by_id` emptied by the database, and the members they invited keep their
+membership with `invited_by_id` emptied. No API call deletes an account (Known limits). Deleting a
 monitor cascades to its checks, hourly sums, incidents and alerts. Deleting a team
 deletes its `team_members` rows in Postgres, and is refused while a monitor is in
 it. A session is
@@ -1219,6 +1245,48 @@ filter if it is ever built. Owners and admins never need
 their team roles; the organization table already allows them everything a team
 role could.
 
+### Joining with an invite (ADR 0040)
+
+Alice, owner of Acme, invites Dan; Dan has no account, so he signs up with the
+token. Erin, who has an account, would `POST /invites/accept` with it instead,
+logged in: the same `claim` and `join`, without the account's creation.
+
+```mermaid
+sequenceDiagram
+    actor Alice as Alice, owner of Acme
+    actor Dan
+    participant V as orgs and accounts views
+    participant AS as accounts.services
+    participant I as orgs.invites
+    participant M as orgs.members
+    participant DB as Postgres
+
+    Alice->>V: POST /t/acme/invites/ email dan, role member
+    Note over V: Allows(INVITE_MEMBER), then the body validated
+    V->>I: create_invite(caller, email, role, recent_password)
+    I->>DB: SELECT organization FOR UPDATE
+    I->>M: require_again: the caller's membership read again, INVITE_MEMBER checked
+    I->>DB: is the email an active member here? no: INSERT the invite with the token's sha256
+    V-->>Alice: 201 with the token, once, Cache-Control no-store
+    Alice-->>Dan: the token, by chat
+    Dan->>V: POST /signup email, password, invite_token
+    V->>AS: signup_by_invite(email, password, token)
+    AS->>I: claim(token, email), in a transaction
+    I->>DB: the invite's organization by the token's hash, then that organization FOR UPDATE
+    I->>DB: the invite again FOR UPDATE, pending only, and its email compared
+    alt unknown, used, revoked, expired or for another email
+        V-->>Dan: 400 invite_token not valid, the same bytes for each
+    else pending, for this email
+        AS->>DB: INSERT the account
+        AS->>I: join: INSERT the membership with the invite's role and invited_by, UPDATE the invite used
+        V-->>Dan: 201 with the account and Acme, role member, in no team
+    end
+```
+
+A second use of the token waits for the organization's lock, then finds the
+invite used: the 400. A demotion takes the same lock before it revokes the demoted
+admin's pending invites, so it never interleaves with a join.
+
 ### A check judged (ADR 0037)
 
 The probe only observes; `verdict.judge`, a pure function, decides, and the
@@ -1536,16 +1604,17 @@ table after them lists every record.
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034) |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
-| [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone |
+| [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone; amended 2026-12-03: an organization restored alone comes back without its invites |
 | [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
 | [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
-| [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; the routes that manage teams check their actions as they are built): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
+| [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; the routes that manage teams check their actions as they are built; amended 2026-12-03: the owner's own actions on people, inviting an admin, promoting and demoting): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight; then every member reading every monitor, and every change held to its action): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
 | [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built in part (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime |
 | [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built in part: status codes, causes and outcomes kept per hour for 91 days (built, measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance`; the counts read with `other` and names from `http.HTTPStatus` (planned) |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
+| [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch.
@@ -1598,9 +1667,10 @@ not on this branch.
 | A team member's maintenance is limited to 24 hours from the window's start, and anyone's to 92 days ahead | a longer window needs a lead, an admin or the owner, and renewing one does not get around it; a client move longer than 92 days needs its window renewed | accepted: ADR 0035, with the signal to raise it; pausing is later |
 | The maintenance limit stops mistakes, not a member set on silencing a monitor | a team member can end a window and open another, or change a monitor's URL, interval or expected status instead | accepted (ADR 0035); what will show such a silence, the audit trail and the public `maintenance` state, is planned |
 | No API call creates a team or adds someone to one | teams are read only; one can be made from the shell (README, _Teams_) | "Team leads and team members" |
+| An invite's token is the only proof that the invitee is who the inviter meant | whoever holds the token and controls an account with its email joins; nothing verifies the email | accepted: Pulse sends no email (ADR 0040, SECURITY.md); an email system is the signal to verify it |
 | `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's claim gives up after 1 s, `migrate_all` after 5 s and the roll-up after 1 s (ADR 0029), but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | the Reliability task: a lock timeout on the worker's connections, or the tick on its own queue |
 | Backups are daily `pg_dump`s on the same disk | a restore loses up to a day of writes; locally a lost disk takes the dumps too | accepted: production copies them elsewhere (README, _Backups_); WAL archiving is a research note (ADR 0029) |
-| A dump holds a lock on every table and sequence | 16 per organization and 195 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 3,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
+| A dump holds a lock on every table and sequence | 16 per organization and 197 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 3,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
 | Nobody outside Docker is told when dumps fail | `backup` turns unhealthy from a failed dump until one succeeds, or after two intervals without a dump, and restarts if it stops; nothing watches either | until a monitor of the host exists (ADR 0029, amended 2026-12-01) |
 | A dump is told from another stack's by its name only | its prefix is `POSTGRES_DB`, `pulse` everywhere: a development dump imported on the production host would be restored there | until a second environment's dumps can reach the host (ADR 0029, amended 2026-12-01); `make restore-check` names every organization in the dump first |
 
