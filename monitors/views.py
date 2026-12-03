@@ -26,6 +26,7 @@ from .models import Monitor
 from .serializers import (
     IncidentSerializer,
     MonitorCreateSerializer,
+    MonitorListQuerySerializer,
     MonitorSerializer,
     UptimeQuerySerializer,
 )
@@ -58,12 +59,16 @@ class MonitorListView(APIView):
 
     @openapi.monitors_list
     def get(self, request: Request) -> Response:
+        query = MonitorListQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
         paginator: AfterIdPagination | DefaultPagination = (
             AfterIdPagination()
             if "after" in request.query_params
             else DefaultPagination()
         )
-        monitors = services.list_monitors(current_membership(request))
+        monitors = services.list_monitors(
+            current_membership(request), query.validated_data.get("team")
+        )
         page = paginator.paginate_queryset(monitors, request, view=self)
         return paginator.get_paginated_response(MonitorSerializer(page, many=True).data)
 

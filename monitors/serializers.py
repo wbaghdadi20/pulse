@@ -12,6 +12,7 @@ from teams.serializers import TeamSummarySerializer
 
 from . import ssrf
 from .models import Check, Incident, Monitor
+from .services import NO_TEAM
 
 
 # The JSON object services._monitors() builds in SQL.
@@ -206,6 +207,29 @@ class MonitorCreateSerializer(MonitorSerializer):
 
     class Meta(MonitorSerializer.Meta):
         fields = [*MonitorSerializer.Meta.fields, "team_id"]
+
+
+# At most 19 digits: a bigint's, and int() refuses more than 4,300.
+TEAM_FILTER = rf"^(?:[0-9]{{1,19}}|{NO_TEAM})$"
+NOT_A_TEAM_FILTER = f"A team's id, or {NO_TEAM}."
+
+
+class MonitorListQuerySerializer(serializers.Serializer[Any]):
+    """Validates the query string of GET /monitors/."""
+
+    # allow_blank: DRF reads an empty value in a query string as no value at all,
+    # and `?team=` would list every monitor.
+    team = serializers.RegexField(
+        TEAM_FILTER,
+        required=False,
+        allow_blank=True,
+        error_messages={"invalid": NOT_A_TEAM_FILTER},
+    )
+
+    def validate_team(self, value: str) -> int | str:
+        if not value:
+            raise serializers.ValidationError(NOT_A_TEAM_FILTER)
+        return value if value == NO_TEAM else int(value)
 
 
 class IncidentSerializer(serializers.ModelSerializer[Incident]):

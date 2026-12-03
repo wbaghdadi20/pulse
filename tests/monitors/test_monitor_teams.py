@@ -1,5 +1,5 @@
-"""A monitor's team, or none: required when a monitor is created (null allowed), and
-in every answer with the monitor's contact."""
+"""A monitor's team, or none: required when a monitor is created (null allowed), in
+every answer with the monitor's contact, and a filter of the list."""
 
 import pytest
 from django.db import IntegrityError, connection, transaction
@@ -13,6 +13,7 @@ from tests.conftest import (
     MONITOR_PAYLOAD,
     contact_problems,
     create_monitor,
+    create_team,
 )
 
 pytestmark = pytest.mark.django_db
@@ -157,3 +158,72 @@ def test_team_and_contact_come_with_the_monitors_query(
         rows = api.get("/monitors/?limit=100").json()["results"]
 
     assert all(row["contact"]["email"] for row in rows)
+
+
+# --- the filter ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def three(team) -> dict[str, Monitor]:
+    payroll = create_team("Payroll")
+    return {
+        "erp": create_monitor(name="erp", team=team),
+        "payroll": create_monitor(name="payroll", team=payroll),
+        "website": create_monitor(name="website"),
+    }
+
+
+@pytest.mark.parametrize("pages", ["", "&after=0"], ids=["offset", "keyset"])
+def test_team_lists_that_teams_monitors_and_none_those_in_no_team(
+    api, team, three, pages
+):
+    def names(query: str) -> list[str]:
+        return [row["name"] for row in api.get(f"/monitors/{query}").json()["results"]]
+
+    assert names(f"?team={team.pk}{pages}") == ["erp"]
+    assert names(f"?team=none{pages}") == ["website"]
+    assert names(f"?{pages.lstrip('&')}") == ["erp", "payroll", "website"]
+
+
+def test_the_count_of_monitors_in_no_team_is_the_filters_count(api, three):
+    assert api.get("/monitors/?team=none").json()["count"] == 1
+
+
+def test_a_team_with_no_monitors_lists_none(api, three):
+    empty = create_team("Empty")
+
+    assert api.get(f"/monitors/?team={empty.pk}").json()["count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        ("999999", "No team of this organization has this id."),
+        ("x", "A team's id, or none."),
+        ("", "A team's id, or none."),
+        ("9" * 19, "No team of this organization has this id."),
+        ("9" * 20, "A team's id, or none."),
+        ("9" * 5000, "A team's id, or none."),
+        ("None", "A team's id, or none."),
+        ("-1", "A team's id, or none."),
+    ],
+)
+def test_a_team_that_is_not_one_is_a_400_on_team(api, value, error):
+    response = api.get(f"/monitors/?team={value}")
+
+    assert (response.status_code, response.json()) == (400, {"team": [error]})
+
+
+@pytest.mark.parametrize("count", [1, 20])
+def test_listing_a_teams_monitors_takes_five_queries_however_many(
+    api, team, django_assert_num_queries, count
+):
+    """The four of the plain list (tests/monitors/test_latest_check.py), and the team
+    looked up first: an id that is no team is a 400, not an empty page."""
+    for n in range(count):
+        create_monitor(name=f"m{n}", team=team)
+
+    with django_assert_num_queries(5):
+        rows = api.get(f"/monitors/?team={team.pk}&limit=100").json()["results"]
+
+    assert [row["team"]["name"] for row in rows] == ["ERP"] * count

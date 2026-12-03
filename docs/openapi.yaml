@@ -1199,9 +1199,10 @@ paths:
     get:
       operationId: monitors_list
       description: 'The monitors whose contact you are in this organization, by id,
-        each with its team and latest check. Two kinds of page: without `after` (`limit`
-        and `offset`, or nothing) the answer has `count`, `next`, `previous` and `results`;
-        with `after`, only `next` and `results`. Follow `next` until it is null.'
+        each with its team and latest check; with `team`, those of one team, or those
+        in none. Two kinds of page: without `after` (`limit` and `offset`, or nothing)
+        the answer has `count`, `next`, `previous` and `results`; with `after`, only
+        `next` and `results`. Follow `next` until it is null.'
       summary: List your monitors
       parameters:
       - in: path
@@ -1220,6 +1221,20 @@ paths:
           Acme:
             value: acme
             summary: acme
+      - in: query
+        name: team
+        schema:
+          type: string
+          pattern: ^(?:[0-9]{1,19}|none)$
+        description: 'A team''s id: that team''s monitors only. `none`: the monitors
+          in no team, the organization''s own.'
+        examples:
+          ATeam:
+            value: '3'
+            summary: a team
+          InNoTeam:
+            value: none
+            summary: in no team
       - in: query
         name: limit
         schema:
@@ -1322,12 +1337,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/FieldErrors'
               examples:
+                BadTeam:
+                  value:
+                    team:
+                    - A team's id, or none.
+                  summary: bad team
+                UnknownTeam:
+                  value:
+                    team:
+                    - No team of this organization has this id.
+                  summary: unknown team
                 BadAfter:
                   value:
                     after:
                     - Must be the id of the last row seen, or 0 to start.
                   summary: bad after
-          description: '`after` is not a number of 0 or more.'
+          description: '`team` is neither a team''s id nor `none`, or no team of this
+            organization has that id; or `after` is not a number of 0 or more.'
         '401':
           headers:
             WWW-Authenticate:
