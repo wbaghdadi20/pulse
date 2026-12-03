@@ -6,13 +6,16 @@ import pytest
 from accounts.models import User
 from monitors import services
 from monitors.models import Monitor
-from orgs.errors import NotAnActiveMember
+from orgs.errors import NotAnActiveMember, RoleNotAllowed
 from orgs.members import require_active_member
 from orgs.models import Membership, Organization
+from orgs.policy import Actor
+from teams.models import TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
     contact_problems,
     create_monitor,
+    create_team,
     membership_of,
     use_public,
 )
@@ -31,37 +34,40 @@ def gina(globex) -> Membership:
 
 
 def test_the_contact_can_be_an_active_member_of_its_organization(alice):
-    monitor = services.create_monitor(alice, {**MONITOR_PAYLOAD})
+    monitor = services.create_monitor(Actor.of(alice), {**MONITOR_PAYLOAD})
 
     assert monitor.contact == alice
     assert contact_problems() == []
 
 
 def test_the_contact_is_the_same_in_a_team_or_in_none(alice, team):
-    in_team = services.create_monitor(alice, {**MONITOR_PAYLOAD, "team_id": team.pk})
-    in_none = services.create_monitor(alice, {**MONITOR_PAYLOAD, "name": "own"})
+    by_alice = Actor.of(alice)
+    in_team = services.create_monitor(by_alice, {**MONITOR_PAYLOAD, "team_id": team.pk})
+    in_none = services.create_monitor(by_alice, {**MONITOR_PAYLOAD, "name": "own"})
 
     assert (in_team.team, in_team.contact) == (team, alice)
     assert (in_none.team, in_none.contact) == (None, alice)
     assert contact_problems() == []
 
 
-def test_a_monitor_can_have_no_contact(db):
-    assert services.create_monitor(None, {**MONITOR_PAYLOAD}).contact is None
+def test_a_monitor_created_with_a_key_has_no_contact(db):
+    key = Actor(Membership.Role.ADMIN, {}, membership_id=None, key_id=1)
+
+    assert services.create_monitor(key, {**MONITOR_PAYLOAD}).contact is None
     assert contact_problems() == []
 
 
 def test_a_member_of_another_organization_cannot_be_the_contact(gina):
     with pytest.raises(NotAnActiveMember):
-        services.create_monitor(gina, {**MONITOR_PAYLOAD})
+        services.create_monitor(Actor.of(gina), {**MONITOR_PAYLOAD})
     assert not Monitor.objects.exists()
 
 
 def test_the_contact_cannot_become_a_member_of_another_organization(alice, gina):
-    monitor = services.create_monitor(alice, {**MONITOR_PAYLOAD})
+    monitor = services.create_monitor(Actor.of(alice), {**MONITOR_PAYLOAD})
 
     with pytest.raises(NotAnActiveMember) as refused:
-        services.update_monitor(monitor, {"contact": gina})
+        services.update_monitor(Actor.of(alice), monitor, {"contact": gina})
     monitor.refresh_from_db()
     assert monitor.contact == alice
     assert refused.value.field == "contact"
@@ -121,3 +127,20 @@ def test_a_deleted_account_stays_the_contact_and_its_monitors_are_checked(
     assert membership.user_id is None
     assert Monitor.objects.get(pk=monitor.pk).contact_id == membership.pk
     assert services.claim_due_monitors() == [(monitor.pk, monitor.interval_s)]
+
+
+def test_setting_the_contact_is_a_leads_of_the_monitors_team(alice, acme):
+    """No route sets it yet ("Assign, release, transfer ownership"); the service
+    already asks for SET_CONTACT."""
+    dan, erin = (
+        membership_of(User.objects.create_user(f"{name}@example.com"), acme)
+        for name in ("dan", "erin")
+    )
+    erp = create_team("ERP", {dan: TeamRole.MEMBER, erin: TeamRole.LEAD})
+    monitor = create_monitor(alice, team=erp)
+
+    with pytest.raises(RoleNotAllowed):
+        services.update_monitor(Actor.of(dan), monitor, {"contact": dan})
+    services.update_monitor(Actor.of(erin), monitor, {"contact": dan})
+
+    assert Monitor.objects.get().contact == dan

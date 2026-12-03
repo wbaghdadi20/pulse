@@ -1,7 +1,9 @@
 """The tenancy test. Every tenant route, with every method it allows, is called as an
 active member of acme, as a member of globex only, and as a person in no
 organization: only the member gets anything but 404, and the status API answers all
-three. Every public route is called by the same three, and no answer shows another
+three. A fourth caller, a member of acme in no team, reads what the member reads and
+gets 403 on every unsafe method but those in READER_MAY_CHANGE (docs/adr/0036).
+Every public route is called by the same callers, and no answer shows another
 organization's slug, name, members or monitors. Every call comes from a page on
 another website, and only the status API answers it with CORS headers.
 
@@ -44,6 +46,12 @@ from tests.conftest import (
 pytestmark = pytest.mark.django_db
 
 METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
+UNSAFE = {"post", "put", "patch", "delete"}
+# Unsafe tenant routes a member in no team may call: leaving a team, stepping down
+# as a monitor's contact, personal destinations. Each added by the work that builds
+# it, with its route.
+READER_MAY_CHANGE: set[tuple[str, str]] = set()
+REFUSED = {"detail": "Your role does not allow this.", "code": "role_not_allowed"}
 NOT_FOUND = {"detail": "Not found."}
 PASSWORD = "a long passphrase for the tenancy test"
 # Every caller sends it, as a script on another website would.
@@ -182,12 +190,14 @@ class Caller:
     slugs: set[str]  # the organizations they are an active member of
 
 
-def caller(name: str, *orgs: Organization) -> Caller:
-    """A person logged in, a member of `orgs`. Each call is rolled back, so their
-    refresh token works in every one."""
+def caller(
+    name: str, *orgs: Organization, role: Membership.Role = Membership.Role.OWNER
+) -> Caller:
+    """A person logged in, with `role` in each of `orgs`. Each call is rolled back,
+    so their refresh token works in every one."""
     user = User.objects.create_user(f"{name}@example.com", password=PASSWORD)
     for org in orgs:
-        membership_of(user, org)
+        membership_of(user, org, role=role)
     issued = accounts.start_session(user)
     client = APIClient()
     client.credentials(
@@ -198,7 +208,13 @@ def caller(name: str, *orgs: Organization) -> Caller:
 
 @pytest.fixture
 def callers(acme, globex) -> list[Caller]:
-    return [caller("member", acme), caller("other", globex), caller("nobody")]
+    """The member is acme's owner; the reader a member of acme in no team."""
+    return [
+        caller("member", acme),
+        caller("other", globex),
+        caller("nobody"),
+        caller("reader", acme, role=Membership.Role.MEMBER),
+    ]
 
 
 @pytest.fixture
@@ -372,6 +388,18 @@ def sends_cors(name: str, slug: str | None) -> bool:
     return name in CORS_ROUTES and slug is not None
 
 
+def expected_by(
+    caller: Caller, case: Case, name: str, method: str, slug: str | None
+) -> int:
+    if case.public or caller.name == "member":
+        return case.member
+    if caller.name != "reader" or slug is None:
+        return 404
+    if method in UNSAFE and (name, method) not in READER_MAY_CHANGE:
+        return 403
+    return case.member
+
+
 def problems_with(
     urlconf: str,
     cases: dict[tuple[str, str], Case],
@@ -406,11 +434,13 @@ def problems_with(
                 caller.client, method, paths[name], filled(case.body, caller)
             )
             gets = f"{name} {method.upper()} as {caller.name}"
-            expected = case.member if case.public or caller.name == "member" else 404
+            expected = expected_by(caller, case, name, method, slug)
             if (cors := cors_headers(response)) and not sends_cors(name, slug):
                 problems.append(f"{gets} sends {cors}")
             if response.status_code != expected:
                 problems.append(f"{gets}: {response.status_code}, not {expected}")
+            elif expected == 403 and response.json() != REFUSED:
+                problems.append(f"{gets}: {response.json()}, not {REFUSED}")
             elif expected == 404 and method != "head" and response.json() != NOT_FOUND:
                 problems.append(f"{gets}: {response.json()}, not {NOT_FOUND}")
             elif expected == 404 and slug:

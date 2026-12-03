@@ -41,16 +41,21 @@ def memberships_of(user: User) -> QuerySet[Membership]:
     )
 
 
-def require_active_member(membership_id: int) -> None:
-    """Refuse a membership that is not active in the organization the connection is in.
+def require_active_member(membership_id: int) -> Membership:
+    """The membership, with its user and organization, if it is active in the
+    organization the connection is in; NotAnActiveMember otherwise.
 
     Tenant rows reference memberships without a database constraint (no foreign key
     crosses schemas), so every service that stores one calls this first.
     """
-    if (
-        not in_organization()
-        or not Membership.objects.active()
+    membership = (
+        Membership.objects.active()
+        .select_related("user", "organization")
         .filter(pk=membership_id, organization__schema_name=current_schema())
-        .exists()
-    ):
+        .first()
+        if in_organization()
+        else None
+    )
+    if membership is None:
         raise NotAnActiveMember(membership_id)
+    return membership

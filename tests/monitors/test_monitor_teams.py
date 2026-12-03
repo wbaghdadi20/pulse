@@ -8,6 +8,7 @@ from core.db import violated_constraint
 from monitors import services
 from monitors.models import Monitor
 from monitors.serializers import MonitorSerializer
+from orgs.policy import Actor
 from teams.models import Team
 from tests.conftest import (
     MONITOR_PAYLOAD,
@@ -98,9 +99,11 @@ def test_a_team_deleted_after_it_was_read_fails_the_insert_not_the_commit(
     assert not Monitor.objects.exists()
 
 
-def test_only_the_team_foreign_key_is_checked_at_once(team):
+def test_only_the_team_foreign_key_is_checked_at_once(team, membership):
     """A check naming no monitor is still refused at the commit only, as before."""
-    services.create_monitor(None, {**MONITOR_PAYLOAD, "team_id": team.pk})
+    services.create_monitor(
+        Actor.of(membership), {**MONITOR_PAYLOAD, "team_id": team.pk}
+    )
     with connection.cursor() as cursor:
         cursor.execute(
             "INSERT INTO checks (monitor_id, checked_at, outcome, latency_ms)"

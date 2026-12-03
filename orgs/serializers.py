@@ -50,6 +50,14 @@ class MembershipSerializer(serializers.ModelSerializer[Membership]):
         model = Membership
         fields = ["organization_id", "slug", "name", "role"]
         read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            "role": {
+                "help_text": "Yours there. `owner`, one per organization, and "
+                "`admin`: every monitor and team. `member`: reads everything, and "
+                "changes the monitors of the teams they are in, by their role in "
+                "each (`GET /t/<slug>/teams/<id>/`)."
+            }
+        }
 
 
 class OrganizationSerializer(MembershipSerializer):

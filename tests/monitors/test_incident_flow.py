@@ -12,7 +12,8 @@ from django.utils import timezone
 from monitors import incidents, services
 from monitors.incidents import Action
 from monitors.models import Alert, Check, Incident, Monitor
-from tests.conftest import MONITOR_PAYLOAD, create_monitor
+from orgs.policy import Actor
+from tests.conftest import MONITOR_PAYLOAD, create_monitor, default_owner, membership_of
 
 pytestmark = pytest.mark.django_db
 
@@ -140,10 +141,15 @@ def test_thresholds_come_from_settings(monitor, fake_check, settings):
 # --- maintenance windows -----------------------------------------------------------
 
 
+def owner() -> Actor:
+    """acme's owner, who may change every monitor."""
+    return Actor.of(membership_of(default_owner()))
+
+
 def in_maintenance(monitor):
     """Opens a window, as a PATCH of maintenance_until does: from now on."""
     services.update_monitor(
-        monitor, {"maintenance_until": timezone.now() + timedelta(hours=1)}
+        owner(), monitor, {"maintenance_until": timezone.now() + timedelta(hours=1)}
     )
 
 
@@ -269,7 +275,7 @@ def test_failures_on_both_sides_of_a_window_do_not_join_when_m_is_above_n(
 def test_a_window_ended_early_also_takes_n_failures_after_it(monitor, fake_check):
     in_maintenance(monitor)
     check(monitor, fake_check, 2, ok=False)
-    services.update_monitor(monitor, {"maintenance_until": None})
+    services.update_monitor(owner(), monitor, {"maintenance_until": None})
 
     check(monitor, fake_check, 2, ok=False)
     assert not open_incidents(monitor).exists()
@@ -284,7 +290,7 @@ def test_moving_the_end_keeps_an_outage_from_before_the_window_judged(
     check(monitor, fake_check, 3, ok=False)
     in_maintenance(monitor)
     services.update_monitor(
-        monitor, {"maintenance_until": timezone.now() + timedelta(hours=3)}
+        owner(), monitor, {"maintenance_until": timezone.now() + timedelta(hours=3)}
     )
 
     check(monitor, fake_check, 2, ok=True)
@@ -300,7 +306,7 @@ def test_moving_the_end_keeps_an_incident_opened_in_the_window_waiting(
     in_maintenance(monitor)
     planned = services.open_incident_for(monitor, cause="database upgrade")
     services.update_monitor(
-        monitor, {"maintenance_until": timezone.now() + timedelta(hours=3)}
+        owner(), monitor, {"maintenance_until": timezone.now() + timedelta(hours=3)}
     )
 
     check(monitor, fake_check, 3, ok=True)
@@ -332,7 +338,7 @@ def test_a_monitor_created_in_maintenance_marks_its_checks_and_opens_nothing(
     fake_check,
 ):
     created = services.create_monitor(
-        None,
+        owner(),
         {
             **MONITOR_PAYLOAD,
             "name": "fresh",
@@ -364,7 +370,7 @@ def test_a_window_ended_while_the_probe_ran_leaves_the_check_unmarked(
 ):
     in_maintenance(monitor)
     loaded_before = Monitor.objects.get(pk=monitor.pk)
-    services.update_monitor(monitor, {"maintenance_until": None})
+    services.update_monitor(owner(), monitor, {"maintenance_until": None})
 
     check(loaded_before, fake_check, 1, ok=False)
 

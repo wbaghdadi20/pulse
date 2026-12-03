@@ -1,11 +1,12 @@
 """Business logic for monitors.
 
 No HTTP in here: views and Celery tasks call the same functions.
-Convention: get_monitor() turns an id and the caller's membership into a monitor
-(or raises MonitorNotFound); every other function takes the monitor itself. It is
-the one place a request reaches a monitor through, so it is the one place the
-caller's access is checked. Everything here runs in the current organization's
-schema: other organizations' monitors are not in reach at all.
+Convention: every read starts from _monitors(caller), and get_monitor() turns an id
+into a monitor (or raises MonitorNotFound). Every service that changes a monitor
+takes the actor first and checks its own action against the monitor's team before
+writing (orgs/policy.py, docs/adr/0036); the scheduled check and incident rules
+take no actor. Everything here runs in the current organization's schema: other
+organizations' monitors are not in reach at all.
 """
 
 from datetime import datetime, timedelta
@@ -31,8 +32,9 @@ from django.utils import timezone
 from psycopg import sql
 
 from core.db import violated_constraint
+from orgs import policy
 from orgs.members import require_active_member
-from orgs.models import Membership
+from orgs.policy import Action, Actor
 from teams.errors import UnknownTeam
 from teams.services import given_team
 
@@ -63,9 +65,10 @@ class CheckResult(TypedDict):
     error_type: str | None
 
 
-def _monitors(caller: Membership) -> QuerySet[Monitor]:
-    """The monitors whose contact is the caller, each with its team, its contact and
-    its newest check as `latest_check`, in one query.
+def _monitors(caller: Actor) -> QuerySet[Monitor]:
+    """Every monitor of the organization, whoever asks (docs/adr/0036): the one place
+    a per-team "members only" switch would filter. Each with its team, its contact
+    and its newest check as `latest_check`, in one query.
 
     A correlated subquery builds the check as a JSON object. With LIMIT 1 over the
     (monitor_id, checked_at) index it reads one index entry per monitor.
@@ -83,15 +86,13 @@ def _monitors(caller: Membership) -> QuerySet[Monitor]:
             )
         )[:1]
     )
-    return (
-        Monitor.objects.filter(contact=caller)
-        .select_related("team", "contact__user", "contact__organization")
-        .annotate(latest_check=Subquery(newest_check))
-    )
+    return Monitor.objects.select_related(
+        "team", "contact__user", "contact__organization"
+    ).annotate(latest_check=Subquery(newest_check))
 
 
 def list_monitors(
-    caller: Membership, team: int | Literal["none"] | None = None
+    caller: Actor, team: int | Literal["none"] | None = None
 ) -> QuerySet[Monitor]:
     """`team`: a team's id, NO_TEAM for the monitors in none, None for every one."""
     monitors = _monitors(caller)
@@ -103,26 +104,31 @@ def list_monitors(
     return monitors.order_by("id")
 
 
-def get_monitor(pk: int, caller: Membership) -> Monitor:
-    """A monitor whose contact is someone else is "not found", exactly like one that
-    does not exist: a different answer would confirm the id is in use."""
+def get_monitor(pk: int, caller: Actor) -> Monitor:
     try:
         return _monitors(caller).get(pk=pk)
     except Monitor.DoesNotExist:
         raise MonitorNotFound(pk) from None
 
 
-def create_monitor(caller: Membership | None, data: dict[str, Any]) -> Monitor:
+def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
     """`data` names its team, `team_id`: a team's id, or None for the organization's
-    own monitor. The caller is its contact."""
-    if caller is not None:
-        require_active_member(caller.pk)
+    own monitor, checked before the actor's right to create there. The actor's
+    membership is its contact; a key's monitor has none."""
+    contact = (
+        None
+        if actor.membership_id is None
+        else require_active_member(actor.membership_id)
+    )
     fields = _with_window_start(dict(data), None)
     team_id = fields.pop("team_id")
     with transaction.atomic():
         _team_foreign_key_immediate()
         team = None if team_id is None else given_team(team_id, "team_id")
-        monitor = Monitor(contact=caller, team=team, **fields)
+        policy.require(actor, Action.CREATE_MONITOR, team_id)
+        monitor = Monitor(contact=contact, team=team, **fields)
+        if monitor.is_public:
+            policy.require(actor, Action.PUBLISH_MONITOR, team_id)
         _save(monitor)
     if monitor.is_public:
         status_page.invalidate()
@@ -142,15 +148,18 @@ def _team_foreign_key_immediate() -> None:
         )
 
 
-def update_monitor(monitor: Monitor, changes: dict[str, Any]) -> Monitor:
-    contact = changes.get("contact")
-    if contact is not None:
-        require_active_member(contact.pk)
-    changes = _with_window_start(changes, monitor)
-    was_public = monitor.is_public
-    for field, value in changes.items():
-        setattr(monitor, field, value)
-    _save(monitor, update_fields=list(changes))
+def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> Monitor:
+    with transaction.atomic():
+        _read_again_locked(monitor)
+        _require_to_change(actor, monitor, changes)
+        contact = changes.get("contact")
+        if contact is not None:
+            require_active_member(contact.pk)
+        changes = _with_window_start(changes, monitor)
+        was_public = monitor.is_public
+        for field, value in changes.items():
+            setattr(monitor, field, value)
+        _save(monitor, update_fields=list(changes))
     # A monitor made private must leave the page now, not when the cache expires.
     if was_public or monitor.is_public:
         status_page.invalidate()
@@ -173,10 +182,74 @@ def _with_window_start(
     return {**changes, "maintenance_started_at": timezone.now()}
 
 
-def delete_monitor(monitor: Monitor) -> None:
-    monitor.delete()  # its checks and incidents go too (on_delete=CASCADE)
+def _require_to_change(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> None:
+    team = monitor.team_id
+    policy.require(actor, Action.CHANGE_MONITOR, team)
+    if _changes_the_public_page(monitor, changes):
+        policy.require(actor, Action.PUBLISH_MONITOR, team)
+    if "contact" in changes:
+        policy.require(actor, Action.SET_CONTACT, team)
+
+
+def _changes_the_public_page(monitor: Monitor, changes: dict[str, Any]) -> bool:
+    """Made public or private, or renamed while public: text the page shows."""
+    if changes.get("is_public", monitor.is_public) != monitor.is_public:
+        return True
+    return monitor.is_public and changes.get("name", monitor.name) != monitor.name
+
+
+def delete_monitor(actor: Actor, monitor: Monitor) -> None:
+    with transaction.atomic():
+        _read_again_locked(monitor)
+        policy.require(actor, Action.DELETE_MONITOR, monitor.team_id)
+        monitor.delete()  # its checks and incidents go too (on_delete=CASCADE)
     if monitor.is_public:
         status_page.invalidate()
+
+
+def check_monitor_now(actor: Actor, monitor: Monitor) -> CheckResult:
+    policy.require(actor, Action.CHECK_MONITOR, monitor.team_id)
+    return check_monitor(monitor)
+
+
+def open_incident_by_hand(
+    actor: Actor,
+    monitor: Monitor,
+    cause: str = "",
+    kind: str = Incident.Kind.AVAILABILITY,
+) -> Incident:
+    """The monitor's row is locked first: published meanwhile, the cause would be
+    text on the public page, and needs PUBLISH_MONITOR."""
+    with transaction.atomic():
+        _read_again_locked(monitor)
+        policy.require(actor, Action.OPEN_INCIDENT, monitor.team_id)
+        if monitor.is_public:
+            policy.require(actor, Action.PUBLISH_MONITOR, monitor.team_id)
+        return open_incident_for(monitor, cause=cause, kind=kind)
+
+
+_GUARDED = (
+    "team_id",
+    "is_public",
+    "name",
+    "maintenance_until",
+    "maintenance_started_at",
+)
+
+
+def _read_again_locked(monitor: Monitor) -> None:
+    """Read what decides who may change the monitor again, locking its row until
+    the transaction ends: a change waits for, or is judged on, any other one."""
+    current = (
+        Monitor.objects.select_for_update(no_key=True)
+        .filter(pk=monitor.pk)
+        .values(*_GUARDED)
+        .first()
+    )
+    if current is None:
+        raise MonitorNotFound(monitor.pk)
+    for field, value in current.items():
+        setattr(monitor, field, value)
 
 
 def claim_due_monitors(now: datetime | None = None) -> list[tuple[int, int]]:

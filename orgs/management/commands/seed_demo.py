@@ -9,6 +9,7 @@ from monitors import services as monitors
 from monitors.models import Monitor
 from orgs import lookup, members, services
 from orgs.models import Membership
+from orgs.policy import Actor
 
 # Development only: these accounts and passwords are in the repository.
 ORGANIZATIONS = [
@@ -71,5 +72,5 @@ class Command(BaseCommand):
     def _monitors(self, owner: Membership) -> None:
         for fields in DEMO_MONITORS:
             if not Monitor.objects.filter(name=fields["name"]).exists():
-                monitors.create_monitor(owner, dict(fields))
+                monitors.create_monitor(Actor.of(owner), dict(fields))
                 self.stdout.write(f"  monitor {fields['name']!r}")
