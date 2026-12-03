@@ -1096,7 +1096,7 @@ paths:
     get:
       operationId: status_retrieve
       description: |-
-        Each public monitor's state, uptime and p95 latency over 90 days, and its latest incidents. Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise; an incident opened or resolved shows at once.
+        Each public monitor's state, uptime, share of checks run during maintenance and p95 latency over 90 days, and its latest incidents. Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise; an incident opened or resolved shows at once.
 
         Send the `ETag` of your copy back in `If-None-Match`: while nothing has changed the answer is a `304` with no body.
 
@@ -1157,6 +1157,7 @@ paths:
                       name: shop
                       state: up
                       uptime_percent: 99.95
+                      maintenance_percent: 0.42
                       p95_latency_ms: 212
                       incidents:
                       - id: 12
@@ -1295,6 +1296,7 @@ paths:
                       maintenance_until: null
                       latest_check:
                         checked_at: '2026-11-25T09:41:00Z'
+                        outcome: up
                         ok: true
                         status_code: 200
                         latency_ms: 84
@@ -1325,6 +1327,7 @@ paths:
                       maintenance_until: null
                       latest_check:
                         checked_at: '2026-11-25T09:41:00Z'
+                        outcome: up
                         ok: true
                         status_code: 200
                         latency_ms: 84
@@ -1687,6 +1690,7 @@ paths:
                     maintenance_until: null
                     latest_check:
                       checked_at: '2026-11-25T09:41:00Z'
+                      outcome: up
                       ok: true
                       status_code: 200
                       latency_ms: 84
@@ -1829,6 +1833,7 @@ paths:
                     maintenance_until: null
                     latest_check:
                       checked_at: '2026-11-25T09:41:00Z'
+                      outcome: up
                       ok: true
                       status_code: 200
                       latency_ms: 84
@@ -2035,8 +2040,8 @@ paths:
       operationId: monitors_check
       description: 'Calls the monitor''s URL once, records the result like a scheduled
         check and answers it. Always 200 once the monitor is found: a target that
-        is down is a result, with `ok` false and the reason in `error_type`. Takes
-        up to `timeout_s` seconds. No request body.'
+        is down is a result, with `outcome` `down`, `ok` false and the reason in `error_type`.
+        Takes up to `timeout_s` seconds. No request body.'
       summary: Check a monitor now
       parameters:
       - in: path
@@ -2077,6 +2082,7 @@ paths:
               examples:
                 Up:
                   value:
+                    outcome: up
                     ok: true
                     status_code: 200
                     latency_ms: 84
@@ -2084,6 +2090,7 @@ paths:
                   summary: up
                 Down:
                   value:
+                    outcome: down
                     ok: false
                     status_code: null
                     latency_ms: 5003
@@ -2149,8 +2156,11 @@ paths:
     get:
       operationId: monitors_uptime
       description: The share of checks that passed and the 95th percentile of their
-        latency, over the last 7, 30 or 90 days. With no check in that time, both
-        are null.
+        latency, over the last 7, 30 or 90 days. Checks run during maintenance are
+        left out of the share, and their own share is given next to it. With no check
+        in that time, all three are null; with every check in maintenance, the uptime
+        is null. These are Pulse's own probes, one every `interval_s`, not the traffic
+        of the service's users.
       summary: A monitor's uptime
       parameters:
       - in: path
@@ -2203,6 +2213,7 @@ paths:
                   value:
                     days: 30
                     uptime_percent: 99.95
+                    maintenance_percent: 0.42
                     p95_latency_ms: 212
                     checks: 43200
                   summary: 30 days
@@ -2731,17 +2742,30 @@ components:
       - reauth
       - reauth_failed
       type: string
+    CheckOutcomeEnum:
+      enum:
+      - up
+      - degraded
+      - down
+      type: string
     CheckResult:
       type: object
       description: One check of the monitor's URL.
       properties:
+        outcome:
+          allOf:
+          - $ref: '#/components/schemas/CheckOutcomeEnum'
+          description: '`up`: answered as expected; `degraded`: answered as expected,
+            but slower than a slow-response threshold, which no monitor has yet; `down`:
+            anything else, the reason in `error_type`. What Pulse''s own request got,
+            not the traffic of the service''s users.'
         ok:
           type: boolean
-          description: Whether the check passed.
+          description: 'Whether the check passed: `outcome` is `up` or `degraded`.'
         status_code:
           type: integer
           nullable: true
-          description: As it came, from 100 to 999; from 600 on, always failed. null
+          description: As it came, from 100 to 999; from 600 on, always `down`. null
             when no answer came.
         latency_ms:
           type: integer
@@ -2758,6 +2782,7 @@ components:
       - error_type
       - latency_ms
       - ok
+      - outcome
       - status_code
     CodedError:
       type: object
@@ -2885,8 +2910,16 @@ components:
         checked_at:
           type: string
           format: date-time
+        outcome:
+          allOf:
+          - $ref: '#/components/schemas/CheckOutcomeEnum'
+          description: '`up`: answered as expected; `degraded`: answered as expected,
+            but slower than a slow-response threshold, which no monitor has yet; `down`:
+            anything else, the reason in `error_type`. What Pulse''s own request got,
+            not the traffic of the service''s users.'
         ok:
           type: boolean
+          description: 'Whether the check passed: `outcome` is `up` or `degraded`.'
         status_code:
           type: integer
           nullable: true
@@ -2901,6 +2934,7 @@ components:
       - error_type
       - latency_ms
       - ok
+      - outcome
       - status_code
     Member:
       type: object
@@ -3495,7 +3529,15 @@ components:
           type: number
           format: double
           nullable: true
-          description: Over `window_days`. null when there was no check.
+          description: Over `window_days`. The share of checks that passed, `up` or
+            `degraded`, of those run outside maintenance. Two decimals. null when
+            there was none.
+        maintenance_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Over `window_days`. The share of checks run during maintenance,
+            left out of `uptime_percent`. Two decimals. null when there was no check.
         p95_latency_ms:
           type: integer
           nullable: true
@@ -3507,6 +3549,7 @@ components:
       required:
       - id
       - incidents
+      - maintenance_percent
       - name
       - p95_latency_ms
       - state
@@ -3681,16 +3724,25 @@ components:
           type: number
           format: double
           nullable: true
-          description: Two decimals. null when there was no check.
+          description: The share of checks that passed, `up` or `degraded`, of those
+            run outside maintenance. Two decimals. null when there was none.
+        maintenance_percent:
+          type: number
+          format: double
+          nullable: true
+          description: The share of checks run during maintenance, left out of `uptime_percent`.
+            Two decimals. null when there was no check.
         p95_latency_ms:
           type: integer
           nullable: true
           description: null when there was no check.
         checks:
           type: integer
+          description: Every check, maintenance included.
       required:
       - checks
       - days
+      - maintenance_percent
       - p95_latency_ms
       - uptime_percent
   securitySchemes:

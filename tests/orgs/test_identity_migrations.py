@@ -79,7 +79,7 @@ def three_organizations(acme, globex) -> dict[str, tuple[int, str]]:
             Check.objects.create(
                 monitor=create_monitor(None, name=f"in {org.slug}"),
                 checked_at=timezone.now(),
-                ok=True,
+                outcome="up",
                 latency_ms=12,
             )
     migrate(BEFORE)

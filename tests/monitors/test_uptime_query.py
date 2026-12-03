@@ -18,7 +18,7 @@ def test_uptime_takes_four_queries_however_many_checks(
     api, monitor, django_assert_num_queries, checks
 ):
     Check.objects.bulk_create(
-        Check(monitor=monitor, ok=True, status_code=200, latency_ms=12)
+        Check(monitor=monitor, outcome="up", status_code=200, latency_ms=12)
         for _ in range(checks)
     )
 
@@ -47,4 +47,4 @@ def test_the_uptime_aggregates_are_answered_from_the_index_alone(monitor):
         .explain()
     )
 
-    assert "Index Only Scan using checks_monitor_checked_cover" in plan
+    assert "Index Only Scan using checks_monitor_checked_outcome" in plan

@@ -105,7 +105,7 @@ def test_fields_the_server_sets_cannot_be_set_from_the_body(api):
         "created_at": "2001-01-01T00:00:00Z",
         "last_checked_at": "2001-01-01T00:00:00Z",
         "next_check_at": "2099-01-01T00:00:00Z",
-        "latest_check": {"ok": True},
+        "latest_check": {"outcome": "up", "ok": True},
     }
 
     created = api.post(reverse("monitor-list"), body, format="json").json()

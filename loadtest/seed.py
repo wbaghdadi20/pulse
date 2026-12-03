@@ -76,13 +76,13 @@ with transaction.atomic():
             # and every query for one monitor would look cheaper than it is.
             cursor.execute(
                 """
-                INSERT INTO checks (monitor_id, checked_at, ok, status_code, latency_ms, error_type)
-                SELECT id, at, ok,
-                       CASE WHEN ok THEN 200 END,
-                       CASE WHEN ok THEN 20 + (random() * 180)::int ELSE 5000 END,
-                       CASE WHEN NOT ok THEN 'timeout' END
+                INSERT INTO checks (monitor_id, checked_at, outcome, status_code, latency_ms, error_type)
+                SELECT id, at, CASE WHEN up THEN 'up' ELSE 'down' END,
+                       CASE WHEN up THEN 200 END,
+                       CASE WHEN up THEN 20 + (random() * 180)::int ELSE 5000 END,
+                       CASE WHEN NOT up THEN 'timeout' END
                 FROM (
-                    SELECT m.id, at, random() > 0.01 AS ok
+                    SELECT m.id, at, random() > 0.01 AS up
                     FROM monitors m
                     CROSS JOIN LATERAL generate_series(
                         now() - CASE WHEN m.is_public THEN interval '90 days' ELSE interval '30 days' END,

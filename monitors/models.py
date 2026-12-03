@@ -66,6 +66,9 @@ class Monitor(models.Model):
     # While set and in the future: checks run and are saved, but no incident opens
     # or resolves and no alert is sent (a planned deploy is not an outage).
     maintenance_until = models.DateTimeField(null=True, blank=True)
+    # When the current window, or the last one, began: set by the write that opens
+    # it, kept by those that move its end.
+    maintenance_started_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "monitors"
@@ -132,30 +135,43 @@ class Check(models.Model):
         Monitor, on_delete=models.CASCADE, related_name="checks", db_index=False
     )
     checked_at = models.DateTimeField(default=timezone.now)
-    ok = models.BooleanField()
+    outcome = models.CharField(max_length=16, choices=CheckOutcome.choices)
     status_code = models.PositiveSmallIntegerField(null=True, blank=True)
     latency_ms = models.PositiveIntegerField()
     # NULL means "no error"; the API returns null, matching the D2 response.
     error_type = models.CharField(  # noqa: DJ001
         max_length=32, choices=ErrorType.choices, null=True, blank=True
     )
+    # Left out of uptime. Not set during an outage that began before the window.
+    during_maintenance = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         db_table = "checks"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(outcome__in=CheckOutcome.values), name="ck_check_outcome"
+            ),
+            # What h11, under httpx, lets through: any other status line is refused.
+            models.CheckConstraint(
+                condition=Q(status_code__isnull=True)
+                | Q(status_code__gte=100, status_code__lte=999),
+                name="ck_check_status_code",
+            ),
+        ]
         indexes = [
             # Matches the uptime query: WHERE monitor_id = ? AND checked_at > ?
-            # monitor_id first (equality), checked_at second (range). ok and
-            # latency_ms ride along in the index: the query aggregates only those
-            # two, so Postgres answers it from the index without visiting the table.
+            # monitor_id first (equality), checked_at second (range). The columns the
+            # query aggregates ride along, so Postgres answers it from the index
+            # without visiting the table.
             models.Index(
                 fields=["monitor", "checked_at"],
-                include=["ok", "latency_ms"],
-                name="checks_monitor_checked_cover",
+                include=["outcome", "latency_ms", "during_maintenance"],
+                name="checks_monitor_checked_outcome",
             ),
         ]
 
     def __str__(self) -> str:
-        return f"{self.monitor_id} @ {self.checked_at:%Y-%m-%d %H:%M:%S} ok={self.ok}"
+        return f"{self.monitor_id} @ {self.checked_at:%Y-%m-%d %H:%M:%S} {self.outcome}"
 
 
 class CheckHour(models.Model):
@@ -168,7 +184,12 @@ class CheckHour(models.Model):
     )
     hour = models.DateTimeField()  # the start of the hour, UTC
     checks = models.PositiveIntegerField()
-    failures = models.PositiveIntegerField()
+    failures = models.PositiveIntegerField()  # down
+    degraded = models.PositiveIntegerField(default=0, db_default=0)
+    # Run during maintenance; the down and the degraded ones among them.
+    maintenance_checks = models.PositiveIntegerField(default=0, db_default=0)
+    maintenance_failures = models.PositiveIntegerField(default=0, db_default=0)
+    maintenance_degraded = models.PositiveIntegerField(default=0, db_default=0)
     # {"<bucket>": <how many checks>}: the hour's latencies, counted in the buckets
     # of monitors/latency.py. Not the hour's p95: that could not be combined with
     # another hour's, and counts can.

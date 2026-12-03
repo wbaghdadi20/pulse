@@ -103,8 +103,8 @@ def test_only_the_team_foreign_key_is_checked_at_once(team):
     services.create_monitor(None, {**MONITOR_PAYLOAD, "team_id": team.pk})
     with connection.cursor() as cursor:
         cursor.execute(
-            "INSERT INTO checks (monitor_id, checked_at, ok, latency_ms)"
-            " VALUES (999999, now(), true, 1)"
+            "INSERT INTO checks (monitor_id, checked_at, outcome, latency_ms)"
+            " VALUES (999999, now(), 'up', 1)"
         )
 
     with pytest.raises(IntegrityError) as caught, transaction.atomic():

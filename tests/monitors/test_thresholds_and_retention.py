@@ -30,7 +30,7 @@ def daily() -> Monitor:
     return create_monitor(name="daily", interval_s=86_400, timeout_s=5)
 
 
-def checks(monitor: Monitor, count: int, *, ok: bool, newest_late=timedelta()):
+def checks(monitor: Monitor, count: int, *, outcome: str, newest_late=timedelta()):
     """`count` daily checks from FIRST on, the newest `newest_late` after its slot.
     Returns when the newest was saved."""
     for day in range(count):
@@ -38,10 +38,10 @@ def checks(monitor: Monitor, count: int, *, ok: bool, newest_late=timedelta()):
         Check.objects.create(
             monitor=monitor,
             checked_at=at,
-            ok=ok,
-            status_code=200 if ok else 503,
+            outcome=outcome,
+            status_code=503 if outcome == "down" else 200,
             latency_ms=12,
-            error_type=None if ok else "wrong_status",
+            error_type="wrong_status" if outcome == "down" else None,
         )
     return at
 
@@ -63,7 +63,7 @@ def test_a_threshold_equal_to_the_days_kept_opens_even_with_a_late_check(
 ):
     """Seven checks span six days: a day of slack for late checks."""
     settings.PULSE_FAIL_THRESHOLD = 7
-    newest = checks(daily, 7, ok=False, newest_late=timedelta(hours=23))
+    newest = checks(daily, 7, outcome="down", newest_late=timedelta(hours=23))
     hourly_job(last_run_before(newest))
 
     assert Check.objects.filter(monitor=daily).count() == 7
@@ -76,7 +76,7 @@ def test_one_more_than_the_days_kept_opens_only_when_the_newest_check_is_on_time
     """Eight checks span exactly seven days: the oldest survives only if no
     ten-past-the-hour run fell after the hour it was in, a week later."""
     settings.PULSE_FAIL_THRESHOLD = 8
-    on_time = checks(daily, 8, ok=False)
+    on_time = checks(daily, 8, outcome="down")
     hourly_job(last_run_before(on_time))  # 09:10: keeps everything from 09:00
 
     assert services.evaluate_incidents(daily) is Action.OPEN
@@ -86,7 +86,7 @@ def test_one_more_than_the_days_kept_misses_when_the_newest_check_is_late(
     settings, daily
 ):
     settings.PULSE_FAIL_THRESHOLD = 8
-    late = checks(daily, 8, ok=False, newest_late=timedelta(minutes=45))
+    late = checks(daily, 8, outcome="down", newest_late=timedelta(minutes=45))
     hourly_job(last_run_before(late))  # 10:10: the first check, at 09:30, goes
 
     assert Check.objects.filter(monitor=daily).count() == 7
@@ -99,7 +99,7 @@ def test_an_ok_threshold_above_the_days_kept_can_leave_the_incident_open(
 ):
     settings.PULSE_OK_THRESHOLD = 8
     services.open_incident_for(daily, cause="by hand")
-    late = checks(daily, 8, ok=True, newest_late=timedelta(minutes=45))
+    late = checks(daily, 8, outcome="up", newest_late=timedelta(minutes=45))
     hourly_job(last_run_before(late))
 
     assert services.evaluate_incidents(daily) is Action.NOTHING
@@ -109,7 +109,7 @@ def test_an_ok_threshold_above_the_days_kept_can_leave_the_incident_open(
 def test_an_ok_threshold_equal_to_the_days_kept_resolves_it(settings, daily):
     settings.PULSE_OK_THRESHOLD = 7
     services.open_incident_for(daily, cause="by hand")
-    late = checks(daily, 7, ok=True, newest_late=timedelta(hours=23))
+    late = checks(daily, 7, outcome="up", newest_late=timedelta(hours=23))
     hourly_job(last_run_before(late))
 
     assert services.evaluate_incidents(daily) is Action.RESOLVE

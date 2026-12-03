@@ -59,9 +59,12 @@
     list.replaceChildren(...page.monitors.map((monitor) => {
       const item = element("li", `monitor ${monitor.state}`);
       item.append(element("span", "state", monitor.state), element("span", "name", monitor.name));
-      const numbers = monitor.uptime_percent === null
+      // Uptime leaves maintenance out: null with checks when all ran in it.
+      const share = monitor.maintenance_percent ? ` (${monitor.maintenance_percent}% in maintenance)` : "";
+      const up = monitor.uptime_percent === null ? "every check in maintenance" : `${monitor.uptime_percent}% up${share}`;
+      const numbers = monitor.p95_latency_ms === null
         ? "No checks yet"
-        : `${monitor.uptime_percent}% up over ${page.window_days} days · p95 ${monitor.p95_latency_ms} ms`;
+        : `${up} over ${page.window_days} days · p95 ${monitor.p95_latency_ms} ms`;
       item.append(element("div", "numbers", numbers));
       for (const incident of monitor.incidents) {
         const ended = incident.resolved_at ? `resolved ${time(incident.resolved_at)}` : "ongoing";

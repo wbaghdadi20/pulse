@@ -375,7 +375,7 @@ def test_a_blocked_check_is_recorded_like_any_other_failure(monitor, dns):
 
     result = services.check_monitor(monitor)
 
-    assert (result["ok"], result["error_type"]) == (False, "blocked")
+    assert (result["outcome"], result["error_type"]) == ("down", "blocked")
     assert Check.objects.get().error_type == Check.ErrorType.BLOCKED
 
 

@@ -45,6 +45,6 @@ def test_unknown_kind_is_rejected_by_the_api(api, monitor):
 
 def test_only_availability_exists_until_detection_is_per_kind():
     """Tripwire. Adding a kind means evaluate_incidents() must learn to detect it:
-    today it hardcodes AVAILABILITY and reads one signal, Check.ok. Teach it the
-    new kind's signal, then update this list."""
+    today it hardcodes AVAILABILITY and reads one signal, whether a check is down.
+    Teach it the new kind's signal, then update this list."""
     assert Incident.Kind.values == ["availability"]

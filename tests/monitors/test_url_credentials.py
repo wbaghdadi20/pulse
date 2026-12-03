@@ -8,6 +8,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
 from django.db.migrations.loader import MigrationLoader
 from django.urls import reverse
 
@@ -131,9 +132,18 @@ def behind(acme, globex) -> tuple[Organization, Organization]:
 
 
 def monitor_in(org: Organization, url: str, name: str = "erp") -> int:
-    """Written as the older code could: no validator runs."""
+    """Written as the older code could: no validator runs, and the table has the
+    columns it had then."""
+    old = MigrationLoader(None, ignore_no_migrations=True).project_state(BEFORE).apps
     with org:
-        return create_monitor(None, name=name, url=url).pk
+        monitor = old.get_model("monitors", "Monitor").objects.create(
+            name=name, url=url, timeout_s=5, interval_s=30
+        )
+    # The foreign keys are checked at the commit, which never comes in a test: until
+    # checked, Postgres refuses to ALTER the table that holds them.
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    return int(monitor.pk)
 
 
 def assert_still_behind(*orgs: Organization) -> None:

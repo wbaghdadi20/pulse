@@ -29,7 +29,7 @@ def test_postgres_counts_each_latency_in_the_bucket_that_holds_it(monitor):
         Check.objects.create(
             monitor=monitor,
             checked_at=first_hour + timedelta(hours=n),
-            ok=True,
+            outcome="up",
             status_code=200,
             latency_ms=value,
         )

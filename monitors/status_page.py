@@ -102,6 +102,7 @@ def _uptime(totals: uptime.Totals | None) -> dict[str, Any]:
     summary = uptime.summarise(totals)
     return {
         "uptime_percent": summary["uptime_percent"],
+        "maintenance_percent": summary["maintenance_percent"],
         "p95_latency_ms": summary["p95_latency_ms"],
     }
 
