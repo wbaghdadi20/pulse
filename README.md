@@ -311,8 +311,9 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   point): a token from a refresh cannot end your other sessions, so a stolen
   session cannot end your new login, while your new login can end it.
 - **A recent password.** Some actions need your password typed in the last 5
-  minutes: so far `POST /logout/all` and ending another of your sessions; later,
-  deleting an organization or changing its members. A password login allows them
+  minutes: so far `POST /logout/all`, ending another of your sessions, inviting an
+  admin, and promoting or demoting one (_People_ below); later, deleting an
+  organization. A password login allows them
   for 5 minutes. A token from `/token/refresh` never does, however soon after the
   login. Without one, the answer is 403
   `{"detail": "Confirm your password.", "code": "reauth_required"}`; then
@@ -505,7 +506,9 @@ depends on two roles ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md),
 
 - **In the organization** (`role` in `GET /t/<slug>/` and `GET /me/organizations`):
   `owner`, one per organization, `admin` or `member`. The owner and admins may
-  change everything, in every team, without being in it.
+  change everything, in every team, without being in it. The organization's people
+  are theirs too (the member list, invites), and making or unmaking an admin is
+  the owner's alone (_People_, below).
 - **In each team a member is in** (`role` in `GET /t/<slug>/teams/<id>/`'s
   roster): `lead` or `member`. A member's powers come from their teams only, and
   add up: a lead of Payroll who is a member of ERP has a lead's powers on Payroll's
@@ -537,6 +540,99 @@ Maintenance: a member of the monitor's team sets `maintenance_until` at most 24
 hours after the window's start, a lead or above further; anyone who may change
 the monitor shortens or ends any window; nobody sets one more than 92 days ahead
 (_Maintenance windows_).
+
+### People: invites, the member list, promotion and demotion
+
+An organization starts with its owner alone. The owner and admins bring people in
+with invites; Pulse sends no email, so an invite is a token the inviter hands over
+([ADR 0040](docs/adr/0040-invites-without-email.md)).
+
+- **Inviting.** `POST /t/<slug>/invites/` with `{"email", "role"}`, `role` being
+  `member` or `admin`. The answer (201) holds the invite and its `token`, this once:
+  Pulse keeps only its hash. Send the token to the person yourself (chat, a call);
+  it works once, for 7 days, and only for an account with that email, in any case.
+  The answer is the same whether or not the email has an account; an active member
+  of this organization already is a 409. The owner and admins invite members; only
+  the owner invites admins, with a password typed in the last 5 minutes (_API_, _A
+  recent password_). Several invites for one email may be pending: the first used
+  joins, the others then answer 409.
+- **Joining.** Someone new signs up with the token instead of an organization:
+  `POST /signup` with `{"email", "password", "invite_token"}`; no organization is
+  created for them. Someone with an account logs in and sends `POST /invites/accept`
+  with `{"token"}`; their other organizations are untouched. Either way they get the
+  invite's role, in no team: they read everything and change nothing until a lead
+  or an admin adds them to a team (_Roles_). A token that is unknown, used, revoked
+  or expired, or for another email, answers one 400 that never says which.
+- **Pending invites.** `GET /t/<slug>/invites/` lists those not used, revoked or
+  expired, newest first, never their tokens; `DELETE /t/<slug>/invites/<id>/`
+  revokes one, and revoking an admin's invite is the owner's. Both for the owner
+  and admins.
+- **The member list.** `GET /t/<slug>/members/`, for the owner and admins: each
+  member's membership id, email, role, when they joined and who invited them, by
+  id, 20 a page by default (`?limit`, `?offset`).
+- **Promotion and demotion.** `PATCH /t/<slug>/members/<id>/` with
+  `{"role": "admin"}` or `{"role": "member"}`, `<id>` from the member list: the
+  owner alone, with a recent password. A demoted admin has a member's access from
+  their next request, and the invites they made that are still pending are
+  revoked. `owner`, or the owner's own entry, is a 400: ownership moves only by a
+  transfer, which is not built yet. Teams and team roles do not change.
+
+Each of these changes writes one log line (`invite_created`, `invite_revoked`,
+`invite_accepted`, `member_role_changed`) with who did it and where, never the
+token.
+
+As the owner of `my-team`, with `$TOKEN` from a login of the last 5 minutes
+(_Quick start_, step 8), invite a colleague as a member and keep the token:
+
+```bash
+INVITE=$(curl -s -X POST localhost:8100/t/my-team/invites/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"email": "colleague@example.com", "role": "member"}')
+echo "$INVITE" | python3 -m json.tool
+INVITE_TOKEN=$(echo "$INVITE" | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')
+```
+
+`INVITE` keeps the answer, printed by the second line; the third takes the token
+into `INVITE_TOKEN`. In real use you would send it to your colleague; here, sign
+up as them, with their own password:
+
+```bash
+curl -s -X POST localhost:8100/signup -H 'Content-Type: application/json' \
+  -d "{\"email\": \"colleague@example.com\", \"password\": \"their own long passphrase\", \"invite_token\": \"$INVITE_TOKEN\"}" | python3 -m json.tool
+```
+
+It answers 201 with the colleague's new account, its `organization` being
+`my-team` with the role `member`.
+Sending it a second time answers 400 `{"invite_token": ["This invite is not
+valid."]}`: the token has been used.
+
+Someone who already has an account accepts instead, logged in as themselves, their
+access token in `THEIR_TOKEN` (from `POST /login`, as `TOKEN` is):
+
+```bash
+curl -s -X POST localhost:8100/invites/accept -H "Authorization: Bearer $THEIR_TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"token\": \"$INVITE_TOKEN\"}" | python3 -m json.tool
+```
+
+It answers 201 with the organization and their role there. An invite not used yet
+is revoked with its `id`, from the invite's answer or `GET /t/my-team/invites/`, in
+place of `3`; `-i` prints the status line, `204 No Content`:
+
+```bash
+curl -i -X DELETE localhost:8100/t/my-team/invites/3/ -H "Authorization: Bearer $TOKEN"
+```
+
+Back as the owner, list the members and make the colleague an admin, with their
+`id` from the list in place of `2`:
+
+```bash
+curl -s localhost:8100/t/my-team/members/ -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+curl -s -X PATCH localhost:8100/t/my-team/members/2/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"role": "admin"}' | python3 -m json.tool
+```
+
+More than 5 minutes after the login, the `PATCH` answers 403
+`{"detail": "Confirm your password.", "code": "reauth_required"}`: confirm it with
+`POST /reauth` (_API_, _A recent password_) and send it again with the new token.
 
 ### Incidents and flap protection
 
@@ -634,7 +730,7 @@ Dynatrace baselining) learn *metric* baselines and need weeks of history. Source
 
 Idempotent means calling it twice leaves the system in the same state as calling it once.
 
-Monitor paths are under `/t/<slug>/`.
+Monitor, invite and member paths are under `/t/<slug>/`.
 
 | Endpoint                     | Idempotent? | Why                                                                                                                                                                        |
 | ---------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -643,6 +739,9 @@ Monitor paths are under `/t/<slug>/`.
 | `DELETE /monitors/<id>/`     | yes         | after the first call the monitor is gone, and a second call changes nothing. The _response_ differs (204, then 404), but idempotency is about the effect, not the response |
 | `POST /monitors/`            | no          | each call tries to create a new monitor (the second one gets 409 only because names are unique)                                                                            |
 | `POST /monitors/<id>/check/` | no          | each call makes a new request to the target and records a new result                                                                                                       |
+| `POST /invites/`             | no          | each call makes a new invite with a token of its own, and each works until used, revoked or expired: after a lost answer, revoke the extra one                            |
+| `DELETE /invites/<id>/`      | yes         | after the first call the invite is revoked; a second answers 404 and changes nothing                                                                                     |
+| `PATCH /members/<id>/`       | yes         | it sets the role; the same role again changes nothing                                                                                                                      |
 
 ## Database
 
@@ -724,13 +823,13 @@ server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
   takes to read: 0.7 s for 8 MB (500,000 checks) on a laptop, and `make
   restore-check` of that dump 2.3 s. Requests, checks and signups go on during it.
 - **Locks.** A dump holds a share lock on every table and sequence until it ends:
-  16 per organization (its 8 tables and their 8 sequences) and 195 more, 227
+  16 per organization (its 8 tables and their 8 sequences) and 197 more, 229
   with two organizations. Postgres has `max_locks_per_transaction` times
   `max_connections` lock slots for the whole server, 6,400 by default, about 390
   organizations. `compose.yaml` runs `postgres` with
   `max_locks_per_transaction=512`: 51,200 slots, about 3,200 organizations, for
   20 MB of shared memory. Every session's locks share those slots, so raise it well
-  before a dump's count (16 per organization, plus 195) nears them; the new value
+  before a dump's count (16 per organization, plus 197) nears them; the new value
   takes effect when `postgres` restarts.
 - **What waits on a dump.** Only a migration that changes a table, and everything
   queued behind it on that table. So `migrate_all` gives up on a lock after 5 s
@@ -1389,6 +1488,13 @@ docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delet
 
 Run twice, the second deletes nothing.
 
+### Invites
+
+Invites are not deleted: a used, revoked or expired one stays in `invites`, with
+the invitee's email, until its organization is deleted. It is the record of who
+invited whom until audit recording keeps one
+([ADR 0040](docs/adr/0040-invites-without-email.md), _When to revisit_).
+
 ## Logs
 
 Every process (`api`, `worker`, `beat`) writes one JSON object per line to stdout,
@@ -1956,7 +2062,9 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
 - **403 `role_not_allowed`** on a monitor you can read: your roles do not allow
   this change on it. `GET /t/<slug>/` gives your organization role, the monitor's
   `team` its team, and `GET /t/<slug>/teams/<id>/` your role there; a monitor
-  with `"team": null` is changed by the owner and admins only (_Roles_).
+  with `"team": null` is changed by the owner and admins only (_Roles_). On the
+  member list, invites, promoting or demoting: those are the owner's and admins',
+  inviting an admin and promoting or demoting the owner's alone (_People_).
 - **`password authentication failed for user`**: Postgres only applies `POSTGRES_PASSWORD`
   when its data volume is first created. If you changed the password in `.env` later,
   reset the database with `docker compose down -v` (deletes all data), then

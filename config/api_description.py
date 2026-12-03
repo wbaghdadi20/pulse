@@ -10,8 +10,8 @@ when one stops answering, sends alerts and publishes a status page.
 Each organization has a slug, its short name in every URL: Acme's is `acme`. What
 belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
 you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
-`/reauth`, `/logout`, `/me/sessions`, `/me/activity`, `/me/organizations`, `/health`,
-`/ready`.
+`/reauth`, `/logout`, `/me/sessions`, `/me/activity`, `/me/organizations`,
+`/invites/accept`, `/health`, `/ready`.
 
 Every `/t/<slug>/` URL answers in this order:
 
@@ -26,14 +26,19 @@ organization you are not in cannot be told from one that does not exist.
 Inside an organization every member reads everything: every monitor and every
 team. What you may change depends on your role in the organization (`owner`,
 `admin` or `member`, in `GET /t/<slug>/`) and on your role in the monitor's team
-(`lead` or `member`, in the team's roster). A change your roles do not allow
-answers `403` `{"detail": "Your role does not allow this.", "code":
+(`lead` or `member`, in the team's roster). A change your roles do not allow on a
+monitor answers `403` `{"detail": "Your role does not allow this.", "code":
 "role_not_allowed"}`, after the `404` of a monitor that is not there and the `400`
-of an invalid body.
+of an invalid body. The organization's people are the owner's and admins': its
+member list, its invites, promoting and demoting. There the same `403` comes first,
+before the body or the id is read.
 
 ## Logging in
 
 1. `POST /signup` creates your account and your organization, with you as its owner.
+   Invited to an organization instead: `POST /signup` with the invite's token
+   creates your account there, or, with an account already,
+   `POST /invites/accept` adds you once you are logged in.
 2. `POST /login` with the same email and password opens a session and answers an
    `access_token`, valid for `expires_in` seconds (15 minutes unless the server is
    set otherwise), and a `refresh_token`.

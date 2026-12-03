@@ -145,7 +145,10 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    since would work once more. Everyone logs in again. It runs in the running
    `api`, so it comes after `make up`; until it ends, those sessions work. A release
    from before sessions (in `PULSE_VERSION` after A0) has no `end_sessions`: run it
-   as soon as Pulse runs a release that has it.
+   as soon as Pulse runs a release that has it. Invites come back as the dump had
+   them: one revoked since works again until it expires, at most 7 days after it
+   was made, so tell each organization's owner to check its pending invites
+   (`GET /t/<slug>/invites/`) and revoke any they had revoked.
    Undo: `make down`, then A5's undo. Ending the sessions has none: people log in
    again.
 9. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:
@@ -204,7 +207,8 @@ dump.
    organization's row is gone too, the row comes back with its public id, its
    memberships, and those of its members' accounts that are missing, all with their
    ids; an account that comes back has no sessions and no account events, and logs
-   in again. If the row is still there, the shared tables are left as they are: a member
+   in again. Its pending invites do not come back: the owner and admins invite
+   again. If the row is still there, the shared tables are left as they are: a member
    removed since stays removed, and a membership deleted along with the schema does
    not come back. Rows already there are never changed: an account that changed its
    password since keeps the new one. Signups wait for its last moments (Pulse's
