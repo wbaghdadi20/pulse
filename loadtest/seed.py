@@ -3,7 +3,7 @@
     docker compose -f compose.yaml -f loadtest/compose.loadtest.yaml \
         exec -T api python manage.py shell < loadtest/seed.py
 
-One organization, loadtest, with 50 members and 10 monitors assigned to each. Every
+One organization, loadtest, with 50 members, each the contact of 10 monitors. Every
 monitor has a check every 5 minutes for the last 30 days; the 20 public ones have 90
 days, the window of the status page.
 """
@@ -55,7 +55,7 @@ with transaction.atomic():
         # Named per member: a monitor's name is unique in its organization.
         monitors = Monitor.objects.bulk_create(
             Monitor(
-                assignee=member,
+                contact=member,
                 name=f"service-{number}-{n}",
                 url="http://flaky:8000/health",
                 timeout_s=5,

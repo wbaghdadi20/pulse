@@ -1,4 +1,4 @@
-"""A monitor exists only for the member it is assigned to. To any other member of the
+"""A monitor exists only for the member who is its contact. To any other member of the
 organization its id answers 404, the same as an id that was never used: 403 would
 confirm that the monitor is there. Members of other organizations, and people in
 none: the tenancy test, tests/orgs/test_every_route.py."""
@@ -40,7 +40,7 @@ def other_user() -> User:
 
 @pytest.fixture
 def intruder(other_user) -> APIClient:
-    """Logged in with a valid token of their own, a member, assigned nothing."""
+    """Logged in with a valid token of their own, a member, the contact of nothing."""
     return client_for(other_user)
 
 
@@ -91,7 +91,7 @@ def test_every_route_that_takes_a_monitor_id_is_in_the_list_above():
     assert taking_an_id == {route for _, route, _ in BY_ID}
 
 
-def test_the_assignee_still_reaches_their_own_monitor(api, monitor, fake_check):
+def test_the_contact_still_reaches_their_own_monitor(api, monitor, fake_check):
     for method, route, body in BY_ID:
         if method != "delete":
             assert call(api, method, route, body, monitor.pk).status_code < 300
@@ -115,7 +115,7 @@ def test_the_list_holds_only_the_callers_monitors(
 def test_a_name_a_colleague_uses_is_taken_and_the_answer_does_not_say_whose(
     intruder, monitor
 ):
-    """Unique in the organization: a monitor changes assignee, never
+    """Unique in the organization: a monitor changes contact or team, never
     organization, so no transfer can ever clash on a name."""
     response = intruder.post(reverse("monitor-list"), MONITOR_PAYLOAD, format="json")
 

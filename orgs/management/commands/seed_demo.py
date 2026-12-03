@@ -24,6 +24,7 @@ DEMO_MONITORS: list[dict[str, Any]] = [
         "timeout_s": 5,
         "interval_s": 10,
         "is_public": True,
+        "team_id": None,
     },
     {
         "name": "shop deep",
@@ -31,6 +32,7 @@ DEMO_MONITORS: list[dict[str, Any]] = [
         "timeout_s": 5,
         "interval_s": 30,
         "is_public": True,
+        "team_id": None,
         "assertions": {
             "Database(alias='default')": "OK",
             "Redis(db=0, host='shop-redis', port=6379)": "OK",

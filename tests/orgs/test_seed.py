@@ -11,6 +11,7 @@ from django_tenants.utils import schema_exists
 from monitors.models import Check, Monitor
 from orgs.management.commands import seed_demo
 from orgs.models import Membership
+from teams.models import Team
 from tests.conftest import use_public
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -36,17 +37,24 @@ def test_each_development_organization_has_an_owner(seeded):
     ]
 
 
-def test_shops_monitors_are_public_in_acme_and_assigned_to_its_owner(
+def test_shops_monitors_are_public_in_acme_in_no_team_with_its_owner_as_contact(
     seeded, acme, globex
 ):
     owner = Membership.objects.get(user__email="owner@acme.test")
 
     with acme:
         assert sorted(
-            Monitor.objects.filter(is_public=True).values_list("name", "assignee_id")
+            Monitor.objects.filter(is_public=True).values_list("name", "contact_id")
         ) == [("shop", owner.pk), ("shop deep", owner.pk)]
     with globex:
         assert not Monitor.objects.exists()
+
+
+def test_the_seed_makes_no_team(seeded, acme, globex):
+    for org in (acme, globex):
+        with org:
+            assert not Team.objects.exists()
+            assert not Monitor.objects.exclude(team=None).exists()
 
 
 def test_the_seed_creates_organizations_that_do_not_exist_yet(settings, monkeypatch):
@@ -68,7 +76,7 @@ def test_the_seed_creates_organizations_that_do_not_exist_yet(settings, monkeypa
     assert owner.organization.slug == "initech"
     assert schema_exists(owner.organization.schema_name)
     with owner.organization:
-        assert sorted(Monitor.objects.values_list("name", "assignee_id")) == [
+        assert sorted(Monitor.objects.values_list("name", "contact_id")) == [
             ("shop", owner.pk),
             ("shop deep", owner.pk),
         ]
@@ -93,7 +101,7 @@ def test_seed_checks_fills_the_organization_it_is_given(globex):
     call_command("seed_checks", "--org", "globex", "--count", "50", "--monitors", "2")
 
     with globex:
-        assert Monitor.objects.filter(assignee=None).count() == 2
+        assert Monitor.objects.filter(contact=None).count() == 2
         assert Check.objects.count() == 50
 
 

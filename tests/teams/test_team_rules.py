@@ -1,17 +1,21 @@
 """What Postgres keeps for teams, from any writer: names unique ignoring case and
-trimmed, one role per person per team, the people of a team deleted with it. And
-what only the services keep: each person of a team is an active member of its
-organization (team_member_problems)."""
+trimmed, one role per person per team, the people of a team deleted with it, and a
+team that still has monitors never deleted. And what only the services keep: each
+person of a team is an active member of its organization (team_member_problems)."""
 
 import pytest
 from django.db import IntegrityError, connection, transaction
+from django.db.models import ProtectedError
 
 from accounts.models import User
 from core.db import violated_constraint
+from monitors.models import TEAM_FOREIGN_KEY, Monitor
 from orgs import services as orgs
 from orgs.models import Membership
+from orgs.template import TEMPLATE_SCHEMA
 from teams.models import Team, TeamMember, TeamRole
 from tests.conftest import (
+    create_monitor,
     create_team,
     membership_of,
     team_member_problems,
@@ -86,6 +90,67 @@ def test_deleting_a_team_deletes_its_people_in_postgres(alice):
         cursor.execute("DELETE FROM teams WHERE id = %s", [erp.pk])
 
     assert not TeamMember.objects.exists()
+
+
+def test_a_team_with_a_monitor_is_not_deleted(team):
+    create_monitor(team=team)
+
+    with pytest.raises(ProtectedError):
+        team.delete()
+
+    assert Team.objects.filter(pk=team.pk).exists()
+
+
+def test_nor_by_a_delete_that_skips_django_once_the_foreign_key_is_immediate(team):
+    monitor = create_monitor(team=team)
+
+    def delete() -> None:
+        with connection.cursor() as cursor:
+            cursor.execute(f'SET CONSTRAINTS "{TEAM_FOREIGN_KEY}" IMMEDIATE')
+            cursor.execute("DELETE FROM teams WHERE id = %s", [team.pk])
+
+    assert refused(delete) == TEAM_FOREIGN_KEY
+    assert Monitor.objects.get(pk=monitor.pk).team == team
+
+
+def constraint_named(schema: str, name: str) -> tuple[str, str] | None:
+    """(table, schema.table it references) of a foreign key of this name in the
+    schema."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT tbl.relname, ref_ns.nspname || '.' || ref.relname"
+            " FROM pg_constraint con"
+            " JOIN pg_namespace ns ON ns.oid = con.connamespace"
+            " JOIN pg_class tbl ON tbl.oid = con.conrelid"
+            " JOIN pg_class ref ON ref.oid = con.confrelid"
+            " JOIN pg_namespace ref_ns ON ref_ns.oid = ref.relnamespace"
+            " WHERE ns.nspname = %s AND con.conname = %s AND con.contype = 'f'",
+            [schema, name],
+        )
+        found = cursor.fetchone()
+    return None if found is None else (found[0], found[1])
+
+
+def test_the_foreign_key_name_is_djangos_and_names_it_in_the_template():
+    with connection.schema_editor() as editor:
+        djangos = editor._fk_constraint_name(  # type: ignore[attr-defined]
+            Monitor, Monitor._meta.get_field("team"), "_fk_%(to_table)s_%(to_column)s"
+        )
+
+    assert str(djangos).strip('"') == TEAM_FOREIGN_KEY
+    assert constraint_named(TEMPLATE_SCHEMA, TEAM_FOREIGN_KEY) == (
+        "monitors",
+        f"{TEMPLATE_SCHEMA}.teams",
+    )
+
+
+def test_a_new_organization_keeps_the_foreign_key_name():
+    org = orgs.create_organization("Later", "later")
+
+    assert constraint_named(org.schema_name, TEAM_FOREIGN_KEY) == (
+        "monitors",
+        f"{org.schema_name}.teams",
+    )
 
 
 def test_the_checker_finds_a_team_member_of_another_organization(alice, globex):

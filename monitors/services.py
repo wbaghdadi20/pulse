@@ -28,10 +28,13 @@ from django.db.models import (
 from django.db.models.functions import JSONObject
 from django.db.models.lookups import GreaterThan
 from django.utils import timezone
+from psycopg import sql
 
 from core.db import violated_constraint
 from orgs.members import require_active_member
 from orgs.models import Membership
+from teams.errors import UnknownTeam
+from teams.services import given_team
 
 from . import alerting, incidents, status_page, uptime
 from .checks import CheckResult, probe
@@ -41,7 +44,7 @@ from .errors import (
     MonitorNotFound,
     TimeoutNotBelowInterval,
 )
-from .models import Alert, Check, Incident, Monitor
+from .models import TEAM_FOREIGN_KEY, Alert, Check, Incident, Monitor
 
 # How long a claim waits for a lock on the monitors table before its organization's
 # tick gives up; the next tick tries again.
@@ -49,8 +52,8 @@ CLAIM_LOCK_TIMEOUT_MS = 1000
 
 
 def _monitors(caller: Membership) -> QuerySet[Monitor]:
-    """The monitors assigned to the caller, each with its newest check as
-    `latest_check`, in one query.
+    """The monitors whose contact is the caller, each with its team, its contact and
+    its newest check as `latest_check`, in one query.
 
     A correlated subquery builds the check as a JSON object. With LIMIT 1 over the
     (monitor_id, checked_at) index it reads one index entry per monitor.
@@ -68,8 +71,10 @@ def _monitors(caller: Membership) -> QuerySet[Monitor]:
             )
         )[:1]
     )
-    return Monitor.objects.filter(assignee=caller).annotate(
-        latest_check=Subquery(newest_check)
+    return (
+        Monitor.objects.filter(contact=caller)
+        .select_related("team", "contact__user", "contact__organization")
+        .annotate(latest_check=Subquery(newest_check))
     )
 
 
@@ -79,8 +84,8 @@ def list_monitors(caller: Membership) -> QuerySet[Monitor]:
 
 
 def get_monitor(pk: int, caller: Membership) -> Monitor:
-    """A monitor assigned to someone else is "not found", exactly like one that does
-    not exist: a different answer would confirm the id is in use."""
+    """A monitor whose contact is someone else is "not found", exactly like one that
+    does not exist: a different answer would confirm the id is in use."""
     try:
         return _monitors(caller).get(pk=pk)
     except Monitor.DoesNotExist:
@@ -88,19 +93,39 @@ def get_monitor(pk: int, caller: Membership) -> Monitor:
 
 
 def create_monitor(caller: Membership | None, data: dict[str, Any]) -> Monitor:
+    """`data` names its team, `team_id`: a team's id, or None for the organization's
+    own monitor. The caller is its contact."""
     if caller is not None:
         require_active_member(caller.pk)
-    monitor = Monitor(assignee=caller, **data)
-    _save(monitor)
+    fields = dict(data)
+    team_id = fields.pop("team_id")
+    with transaction.atomic():
+        _team_foreign_key_immediate()
+        team = None if team_id is None else given_team(team_id, "team_id")
+        monitor = Monitor(contact=caller, team=team, **fields)
+        _save(monitor)
     if monitor.is_public:
         status_page.invalidate()
     return monitor
 
 
+def _team_foreign_key_immediate() -> None:
+    """Until the transaction ends, Postgres checks the team foreign key at each
+    statement instead of at the commit, holding the team row it found: a team
+    deleted since it was read fails the INSERT, where _save can name it. Only that
+    constraint: ALL would change every other deferred one written afterwards."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            sql.SQL("SET CONSTRAINTS {} IMMEDIATE")
+            .format(sql.Identifier(TEAM_FOREIGN_KEY))
+            .as_string()
+        )
+
+
 def update_monitor(monitor: Monitor, changes: dict[str, Any]) -> Monitor:
-    assignee = changes.get("assignee")
-    if assignee is not None:
-        require_active_member(assignee.pk)
+    contact = changes.get("contact")
+    if contact is not None:
+        require_active_member(contact.pk)
     was_public = monitor.is_public
     for field, value in changes.items():
         setattr(monitor, field, value)
@@ -266,6 +291,8 @@ def _save(monitor: Monitor, update_fields: list[str] | None = None) -> None:
         constraint = violated_constraint(exc)
         if constraint == "uq_monitor_name":
             raise MonitorNameTaken(monitor.name) from exc
+        if constraint == TEAM_FOREIGN_KEY:
+            raise UnknownTeam("team_id") from exc
         if constraint == "ck_monitor_timeout_below_interval":
             if update_fields is not None and "interval_s" not in update_fields:
                 # Another request may have stored a new one after this one read it.

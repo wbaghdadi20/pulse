@@ -3,6 +3,34 @@ from typing import Any
 from rest_framework import serializers
 
 from .models import Membership
+from .tenancy import current_schema
+
+
+def shown_email(membership: Membership) -> str | None:
+    """The member's email; None once their account is gone, and for a membership of
+    another organization, which a tenant row could hold by mistake (docs/adr/0026)."""
+    if membership.user is None or (
+        membership.organization.schema_name != current_schema()
+    ):
+        return None
+    return membership.user.email
+
+
+class MemberSerializer(serializers.ModelSerializer[Membership]):
+    """A member of this organization."""
+
+    email = serializers.SerializerMethodField(
+        help_text="null once their account is gone."
+    )
+
+    class Meta:
+        model = Membership
+        fields = ["id", "email"]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {"id": {"help_text": "Their membership in this organization."}}
+
+    def get_email(self, membership: Membership) -> str | None:
+        return shown_email(membership)
 
 
 class MembershipSerializer(serializers.ModelSerializer[Membership]):

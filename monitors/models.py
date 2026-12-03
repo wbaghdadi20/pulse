@@ -10,6 +10,9 @@ from .validators import validate_http_url
 
 MAX_TIMEOUT_S = 30
 MAX_INTERVAL_S = 86_400  # a day
+# The foreign key of Monitor.team, by the name Django gave it. A new organization's
+# schema keeps it: the clone adds foreign keys under the template's names.
+TEAM_FOREIGN_KEY = "monitors_team_id_ae0fe8c0_fk_teams_id"
 
 
 class Monitor(models.Model):
@@ -17,9 +20,19 @@ class Monitor(models.Model):
         GET = "GET"
         HEAD = "HEAD"
 
-    # A public.memberships id, or nobody. No database constraint across schemas:
-    # orgs.members.require_active_member stands in for one (docs/adr/0026).
-    assignee = models.ForeignKey(
+    # No team: the organization's own monitor.
+    team = models.ForeignKey(
+        "teams.Team",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="monitors",
+        db_index=False,
+    )
+    # The person to ask about it: a public.memberships id, or nobody. No database
+    # constraint across schemas: orgs.members.require_active_member stands in for
+    # one (docs/adr/0026).
+    contact = models.ForeignKey(
         "orgs.Membership",
         null=True,
         blank=True,
@@ -58,8 +71,7 @@ class Monitor(models.Model):
         db_table = "monitors"
         constraints = [
             # Named, so the service can tell this violation apart from others.
-            # Unique in the schema, so in the organization: a monitor changes
-            # assignee, never organization.
+            # Unique in the schema, so in the organization, whatever its team.
             models.UniqueConstraint(fields=["name"], name="uq_monitor_name"),
             # Here and not in the serializer: of two PATCHes at once, each can send
             # one field.
@@ -73,6 +85,10 @@ class Monitor(models.Model):
                 condition=Q(interval_s__lte=MAX_INTERVAL_S),
                 name="ck_monitor_interval_at_most_day",
             ),
+        ]
+        indexes = [
+            # Postgres indexes nulls too: ?team=none uses it.
+            models.Index(fields=["team"], name="monitors_team_id_idx"),
         ]
 
     def __str__(self) -> str:

@@ -76,6 +76,7 @@ MONITOR_PAYLOAD = {
     "url": "http://target:8000/health",
     "timeout_s": 5,
     "interval_s": 30,
+    "team_id": None,
 }
 OWNER_EMAIL = "owner@example.com"
 TENANT_SLUGS = ("acme", "globex")
@@ -489,15 +490,19 @@ def membership_of(user: User, org: Organization | None = None) -> Membership:
 
 
 def create_monitor(
-    assignee: Membership | None | Literal["default"] = "default", **fields: Any
+    contact: Membership | None | Literal["default"] = "default", **fields: Any
 ) -> Monitor:
-    """A saved monitor: MONITOR_PAYLOAD with `fields` on top. What it adds: unless the
-    test says otherwise it is assigned to the default owner's membership, created
-    if needed (None: to nobody). It skips the services' assignee check."""
-    if assignee == "default":
-        assert_in_acme("the default assignee")
-        assignee = membership_of(default_owner())
-    return Monitor.objects.create(assignee=assignee, **{**MONITOR_PAYLOAD, **fields})
+    """A saved monitor: MONITOR_PAYLOAD with `fields` on top, in no team unless they
+    give one (`team=`). What it adds: unless the test says otherwise its contact is
+    the default owner's membership, created if needed (None: nobody). It skips the
+    services' contact check."""
+    if contact == "default":
+        assert_in_acme("the default contact")
+        contact = membership_of(default_owner())
+    values = {**MONITOR_PAYLOAD, **fields}
+    if "team" in fields:
+        del values["team_id"]
+    return Monitor.objects.create(contact=contact, **values)
 
 
 def create_team(
@@ -524,8 +529,20 @@ def active_memberships_by_organization() -> dict[Organization, set[int]]:
     }
 
 
+def contact_problems() -> list[str]:
+    """The rule, checked in every organization: each monitor's contact is empty or
+    an active membership of that organization. One line per monitor that breaks it."""
+    problems = []
+    for org, valid in active_memberships_by_organization().items():
+        with org:
+            for pk, contact in Monitor.objects.values_list("pk", "contact_id"):
+                if contact is not None and contact not in valid:
+                    problems.append(f"{org.slug}: monitor {pk} -> membership {contact}")
+    return problems
+
+
 def team_member_problems() -> list[str]:
-    """The rule for the people of teams: each one's membership is an active
+    """The same rule for the people of teams: each one's membership is an active
     membership of the team's organization. One line per team member that breaks it."""
     problems = []
     for org, valid in active_memberships_by_organization().items():
@@ -536,25 +553,6 @@ def team_member_problems() -> list[str]:
                 if membership not in valid:
                     problems.append(
                         f"{org.slug}: team {team} -> membership {membership}"
-                    )
-    return problems
-
-
-def assignee_problems() -> list[str]:
-    """The rule, checked in every organization: each monitor's assignee is empty
-    or an active membership of that organization. One line per monitor that breaks it."""
-    problems = []
-    for org in orgs.active_tenants():
-        valid = set(
-            Membership.objects.active()
-            .filter(organization=org)
-            .values_list("pk", flat=True)
-        )
-        with org:
-            for pk, assignee in Monitor.objects.values_list("pk", "assignee_id"):
-                if assignee is not None and assignee not in valid:
-                    problems.append(
-                        f"{org.slug}: monitor {pk} -> membership {assignee}"
                     )
     return problems
 

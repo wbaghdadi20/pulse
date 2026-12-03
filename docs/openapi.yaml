@@ -24,8 +24,8 @@ info:
 
     The 404s of rows 1 and 4 are the same answer, status, body and headers: an
     organization you are not in cannot be told from one that does not exist. Inside an
-    organization, a monitor assigned to another member answers the same `404` as an id
-    that was never used.
+    organization, a monitor whose contact is another member answers the same `404` as
+    an id that was never used.
 
     ## Logging in
 
@@ -1198,10 +1198,10 @@ paths:
   /t/{slug}/monitors/:
     get:
       operationId: monitors_list
-      description: 'The monitors assigned to you in this organization, by id, each
-        with its latest check. Two kinds of page: without `after` (`limit` and `offset`,
-        or nothing) the answer has `count`, `next`, `previous` and `results`; with
-        `after`, only `next` and `results`. Follow `next` until it is null.'
+      description: 'The monitors whose contact you are in this organization, by id,
+        each with its team and latest check. Two kinds of page: without `after` (`limit`
+        and `offset`, or nothing) the answer has `count`, `next`, `previous` and `results`;
+        with `after`, only `next` and `results`. Follow `next` until it is null.'
       summary: List your monitors
       parameters:
       - in: path
@@ -1262,6 +1262,10 @@ paths:
                     - id: 5
                       name: shop
                       url: https://shop.acme.example/health
+                      team: null
+                      contact:
+                        id: 12
+                        email: owner@acme.example
                       method: GET
                       expected_status: 200
                       timeout_s: 5
@@ -1288,6 +1292,10 @@ paths:
                     - id: 5
                       name: shop
                       url: https://shop.acme.example/health
+                      team: null
+                      contact:
+                        id: 12
+                        email: owner@acme.example
                       method: GET
                       expected_status: 200
                       timeout_s: 5
@@ -1372,9 +1380,11 @@ paths:
             to try again.
     post:
       operationId: monitors_create
-      description: Pulse checks it within about 10 seconds, then every `interval_s`.
-        It is assigned to you. Its URL's host must not be on a private or internal
-        address; a host that does not resolve yet is accepted.
+      description: 'Pulse checks it within about 10 seconds, then every `interval_s`.
+        You are its contact. `team_id` is required: the id of one of the organization''s
+        teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the organization''s
+        own, in no team. Its URL''s host must not be on a private or internal address;
+        a host that does not resolve yet is accepted.'
       summary: Create a monitor
       parameters:
       - in: path
@@ -1401,14 +1411,23 @@ paths:
             schema:
               $ref: '#/components/schemas/MonitorRequest'
             examples:
-              Shop:
+              Shop,InNoTeam:
                 value:
                   name: shop
                   url: https://shop.acme.example/health
+                  team_id: null
                   timeout_s: 5
                   interval_s: 60
                   is_public: true
-                summary: shop
+                summary: shop, in no team
+              Erp-login,InATeam:
+                value:
+                  name: erp-login
+                  url: https://erp.acme.example/login
+                  team_id: 3
+                  timeout_s: 10
+                  interval_s: 60
+                summary: erp-login, in a team
         required: true
       security:
       - bearerAuth: []
@@ -1424,6 +1443,10 @@ paths:
                     id: 5
                     name: shop
                     url: https://shop.acme.example/health
+                    team: null
+                    contact:
+                      id: 12
+                      email: owner@acme.example
                     method: GET
                     expected_status: 200
                     timeout_s: 5
@@ -1438,6 +1461,31 @@ paths:
                     maintenance_until: null
                     latest_check: null
                   summary: shop
+                Erp-login:
+                  value:
+                    id: 41
+                    name: erp-login
+                    url: https://erp.acme.example/login
+                    team:
+                      id: 3
+                      name: ERP
+                    contact:
+                      id: 12
+                      email: owner@acme.example
+                    method: GET
+                    expected_status: 200
+                    timeout_s: 10
+                    interval_s: 60
+                    time_to_detect_s: 180
+                    time_to_resolve_s: 120
+                    assertions: null
+                    is_public: false
+                    created_at: '2026-12-01T10:15:02Z'
+                    last_checked_at: null
+                    next_check_at: '2026-12-01T10:15:02Z'
+                    maintenance_until: null
+                    latest_check: null
+                  summary: erp-login
           description: ''
         '400':
           content:
@@ -1445,6 +1493,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/FieldErrors'
               examples:
+                NoTeamId:
+                  value:
+                    team_id:
+                    - This field is required.
+                  summary: no team id
+                UnknownTeam:
+                  value:
+                    team_id:
+                    - No team of this organization has this id.
+                  summary: unknown team
                 IntervalAboveADay:
                   value:
                     interval_s:
@@ -1467,8 +1525,8 @@ paths:
                       not check.
                   summary: private address
           description: A field is refused. Every field refused on its own is named
-            at once; `timeout_s` is compared with `interval_s` only once both are
-            valid.
+            at once; `timeout_s` is compared with `interval_s`, and `team_id` with
+            the organization's teams, only once the others are valid.
         '401':
           headers:
             WWW-Authenticate:
@@ -1512,8 +1570,8 @@ paths:
                   value:
                     detail: A monitor named "shop" already exists.
                   summary: name taken
-          description: Another monitor of the organization has this name, whoever
-            it is assigned to.
+          description: Another monitor of the organization has this name, whatever
+            its team or contact.
         '429':
           headers:
             Retry-After:
@@ -1578,6 +1636,10 @@ paths:
                     id: 5
                     name: shop
                     url: https://shop.acme.example/health
+                    team: null
+                    contact:
+                      id: 12
+                      email: owner@acme.example
                     method: GET
                     expected_status: 200
                     timeout_s: 5
@@ -1635,7 +1697,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            its contact is another member: both answer the same.'
         '429':
           headers:
             Retry-After:
@@ -1716,6 +1778,10 @@ paths:
                     id: 5
                     name: shop
                     url: https://shop.acme.example/health
+                    team: null
+                    contact:
+                      id: 12
+                      email: owner@acme.example
                     method: GET
                     expected_status: 200
                     timeout_s: 5
@@ -1803,7 +1869,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            its contact is another member: both answer the same.'
         '409':
           content:
             application/json:
@@ -1814,8 +1880,8 @@ paths:
                   value:
                     detail: A monitor named "shop" already exists.
                   summary: name taken
-          description: Another monitor of the organization has this name, whoever
-            it is assigned to.
+          description: Another monitor of the organization has this name, whatever
+            its team or contact.
         '429':
           headers:
             Retry-After:
@@ -1907,7 +1973,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            its contact is another member: both answer the same.'
         '429':
           headers:
             Retry-After:
@@ -2022,7 +2088,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            its contact is another member: both answer the same.'
         '429':
           headers:
             Retry-After:
@@ -2151,7 +2217,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            its contact is another member: both answer the same.'
         '429':
           headers:
             Retry-After:
@@ -2285,7 +2351,7 @@ paths:
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor, or
-            it is assigned to another member: both answer the same.'
+            its contact is another member: both answer the same.'
         '409':
           content:
             application/json:
@@ -2567,6 +2633,22 @@ components:
       - latency_ms
       - ok
       - status_code
+    Member:
+      type: object
+      description: A member of this organization.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: Their membership in this organization.
+        email:
+          type: string
+          nullable: true
+          readOnly: true
+          description: null once their account is gone.
+      required:
+      - email
+      - id
     Membership:
       type: object
       description: An organization you are a member of, and your role there.
@@ -2598,8 +2680,7 @@ components:
       type: string
     Monitor:
       type: object
-      description: A URL Pulse checks every `interval_s` seconds, assigned to one
-        member.
+      description: A URL Pulse checks every `interval_s` seconds.
       properties:
         id:
           type: integer
@@ -2613,6 +2694,19 @@ components:
           description: 'http or https. Its host must not be on a private or internal
             address. Redirects are not followed: a check sees the 3xx.'
           maxLength: 2048
+        team:
+          allOf:
+          - $ref: '#/components/schemas/TeamSummary'
+          readOnly: true
+          nullable: true
+          description: 'The team it belongs to. null: the organization''s own.'
+        contact:
+          allOf:
+          - $ref: '#/components/schemas/Member'
+          readOnly: true
+          nullable: true
+          description: 'The person to ask about it: the member who created it. null:
+            nobody.'
         method:
           $ref: '#/components/schemas/MethodEnum'
         expected_status:
@@ -2686,6 +2780,7 @@ components:
           nullable: true
       required:
       - assertions
+      - contact
       - created_at
       - expected_status
       - id
@@ -2697,6 +2792,7 @@ components:
       - method
       - name
       - next_check_at
+      - team
       - time_to_detect_s
       - time_to_resolve_s
       - timeout_s
@@ -2747,8 +2843,7 @@ components:
       - results
     MonitorRequest:
       type: object
-      description: A URL Pulse checks every `interval_s` seconds, assigned to one
-        member.
+      description: A URL Pulse checks every `interval_s` seconds.
       properties:
         name:
           type: string
@@ -2800,9 +2895,17 @@ components:
           nullable: true
           description: 'While in the future, checks run but no incident opens or resolves
             and no alert is sent. A time without an offset is UTC. null: no maintenance.'
+        team_id:
+          type: integer
+          writeOnly: true
+          nullable: true
+          description: 'The id of the team it belongs to, from `GET /t/<slug>/teams/`;
+            null for the organization''s own monitor, in no team. Set at creation
+            only: a PATCH that sends it changes nothing.'
       required:
       - interval_s
       - name
+      - team_id
       - timeout_s
       - url
     Organization:
@@ -2849,8 +2952,7 @@ components:
       - password
     PatchedMonitorRequest:
       type: object
-      description: A URL Pulse checks every `interval_s` seconds, assigned to one
-        member.
+      description: A URL Pulse checks every `interval_s` seconds.
       properties:
         name:
           type: string
@@ -3124,6 +3226,19 @@ components:
       - generated_at
       - monitors
       - window_days
+    TeamSummary:
+      type: object
+      description: A team, by its id and name.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          readOnly: true
+      required:
+      - id
+      - name
     Token:
       type: object
       description: |-
