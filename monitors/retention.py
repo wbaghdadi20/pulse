@@ -12,7 +12,7 @@ from django.db import OperationalError, connection, transaction
 from django.db.models import Min
 from django.utils import timezone
 
-from core.db import lock_not_granted, time_out_lock_waits
+from core.db import delete_at_once, lock_not_granted, time_out_lock_waits
 
 from .latency import BUCKET_SQL
 from .models import Check, CheckHour, CheckOutcome
@@ -121,12 +121,10 @@ def prune(now: datetime | None = None) -> int:
     kept_from = start_of_hour(
         (now or timezone.now()) - timedelta(days=settings.PULSE_RAW_CHECK_DAYS)
     )
-    deleted, _ = Check.objects.filter(checked_at__lt=min(rolled, kept_from)).delete()
-    return deleted
+    return delete_at_once(Check.objects.filter(checked_at__lt=min(rolled, kept_from)))
 
 
 def forget(now: datetime | None = None) -> int:
     """Delete the hourly rows older than any window reads."""
     oldest_read = start_of_hour((now or timezone.now()) - HOURS_KEPT)
-    deleted, _ = CheckHour.objects.filter(hour__lt=oldest_read).delete()
-    return deleted
+    return delete_at_once(CheckHour.objects.filter(hour__lt=oldest_read))
