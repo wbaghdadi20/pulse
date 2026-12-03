@@ -1312,7 +1312,8 @@ A check is kept as its own row for a week. Before it goes, its hour is summed up
 into one row of `check_hours` per monitor: how many checks, how many failed, and
 their latencies counted in buckets. The hourly rows are kept for 91 days, one
 more than the longest window the status page and the uptime endpoint read, so neither
-table grows with time.
+table grows with time. Each of the two deletions is one `DELETE`: no row passes
+through the worker, and a week of checks of 500 monitors goes in under a second.
 
 Beat queues the job at ten past every hour (`monitors.tasks.roll_up_checks`), and
 a worker runs it. To see what it did, search the worker's log for its one line

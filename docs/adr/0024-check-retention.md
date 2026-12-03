@@ -1,7 +1,7 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"); the thresholds line
-  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02, planned (an hour keeps status codes and causes, ADR 0038)
+  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02, planned (an hour keeps status codes and causes, ADR 0038); amended 2026-12-03 (each deletion is one statement)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -158,3 +158,37 @@ bytes more per row (`passing_latency_buckets` is about as large as
 change.
 
 When to revisit: when ADRs 0037 and 0038 are built (their pull requests amend this note with what was built and measured) or reopened; this note makes no choice of its own.
+
+## Amended 2026-12-03: each deletion is one statement
+
+Since the tenancy amendment, django-tenants connects receivers to every model's
+`pre_delete` and `post_delete`, so `QuerySet.delete()` no longer takes Django's
+fast path. Deleting a week of old checks read every one of them into the worker,
+sent two signals for each, then deleted them by id, 100 at a time. The 1.5 s
+under Consequences was measured before django-tenants. `prune()` and `forget()`
+now go through `core.db.delete_at_once`, as the daily deletions of sessions and
+account events do ([ADR 0030](0030-sessions.md)), and their tests count every
+statement: the read of how far the roll-up has got and one `DELETE` for the
+checks, one `DELETE` for the hours.
+
+Measured in one organization holding two weeks of raw checks of 500 monitors at
+one every 5 minutes, 2,016,500 checks, the week to delete being 1,008,000 of
+them, each way inside a transaction then rolled back:
+
+| Way | Time | The worker's memory at its peak |
+| --- | --- | --- |
+| `QuerySet.delete()` | 15.4 s | from 69 MB to 891 MB |
+| `delete_at_once` | 0.3 s | 69 MB, unchanged |
+
+| Deleting old checks and hours | Gives | Costs |
+| --- | --- | --- |
+| **`core.db.delete_at_once`** (chosen) | one statement, the filter still written with the ORM; the same memory however many rows go | a private Django method (`_raw_delete`), in one place; no signal is sent, and Django's own cascades are not followed: a model that later points at `checks` or `check_hours` with Django's `CASCADE` would make the run fail at commit on its foreign key, not leave rows behind |
+| `QuerySet.delete()` | public API | every row read and two signals sent for each: 15 s and 0.8 GB for a week of 500 monitors, more on the run that catches up after the roll-up was stopped |
+| `DELETE` written in SQL, as the roll-up is | no private method | the table and its columns named in strings, beside the ORM filters they repeat |
+| Daily partitions, dropped (option 5) | instant, no dead rows | partitions made ahead of time, which Django does not support; not needed while a week's checks go in 0.3 s |
+
+When to revisit: a receiver that must see these deletions, or a model given a
+foreign key to `checks` or `check_hours`; a Django release that changes
+`_raw_delete` (the tests fail); `roll_up_checks` taking more than about 5 s on a
+run that is not catching up (Celery's `succeeded in` line in the worker's log):
+daily partitions, option 5.
