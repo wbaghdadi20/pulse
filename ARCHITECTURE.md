@@ -11,13 +11,14 @@ alternatives are in [`docs/adr/`](docs/adr/).
 Box notation: **name**, [type: technology], what it does. Arrow labels: what
 travels, [protocol].
 
-Sections headed **Planned** show a design that is decided and not built: teams,
-roles in two scopes, signals beyond up and down, and limits read through one
-function with API keys ([ADRs 0034 to 0039](docs/adr/), accepted on 2026-12-02;
-the whole design in
+Sections headed **Planned** show a design that is decided and not built: roles
+in two scopes, managing teams and their people, signals beyond up and down, and
+limits read through one function with API keys ([ADRs 0034 to 0039](docs/adr/),
+accepted on 2026-12-02; the whole design in
 [docs/design/teams-roles-and-signals.md](docs/design/teams-roles-and-signals.md)).
 In their diagrams a dashed border marks what is new. Everything outside them
-describes Pulse as it runs today.
+describes Pulse as it runs today, teams included: the `teams` app, a monitor's
+team and contact, and reading teams are built (ADR 0034).
 
 ## Level 1: system context
 
@@ -25,7 +26,7 @@ Who uses Pulse and what it talks to.
 
 ```mermaid
 flowchart TB
-    operator["<b>Organization owner</b><br/>[Person]<br/>Signs up with an organization, logs in,<br/>manages the monitors assigned to them.<br/>One login, a membership in each organization"]
+    operator["<b>Organization owner</b><br/>[Person]<br/>Signs up with an organization, logs in,<br/>manages the monitors whose contact they are.<br/>One login, a membership in each organization"]
     oncall["<b>On-call engineer</b><br/>[Person]<br/>Reads alerts"]
     visitor["<b>Visitor</b><br/>[Person]<br/>Reads an organization's public status page,<br/>on Pulse or on any other site"]
     pulse["<b>Pulse</b><br/>[Software system]<br/>One Postgres schema per organization.<br/>Checks HTTP services on a schedule,<br/>records every result, opens and resolves<br/>incidents, sends signed alerts,<br/>serves a status page per organization"]
@@ -52,19 +53,19 @@ it learns about them through the target's own deep health check.
 Trust boundaries: a person is whoever holds a valid token. Inside `/t/<slug>/`
 they reach an organization only as one of its members, and every query runs in
 that organization's schema, so another organization's rows are not there to be
-read. Inside it, a member sees the monitors assigned to them. A monitor's URL is untrusted input that Pulse itself will request,
+read. Inside it, a member sees the monitors whose contact they are. A monitor's URL is untrusted input that Pulse itself will request,
 so the host is resolved and judged before every check ([SECURITY.md](SECURITY.md)).
 
 ### Planned: people inside an organization (ADRs 0034 to 0036)
 
-An organization gets teams, which own its monitors
-([ADR 0034](docs/adr/0034-teams.md)). A person keeps one membership per
+An organization has teams, which own its monitors
+([ADR 0034](docs/adr/0034-teams.md), built). A person keeps one membership per
 organization, with an organization role (owner, admin, member), and may be in
 any number of its teams with a team role in each (lead, member)
 ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)). A monitor is in at most
 one team; one in no team is the organization's, changed by the owner and admins
-only. The person to ask about a monitor is its `contact`, today's assignee
-renamed, with no rights. The organization stays the wall between parties: a
+only. The person to ask about a monitor is its `contact` (the assignee, renamed
+when teams were built), which then gives no rights. The organization stays the wall between parties: a
 client whose staff log in gets an organization of its own.
 
 Every member reads everything in the organization, through one read function,
@@ -79,7 +80,7 @@ flowchart TB
     member["<b>Team member</b><br/>[Person]<br/>Planned: creates and changes the team's<br/>monitors, checks now, maintenance<br/>up to 24 hours"]
     reader["<b>Member in no team</b><br/>[Person]<br/>Planned: reads every monitor<br/>of the organization, changes none"]
     visitor["<b>Visitor</b><br/>[Person]<br/>Reads the public status page"]
-    pulse["<b>Pulse</b><br/>[Software system]<br/>Planned: teams own monitors; each check<br/>judged up, degraded or down; a run of slow<br/>answers opens a latency incident; status<br/>codes and causes counted per hour, 91 days"]
+    pulse["<b>Pulse</b><br/>[Software system]<br/>Teams own monitors. Planned: each check<br/>judged up, degraded or down; a run of slow<br/>answers opens a latency incident; status<br/>codes and causes counted per hour, 91 days"]
     targets["<b>Monitored services</b><br/>[External systems]"]
     receiver["<b>Alert receiver</b><br/>[External system]"]
 
@@ -177,9 +178,9 @@ flowchart TB
     people["<b>Owner, admins, leads, members</b><br/>[Person]"]
 
     subgraph pulse ["Pulse: the planned changes only"]
-        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: /t/{slug}/teams/ and their rosters,<br/>moving a monitor to another team,<br/>a monitor's breakdown of outcomes and codes;<br/>every change checked against the<br/>caller's role in the monitor's team.<br/>Check now judges as the worker does.<br/>API keys counted per key and per<br/>organization, limits read from limits_of"]
+        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: creating teams and adding people,<br/>moving a monitor to another team,<br/>a monitor's breakdown of outcomes and codes;<br/>every change checked against the<br/>caller's role in the monitor's team.<br/>Check now judges as the worker does.<br/>API keys counted per key and per<br/>organization, limits read from limits_of"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Planned: judges each scheduled check up,<br/>degraded or down; opens availability and<br/>latency incidents; the hourly roll-up also<br/>counts status codes, causes and outcomes"]
-        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>Planned: public: memberships with the roles<br/>owner, admin and member, an organization's<br/>limits. Each organization's schema:<br/>teams, team_members, api_keys")]
+        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>Planned: public: memberships with the roles<br/>owner, admin and member, an organization's<br/>limits. Each organization's schema:<br/>api_keys")]
     end
 
     people -- "REST calls with a bearer token<br/>[JSON over HTTP, host port 8100]" --> api
@@ -350,6 +351,7 @@ flowchart TB
         accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView, DRF APIView]<br/>POST /signup, POST /login,<br/>POST /token/refresh (public);<br/>POST /reauth, POST /logout, POST /logout/all,<br/>GET /me/sessions, DELETE /me/sessions/{id},<br/>GET /me/activity; RecentPassword (permissions.py)"]
         views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller's<br/>membership, shape the response;<br/>CORS on the status API"]
         orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations, GET /t/{slug}/"]
+        teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /t/{slug}/teams/,<br/>GET /t/{slug}/teams/{id}/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
         tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions and<br/>delete_old_account_events, in public"]
@@ -363,7 +365,8 @@ flowchart TB
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
-        services["<b>monitors/services.py</b><br/>Business rules: CRUD scoped to the<br/>assignee, claim_due_monitors, check_monitor,<br/>evaluate_incidents, uptime, open and resolve"]
+        services["<b>monitors/services.py</b><br/>Business rules: CRUD scoped to the<br/>contact, a team or none on create, the team<br/>filter, claim_due_monitors, check_monitor,<br/>evaluate_incidents, uptime, open and resolve"]
+        teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query"]
         ssrf["<b>monitors/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address, return the one to call"]
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most seven<br/>queries from public monitors, cache it, invalidate it"]
         uptime["<b>monitors/uptime.py</b><br/>The uptime and p95 aggregates"]
@@ -375,7 +378,8 @@ flowchart TB
     subgraph infra ["Infrastructure"]
         accmodels["<b>accounts/models.py</b><br/>[Django ORM, argon2]<br/>User: email and password hash;<br/>Session, RefreshToken, AccountEvent"]
         orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization (objects.active(): those<br/>that can be served), Membership, in public"]
-        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its assignee, Check,<br/>Incident, Alert, in each organization's schema"]
+        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check,<br/>Incident, Alert, in each organization's schema"]
+        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team, TeamMember (a membership id<br/>and a role), in each organization's schema"]
         clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>probe_client, webhook_client,<br/>redis_client"]
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
         cache["<b>Django cache framework</b><br/>[Redis backend]"]
@@ -418,6 +422,10 @@ flowchart TB
     orgmembers -. "raises NotAnActiveMember" .-> handler
     http --> orgviews
     orgviews --> orgmembers
+    http --> teamviews
+    teamviews --> teamservices
+    teamservices --> teammodels
+    teamservices -. "raises TeamNotFound, UnknownTeam" .-> handler
     accservices -. "raises EmailTaken,<br/>InvalidCredentials, InvalidRefreshToken,<br/>NoSuchSession" .-> handler
     http --> views
     views --> serializers
@@ -436,7 +444,9 @@ flowchart TB
     services --> incidents
     services --> alerting
     services --> models
-    services -- "assignee" --> orgmembers
+    services -- "contact" --> orgmembers
+    services -- "team" --> teamservices
+    models -- "team" --> teammodels
     services --> db
     services --> uptime
     services -. "invalidate after commit" .-> statuspage
@@ -459,7 +469,8 @@ flowchart TB
 | Rules that two requests could break at once live in Postgres | named constraints; `violated_constraint` reads which one fired |
 | Every endpoint needs a token unless it says otherwise       | `IsAuthenticated` is DRF's default; only a `PublicAPIView` subclass is open, and a test holds the list |
 | A request sees one organization's rows, and only as its member | the middleware sets the schema from `/t/<slug>/`; `IsMember` answers 404 to anyone without an active membership there |
-| Inside it, a request reaches a monitor only as its assignee | `services.get_monitor(pk, caller)`: the caller's membership is a required argument and part of the query |
+| Inside it, a request reaches a monitor only as its contact | `services.get_monitor(pk, caller)`: the caller's membership is a required argument and part of the query |
+| A monitor's team is one of its organization's, and a team with monitors is never deleted | `monitors.team_id` is a foreign key inside the schema (`PROTECT`); `create_monitor` sets it `IMMEDIATE` by name, so a team deleted after it was read fails the INSERT as a 400 on `team_id` |
 | A membership id stored in a tenant row is one of this organization's | no foreign key crosses schemas, so `orgs.members.require_active_member` is called by every service that sets one |
 | A task runs in the schema it was queued from                | `tenant-schemas-celery` puts the schema in each message; without one a task runs in `public`, where tenant tables do not exist, and fails. A schema no organization has: `orgs/worker.py` fails the task before it runs, where the library alone would run it in `public` |
 | Work after a commit runs in the schema it was registered in | `orgs.tenancy.on_commit` notes the schema; ruff's `TID251` bans Django's `transaction.on_commit` and `connection.on_commit` everywhere else; the task class routes Celery's `delay_on_commit` and `apply_async_on_commit` through it |
@@ -477,7 +488,8 @@ documentation: `core/docs.py` serves it, `core/openapi.py` holds what
 every operation shares). Each app's `openapi.py` documents its own views;
 `orgs/openapi.py` also holds the `slug` parameter of every `/t/<slug>/` operation.
 `accounts/` is users, their sessions and tokens. `orgs/` is organizations, their
-schemas and memberships, and the tenant middleware. `config/` is the project:
+schemas and memberships, and the tenant middleware. `teams/` is the teams of an
+organization and who is in them, in its schema. `config/` is the project:
 settings, the public and the tenant URLs, `config/urls_schema.py` (both, the tenant
 ones under `t/<slug>/`, used only to build the schema), the schema's description,
 the Celery app, typed environment readers.
@@ -485,21 +497,21 @@ the Celery app, typed environment readers.
 ### Planned: components (ADRs 0034 to 0039)
 
 Only the components that are added or change, and the arrows between them; the
-rest of the diagram above stays as it is. A new tenant app, `teams`, sits next to
-`monitors`. The team services read memberships from `orgs/members.py`, where
-the refactor of `orgs` by subject put them.
+rest of the diagram above stays as it is. The tenant app `teams` sits next to
+`monitors`, built for reading; its services will read memberships from
+`orgs/members.py` when they add people.
 
 ```mermaid
 flowchart TB
     subgraph entry ["Entry points: no business rules"]
-        teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>Planned: teams, their rosters,<br/>moving a monitor to another team"]
+        teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>Reading teams and rosters. Planned:<br/>creating, renaming and deleting teams,<br/>their people, moving a monitor"]
         views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Planned: reads, the breakdown;<br/>each change through a write service<br/>that checks its own action"]
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
         policy["<b>orgs/policy.py</b><br/>Planned: the role table in two scopes,<br/>organization and team; allows, require.<br/>RoleNotAllowed is a 403"]
         members["<b>orgs/members.py</b><br/>Memberships: active_membership,<br/>require_active_member"]
-        teamservices["<b>teams/services.py</b><br/>Planned: create, rename and delete teams;<br/>add a member by email, change a role,<br/>remove, leave"]
+        teamservices["<b>teams/services.py</b><br/>list_teams, get_team. Planned: create,<br/>rename and delete teams; add a member<br/>by email, change a role, remove, leave"]
         services["<b>monitors/services.py</b><br/>Planned: every write service takes the<br/>actor and checks its action; check_monitor<br/>judges; evaluate_incidents runs two rules"]
         checks["<b>monitors/checks.py</b><br/>probe. Planned: returns what it saw,<br/>no verdict"]
         verdict["<b>monitors/verdict.py</b><br/>[Pure function]<br/>Planned: judge: up, degraded or down,<br/>and the cause"]
@@ -511,8 +523,8 @@ flowchart TB
     end
 
     subgraph infra ["Infrastructure"]
-        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Planned: Team, TeamMember,<br/>in each organization's schema"]
-        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Planned: Monitor.team, Check.outcome,<br/>the counts of CheckHour, Incident kind latency"]
+        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team, TeamMember, in each<br/>organization's schema. Planned:<br/>a team's latency default"]
+        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Planned: Check.outcome, the counts<br/>of CheckHour, Incident kind latency"]
     end
 
     teamviews --> policy
@@ -536,7 +548,7 @@ flowchart TB
     models -- "a monitor's team" --> teammodels
 
     classDef planned stroke:#d97706,stroke-width:3px,stroke-dasharray: 6 4
-    class teamviews,policy,teamservices,verdict,thresholds,breakdown,teammodels planned
+    class policy,verdict,thresholds,breakdown planned
 ```
 
 | Rule (planned)                                               | Kept by                                              |
@@ -569,7 +581,8 @@ and "Rate limits per person"
 `users`, `sessions`, `refresh_tokens`, `account_events`, `organizations` and
 `memberships` are in `public`. Every other table is in each organization's schema, and in the template
 schema new organizations are cloned from. A tenant table may point at a shared
-one; a shared one never points into a tenant.
+one, by id and without a foreign key (`monitors.contact_id`,
+`team_members.membership_id`); a shared one never points into a tenant.
 
 ```mermaid
 erDiagram
@@ -578,7 +591,10 @@ erDiagram
     SESSION ||--o{ REFRESH_TOKEN : "rotates"
     USER ||--o{ ACCOUNT_EVENT : "has"
     ORGANIZATION ||--o{ MEMBERSHIP : "has"
-    MEMBERSHIP |o--o{ MONITOR : "is assigned, across schemas"
+    MEMBERSHIP |o--o{ MONITOR : "is the contact of, across schemas"
+    MEMBERSHIP ||--o{ TEAM_MEMBER : "is in teams as, across schemas"
+    TEAM ||--o{ TEAM_MEMBER : "has"
+    TEAM |o--o{ MONITOR : "owns"
     MONITOR ||--o{ CHECK : "is checked by"
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
     MONITOR ||--o{ INCIDENT : "has"
@@ -630,9 +646,22 @@ erDiagram
         varchar role "owner"
         timestamptz created_at
     }
+    TEAM {
+        bigint id PK
+        varchar name "unique ignoring case, trimmed"
+        timestamptz created_at
+    }
+    TEAM_MEMBER {
+        bigint id PK
+        bigint team_id FK "ON DELETE CASCADE"
+        bigint membership_id "a memberships id, no constraint"
+        varchar role "lead or member"
+        timestamptz created_at "added to the team"
+    }
     MONITOR {
         bigint id PK
-        bigint assignee_id "a memberships id, no constraint, nullable"
+        bigint team_id FK "nullable: the organization's own; PROTECT"
+        bigint contact_id "a memberships id, no constraint, nullable"
         varchar name "unique in the organization"
         varchar url
         boolean is_public "default false"
@@ -694,7 +723,10 @@ erDiagram
 | `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
 | `monitors`  | `ck_monitor_timeout_below_interval` check `timeout_s < interval_s`           | `timeout_s` is below `interval_s`, also when two PATCHes each send one of them |
 | `monitors`  | `ck_monitor_interval_at_most_day` check `interval_s <= 86400`                | no writer stores an interval above a day, the shell and seeds included; the API's validator answers 400 first |
-| `monitors`  | index on `(assignee_id)`, and no foreign key: it would cross schemas         | "the monitors assigned to me"; `require_active_member` stands in for the constraint |
+| `monitors`  | index on `(contact_id)`, and no foreign key: it would cross schemas          | "the monitors whose contact I am"; `require_active_member` stands in for the constraint |
+| `monitors`  | `monitors_team_id_idx` on `(team_id)`; foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, `PROTECT` | `?team=<id>` and `?team=none` (Postgres indexes nulls); a team with monitors is not deleted |
+| `teams`     | `uq_team_name` unique index on `lower(name)`; `ck_team_name_trimmed` check: not empty, no whitespace at either end (`name !~ '^\s\|\s$'`) | "ERP" and "erp" are one team, in every organization (a clone keeps an index's name); the list's order |
+| `team_members` | `uq_team_member` unique `(team_id, membership_id)`; `ck_team_member_role` check `lead` or `member`; `team_members_membership_idx` on `(membership_id)` | one role per person per team, and the index behind a team's roster; a person's teams, when removing them |
 | `monitors`  | index on `(next_check_at)`                                                   | "which monitors are due" every 10 s            |
 | `checks`    | `checks_monitor_checked_cover` on `(monitor_id, checked_at)`, carrying `ok` and `latency_ms` | the uptime query (answered from the index alone), "last N checks", the status page |
 | `check_hours` | `uq_check_hour_monitor_hour` unique `(monitor_id, hour)`                   | summing an hour up twice replaces its row; also the index behind a monitor's hours |
@@ -704,9 +736,11 @@ erDiagram
 
 Nothing in `public` reaches into a tenant schema: deleting a user deletes their
 sessions, refresh tokens and account events (in the database: `ON DELETE
-CASCADE`, so an SQL `DELETE` does too), and would keep their memberships, with `user_id` set to null, and their monitors, still assigned to
-those memberships. No API call deletes an account (Known limits). Deleting a
-monitor cascades to its checks, hourly sums, incidents and alerts. A session is
+CASCADE`, so an SQL `DELETE` does too), and would keep their memberships, with `user_id` set to null, their monitors, whose contact
+those memberships stay, and their places in teams. No API call deletes an account (Known limits). Deleting a
+monitor cascades to its checks, hourly sums, incidents and alerts. Deleting a team
+deletes its `team_members` rows in Postgres, and is refused while a monitor is in
+it. A session is
 kept for 30 days after it ends, then deleted by a daily task with its refresh
 tokens; a person has at most 10 open, besides those used in the last access-token
 lifetime, and never more than 20. A check is kept
@@ -717,16 +751,13 @@ the number of monitors and not on how long Pulse has run
 ### Planned: the data model (ADRs 0034, 0035, 0037 and 0038)
 
 Only the new tables and the columns that change; everything else stays as
-drawn above. `memberships` stays in `public`; `teams` and `team_members` are in
-each organization's schema, next to `monitors`.
+drawn above, `teams`, `team_members` and a monitor's `team_id` and `contact_id`
+included, which are built.
 
 ```mermaid
 erDiagram
     ORGANIZATION ||--o{ MEMBERSHIP : "has"
-    MEMBERSHIP ||--o{ TEAM_MEMBER : "is in teams, across schemas"
-    TEAM ||--o{ TEAM_MEMBER : "has"
     TEAM |o--o{ MONITOR : "owns, or none"
-    MEMBERSHIP |o--o{ MONITOR : "is the contact, across schemas"
     MONITOR ||--o{ CHECK : "is checked by"
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
     MONITOR ||--o{ INCIDENT : "has"
@@ -737,21 +768,10 @@ erDiagram
     }
     TEAM {
         bigint id PK
-        varchar name "unique ignoring case, trimmed"
         int degraded_latency_ms "nullable: the team's slow-response default"
-        timestamptz created_at
-    }
-    TEAM_MEMBER {
-        bigint id PK
-        bigint team_id FK "cascade, in Postgres"
-        bigint membership_id "a memberships id, no constraint"
-        varchar role "lead or member"
-        timestamptz created_at
     }
     MONITOR {
         bigint id PK
-        bigint team_id FK "nullable: the organization's; protect"
-        bigint contact_id "assignee_id renamed; the person to ask"
         varchar expected_status_classes "array of 2xx to 5xx; replaces expected_status"
         smallint expected_status_codes "array of 200 to 599, at most 20"
         int degraded_latency_ms "nullable: the team's"
@@ -784,17 +804,13 @@ erDiagram
 | Table          | Index or constraint (planned)                                                  | Serves                                         |
 | -------------- | ------------------------------------------------------------------------------ | ---------------------------------------------- |
 | `memberships`  | `ck_membership_role`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner, the services keeping at least one |
-| `teams`        | `uq_team_name` unique index on `lower(name)`; `ck_team_name_trimmed`; `ck_team_degraded_latency_range` (1 to 29,999) | "ERP" and "erp" are one team, a 409; an index, so a clone keeps its name |
-| `team_members` | `uq_team_member` unique `(team_id, membership_id)`; index on `(membership_id)` | one role per person per team; the caller's team roles, and removing a person |
-| `monitors`     | `team_id` foreign key, nullable, `PROTECT`, indexed                            | no monitor in a team that does not exist, no team deleted under its monitors; a team's monitors, and `?team=none` |
+| `teams`        | `ck_team_degraded_latency_range` (1 to 29,999)                                 | a team default no writer can set out of range  |
 | `monitors`     | `ck_monitor_status_classes_valid`, `ck_monitor_status_codes_valid` (at most 20), `ck_monitor_expects_a_status`, `ck_monitor_degraded_below_timeout` | only allowed classes and codes, at least one; a threshold below `timeout_s` × 1,000 |
 | `checks`       | `checks_monitor_checked_outcome` on `(monitor_id, checked_at)`, carrying `outcome`, `latency_ms` and `during_maintenance`, in place of `checks_monitor_checked_cover`; `ck_check_outcome`; `ck_check_status_code` (100 to 999) | the uptime query still answered from the index alone; any code a server can send, stored as it came |
 | `incidents`    | `ck_incident_kind`                                                             | `availability` or `latency`, nothing else      |
 
-Existing rows (ADRs 0034 and 0037): no team is created and nothing is
-backfilled. Every monitor stays with no team, at organization level, and keeps
-its checks, hours, incidents and contact (its assignee, renamed); admins create
-teams and move monitors into them. A monitor's `expected_status` X becomes the code list `[X]` with no
+Existing rows (ADR 0037; ADR 0034's step is built: every monitor was left in no
+team with its contact, the assignee renamed). A monitor's `expected_status` X becomes the code list `[X]` with no
 class, so the same answers pass; new monitors expect `2xx`. `migrate_all`
 refuses to migrate any schema while a monitor of any organization expects a
 code from 100 to 199 or has a user name or password in its URL, and names every
@@ -859,8 +875,8 @@ sequenceDiagram
     A->>T: request.user, request.auth the claims and the membership
     T->>C: add rl:api:address:minute, INCR
     T->>V: get
-    V->>DB: monitors WHERE assignee_id = the membership, in org_17 only
-    V-->>Operator: 200, the monitors assigned to them
+    V->>DB: monitors WHERE contact_id = the membership, in org_17 only
+    V-->>Operator: 200, the monitors whose contact they are
 ```
 
 DRF runs authentication, then permissions, then throttles, then the view. `/login`
@@ -979,8 +995,8 @@ sequenceDiagram
 
     Operator->>V: POST /t/acme/monitors/5/check/ with a token
     V->>S: get_monitor(5, the caller's membership)
-    S->>DB: SELECT monitor WHERE id = 5 AND assignee_id = membership, in org_17
-    Note over V,S: no such id, or assigned to someone else: MonitorNotFound, mapped to 404
+    S->>DB: SELECT monitor WHERE id = 5 AND contact_id = membership, in org_17
+    Note over V,S: no such id, or its contact is someone else: MonitorNotFound, mapped to 404
     V->>S: check_monitor(monitor)
     S->>P: probe(monitor)
     P->>P: ssrf.safe_address: resolve the host once, judge every address
@@ -1149,7 +1165,7 @@ CORS headers ([ADR 0027](docs/adr/0027-cors-for-the-status-api.md)).
 
 ### Planned: a change checked against the caller's role (ADRs 0035 and 0036)
 
-Today a request reaches a monitor only if it is assigned to the caller (the
+Today a request reaches a monitor only if the caller is its contact (the
 first flow above). Planned: every member reads every monitor of the
 organization (ADR 0036), and every service that changes a monitor checks its
 own action before writing. Erin leads ERP, and
@@ -1335,8 +1351,9 @@ table after them lists every record.
 - **Decision.** django-tenants: users, organizations and memberships in `public`,
   everything about monitors in one schema per organization, entered from
   `/t/<slug>/` by setting `search_path`. A new organization's schema is cloned
-  from a template inside the signup transaction. A monitor's assignee is a
-  membership id with no foreign key across schemas; a service checks it instead.
+  from a template inside the signup transaction. A monitor's contact, and a team's
+  member, is a membership id with no foreign key across schemas; a service checks
+  it instead.
 - **Alternatives considered.** Shared tables with a filter in every query: the
   simplest, and one missing filter is a leak. A database per organization:
   stronger, with connections and backups per organization. Migrating each new
@@ -1345,8 +1362,8 @@ table after them lists every record.
   organization is one schema to export or drop; a task without its organization
   fails instead of reading the wrong one. Worse: one `SET search_path` more per
   request; migrations run once per schema, the template first; every task must
-  carry its schema; the assignee is kept valid by code, not by Postgres; signups
-  queue on Pulse's clone lock.
+  carry its schema; the contact and the people of teams are kept valid by code,
+  not by Postgres; signups queue on Pulse's clone lock.
 - Full record: [0026](docs/adr/0026-schema-per-tenant.md).
 
 ### Scheduling: Celery workers and one beat tick
@@ -1489,7 +1506,7 @@ table after them lists every record.
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset |
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor |
 | [0013](docs/adr/0013-authentication.md) | Email accounts, a signed token per request, and no Django admin; amended: the token names a session |
-| [0014](docs/adr/0014-ownership.md) | A monitor is looked up together with its owner; amended: with the caller's membership, inside its organization; a change accepted, planned, ADR 0036 |
+| [0014](docs/adr/0014-ownership.md) | A monitor is looked up together with its owner; amended: with the caller's membership, inside its organization; amended: the assignee renamed `contact`, and a monitor in at most one team; a change accepted, planned, ADR 0036 |
 | [0015](docs/adr/0015-ssrf-guard.md) | Checks resolve the host themselves and connect only to an address they judged |
 | [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles; amended: wrong passwords counted per email at `/login` and per session at `/reauth`; amended: a counter expiring mid-count, and why a flood on an email still keeps its owner out; a change accepted, planned, ADR 0039 |
 | [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker; amended: lines name their organization by public id and slug |
@@ -1501,14 +1518,14 @@ table after them lists every record.
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code |
 | [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; a change accepted, planned, ADR 0038 |
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed; a change accepted, planned, ADR 0038 |
-| [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; a change accepted, planned, ADR 0034 |
+| [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034) |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 | [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone |
 | [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
-| [0034](docs/adr/0034-teams.md) | Accepted, not built: teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
+| [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
 | [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, not built: roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, not built: every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
 | [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, not built: a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime |
@@ -1544,7 +1561,6 @@ not on this branch.
 | A monitor expects exactly one status code | 204 or 301 fail unless set; nothing says "any 2xx" | planned: classes and codes (ADR 0037) |
 | A slow but correct answer is `ok` | nothing marks an endpoint getting slower until it times out | planned: a `degraded` outcome and a `latency` incident (ADRs 0037 and 0038) |
 | Status codes and error causes are kept a week | the hourly rows keep counts of checks and failures and the latencies, so "how many 503s last month" has no answer | planned: counts per code and per cause in each hourly row, 91 days (ADR 0038) |
-| Nothing groups monitors inside an organization | no team owns a monitor or is the one to hear about it; the assignee is the only link | planned: teams (ADR 0034) |
 | Checks run during maintenance count in uptime | a planned deploy that answers 502 lowers the monitor's uptime, and past windows are not recorded, so the figure can never be corrected | planned: marked per check and left out of uptime, with the maintenance share shown (ADR 0037) |
 | Every limit is a number of its own feature, and requests are counted per address | a per-customer limit means changing code; colleagues behind one address share one count | planned: limits read through one function, counting per person, key and organization (ADR 0039) |
 | The rate limit is a fixed window per client address | twice the limit across a minute boundary; many addresses get many counts | accepted: ADR 0016. A proxy in front is the next layer |
@@ -1559,12 +1575,13 @@ not on this branch.
 | A non-member's 404 and a request without a valid token are answered before the rate limit | DRF checks permissions before throttles, so these answers are never counted: a 401 costs no statement, a non-member's 404 three (the `SET search_path`, the membership, the user). Counting them before permissions would answer a non-member 429 where an unknown slug gets 404 | "Rate limits per person and limits on new organizations" (the Limits task) |
 | A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request: unknown slugs are not remembered, so made-up ones cannot fill memory | later: a rate limit on unknown slugs |
 | Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
-| The assignee has no database constraint | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, ADR 0026; the Roles and members task adds the lifecycle check |
-| No API call deletes or deactivates an account | one deleted from the shell leaves its monitors assigned to a membership with no account, and still checked | the Roles and members task: removal from an organization unassigns the leaver's monitors, and an operator command deactivates an account. Deleting an account: later |
-| A monitor assigned to nobody is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | the Roles and members task: planned, every member reads every monitor (ADR 0036) |
+| A monitor's contact and a team's people have no database constraint on their membership | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, `contact_problems()` and `team_member_problems()`, ADR 0026; the Roles and members task adds the lifecycle check |
+| No API call deletes or deactivates an account | one deleted from the shell leaves it the contact of its monitors, which are still checked, and in its teams, with a membership with no account | the Roles and members task: removal from an organization clears the leaver as contact and takes them out of their teams, and an operator command deactivates an account. Deleting an account: later |
+| A monitor with no contact is checked, but no API call reaches it | it cannot be read, changed or deleted through the API, and its name still answers 409 | the Roles and members task: planned, every member reads every monitor (ADR 0036) |
+| No API call creates a team or adds someone to one | teams are read only; one can be made from the shell (README, _Teams_) | "Team leads and team members" |
 | `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's claim gives up after 1 s, `migrate_all` after 5 s and the roll-up after 1 s (ADR 0029), but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | the Reliability task: a lock timeout on the worker's connections, or the tick on its own queue |
 | Backups are daily `pg_dump`s on the same disk | a restore loses up to a day of writes; locally a lost disk takes the dumps too | accepted: production copies them elsewhere (README, _Backups_); WAL archiving is a research note (ADR 0029) |
-| A dump holds a lock on every table and sequence | 12 per organization and 186 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 4,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
+| A dump holds a lock on every table and sequence | 16 per organization and 195 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 3,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
 | Nobody outside Docker is told when dumps fail | `backup` turns unhealthy from a failed dump until one succeeds, or after two intervals without a dump, and restarts if it stops; nothing watches either | until a monitor of the host exists (ADR 0029, amended 2026-12-01) |
 | A dump is told from another stack's by its name only | its prefix is `POSTGRES_DB`, `pulse` everywhere: a development dump imported on the production host would be restored there | until a second environment's dumps can reach the host (ADR 0029, amended 2026-12-01); `make restore-check` names every organization in the dump first |
 

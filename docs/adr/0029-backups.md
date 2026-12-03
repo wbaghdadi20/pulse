@@ -1,6 +1,6 @@
 # 29. Backups: a daily pg_dump of the whole database, kept a week, restored by make targets
 
-- Status: accepted, amended 2026-12-01 (after review) and 2026-12-02 (sessions)
+- Status: accepted, amended 2026-12-01 (after review), 2026-12-02 (sessions) and 2026-12-02 (teams: the locks of a dump)
 - Date: 2026-11-27 (Backups and a tried restore)
 
 ## Context
@@ -70,7 +70,7 @@ into a change.
 
 | Restoring one organization's shared rows | Gives | Costs |
 | --- | --- | --- |
-| **Only when its row in `organizations` is gone: the row with its public id, its memberships, and its members' accounts that are missing, with their ids. With the row there, none** | the running database decides who is a member: a member removed since stays removed; ids kept, so the schema's `assignee_id`s still point at the right memberships | when only the schema was lost, a membership added after the dump and deleted since does not come back, which is what we want |
+| **Only when its row in `organizations` is gone: the row with its public id, its memberships, and its members' accounts that are missing, with their ids. With the row there, none** | the running database decides who is a member: a member removed since stays removed; ids kept, so the schema's `contact_id`s (the `assignee_id`s before teams) and `team_members.membership_id`s still point at the right memberships | when only the schema was lost, a membership added after the dump and deleted since does not come back, which is what we want |
 | Every membership and account the dump has and the database lacks | nothing is left out | a member removed since gets access back |
 
 The rows are read from a scratch database the dump's three shared tables are
@@ -380,3 +380,20 @@ checks their cascade.
 - **The seconds between `make up` and `make end-sessions` matter** (a theft known at
   the time of the restore): end the sessions in the restored database before Pulse
   starts, as a step of `make restore`.
+
+## Amended 2026-12-02: the locks of a dump, with teams
+
+Teams add two tables to every organization's schema and to the template
+(`teams` and `team_members`, [ADR 0034](0034-teams.md)), each with its sequence.
+Measured on 2026-12-02 with two organizations and the dump held on its output:
+227 relation locks, 16 per organization (its 8 tables and their 8 sequences), 16
+for the template, 21 for `public` (5 more than in November: the sessions work
+added tables there) and 158 on the catalog. So a dump needs 16 x organizations +
+195: with `max_locks_per_transaction=512`, about 3,200 organizations, and about
+390 with the default. Nothing else changes: the dump and a restore of one
+organization carry its teams with its monitors, as a test of the restore showed
+(its team, its lead and a monitor's team came back with the schema).
+
+**When to revisit:** as above, with these numbers: raise the setting before the
+organizations near 3,200, or before the next tables per organization bring the
+count per organization up again.

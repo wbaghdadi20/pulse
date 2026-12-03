@@ -1,6 +1,6 @@
 # 14. A monitor is looked up together with its owner
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-24 (Tenancy, "Requests and the tenancy test"); a change accepted 2026-12-02, planned (every member reads every monitor, ADR 0036)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-11-24 (Tenancy, "Requests and the tenancy test") and 2026-12-02 (Teams, "Teams and the monitors they own"); a change accepted 2026-12-02, planned (every member reads every monitor, ADR 0036)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -122,3 +122,29 @@ What stays: an organization's monitors are out of reach of every other
 organization, and the public status page shows public monitors only.
 
 When to revisit: when ADR 0036 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
+
+## Amended 2026-12-02 (Teams, "Teams and the monitors they own")
+
+What was built of [ADR 0034](0034-teams.md) (teams, and the contact); its choices
+and their options are recorded there.
+
+- `Monitor.assignee` is `Monitor.contact`: the column `assignee_id` renamed
+  `contact_id` in place, no row changed. It is the person to ask about the
+  monitor, set from the caller's membership when a monitor is created, as before.
+- A monitor belongs to at most one team (`monitors.team_id`, a foreign key inside
+  the organization's schema); a monitor in no team is the organization's own.
+  `team_id` is given when a monitor is created, `null` allowed, and never changed by
+  a `PATCH`.
+- Who reaches a monitor does not change yet: `get_monitor(pk, caller)` and
+  `list_monitors(caller)` still filter by the caller's membership, now through
+  `contact`, and the team grants nothing. Answers carry `team` and `contact`,
+  joined in the monitor's own query.
+
+Options for this step: open reads to every member now, with the team, or keep the
+contact filter until roles in two scopes are built (chosen). Opening reads now
+would let every member change every monitor, since no role check exists yet; the
+filter costs nothing more than before, and the routes stay as they are.
+
+When to revisit: when "Roles and who may do what" is built: every member then reads
+every monitor ([ADR 0036](0036-visibility-inside-an-organization.md)), as the
+planned note above says, and this filter goes.

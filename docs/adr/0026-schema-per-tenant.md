@@ -1,7 +1,7 @@
 # 26. One Postgres schema per organization, with django-tenants
 
 - Status: accepted, amended 2026-11-24 (Tenancy, "Cost of a request, then to main"),
-  2026-11-25 and 2026-11-27; a change accepted 2026-12-02, planned (teams in each organization's schema, ADR 0034)
+  2026-11-25, 2026-11-27 and 2026-12-02 (Teams, "Teams and the monitors they own": teams in each organization's schema, ADR 0034)
 - Date: 2026-11-19 (Tenancy, "Spike: one schema per organization"), accepted 2026-11-20 ("Organizations and their schemas")
 
 ## Context
@@ -323,19 +323,52 @@ supersedes this ADR on the slug:
 
 **When to revisit:** as in ADR 0033.
 
-## Accepted 2026-12-02, planned: teams in each organization's schema ([ADR 0034](0034-teams.md))
+## Amended 2026-12-02: teams in each organization's schema ([ADR 0034](0034-teams.md))
 
-Not built yet. When ADR 0034 is built:
+Accepted 2026-12-02 as planned, built by "Teams and the monitors they own"
+(ADR 0034 chose the organization's schema for teams over `public`):
 
-- A second tenant app, `teams` (`TENANT_APPS = ["monitors", "teams"]`), in each
-  organization's schema and the template. `check_template` covers it as it
-  covers `monitors`.
-- A second cross-schema reference, `team_members.membership_id`, a
-  `public.memberships` id with no foreign key, kept like `monitors.assignee_id`
-  (renamed `contact_id` by the same work): checked by its writers, deleted with
-  the person's removal in the same transaction, and audited by a test helper
-  next to `assignee_problems()` (renamed `contact_problems()`).
-- No team is created for anyone: sign-up, the clone and the template are
-  unchanged, and the migration leaves every monitor with no team.
+- **A second tenant app, `teams`** (`TENANT_APPS = ["monitors", "teams"]`): `teams`
+  and `team_members` in every organization's schema and in the template.
+  `check_template` counts its migrations as it counts those of `monitors`, so a
+  template without them is not cloned. A new organization's schema has both tables
+  and no row: sign-up, the clone and the template create no team, and the
+  migration leaves every monitor with no team.
+- **A second reference across schemas**: `team_members.membership_id`, a
+  `public.memberships` id with no foreign key, like `monitors.contact_id` (the
+  assignee, renamed by the same work). No API call stores one yet: adding people
+  to teams ("Team leads and team members") will check it with
+  `require_active_member` after the organization's row lock, and removing a
+  person from the organization will delete their rows in the same transaction.
+  `tests/conftest.py::team_member_problems` checks every organization, next to
+  `contact_problems` (formerly `assignee_problems`).
+- **A foreign key inside a schema, made immediate by name.** `monitors.team_id`
+  references `teams`; Django creates it `DEFERRABLE INITIALLY DEFERRED`, checked at
+  the commit. `create_monitor` sets that one constraint `IMMEDIATE` by its name,
+  `monitors.models.TEAM_FOREIGN_KEY`, so a team deleted after it was read fails the
+  INSERT, which the service names (a 400 on `team_id`) instead of a 500 at the
+  commit. The clone adds each foreign key under the template's name (no rename is
+  needed, unlike UNIQUE constraints), and a test checks the name in the template and
+  in a new organization.
 
-When to revisit: when ADR 0034 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
+Options for the last point: `SET CONSTRAINTS ALL IMMEDIATE`, simpler, but every
+other deferred foreign key the transaction writes afterwards would be checked at
+once too; the one constraint by name (chosen), at the cost of a constant that a
+test keeps equal to Django's name; or nothing, leaving a 500 at the commit for a
+race between creating a monitor and deleting its team.
+
+**When to revisit:** when this query, run in an organization's schema (README,
+_Database_, sets the search path), returns a row outside a test that no account
+deleted from the shell explains (the query finds those too: ARCHITECTURE.md,
+_Known limits_): a membership id stored by code that skipped its check. A database-level check, such as a trigger
+on each table that stores one, is then worth its cost.
+
+```sql
+SELECT 'team_members' AS rows_of, membership_id FROM team_members t
+WHERE NOT EXISTS (SELECT FROM public.memberships m JOIN public.organizations o ON o.id = m.organization_id
+                  WHERE m.id = t.membership_id AND m.user_id IS NOT NULL AND o.schema_name = current_schema())
+UNION ALL
+SELECT 'monitors', contact_id FROM monitors c
+WHERE contact_id IS NOT NULL AND NOT EXISTS (SELECT FROM public.memberships m JOIN public.organizations o ON o.id = m.organization_id
+                  WHERE m.id = c.contact_id AND m.user_id IS NOT NULL AND o.schema_name = current_schema());
+```

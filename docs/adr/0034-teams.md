@@ -1,9 +1,8 @@
 # 34. Teams inside an organization; a monitor in at most one, and its contact
 
-- Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
-  comments in this pull request. Not built: the pull requests that build it
-  ("Teams and the monitors they own", "Team leads and team members") record
-  what was built and measured there. Question Q3 of the design (must a monitor
+- Status: accepted, 2026-12-02. Decided by the owner. Built in part, amended 2026-12-02 ("Teams and
+  the monitors they own": the tables, a monitor's team and contact, reading
+  teams); "Team leads and team members" builds the rest and records it there. Question Q3 of the design (must a monitor
   belong to a team?) was first answered on 2026-12-02 with "exactly one, and
   'General' first"; a review of the open choices the same day changed it to an
   optional team, which is the decision below, with the first answer kept as an
@@ -242,3 +241,92 @@ it that her role does not give.
 - **Teams are asked for reliability targets**: the objectives table, `team_id`
   on hourly rows, and a coarser grain kept longer than 91 days for quarters and
   years.
+
+## Amended 2026-12-02: what "Teams and the monitors they own" built
+
+**Built.**
+
+- The tenant app `teams`, in every organization's schema and the template:
+  `teams` (name unique ignoring case, `uq_team_name`, a unique index on
+  `lower(name)`; `ck_team_name_trimmed`) and `team_members` (`team_id` with
+  `ON DELETE CASCADE`, `membership_id` with no foreign key, `role` `lead` or
+  `member`, `uq_team_member`, `ck_team_member_role`, an index on
+  `membership_id`).
+- `monitors.team_id`, nullable, `PROTECT`, indexed (`monitors_team_id_idx`); no
+  team is the organization's own monitor. The migration, sign-up, `make seed` and
+  the test fixtures create no team: every existing monitor is in none.
+- `monitors.assignee_id` renamed `contact_id` in place, its index renamed with it
+  to the name Django gives a `contact_id` index. Answers carry `contact`
+  (`{"id", "email"}`) and `team` (`{"id", "name"}`), both from the monitor's own
+  query.
+- `team_id` required on `POST /t/<slug>/monitors/`, `null` allowed, ignored on a
+  `PATCH`; `create_monitor` sets the team foreign key `IMMEDIATE` by its name,
+  `monitors.models.TEAM_FOREIGN_KEY`, so a team deleted after it was read is a
+  400 on `team_id`, not a 500 at the commit ([ADR 0026](0026-schema-per-tenant.md)).
+- `?team=<id>` and `?team=none` on the monitor list; `GET /t/<slug>/teams/` and
+  `GET /t/<slug>/teams/<id>/` for every member, every read of teams through
+  `teams.services`.
+- `team_member_problems()` next to `contact_problems()` (formerly
+  `assignee_problems()`) in `tests/conftest.py`, and an SQL check an operator can
+  run (ADR 0026, its amendment of this date).
+
+**Measured.** Queries per request, the same for 1 and for 20 rows: the monitor
+list 4, as before (the team and the contact are joins); with `?team=<id>` 5 (the
+team is looked up first, so an id that is no team is a 400, not an empty page);
+the team list 5; one team 5. A dump now holds 16 locks per organization, its 8
+tables and their 8 sequences, where it held 12 ([ADR 0029](0029-backups.md),
+amended).
+
+**Where it differs from the decision above, and why.**
+
+- Two migration files, `teams.0001` and `monitors.0016`, where the design says
+  one: a Django migration belongs to one app. They ship together; nothing is
+  backfilled.
+- An unknown team id answers `{"detail": "Team 3 not found."}`, as an unknown
+  monitor's does, where the design's table of errors gave `"Not found."`: every
+  member reads every team, so naming the id tells nothing more.
+- Who reaches a monitor does not change yet: a member still reads and changes the
+  monitors whose contact they are, until "Roles and who may do what" builds
+  [ADR 0036](0036-visibility-inside-an-organization.md). So `?team=none` counts
+  the caller's own monitors in no team.
+- An email is shown only for an active membership of this organization: `null`
+  once the account is gone, and for another organization's membership, which a
+  write that skips the services could store.
+- `ck_team_name_trimmed` refuses leading or trailing whitespace as Postgres's
+  `\s` sees it (a tab, a newline, an em space), not only spaces as `btrim` would:
+  "ERP\t" could otherwise be a second ERP for any writer but the API. It lets a
+  no-break space through, which Postgres does not count as whitespace; the API
+  strips it, as it strips every other.
+- `team_member_problems()` and `contact_problems()` run in the tests that write
+  team rows and contacts, not after every test: no service writes or ends either
+  yet. "Team leads and team members" and "Remove, leave, rejoin, deactivate"
+  add the writers, and an automatic check after every test with them.
+
+**The new columns, during a release.** The release order (README, _Running
+one_) starts the new code before `migrate_all`. Until an organization's schema is
+migrated, its monitor routes answer 500 and its scheduled checks fail, since both
+read every column of `monitors`: `team_id` alone does that, as any new column
+would. A check that fails then is lost, not retried (the claim has already moved
+`next_check_at`), so monitoring of that organization pauses without a sign; the
+status page and the claim are unaffected. The rename adds the other direction:
+the older code cannot read a migrated schema, so migrating before starting the
+new code would only move the window. Design 3.7 says step 1 needs no second
+release, which holds for the data, not for the rename. Options: one release
+(chosen: Pulse has no production data yet, and the window lasts as long as
+`migrate_all`); two releases, expand and contract (add `contact_id` and write
+both, then drop `assignee_id`), or keep the column name with
+`db_column="assignee_id"` (the database then keeps the old word): either removes
+the older code's side, and with migrations run before the new code starts, the
+window too; the cost is a second migration and code that writes both columns for
+a release, or the old name.
+
+**Left for "Team leads and team members".** Restoring one organization whose row
+is still in `public` brings back its team rows and contacts as dumped, those of
+people removed since included ([ADR 0029](0029-backups.md)). Once removal deletes
+a person's team rows, the restore should drop the rows of members removed since,
+as it already keeps their memberships removed.
+
+**When to revisit:** as above. And for this step: when "Roles and who may do what"
+is built, every member reads every monitor, and `?team=none`'s `count` is the
+organization's; when Pulse has production data, a rename like this one goes out
+in two releases.

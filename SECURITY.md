@@ -178,6 +178,19 @@ organization: a 409 tells a member that a colleague uses a name, and nothing
 outside it. `tests/orgs/test_tenancy.py`, `tests/monitors/test_assigned_to_another_member.py`,
 [ADR 0026](docs/adr/0026-schema-per-tenant.md).
 
+**Since teams (2026-12-02).** The assignee is renamed the monitor's contact
+(`contact_id`), and the filter above is by it, until roles change who reads what.
+Teams are not filtered: every member of an organization reads every team of it,
+`GET /t/<slug>/teams/` and `/t/<slug>/teams/<id>/`, which name everyone in a team
+by membership id and email. So a member learns the email of every colleague in a
+team, and that colleague's team and role in it; a separate organization is the
+wall, as for monitors. Another organization's teams are in its schema, out of
+reach: the tenancy test calls both routes as a member of another organization and
+as a person in none, who get the 404 of an unknown slug and see no team name or
+email of the other organization. A team member whose membership is not one of this
+organization's, which only a write that skips the services could store, is shown
+without an email (`tests/teams/test_reading_teams.py`).
+
 **Background work.** A task runs in the schema its message names. A message that
 names a schema no organization has (written into Redis by someone who can reach
 it, or left from an organization that is gone) fails before the task runs, and is
@@ -511,6 +524,11 @@ role is always `owner` and the schema is named after the new organization's id. 
 `public_id` in the body is ignored too: Pulse generates it. A membership id that
 reaches a service some other way is checked (`require_active_member`), because no
 database constraint crosses from a tenant schema to `public`.
+
+**Since teams (2026-12-02).** `assignee` is `contact`, set from the caller's
+membership as before; the test sends `contact`, `contact_id` and the old names.
+`team` in a body is not read, and `team_id` is read when a monitor is created,
+never on a `PATCH`: a change cannot move a monitor to another team.
 
 ## 6. SQL injection
 
