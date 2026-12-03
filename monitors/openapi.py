@@ -28,8 +28,7 @@ from .services import NO_TEAM
 from .validators import CREDENTIALS_REFUSED
 
 MONITOR_NOT_FOUND = openapi.error(
-    f"{SAME_404} Or no such monitor, or its contact is another member: both "
-    "answer the same.",
+    f"{SAME_404} Or no such monitor in this organization.",
     no_organization="Not found.",
     no_monitor="Monitor 5 not found.",
 )
@@ -121,6 +120,25 @@ CREATE_ERRORS = openapi.field_errors(
     unknown_team={"team_id": [UNKNOWN_TEAM]},
     **FIELD_ERROR_EXAMPLES,
 )
+ROLE_NOT_ALLOWED = (
+    "Your role does not allow this.",
+    "role_not_allowed",
+)
+
+
+def refused(description: str) -> OpenApiResponse:
+    return openapi.coded_error(description, role_not_allowed=ROLE_NOT_ALLOWED)
+
+
+# Who may, from the role table (orgs/policy.py, docs/adr/0035).
+TEAM_OR_ABOVE = (
+    "a lead or a member of the monitor's team, an admin or the owner; for a "
+    "monitor in no team, an admin or the owner."
+)
+LEAD_OR_ABOVE = (
+    "the lead of the monitor's team, an admin or the owner; for a monitor in no "
+    "team, an admin or the owner."
+)
 NAME_TAKEN = openapi.error(
     "Another monitor of the organization has this name, whatever its team or contact.",
     name_taken='A monitor named "shop" already exists.',
@@ -158,11 +176,11 @@ MONITOR_PAGE = PolymorphicProxySerializer(
 
 monitors_list = extend_schema(
     operation_id="monitors_list",
-    summary="List your monitors",
+    summary="List the monitors",
     description=(
-        "The monitors whose contact you are in this organization, by id, each with "
-        "its team and latest check; with `team`, those of one team, or those in "
-        "none. Two kinds of page: without `after` (`limit` and `offset`, or "
+        "Every monitor of the organization, by id, each with its team and latest "
+        "check, whatever your role: every member reads them all. With `team`, "
+        "those of one team, or those in none. Two kinds of page: without `after` (`limit` and `offset`, or "
         "nothing) the answer has `count`, `next`, `previous` and `results`; with "
         "`after`, only `next` and `results`. Follow `next` until it is null."
     ),
@@ -210,7 +228,9 @@ monitors_create = extend_schema(
         "Pulse checks it within about 10 seconds, then every `interval_s`. You are "
         "its contact. `team_id` is required: the id of one of the organization's "
         "teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the "
-        "organization's own, in no team. Its URL holds no user name or password, "
+        "organization's own, in no team. In a team, its lead and members may "
+        "create it, and admins and the owner; in no team, admins and the owner "
+        "only; created public, a lead of its team, an admin or the owner. Its URL holds no user name or password, "
         "since every member of the organization can read it, and its host must "
         "not be on a private or internal address; a host that does not resolve yet "
         "is accepted."
@@ -221,6 +241,10 @@ monitors_create = extend_schema(
     responses={
         201: MonitorSerializer,
         400: CREATE_ERRORS,
+        403: refused(
+            "Your role may not create a monitor there, or not a public one. The "
+            "body is checked first: an invalid one is a 400."
+        ),
         409: NAME_TAKEN,
         **TENANT_ERRORS,
     },
@@ -257,7 +281,10 @@ monitors_create = extend_schema(
 monitors_retrieve = extend_schema(
     operation_id="monitors_retrieve",
     summary="Get a monitor",
-    description="One of your monitors, with its latest check.",
+    description=(
+        "One monitor of the organization, with its latest check. Every member "
+        "reads every monitor."
+    ),
     tags=["monitors"],
     parameters=MONITOR_PARAMETERS,
     responses={200: MonitorSerializer, **MONITOR_ERRORS},
@@ -270,6 +297,9 @@ monitors_partial_update = extend_schema(
     description=(
         "Changes the fields sent, the others stay. `timeout_s` must stay below "
         "`interval_s`, compared with the stored one when only one is sent.\n\n"
+        f"Who may: {TEAM_OR_ABOVE} Making it public or private, or renaming it "
+        "while it is public, writes on the public status page: the lead of its "
+        "team, an admin or the owner.\n\n"
         "Around a deploy: before it, send `maintenance_until`, a time in the "
         "future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks "
         "go on and are recorded as run during maintenance, which uptime leaves "
@@ -286,6 +316,10 @@ monitors_partial_update = extend_schema(
     responses={
         200: MonitorSerializer,
         400: FIELD_ERRORS,
+        403: refused(
+            "Your role may not change this monitor, or not this way. The body is "
+            "checked first: an invalid one is a 400."
+        ),
         409: NAME_TAKEN,
         **MONITOR_ERRORS,
     },
@@ -315,11 +349,15 @@ monitors_partial_update = extend_schema(
 monitors_destroy = extend_schema(
     operation_id="monitors_destroy",
     summary="Delete a monitor",
-    description="The monitor, its checks, incidents and alerts. It cannot be undone.",
+    description=(
+        "The monitor, its checks, incidents and alerts. It cannot be undone. "
+        f"Who may: {LEAD_OR_ABOVE}"
+    ),
     tags=["monitors"],
     parameters=MONITOR_PARAMETERS,
     responses={
         204: OpenApiResponse(description="Deleted. No body."),
+        403: refused("Your role may not delete this monitor."),
         **MONITOR_ERRORS,
     },
 )
@@ -329,14 +367,20 @@ monitors_check = extend_schema(
     summary="Check a monitor now",
     description=(
         "Calls the monitor's URL once, records the result like a scheduled check "
-        "and answers it. Always 200 once the monitor is found: a target that is "
-        "down is a result, with `outcome` `down`, `ok` false and the reason in "
-        "`error_type`. Takes up to `timeout_s` seconds. No request body."
+        "and answers it. Always 200 once the monitor is found and your role "
+        "allows it: a target that is down is a result, with `outcome` `down`, "
+        "`ok` false and the reason in `error_type`. Takes up to `timeout_s` "
+        "seconds. No request body. "
+        f"Who may: {TEAM_OR_ABOVE}"
     ),
     tags=["monitors"],
     parameters=MONITOR_PARAMETERS,
     request=None,
-    responses={200: CheckResultSerializer, **MONITOR_ERRORS},
+    responses={
+        200: CheckResultSerializer,
+        403: refused("Your role may not check this monitor now."),
+        **MONITOR_ERRORS,
+    },
     examples=[
         OpenApiExample(
             "up",
@@ -420,7 +464,10 @@ monitors_incidents_create = extend_schema(
         "row unless the server is set otherwise), and its alerts go out the same "
         "way. No call resolves it by hand. During maintenance it is opened all the "
         "same, and stays open, the monitor `down` on the status page, until "
-        "maintenance has ended and checks pass."
+        "maintenance has ended and checks pass.\n\n"
+        f"Who may: {TEAM_OR_ABOVE} On a public monitor its cause is text on the "
+        "status page: the lead of its team, an admin or the owner. The page lists "
+        "only incidents opened since the monitor was last made public."
     ),
     tags=["monitors"],
     parameters=MONITOR_PARAMETERS,
@@ -432,6 +479,10 @@ monitors_incidents_create = extend_schema(
             cause_too_long={
                 "cause": ["Ensure this field has no more than 255 characters."]
             },
+        ),
+        403: refused(
+            "Your role may not open an incident on this monitor, or on a public "
+            "one. The body is checked first: an invalid one is a 400."
         ),
         409: openapi.error(
             "An incident of this kind is already open on this monitor.",

@@ -97,6 +97,5 @@ def test_the_api_stores_and_returns_an_attack_string_as_a_plain_name(api, victim
     )
 
     assert created.status_code == 201
-    assert [row["name"] for row in api.get("/monitors/").json()["results"]] == [
-        EVERYTHING
-    ]
+    listed = [row["name"] for row in api.get("/monitors/").json()["results"]]
+    assert sorted(listed) == sorted([EVERYTHING, "victims-secret-project"])

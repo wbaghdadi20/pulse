@@ -517,7 +517,7 @@ def create_monitor(
     """A saved monitor: MONITOR_PAYLOAD with `fields` on top, in no team unless they
     give one (`team=`). What it adds: unless the test says otherwise its contact is
     the default owner's membership, created if needed (None: nobody). It skips the
-    services' contact check."""
+    services' checks."""
     if contact == "default":
         assert_in_acme("the default contact")
         contact = membership_of(default_owner())
