@@ -230,7 +230,10 @@ owner (the two scopes of roles on 2026-12-01, the rest on 2026-12-02) in [ADR 00
 everything above this paragraph is how Pulse works today. The plan replaces "a
 member reaches only the monitors assigned to them" with teams and two kinds of
 role, an organization role (owner, admin, member) and a role in each team
-(lead, member).
+(lead, member). Built so far: the three organization roles, with at most one
+owner per organization enforced by Postgres (`uq_membership_one_owner`), and the
+role table, `orgs/policy.py`, which no route applies yet; every membership made
+through the API is still an owner, by sign-up.
 
 Who reads what: **every member reads everything in the organization**, its teams
 and their rosters (membership id, email, role) and every monitor with its URL,

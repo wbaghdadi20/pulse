@@ -1,8 +1,10 @@
 # 35. Roles in two scopes: the organization and the team
 
 - Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
-  comments in this pull request. Not built: the pull request that builds it
-  ("Roles and who may do what") records what was built there. The shape, two
+  comments in this pull request. Built in part, amended 2026-12-02: the
+  organization roles, one owner per organization, and the role table with its
+  `Actor` (below); applying it to every monitor write comes next, with the rest
+  of "Roles and who may do what". The shape, two
   scopes (option A below), was decided by the project owner on 2026-12-01
   (question Q1 of the design); what a member in no team, a team member and a
   lead may do on 2026-12-02 (question Q6). A review of the open choices the
@@ -321,3 +323,89 @@ allowed origins is gone with the origin list (2026-11-25,
   managed by leads.
 - **A lead asks "who changed my team's monitor"**: leads read their team's
   audit entries.
+
+## Amended 2026-12-02: the roles and the role table, built
+
+The first part of "Roles and who may do what". Nothing calls the table yet
+outside its tests: every membership made through the API is still an owner (by
+sign-up), and the monitor routes still reach a monitor through its contact until
+the second part applies the table to them.
+
+**Built.**
+
+- `memberships.role` is `owner`, `admin` or `member` (`ck_membership_role`),
+  defined once as `orgs.models.MembershipRole`, which `RoleEnum` in the API
+  schema lists; `Membership.Role` names the same class. At most one owner per
+  organization: `uq_membership_one_owner`, a partial unique index on
+  `(organization_id)` where `role = 'owner'` (`orgs.0007_membership_roles`).
+  Existing memberships stay owners.
+- `orgs/policy.py`: `Action`, fifteen actions, each with its `Scope` in
+  `SCOPE`; `ORGANIZATION_TABLE` (owner and admin: every action; member: none)
+  and `TEAM_TABLE` (lead: the team's actions; member: creating, changing and
+  checking monitors and opening an incident by hand). `allows(actor, action,
+  team_id)` asks the organization role first, then, for a team action on a known
+  team, the actor's role in that team; `require` raises `RoleNotAllowed`, 403
+  `{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`.
+- `Actor(organization_role, team_roles, membership_id, key_id)`, exactly one of
+  the last two set; `Actor.of(membership)` builds a person's, and
+  `orgs.permissions.current_actor(request)` the caller's. `Allows(action)` is
+  the DRF permission of an organization action; in `sensitive(Allows(...))` a
+  role that may not act gets its 403 before a recent password is asked for.
+- Tests: `tests/orgs/test_policy.py` writes the table out again and checks
+  each of its 135 cells (organization role × lead, member or not in the team ×
+  action) and each action with no team; `tests/orgs/test_membership_roles.py`
+  the two database rules; `owner_problems()` (exactly one owner, whose account
+  exists) after sign-up and the seed.
+
+**Choices made while building it.**
+
+When a person's team roles are read:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| With the membership, at authentication | the roles are there before any check | a query on every request, reads and owners' requests included, for roles most requests never ask for |
+| At each `allows()` call | nothing kept between calls | a write that checks two actions (`CHANGE_MONITOR`, then `PUBLISH_MONITOR`) reads them twice |
+| **Once per `Actor`, when an action first needs them** (chosen) | one indexed query on `team_members.membership_id`, only for a member's team action; owners and admins never read them, since the organization table already allows them everything | the read happens in the schema the connection is in at that moment: an `Actor` must be used inside the request's organization, as every service is |
+
+The `Actor` is built by the view, once per request, and handed to the
+services; nothing caches it on the request object, since a request that needs
+an organization action (`Allows`) never reads team roles, so a second `Actor`
+there costs nothing.
+
+An `Actor` does not record its organization: its roles mean something only in
+the schema of the request that built it. Over HTTP each request is one schema,
+and the system paths (the scheduled check, the incident rules, tasks) take no
+`Actor`. Recording the schema in the `Actor` and refusing in `allows()` when the
+connection is elsewhere would cost a field every `Actor` carries, for a misuse
+no code path makes; the signal to add it is below.
+
+Where the role values live:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| A class inside `Membership`, as `Role` was | no new name | the model's `Meta` cannot see it, and the two constraints are built from it |
+| **A module-level `MembershipRole`, with `Membership.Role` naming it** (chosen; the design's name) | the constraints and the API schema read the one definition; code that wrote `Membership.Role` keeps working | two names for one class |
+
+What the table holds now: only the fifteen actions of the design (4.4). The
+owner's own actions (inviting or promoting an admin, transferring ownership,
+deleting the organization) come with the work that builds them, starting with
+"Invites and role changes"; until then the owner and admin rows of
+`ORGANIZATION_TABLE` are the same.
+
+The refusal's text is the design's, "Your role does not allow this.", not ADR
+0031's "Your role in this organization does not allow this.": a team role can
+be the one that refuses.
+
+**Deviations from the design.** The design (4.4) keeps a person's team roles "on
+the request"; they are kept on the `Actor` the view builds once per request, which
+lives as long as the request and reads them once (above).
+
+**When to revisit**, besides the signals above: a request that needs team roles
+twice in two `Actor`s (a team action checked in a permission class as well as in
+its service): keep the `Actor` on the request. A task or a command that acts
+for a person in several organizations: record the schema in the `Actor`, and
+refuse in `allows()` elsewhere. The load-test database seeded
+before roles cannot be migrated (50 owners in one organization) and is seeded
+again (LOADTEST.md); a deployed database with two owners in one organization,
+which no code path creates, would stop `migrate_all` the same way, and then
+needs a start-up check that names them before the index (design 3.7, step 2).
