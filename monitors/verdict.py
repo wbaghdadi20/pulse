@@ -4,8 +4,9 @@ Decided once, when the check is saved, and stored with it: docs/adr/0037.
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 
-from .models import Check, CheckOutcome, Monitor
+from .models import Check, CheckOutcome, Incident, Monitor
 
 # RFC 9110 calls them invalid.
 INVALID_CODES = range(600, 1000)
@@ -46,6 +47,21 @@ def judge(observation: Observation, monitor: Monitor) -> Verdict:
 
 def passed(outcome: str) -> bool:
     return outcome != CheckOutcome.DOWN
+
+
+def opened_before_window(incident: Incident | None, monitor: Monitor) -> bool:
+    started = monitor.maintenance_started_at
+    return incident is not None and started is not None and incident.opened_at < started
+
+
+def during_maintenance(
+    monitor: Monitor, checked_at: datetime, open_availability: Incident | None
+) -> bool:
+    """In a window, unless an outage that began before it is still open: that one
+    counts in uptime, as the status page still shows it."""
+    return monitor.in_maintenance(checked_at) and not opened_before_window(
+        open_availability, monitor
+    )
 
 
 def _down(error_type: str) -> Verdict:

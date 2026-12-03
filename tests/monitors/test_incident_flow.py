@@ -11,8 +11,8 @@ from django.utils import timezone
 
 from monitors import incidents, services
 from monitors.incidents import Action
-from monitors.models import Alert, Check, Incident
-from tests.conftest import create_monitor
+from monitors.models import Alert, Check, Incident, Monitor
+from tests.conftest import MONITOR_PAYLOAD, create_monitor
 
 pytestmark = pytest.mark.django_db
 
@@ -140,59 +140,261 @@ def test_thresholds_come_from_settings(monitor, fake_check, settings):
 # --- maintenance windows -----------------------------------------------------------
 
 
-def in_maintenance(monitor, *, for_seconds=3600):
-    monitor.maintenance_until = timezone.now() + timedelta(seconds=for_seconds)
+def in_maintenance(monitor):
+    """Opens a window, as a PATCH of maintenance_until does: from now on."""
+    services.update_monitor(
+        monitor, {"maintenance_until": timezone.now() + timedelta(hours=1)}
+    )
+
+
+def end_window(monitor):
+    """The window's end has passed."""
+    monitor.maintenance_until = timezone.now() - timedelta(microseconds=1)
     monitor.save(update_fields=["maintenance_until"])
 
 
-def test_in_maintenance_checks_are_saved_but_no_incident_opens(monitor, fake_check):
+def marks(monitor):
+    return list(
+        Check.objects.filter(monitor=monitor)
+        .order_by("checked_at", "id")
+        .values_list("outcome", "during_maintenance")
+    )
+
+
+def check(monitor, fake_check, times, **observed):
+    fake_check(**observed)
+    for _ in range(times):
+        services.check_monitor(monitor)
+
+
+def test_in_maintenance_checks_are_saved_and_marked_but_no_incident_opens(
+    monitor, fake_check
+):
     in_maintenance(monitor)
-    fake_check(ok=False)
 
-    for _ in range(4):
-        assert services.check_monitor(monitor)["ok"] is False
+    check(monitor, fake_check, 4, ok=False)
 
-    assert Check.objects.filter(monitor=monitor).count() == 4
+    assert marks(monitor) == [("down", True)] * 4
     assert not Incident.objects.filter(monitor=monitor).exists()
     assert not Alert.objects.exists()
 
 
-def test_in_maintenance_an_open_incident_is_left_alone(monitor, fake_check):
-    fake_check(ok=False)
-    for _ in range(3):
-        services.check_monitor(monitor)
+def test_an_incident_opened_before_the_window_resolves_during_it(monitor, fake_check):
+    check(monitor, fake_check, 3, ok=False)
     incident = open_incidents(monitor).get()
     in_maintenance(monitor)
 
-    fake_check(ok=True)
-    for _ in range(3):
-        services.check_monitor(monitor)
-
+    check(monitor, fake_check, 1, ok=False)
+    check(monitor, fake_check, 2, ok=True)
     incident.refresh_from_db()
-    assert incident.resolved_at is None
-    assert not Alert.objects.filter(
-        incident=incident, kind=Alert.Kind.RESOLVED
-    ).exists()
+    assert incident.resolved_at is not None
+    assert Alert.objects.filter(incident=incident, kind=Alert.Kind.RESOLVED).exists()
+
+    check(monitor, fake_check, 1, ok=True)
+    # Until it resolved, the outage counted in uptime; the window's checks after it
+    # are left out.
+    assert marks(monitor) == [
+        ("down", False),
+        ("down", False),
+        ("down", False),
+        ("down", False),
+        ("up", False),
+        ("up", False),
+        ("up", True),
+    ]
 
 
-def test_when_maintenance_ends_the_next_check_judges_normally(monitor, fake_check):
+def test_an_incident_opened_before_the_window_stays_open_while_checks_fail(
+    monitor, fake_check
+):
+    check(monitor, fake_check, 3, ok=False)
     in_maintenance(monitor)
-    fake_check(ok=False)
-    for _ in range(3):
-        services.check_monitor(monitor)
+
+    check(monitor, fake_check, 3, ok=False)
+
+    assert open_incidents(monitor).count() == 1
+    assert [marked for _, marked in marks(monitor)] == [False] * 6
+
+
+def test_an_incident_opened_by_hand_during_the_window_waits_for_its_end(
+    monitor, fake_check
+):
+    in_maintenance(monitor)
+    planned = services.open_incident_for(monitor, cause="database upgrade")
+
+    check(monitor, fake_check, 3, ok=True)
+
+    planned.refresh_from_db()
+    assert planned.resolved_at is None
+    assert marks(monitor) == [("up", True)] * 3
+
+    end_window(monitor)
+    check(monitor, fake_check, 1, ok=True)
+
+    planned.refresh_from_db()
+    assert planned.resolved_at is not None
+
+
+def test_after_the_window_an_incident_needs_n_failures_made_after_it(
+    monitor, fake_check
+):
+    in_maintenance(monitor)
+    check(monitor, fake_check, 2, ok=False)
+    end_window(monitor)
+
+    check(monitor, fake_check, 2, ok=False)
+    assert not open_incidents(monitor).exists(), "the window's failures do not count"
+
+    check(monitor, fake_check, 1, ok=False)
+    assert open_incidents(monitor).count() == 1
+
+
+def test_failures_on_both_sides_of_a_window_do_not_join_when_m_is_above_n(
+    monitor, fake_check, settings
+):
+    settings.PULSE_FAIL_THRESHOLD = 2
+    settings.PULSE_OK_THRESHOLD = 4
+    check(monitor, fake_check, 1, ok=False)
+    in_maintenance(monitor)
+    check(monitor, fake_check, 2, ok=False)
+    end_window(monitor)
+
+    check(monitor, fake_check, 1, ok=False)
     assert not open_incidents(monitor).exists()
 
-    in_maintenance(monitor, for_seconds=-1)  # the window is over
-    services.check_monitor(monitor)
+    check(monitor, fake_check, 1, ok=False)
+    assert open_incidents(monitor).count() == 1
 
-    assert open_incidents(monitor).count() == 1, (
-        "still down after the window: a real incident"
+
+def test_a_window_ended_early_also_takes_n_failures_after_it(monitor, fake_check):
+    in_maintenance(monitor)
+    check(monitor, fake_check, 2, ok=False)
+    services.update_monitor(monitor, {"maintenance_until": None})
+
+    check(monitor, fake_check, 2, ok=False)
+    assert not open_incidents(monitor).exists()
+
+    check(monitor, fake_check, 1, ok=False)
+    assert open_incidents(monitor).count() == 1
+
+
+def test_moving_the_end_keeps_an_outage_from_before_the_window_judged(
+    monitor, fake_check
+):
+    check(monitor, fake_check, 3, ok=False)
+    in_maintenance(monitor)
+    services.update_monitor(
+        monitor, {"maintenance_until": timezone.now() + timedelta(hours=3)}
     )
+
+    check(monitor, fake_check, 2, ok=True)
+
+    assert not open_incidents(monitor).exists()
+    assert [marked for _, marked in marks(monitor)] == [False] * 5
+
+
+def test_moving_the_end_keeps_an_incident_opened_in_the_window_waiting(
+    monitor, fake_check
+):
+    """Moving the end keeps the window's start: the planned outage stays one."""
+    in_maintenance(monitor)
+    planned = services.open_incident_for(monitor, cause="database upgrade")
+    services.update_monitor(
+        monitor, {"maintenance_until": timezone.now() + timedelta(hours=3)}
+    )
+
+    check(monitor, fake_check, 3, ok=True)
+
+    planned.refresh_from_db()
+    assert planned.resolved_at is None
+    assert marks(monitor) == [("up", True)] * 3
+
+
+def test_an_incident_that_outlives_its_window_is_an_outage_in_the_next(
+    monitor, fake_check
+):
+    """Opened by hand during a window, still open after it: a window opened later
+    starts after it, so it counts as an outage, as one from before that window."""
+    in_maintenance(monitor)
+    services.open_incident_for(monitor, cause="deploy")
+    end_window(monitor)
+    check(monitor, fake_check, 1, ok=False)
+    in_maintenance(monitor)
+
+    check(monitor, fake_check, 1, ok=False)
+    check(monitor, fake_check, 2, ok=True)
+
+    assert not open_incidents(monitor).exists()
+    assert [marked for _, marked in marks(monitor)] == [False] * 4
+
+
+def test_a_monitor_created_in_maintenance_marks_its_checks_and_opens_nothing(
+    fake_check,
+):
+    created = services.create_monitor(
+        None,
+        {
+            **MONITOR_PAYLOAD,
+            "name": "fresh",
+            "maintenance_until": timezone.now() + timedelta(hours=1),
+        },
+    )
+
+    check(created, fake_check, 3, ok=False)
+
+    assert marks(created) == [("down", True)] * 3
+    assert not open_incidents(created).exists()
+
+
+def test_a_window_opened_while_the_probe_ran_marks_the_check(monitor, fake_check):
+    """The worker loaded the monitor before probing; a PATCH opened a window
+    since. The check is judged against the window as stored when it is saved."""
+    check(monitor, fake_check, 2, ok=False)
+    loaded_before = Monitor.objects.get(pk=monitor.pk)
+    in_maintenance(monitor)
+
+    check(loaded_before, fake_check, 1, ok=False)
+
+    assert marks(monitor)[-1] == ("down", True)
+    assert not open_incidents(monitor).exists(), "the third failure is in the window"
+
+
+def test_a_window_ended_while_the_probe_ran_leaves_the_check_unmarked(
+    monitor, fake_check
+):
+    in_maintenance(monitor)
+    loaded_before = Monitor.objects.get(pk=monitor.pk)
+    services.update_monitor(monitor, {"maintenance_until": None})
+
+    check(loaded_before, fake_check, 1, ok=False)
+
+    assert marks(monitor) == [("down", False)]
 
 
 def test_evaluate_reports_nothing_during_maintenance(monitor, fake_check):
     in_maintenance(monitor)
-    fake_check(ok=False)
-    for _ in range(3):
-        assert services.check_monitor(monitor) is not None
+    check(monitor, fake_check, 3, ok=False)
+
     assert services.evaluate_incidents(monitor) is Action.NOTHING
+
+
+def test_a_check_in_a_window_reads_the_open_incident_and_nothing_more(
+    monitor, fake_check, django_assert_num_queries
+):
+    in_maintenance(monitor)
+    fake_check(ok=False)
+
+    # the window read again with its open incident, the check, last_checked_at
+    with django_assert_num_queries(3):
+        services.check_monitor(monitor)
+
+
+def test_a_check_outside_a_window_takes_as_many_queries_as_before(
+    monitor, fake_check, django_assert_num_queries
+):
+    fake_check(ok=True)
+
+    # the window read again with its open incident, the check, last_checked_at,
+    # the last max(N, M) checks
+    with django_assert_num_queries(4):
+        services.check_monitor(monitor)

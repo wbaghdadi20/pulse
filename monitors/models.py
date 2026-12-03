@@ -63,8 +63,8 @@ class Monitor(models.Model):
     # The scheduler's cursor: due when this has passed. Moved one interval ahead
     # when the monitor is claimed, not when its check finishes.
     next_check_at = models.DateTimeField(default=timezone.now, db_index=True)
-    # While set and in the future: checks run and are saved, but no incident opens
-    # or resolves and no alert is sent (a planned deploy is not an outage).
+    # While set and in the future: checks run and are saved, marked as run during
+    # maintenance, and no incident opens (a planned deploy is not an outage).
     maintenance_until = models.DateTimeField(null=True, blank=True)
     # When the current window, or the last one, began: set by the write that opens
     # it, kept by those that move its end.

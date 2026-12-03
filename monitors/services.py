@@ -117,7 +117,7 @@ def create_monitor(caller: Membership | None, data: dict[str, Any]) -> Monitor:
     own monitor. The caller is its contact."""
     if caller is not None:
         require_active_member(caller.pk)
-    fields = dict(data)
+    fields = _with_window_start(dict(data), None)
     team_id = fields.pop("team_id")
     with transaction.atomic():
         _team_foreign_key_immediate()
@@ -146,6 +146,7 @@ def update_monitor(monitor: Monitor, changes: dict[str, Any]) -> Monitor:
     contact = changes.get("contact")
     if contact is not None:
         require_active_member(contact.pk)
+    changes = _with_window_start(changes, monitor)
     was_public = monitor.is_public
     for field, value in changes.items():
         setattr(monitor, field, value)
@@ -154,6 +155,22 @@ def update_monitor(monitor: Monitor, changes: dict[str, Any]) -> Monitor:
     if was_public or monitor.is_public:
         status_page.invalidate()
     return monitor
+
+
+def _with_window_start(
+    changes: dict[str, Any], monitor: Monitor | None
+) -> dict[str, Any]:
+    """An end given while no window is open starts one now; a new end for an open
+    window keeps its start, unless none was ever stored."""
+    if changes.get("maintenance_until") is None:
+        return changes
+    if (
+        monitor is not None
+        and monitor.in_maintenance()
+        and monitor.maintenance_started_at is not None
+    ):
+        return changes
+    return {**changes, "maintenance_started_at": timezone.now()}
 
 
 def delete_monitor(monitor: Monitor) -> None:
@@ -206,15 +223,20 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     """Check once, judge and record the result, then let the state machine react."""
     observation = probe(monitor)
     found = verdict.judge(observation, monitor)
-    check = Check.objects.create(
+    checked_at = timezone.now()
+    # Before the check is saved: in a window, the open incident decides its mark.
+    current = _reread_window(monitor)
+    Check.objects.create(
         monitor=monitor,
+        checked_at=checked_at,
         outcome=found.outcome,
         status_code=observation.status_code,
         latency_ms=observation.latency_ms,
         error_type=found.error_type,
+        during_maintenance=verdict.during_maintenance(monitor, checked_at, current),
     )
-    Monitor.objects.filter(pk=monitor.pk).update(last_checked_at=check.checked_at)
-    evaluate_incidents(monitor)
+    Monitor.objects.filter(pk=monitor.pk).update(last_checked_at=checked_at)
+    _evaluate(monitor, current, checked_at)
     return {
         "outcome": found.outcome,
         "ok": verdict.passed(found.outcome),
@@ -230,38 +252,73 @@ def evaluate_incidents(monitor: Monitor) -> incidents.Action:
     This is the I/O half: load the recent results and the current state, ask
     incidents.decide() (pure), then open or resolve in the database.
     """
-    if monitor.in_maintenance():
+    return _evaluate(monitor, _reread_window(monitor), timezone.now())
+
+
+def _reread_window(monitor: Monitor) -> Incident | None:
+    """Reads the monitor's window again, which a PATCH may have moved while the
+    probe ran, and returns its open availability incident: one query."""
+    # At most one: the partial unique index uq_one_open_incident_per_kind.
+    open_incident = Incident.objects.filter(
+        monitor=OuterRef("pk"),
+        kind=Incident.Kind.AVAILABILITY,
+        resolved_at__isnull=True,
+    )
+    row = (
+        Monitor.objects.filter(pk=monitor.pk)
+        .values("maintenance_until", "maintenance_started_at")
+        .annotate(
+            incident_id=Subquery(open_incident.values("pk")[:1]),
+            incident_opened_at=Subquery(open_incident.values("opened_at")[:1]),
+        )
+        .first()
+    )
+    if row is None:  # deleted meanwhile: saving its check fails as before
+        return None
+    monitor.maintenance_until = row["maintenance_until"]
+    monitor.maintenance_started_at = row["maintenance_started_at"]
+    if row["incident_id"] is None:
+        return None
+    return Incident(
+        pk=row["incident_id"],
+        monitor=monitor,
+        kind=Incident.Kind.AVAILABILITY,
+        opened_at=row["incident_opened_at"],
+    )
+
+
+def _evaluate(
+    monitor: Monitor, current: Incident | None, now: datetime
+) -> incidents.Action:
+    """During a window nothing opens, and only an incident opened before it is
+    judged: one opened by hand in it, a planned outage, waits for its end."""
+    if monitor.in_maintenance(now) and not verdict.opened_before_window(
+        current, monitor
+    ):
         return incidents.Action.NOTHING
 
     fail_threshold = settings.PULSE_FAIL_THRESHOLD
     ok_threshold = settings.PULSE_OK_THRESHOLD
 
     # Only the last max(N, M) checks can matter; fetch exactly those (LIMIT).
-    window = max(fail_threshold, ok_threshold)
-    latest = (
+    newest_first = (
         Check.objects.filter(monitor=monitor)
         .order_by("-checked_at", "-id")
-        .values_list("outcome", flat=True)[:window]
+        .values_list("outcome", "during_maintenance")
     )
-    results = [verdict.passed(outcome) for outcome in reversed(latest)]  # oldest first
-
-    kind = Incident.Kind.AVAILABILITY
-    # At most one exists: enforced by the partial unique index uq_one_open_incident_per_kind.
-    current = Incident.objects.filter(
-        monitor=monitor, kind=kind, resolved_at__isnull=True
-    ).first()
+    latest = list(newest_first[: max(fail_threshold, ok_threshold)])[::-1]
+    if current is None:
+        latest = _after_maintenance(latest)
 
     action = incidents.decide(
-        results,
+        [verdict.passed(outcome) for outcome, _ in latest],
         incident_open=current is not None,
         fail_threshold=fail_threshold,
         ok_threshold=ok_threshold,
     )
     if action is incidents.Action.OPEN:
         try:
-            open_incident_for(
-                monitor, cause=f"{fail_threshold} failed checks in a row", kind=kind
-            )
+            open_incident_for(monitor, cause=f"{fail_threshold} failed checks in a row")
         except IncidentAlreadyOpen:
             # Another check of this monitor opened it between our read and our insert.
             return incidents.Action.NOTHING
@@ -269,6 +326,17 @@ def evaluate_incidents(monitor: Monitor) -> incidents.Action:
         assert current is not None, "decide() only resolves when incident_open=True"
         resolve_incident(current)
     return action
+
+
+def _after_maintenance(latest: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
+    """The checks after the newest one run during maintenance: after a window, an
+    incident opens on N failures made after it, never with the window's last ones,
+    nor with failures from before it."""
+    for position in range(len(latest) - 1, -1, -1):
+        _, marked = latest[position]
+        if marked:
+            return latest[position + 1 :]
+    return latest
 
 
 def get_uptime(
