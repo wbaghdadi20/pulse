@@ -3,9 +3,9 @@
     docker compose -f compose.yaml -f loadtest/compose.loadtest.yaml \
         exec -T api python manage.py shell < loadtest/seed.py
 
-One organization, loadtest, with 50 members, each the contact of 10 monitors. Every
-monitor has a check every 5 minutes for the last 30 days; the 20 public ones have 90
-days, the window of the status page.
+One organization, loadtest, with 50 members, each the contact of 10 monitors, and an
+owner with none, who never logs in. Every monitor has a check every 5 minutes for the
+last 30 days; the 20 public ones have 90 days, the window of the status page.
 """
 
 from django.contrib.auth.hashers import make_password
@@ -50,7 +50,10 @@ with transaction.atomic():
     # All in one organization, so each table is as big as before organizations and a
     # difference in the numbers is the cost of entering the organization's schema.
     org = orgs.create_organization("Load test", SLUG)
-    members = [add_member(org, user, Membership.Role.OWNER) for user in users]
+    # One owner per organization; the load test logs in as the members only.
+    owner = User.objects.create(email="loadtest-owner@example.com", password=password)
+    add_member(org, owner, Membership.Role.OWNER)
+    members = [add_member(org, user, Membership.Role.MEMBER) for user in users]
     with org:
         # Named per member: a monitor's name is unique in its organization.
         monitors = Monitor.objects.bulk_create(

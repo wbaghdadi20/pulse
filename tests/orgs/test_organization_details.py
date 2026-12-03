@@ -4,6 +4,7 @@ without a token: the tenancy test (tests/orgs/test_every_route.py)."""
 import pytest
 
 from accounts.models import User
+from orgs.models import Membership
 from tests.conftest import client_for, membership_of
 
 pytestmark = pytest.mark.django_db
@@ -52,3 +53,12 @@ def test_nothing_about_it_can_be_changed_here(api, method):
 
     assert response.status_code == 405
     assert api.get("/t/acme/").json()["name"] == "Acme"
+
+
+@pytest.mark.parametrize("role", ["admin", "member"])
+def test_an_admin_or_a_member_gets_their_role(api, role):
+    """The default account is acme's owner; one owner each."""
+    them = User.objects.create_user(f"{role}@example.com")
+    membership_of(them, role=Membership.Role(role))
+
+    assert client_for(them).get("/t/acme/").json()["role"] == role

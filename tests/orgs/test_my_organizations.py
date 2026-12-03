@@ -5,7 +5,7 @@ import pytest
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from orgs.models import Organization
+from orgs.models import Membership, Organization
 from orgs.tenancy import in_public
 from tests.conftest import membership_of, organization_row, token_for
 
@@ -51,6 +51,20 @@ def test_only_the_callers_own_organizations(acme, globex):
     membership_of(gina, globex)
 
     assert as_user(gina).get("/me/organizations").json() == [answer(globex)]
+
+
+def test_each_organization_shows_the_callers_role_there(acme, globex):
+    alice = User.objects.create_user("alice@example.com")
+    membership_of(alice, acme)  # acme's first member: its owner
+    gina = User.objects.create_user("gina@example.com")
+    membership_of(gina, globex)
+    membership_of(gina, acme, role=Membership.Role.ADMIN)
+
+    roles = {
+        o["slug"]: o["role"] for o in as_user(gina).get("/me/organizations").json()
+    }
+
+    assert roles == {"acme": "admin", "globex": "owner"}
 
 
 def test_a_person_in_no_organization_gets_an_empty_list(acme):

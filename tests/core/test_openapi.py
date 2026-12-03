@@ -295,7 +295,7 @@ def test_each_role_field_has_its_own_enum_by_name(schema):
     """Two fields named `role`, two sets of values: each keeps the name it has."""
     components = schema["components"]["schemas"]
 
-    assert components["RoleEnum"]["enum"] == ["owner"]
+    assert components["RoleEnum"]["enum"] == ["owner", "admin", "member"]
     assert components["TeamRoleEnum"]["enum"] == ["lead", "member"]
 
 

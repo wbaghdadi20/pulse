@@ -293,7 +293,7 @@ SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
         "CheckOutcomeEnum": "monitors.models.CheckOutcome",
         "ReadyCheckEnum": ["ok", "failed"],
-        "RoleEnum": "orgs.models.Membership.Role",
+        "RoleEnum": "orgs.models.MembershipRole",
         "TeamRoleEnum": "teams.models.TeamRole",
     },
     # A reload forgets the token pasted into Authorize.

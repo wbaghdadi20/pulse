@@ -12,7 +12,7 @@ from monitors.models import Check, Monitor
 from orgs.management.commands import seed_demo
 from orgs.models import Membership
 from teams.models import Team
-from tests.conftest import use_public
+from tests.conftest import owner_problems, use_public
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -35,6 +35,7 @@ def test_each_development_organization_has_an_owner(seeded):
         ("acme", "owner@acme.test"),
         ("globex", "owner@globex.test"),
     ]
+    assert owner_problems() == []
 
 
 def test_shops_monitors_are_public_in_acme_in_no_team_with_its_owner_as_contact(
