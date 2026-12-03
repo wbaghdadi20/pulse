@@ -124,14 +124,10 @@ CREATE_ERRORS = openapi.field_errors(
     unknown_team={"team_id": [UNKNOWN_TEAM]},
     **FIELD_ERROR_EXAMPLES,
 )
-ROLE_NOT_ALLOWED = (
-    "Your role does not allow this.",
-    "role_not_allowed",
-)
 
 
 def refused(description: str) -> OpenApiResponse:
-    return openapi.coded_error(description, role_not_allowed=ROLE_NOT_ALLOWED)
+    return openapi.coded_error(description, role_not_allowed=openapi.ROLE_NOT_ALLOWED)
 
 
 # Who may, from the role table (orgs/policy.py, docs/adr/0035).

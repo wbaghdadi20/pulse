@@ -1,9 +1,10 @@
 """Each route that changes something, called by each kind of caller on a monitor of
-a team and on one in no team, against the role table as tests/orgs/test_policy.py
-writes it out: 2xx where the table allows every action the use of the route needs,
-403 elsewhere. A route checked for the wrong action (a delete checked as a change)
-fails here; a route that changes something and has no use below fails too. The map
-is the design's (docs/design/teams-roles-and-signals.md, 4.4)."""
+a team and on one in no team, or once for a route about the organization itself,
+against the role table as tests/orgs/test_policy.py writes it out: 2xx where the
+table allows every action the use of the route needs, 403 elsewhere. A route
+checked for the wrong action (a delete checked as a change) fails here; a route that
+changes something and has no use below fails too. The map is the design's
+(docs/design/teams-roles-and-signals.md, 4.4)."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from monitors.models import Monitor
+from orgs import invites
 from orgs.models import Membership
 from orgs.policy import Action
 from teams.models import TeamRole
@@ -186,6 +188,51 @@ USES = [
     ),
 ]
 
+
+@dataclass(frozen=True)
+class OrganizationUse:
+    """One way to call a route about the organization itself, its people say: only
+    the organization role decides, so it is called once per caller."""
+
+    route: str
+    method: str
+    actions: frozenset[Action]
+    allowed: int
+    body: dict[str, Any] | None = None
+    path: Callable[["Rows"], dict[str, Any]] = field(default=lambda rows: {})
+
+
+ORGANIZATION_USES = [
+    OrganizationUse(
+        "invite-list",
+        "post",
+        frozenset({C.INVITE_MEMBER}),
+        201,
+        {"email": "new@example.com", "role": "member"},
+    ),
+    OrganizationUse(
+        "invite-list",
+        "post",
+        frozenset({C.INVITE_MEMBER, C.INVITE_ADMIN}),
+        201,
+        {"email": "new@example.com", "role": "admin"},
+    ),
+    OrganizationUse(
+        "invite-detail",
+        "delete",
+        frozenset({C.INVITE_MEMBER}),
+        204,
+        path=lambda rows: {"pk": rows.invites[Membership.Role.MEMBER]},
+    ),
+    OrganizationUse(
+        "invite-detail",
+        "delete",
+        frozenset({C.INVITE_MEMBER, C.INVITE_ADMIN}),
+        204,
+        path=lambda rows: {"pk": rows.invites[Membership.Role.ADMIN]},
+    ),
+]
+
 # Each caller's organization role, and their place in ERP, the team acted on.
 CALLERS: dict[str, tuple[str, str | None]] = {
     "owner": (OWNER, None),
@@ -214,6 +261,7 @@ def no_rate_limits(settings) -> None:
 class Rows:
     clients: dict[str, APIClient]
     monitors: dict[tuple[bool, bool], Monitor]  # (in ERP, public)
+    invites: dict[str, int]  # a pending invite's id, by the role it gives
 
 
 @pytest.fixture
@@ -241,7 +289,13 @@ def rows(acme, fake_check) -> Rows:
         for in_erp in (True, False)
         for public in (True, False)
     }
-    return Rows(clients, monitors)
+    pending = {
+        str(role): invites.create_invite(
+            people["owner"], f"invited-{role}@example.com", role, recent_password=True
+        ).invite.pk
+        for role in (Membership.Role.MEMBER, Membership.Role.ADMIN)
+    }
+    return Rows(clients, monitors, pending)
 
 
 def call(client: APIClient, use: Use, monitor: Monitor) -> Any:
@@ -277,6 +331,25 @@ def test_each_use_of_each_route_answers_by_the_role_table(rows):
     assert problems == []
 
 
+def test_each_use_of_each_organization_route_answers_by_the_role_table(rows):
+    problems = []
+    for use in ORGANIZATION_USES:
+        for caller, client in rows.clients.items():
+            with transaction.atomic():
+                response = getattr(client, use.method)(
+                    reverse(use.route, kwargs=use.path(rows)), use.body, format="json"
+                )
+                transaction.set_rollback(True)
+            expected = use.allowed if allowed(caller, False, use.actions) else 403
+            if response.status_code != expected:
+                problems.append(
+                    f"{use.method.upper()} {use.route} {use.body} {use.path(rows)}"
+                    f" as {caller}: {response.status_code}, not {expected}"
+                )
+
+    assert problems == []
+
+
 def test_every_route_that_changes_something_has_a_use_here():
     changing: set[tuple[str, str]] = set()
 
@@ -292,4 +365,6 @@ def test_every_route_that_changes_something_has_a_use_here():
 
     walk(get_resolver(django_settings.ROOT_URLCONF).url_patterns)
 
-    assert changing - READER_MAY_CHANGE == {(u.route, u.method) for u in USES}
+    uses = {(u.route, u.method) for u in USES}
+    uses |= {(u.route, u.method) for u in ORGANIZATION_USES}
+    assert changing - READER_MAY_CHANGE == uses

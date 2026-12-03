@@ -1099,6 +1099,405 @@ paths:
                   summary: throttled
           description: Over the rate limit. `Retry-After` says in how many seconds
             to try again.
+  /t/{slug}/invites/:
+    get:
+      operationId: invites_list
+      description: 'The invites of this organization that still work: not used, revoked
+        or expired. Newest first. Never their tokens: those were shown once, to whoever
+        made each invite. For the owner and admins.'
+      summary: List the pending invites
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Invites per page, 20 unless given. Above 100 counts as 100; 0,
+          a negative number or not a number counts as 20.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+        description: How many to skip, newest first. Not a number counts as 0.
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps these people''s emails.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitePage'
+              examples:
+                One,MadeByTheOwner:
+                  value:
+                    count: 1
+                    next: null
+                    previous: null
+                    results:
+                    - id: 7
+                      email: new.dev@acme.example
+                      role: member
+                      created_at: '2026-12-03T09:00:00Z'
+                      expires_at: '2026-12-10T09:00:00Z'
+                      created_by: owner@acme.example
+                  summary: One, made by the owner
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: Your role here does not allow this.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+    post:
+      operationId: invites_create
+      description: |-
+        Makes a one-time invite for this email and role, and answers its `token`, this once: Pulse sends no email and keeps only a hash. Hand the token to the invitee yourself. Someone new signs up with it (`POST /signup` with `invite_token`); someone with an account accepts it (`POST /invites/accept`). It works once, for 7 days, and only for an account with this email.
+
+        The answer is the same whether or not the email has an account. Inviting a `member`: the owner and admins. Inviting an `admin`: the owner only, with the password typed in the last 5 minutes. An email that is an active member here already: `409`. Several invites for one email may be pending; the first one used joins, the others then answer `409`. A new member is in no team: a lead or an admin adds them to one.
+      summary: Invite someone
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - organizations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteCreateRequest'
+            examples:
+              ANewDeveloper,AsAMember:
+                value:
+                  email: new.dev@acme.example
+                  role: member
+                summary: A new developer, as a member
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the token.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewInvite'
+              examples:
+                ANewDeveloper,AsAMember:
+                  value:
+                    id: 7
+                    email: new.dev@acme.example
+                    role: member
+                    created_at: '2026-12-03T09:00:00Z'
+                    expires_at: '2026-12-10T09:00:00Z'
+                    token: k9Vb...
+                  summary: A new developer, as a member
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadEmail:
+                  value:
+                    email:
+                    - Enter a valid email address.
+                  summary: bad email
+                Owner:
+                  value:
+                    role:
+                    - '"owner" is not a valid choice.'
+                  summary: owner
+          description: 'The email or the role is missing or refused; `owner` among
+            them: ownership moves only by a transfer.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+          description: '`role_not_allowed`: your role here does not allow this; confirming
+            the password would not help. `reauth_required`: This action needs your
+            password typed in the last 5 minutes: at a login, or with `POST /reauth`,
+            which answers a token that does. A token from `POST /token/refresh` never
+            does. Confirm, then send the action again with the new token.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Member:
+                  value:
+                    detail: Already an active member of this organization.
+                  summary: member
+          description: The email is an active member of this organization already.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/invites/{id}/:
+    delete:
+      operationId: invites_destroy
+      description: 'The invite stops working at once. An invite to be a member: the
+        owner and admins. An invite to be an admin: the owner only. An invite that
+        is used, revoked, expired, unknown or of another organization: `404`. No body.'
+      summary: Revoke an invite
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The invite's `id`, from `GET /t/<slug>/invites/`.
+        required: true
+        examples:
+          '7':
+            value: 7
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Revoked. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: Your role here does not allow this.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoInvite:
+                  value:
+                    detail: Invite 7 not found.
+                  summary: no invite
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no invite of this organization
+            with this id is pending: used, revoked, expired and unknown answer the
+            same.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
   /t/{slug}/status:
     get:
       operationId: status_retrieve
@@ -2838,6 +3237,11 @@ components:
       - reauth
       - reauth_failed
       type: string
+    AdminOrMemberEnum:
+      enum:
+      - admin
+      - member
+      type: string
     CheckOutcomeEnum:
       enum:
       - up
@@ -2995,6 +3399,95 @@ components:
           type: string
           description: Why, in a few words. Empty unless given.
           maxLength: 255
+    Invite:
+      type: object
+      description: 'A pending invite: not used, revoked or expired. Never its token.'
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: 'Revokes it: `DELETE /t/<slug>/invites/<id>/`.'
+        email:
+          type: string
+          format: email
+          readOnly: true
+        role:
+          allOf:
+          - $ref: '#/components/schemas/InviteRoleEnum'
+          readOnly: true
+          description: What joining by it makes you.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        expires_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: 7 days after it was made.
+        created_by:
+          type: string
+          format: email
+          readOnly: true
+          nullable: true
+          description: Who made it; null once that account is gone.
+      required:
+      - created_at
+      - created_by
+      - email
+      - expires_at
+      - id
+      - role
+    InviteCreateRequest:
+      type: object
+      description: Who to invite, and as what.
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+          description: 'The invitee''s email: their account must have exactly this
+            one, in any case.'
+          maxLength: 254
+        role:
+          allOf:
+          - $ref: '#/components/schemas/AdminOrMemberEnum'
+          description: '`admin`: changes everything in every team, and invites members;
+            inviting an admin is the owner''s. `member`: reads everything, and changes
+            the monitors of the teams a lead or an admin adds them to; in no team
+            at first.'
+      required:
+      - email
+      - role
+    InvitePage:
+      type: object
+      description: A page of pending invites, newest first.
+      properties:
+        count:
+          type: integer
+          description: How many there are in all.
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invite'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    InviteRoleEnum:
+      enum:
+      - admin
+      - member
+      type: string
     KindEnum:
       enum:
       - availability
@@ -3339,6 +3832,35 @@ components:
       - team_id
       - timeout_s
       - url
+    NewInvite:
+      type: object
+      description: 'The invite just made, and its token: shown in this answer only.'
+      properties:
+        id:
+          type: integer
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/AdminOrMemberEnum'
+        token:
+          type: string
+          description: 'Hand it to the invitee yourself: Pulse sends no email and
+            keeps only its hash, so it cannot be shown again. It works once, for 7
+            days, for this email only.'
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+      required:
+      - created_at
+      - email
+      - expires_at
+      - id
+      - role
+      - token
     Organization:
       type: object
       description: |-

@@ -2,6 +2,7 @@ from core.errors import (
     ConflictError,
     ForbiddenError,
     InvalidInputError,
+    NotFoundError,
     UnavailableError,
 )
 
@@ -79,3 +80,16 @@ class PreflightFailed(Exception):
 class NoSuchOrganization(Exception):
     """A task's message names a schema that is no organization's: forged, or left
     from one that is gone. The task runs nowhere."""
+
+
+class AlreadyAMember(ConflictError):
+    def __init__(self) -> None:
+        super().__init__("Already an active member of this organization.")
+
+
+class InviteNotFound(NotFoundError):
+    """Unknown, of another organization, or no longer pending."""
+
+    def __init__(self, pk: int) -> None:
+        super().__init__(f"Invite {pk} not found.")
+        self.pk = pk

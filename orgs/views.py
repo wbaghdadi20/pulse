@@ -1,14 +1,26 @@
 """HTTP layer only, as in monitors/views.py."""
 
+from typing import Any, ClassVar
+
+from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.authentication import current_user
+from accounts import services as accounts
+from accounts.authentication import current_access, current_user
+from core.pagination import DefaultPagination
 
-from . import members, openapi
-from .permissions import current_membership
-from .serializers import MembershipSerializer, OrganizationSerializer
+from . import invites, members, openapi
+from .permissions import Allows, current_membership
+from .policy import Action
+from .serializers import (
+    InviteCreateSerializer,
+    InviteSerializer,
+    MembershipSerializer,
+    NewInviteSerializer,
+    OrganizationSerializer,
+)
 
 
 class MyOrganizationsView(APIView):
@@ -26,3 +38,66 @@ class OrganizationView(APIView):
     @openapi.organization_retrieve
     def get(self, request: Request) -> Response:
         return Response(OrganizationSerializer(current_membership(request)).data)
+
+
+class ActionsByMethod(APIView):
+    """The organization action each method needs, checked after the defaults."""
+
+    actions: ClassVar[dict[str, Action]] = {}
+
+    def get_permissions(self) -> list[Any]:
+        permissions = list(super().get_permissions())
+        action = self.actions.get(self.request.method or "")
+        if action is not None:
+            permissions.append(Allows(action)())
+        return permissions
+
+
+class InviteListView(ActionsByMethod):
+    """/t/<slug>/invites/ : the pending invites, and making one. Inviting an admin
+    needs more, once the body says so: the service checks it."""
+
+    actions = {
+        "GET": Action.SEE_MEMBERS,
+        "HEAD": Action.SEE_MEMBERS,
+        "POST": Action.INVITE_MEMBER,
+    }
+
+    @openapi.invites_list
+    def get(self, request: Request) -> Response:
+        paginator = DefaultPagination()
+        pending = invites.pending_invites(current_membership(request).organization)
+        page = paginator.paginate_queryset(pending, request, view=self)
+        response = paginator.get_paginated_response(
+            InviteSerializer(page, many=True).data
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+    @openapi.invites_create
+    def post(self, request: Request) -> Response:
+        serializer = InviteCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        made = invites.create_invite(
+            current_membership(request),
+            serializer.validated_data["email"],
+            serializer.validated_data["role"],
+            recent_password=accounts.password_is_recent(current_access(request).claims),
+        )
+        return Response(
+            NewInviteSerializer(made).data,
+            status=status.HTTP_201_CREATED,
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+class InviteDetailView(ActionsByMethod):
+    """/t/<slug>/invites/<pk>/ : revoking a pending invite. An admin's invite is the
+    owner's to revoke: the service checks that."""
+
+    actions = {"DELETE": Action.INVITE_MEMBER}
+
+    @openapi.invites_destroy
+    def delete(self, request: Request, pk: int) -> Response:
+        invites.revoke_invite(current_membership(request), pk)
+        return Response(status=status.HTTP_204_NO_CONTENT)

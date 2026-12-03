@@ -44,6 +44,9 @@ OPERATIONS = {
     ("get", "/me/activity"): "me_activity_list",
     ("get", "/me/organizations"): "me_organizations_list",
     ("get", "/t/{slug}/"): "organization_retrieve",
+    ("get", "/t/{slug}/invites/"): "invites_list",
+    ("post", "/t/{slug}/invites/"): "invites_create",
+    ("delete", "/t/{slug}/invites/{id}/"): "invites_destroy",
     ("get", "/t/{slug}/monitors/"): "monitors_list",
     ("post", "/t/{slug}/monitors/"): "monitors_create",
     ("get", "/t/{slug}/monitors/{id}/"): "monitors_retrieve",
@@ -72,6 +75,9 @@ ERRORS = {
     "me_activity_list": {"401", "429"},
     "me_organizations_list": {"401", "429"},
     "organization_retrieve": {"401", "404", "429"},
+    "invites_list": {"401", "403", "404", "429"},
+    "invites_create": {"400", "401", "403", "404", "409", "429"},
+    "invites_destroy": {"401", "403", "404", "429"},
     "monitors_list": {"400", "401", "404", "429"},
     "monitors_create": {"400", "401", "403", "404", "409", "429"},
     "monitors_retrieve": {"401", "404", "429"},
@@ -288,7 +294,11 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
             "of answer the same 404." in slug["description"]
         ), where
         assert operation["responses"]["404"]["description"].startswith(SAME_404), where
-        for kind, example in (("monitors", "Monitor 5"), ("teams", "Team 3")):
+        for kind, example in (
+            ("monitors", "Monitor 5"),
+            ("teams", "Team 3"),
+            ("invites", "Invite 7"),
+        ):
             if path.startswith(f"/t/{{slug}}/{kind}/{{id}}/"):
                 (pk,) = [p for p in operation["parameters"] if p["name"] == "id"]
                 assert pk["schema"] == {"type": "integer"}, where
@@ -596,6 +606,28 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         (anon.get("/teams/"), "get", "/t/{slug}/teams/"),
         (api.get(f"/teams/{team.pk}/"), "get", "/t/{slug}/teams/{id}/"),
         (api.get("/teams/999999/"), "get", "/t/{slug}/teams/{id}/"),
+        (
+            api.post(
+                "/invites/", {"email": "new@acme.example", "role": "member"}, "json"
+            ),
+            "post",
+            "/t/{slug}/invites/",
+        ),
+        (
+            api.post("/invites/", {"email": "x", "role": "owner"}, "json"),
+            "post",
+            "/t/{slug}/invites/",
+        ),
+        (
+            api.post(
+                "/invites/", {"email": "reader@acme.example", "role": "member"}, "json"
+            ),
+            "post",
+            "/t/{slug}/invites/",
+        ),
+        (client_for(reader).get("/invites/"), "get", "/t/{slug}/invites/"),
+        (api.get("/invites/"), "get", "/t/{slug}/invites/"),
+        (api.delete("/invites/999999/"), "delete", "/t/{slug}/invites/{id}/"),
         (anon.get("/health"), "get", "/health"),
         (anon.get("/ready"), "get", "/ready"),
     ]

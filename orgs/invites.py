@@ -1,0 +1,116 @@
+"""Invites: a one-time token for one email and a role, shown once to the inviter, who
+hands it over. Only its sha256 is kept. Why no email and no temporary password:
+docs/adr/0040. No HTTP in here."""
+
+import hashlib
+import secrets
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from django.db import transaction
+from django.db.models import QuerySet
+from django.utils import timezone
+
+from accounts.errors import ReauthRequired
+from accounts.models import User
+
+from . import members, policy
+from .errors import AlreadyAMember, InviteNotFound
+from .models import Invite, Membership, Organization
+from .policy import Action
+
+INVITE_TTL = timedelta(days=7)
+
+# Making or revoking an invite takes the action of the role it gives.
+INVITE_ACTION = {
+    Membership.Role.ADMIN: Action.INVITE_ADMIN,
+    Membership.Role.MEMBER: Action.INVITE_MEMBER,
+}
+
+
+def new_token() -> str:
+    """32 random bytes, URL-safe: 43 characters."""
+    return secrets.token_urlsafe(32)
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class NewInvite:
+    """A new invite and its token, which exists nowhere else: shown once."""
+
+    invite: Invite
+    token: str = field(repr=False)
+
+
+def create_invite(
+    caller: Membership,
+    email: str,
+    role: Membership.Role,
+    *,
+    recent_password: bool,
+    now: datetime | None = None,
+) -> NewInvite:
+    """An invite into the caller's organization. Inviting an admin also needs the
+    caller's password typed recently. The same answer whether or not the email has
+    an account; AlreadyAMember only for an active member here, whom the caller can
+    see in the member list anyway."""
+    now = now or timezone.now()
+    email = User.objects.normalize_email(email)
+    token = new_token()
+    with transaction.atomic():
+        org = members.lock_organization(caller.organization_id)
+        actor = members.require_again(caller, INVITE_ACTION[role])
+        if role == Membership.Role.ADMIN and not recent_password:
+            raise ReauthRequired
+        if members.members_of(org).filter(user__email=email).exists():
+            raise AlreadyAMember
+        invite = Invite.objects.create(
+            organization=org,
+            email=email,
+            role=role,
+            token_hash=token_hash(token),
+            created_by_id=actor.user_id,
+            created_at=now,
+            expires_at=now + INVITE_TTL,
+        )
+    members.log_change(
+        "invite_created", actor.user_id, f"invite {invite.pk} as {role}", org
+    )
+    return NewInvite(invite, token)
+
+
+def pending_invites(org: Organization, now: datetime | None = None) -> QuerySet[Invite]:
+    """The organization's invites that still work, newest first, with their makers."""
+    return (
+        Invite.objects.pending(now or timezone.now())
+        .select_related("created_by")
+        .filter(organization=org)
+        .order_by("-created_at", "-pk")
+    )
+
+
+def revoke_invite(caller: Membership, pk: int, now: datetime | None = None) -> None:
+    """Stop a pending invite of the caller's organization from working: whoever may
+    make an invite of its role may revoke it."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        org = members.lock_organization(caller.organization_id)
+        actor = members.require_again(caller, Action.INVITE_MEMBER)
+        invite = (
+            Invite.objects.pending(now)
+            .select_for_update()
+            .filter(pk=pk, organization=org)
+            .first()
+        )
+        if invite is None:
+            raise InviteNotFound(pk)
+        policy.require(
+            policy.Actor.of(actor), INVITE_ACTION[Membership.Role(invite.role)]
+        )
+        Invite.objects.filter(pk=invite.pk).update(revoked_at=now)
+    members.log_change(
+        "invite_revoked", actor.user_id, f"invite {invite.pk} as {invite.role}", org
+    )

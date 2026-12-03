@@ -66,11 +66,7 @@ REAUTH_THROTTLED = openapi.error(
 )
 
 REAUTH_REQUIRED = openapi.coded_error(
-    "This action needs your password typed in the last 5 minutes: at a login, or "
-    "with `POST /reauth`, which answers a token that does. A token from "
-    "`POST /token/refresh` never does. Confirm, then send the action again with "
-    "the new token.",
-    reauth_required=("Confirm your password.", "reauth_required"),
+    openapi.REAUTH_REQUIRED_TEXT, reauth_required=openapi.REAUTH_REQUIRED
 )
 
 signup = extend_schema(
