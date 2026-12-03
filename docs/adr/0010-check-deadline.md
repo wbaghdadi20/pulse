@@ -1,6 +1,6 @@
 # 10. A check has a total deadline, not only a timeout per wait
 
-- Status: accepted; a change accepted 2026-12-02, planned (an answer after `timeout_s` judged a timeout, ADR 0037)
+- Status: accepted; amended 2026-12-02 (an answer after `timeout_s` is judged a timeout, ADR 0037)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -57,14 +57,16 @@ backstop.
   read in full, up to the deadline.
 - Alert delivery is unchanged: `PULSE_WEBHOOK_TIMEOUT_S` per wait, then retries.
 
-## Accepted 2026-12-02, planned: an answer after `timeout_s` is a timeout ([ADR 0037](0037-check-outcomes-and-expected-status.md))
+## Amended 2026-12-02: an answer after `timeout_s` is a timeout ([ADR 0037](0037-check-outcomes-and-expected-status.md))
 
-Not built yet. Because the deadline is looked at between body chunks, an answer with
-an empty body, or to a `HEAD`, can arrive after `timeout_s` and pass today. When
-ADR 0037 is built, the check's verdict is decided after the call, and an
+Built by "A check's outcome". The deadline is still looked at between body chunks,
+so an answer with an empty body, or to a `HEAD`, can come back after `timeout_s`.
+`probe()` now only observes, and `verdict.judge()` decides after the call: an
 answer whose `latency_ms` is above `timeout_s` × 1,000 is `down` with
-`error_type` `timeout`. That fixes the verdict, not the duration: a check can
-still take up to twice `timeout_s`, or run to the 75 s kill, as the Consequences
-above say.
+`error_type` `timeout`, and keeps the status code that came
+(`tests/monitors/test_checks.py` sends a 200 after 1.05 s to a monitor with a 1 s
+timeout). That fixes the verdict, not the duration: a check can still take up to
+twice `timeout_s`, or run to the 75 s kill, as the Consequences above say. A
+monitor that passed that way now fails, correctly.
 
-When to revisit: when ADR 0037 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
+When to revisit: as for this ADR; this note makes no choice of its own.

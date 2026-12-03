@@ -287,12 +287,13 @@ Who may change what:
   interval or its expected status. What makes any such silence visible is the
   audit entry (who, the window's start, the old end, the new end, once audit
   recording is built), the public page, which shows `maintenance`, and
-  `?in_maintenance=true` for members. Checks run during maintenance are still
-  stored, marked as such, and left out of uptime with the maintenance share
-  shown next to it, so a long window cannot quietly raise the figure, and a
-  check made while an availability incident opened before the window is open is
-  not marked, so a window set during an outage does not hide the rest of it
-  ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)).
+  `?in_maintenance=true` for members. Built already: checks run during
+  maintenance are still stored, marked as such, and left out of uptime with
+  `maintenance_percent` shown next to it, so a long window cannot quietly raise
+  the figure, and a check made while an availability incident opened before the
+  window is open is not marked, so a window set during an outage does not hide
+  the rest of it ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md),
+  amended 2026-12-02).
 - Text on the public page. Only a lead or above makes a monitor public, renames
   a public one or opens an incident by hand on one, and the page lists only the
   incidents opened since a monitor was last made public, so a cause a team

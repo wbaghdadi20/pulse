@@ -1,6 +1,6 @@
 # 22. The uptime aggregate is answered from a covering index
 
-- Status: accepted; a change accepted 2026-12-02, planned (the index carries the outcome and maintenance, ADR 0037)
+- Status: accepted; amended 2026-12-02 (the index carries the outcome and maintenance, ADR 0037)
 - Date: 2026-11-15 (D10)
 
 ## Context
@@ -82,14 +82,37 @@ is not atomic.
   days at one check per 5 minutes and ten times that at one per 30 seconds.
   Option 3 is what changes that.
 
-## Accepted 2026-12-02, planned: the index carries the outcome and maintenance ([ADR 0037](0037-check-outcomes-and-expected-status.md))
+## Amended 2026-12-02: the index carries the outcome and maintenance ([ADR 0037](0037-check-outcomes-and-expected-status.md))
 
-Not built yet. When ADR 0037 is built, `checks.ok` is replaced by `checks.outcome`
-(`up`, `degraded`, `down`), and the covering index becomes
-`(monitor_id, checked_at) INCLUDE (outcome, latency_ms, during_maintenance)`,
-built `CONCURRENTLY` as migration `0011` was, before
-`checks_monitor_checked_cover` is dropped. The uptime query counts `down` checks
-instead of `NOT ok` and leaves out the checks run during maintenance, still from
-the index alone, and the test that asks Postgres for an index-only plan stays.
+Built by "A check's outcome". `checks.ok` is replaced by `checks.outcome` (`up`,
+`degraded`, `down`), and `checks_monitor_checked_outcome` on
+`(monitor_id, checked_at) INCLUDE (outcome, latency_ms, during_maintenance)`
+replaces `checks_monitor_checked_cover`: migration `0019` builds it
+`CONCURRENTLY`, then drops the old one the same way, so `checks` is never without
+an index. The uptime query counts `down` checks, and the checks and the `down`
+checks run during maintenance, each as a filtered count over `outcome` (Django
+allows no filter on `count(*)`; `outcome` is never null and is in the index), so
+it still reads the index alone. The test that asks Postgres for an index-only plan
+names the new index.
 
-When to revisit: when ADR 0037 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
+Measured on 1,008,000 checks of 500 monitors:
+
+- Built fresh, the new index is 48 MB, the old shape 39 MB: 22% larger, for the
+  outcome's text and the maintenance flag.
+- One monitor over 7 days, 2,010 checks: an index-only scan, no heap fetch,
+  0.34 ms.
+- `0019` took 1.5 s, Django's start included, and no insert made every 20 ms by
+  another connection waited more than 100 ms.
+
+The Consequences above said a build that fails part-way leaves an invalid index
+to drop by hand. Measured: under `migrate_all`'s 5 s lock timeout, a transaction
+holding an older snapshot (a backup's `pg_dump`, for one) makes the concurrent
+build fail, and the next run failed with "already exists". The operations of
+`core/migration_operations.py` now drop an invalid index of their own name
+before building it, and keep a valid one a stopped run built, so running
+`migrate_all` again after the backup succeeds; in a non-atomic migration run
+inside a transaction, where tests migrate, they build plainly. Options and why:
+ADR 0037's amendment of this date.
+
+When to revisit: as for this ADR; and ADR 0037's amendment for the migration's
+own signals.

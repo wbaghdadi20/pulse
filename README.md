@@ -760,13 +760,20 @@ covers lookups by monitor alone, so `checks.monitor` has no separate foreign-key
 index (`db_index=False`). Most of the remaining time is fetching the matching rows
 (`Heap Blocks: 2447`), because seeded rows are scattered randomly across the table.
 
-That remaining time is what the load test on D10 ran into. The index now also
-carries `ok` and `latency_ms` (`INCLUDE`, migration `0011`), the only two columns
-the query aggregates, so Postgres answers it from the index without visiting the
+That remaining time is what the load test on D10 ran into. The index then also
+carried `ok` and `latency_ms` (`INCLUDE`, migration `0011`), the only two columns
+the query aggregated, so Postgres answers it from the index without visiting the
 table: an index-only scan. On 4.7 million checks, 30 days of one monitor went from
 about 8,200 pages read and 50 ms to about 50 pages and 1.5 ms. The measurements
 are in [LOADTEST.md](LOADTEST.md), the alternatives in
 [ADR 0022](docs/adr/0022-uptime-covering-index.md).
+
+Since migration `0019` the index is `checks_monitor_checked_outcome` and carries
+`outcome`, `latency_ms` and `during_maintenance`: the query counts the `down`
+checks and those run during maintenance instead of averaging `ok`, still from the
+index alone (0.34 ms for a week of one monitor among a million checks), and a test
+asks Postgres for that plan ([ADR 0022](docs/adr/0022-uptime-covering-index.md),
+amended 2026-12-02).
 
 ### The latest check, without N+1
 
@@ -932,18 +939,34 @@ payload version" give every delivery its own `delivery_id`, sent as the
 
 A planned deploy is not an outage. `PATCH /t/<slug>/monitors/<id>/` with
 `{"maintenance_until": "<ISO datetime in the future>"}` puts a monitor in
-maintenance until then; `null` ends it now. While it lasts, checks still run and are
-saved (uptime stays honest), but the state machine is skipped: no incident opens or
-resolves and no alert is sent. The first check after the window judges normally, so
-a service that is still down when the window ends gets its incident then. Opening an
-incident by hand is not affected. Planned, not built: checks run during maintenance
-are marked as such and left out of uptime, with the maintenance share shown next to
-it, unless an outage began before the window; an incident opened before the window
-can resolve during it; after the window, an incident opens after N failing checks in
-a row made after it, no longer at the first failure
-([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)); the public page
-shows `maintenance` ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)); and
-an end at most 92 days ahead, 24 hours from the window's start for a team member
+maintenance until then; `null` ends it now. While it lasts:
+
+- Checks still run and are saved, each marked `during_maintenance`, and uptime
+  leaves them out: `maintenance_percent` sits next to every `uptime_percent` (the
+  uptime endpoint, the status page), so a long window cannot quietly flatter the
+  figure. With every check of the 7, 30 or 90 days in maintenance, uptime is
+  `null`, not 100.
+- No incident opens, and no alert is sent for one.
+- An outage that began before the window is still an outage: while an incident
+  opened before the window is open, its checks are not marked, so they count in
+  uptime, and it resolves as usual once M checks pass, during the window too.
+- An incident opened by hand during the window, to announce the deploy, stays open
+  until the window has ended and checks pass, and the window's checks stay marked.
+  Open the window first, then the incident: one opened before the window counts as
+  an outage. One still open after its window counts as an outage in the next.
+- After the window, an incident opens after N failing checks in a row made after
+  it: failures at the end of the window do not count. A deploy that ends broken
+  is found N checks after its window, like any outage.
+
+A check counts as run during maintenance when it is saved while the window is
+open: `checked_at` is when its probe ended, as everywhere else. Checks saved
+before this was built (release with migration `monitors.0018`) are
+not marked: past windows were never recorded, and their failures still count in
+uptime over those hours ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)).
+The window's start is kept (`maintenance_started_at`, not in the API yet).
+Planned, not built: the public page shows `maintenance`
+([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)); and an end at
+most 92 days ahead, 24 hours from the window's start for a team member
 ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)).
 
 ### catcher: the alert inbox
@@ -1113,7 +1136,8 @@ again: no rows either, and one check where there had been six.
 
 `GET /t/<slug>/status` is public: no login. For each of the organization's monitors
 with `is_public` set, whatever its team or contact, it returns `state` (`down` while an incident is open, otherwise `up`),
-`uptime_percent` and `p95_latency_ms` over the last 90 days, and its three latest
+`uptime_percent` (checks run during maintenance left out), `maintenance_percent`
+and `p95_latency_ms` over the last 90 days, and its three latest
 incidents. It never returns a monitor's URL, team or contact, and a private monitor is
 not on it at all. Two more values of `state`, `degraded` while a monitor's latency
 incident is open and `maintenance` during a maintenance window, are planned and not
@@ -1538,13 +1562,18 @@ curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode"
 
 | Mode   | `GET /` does                | Pulse reports                                                                           |
 | ------ | --------------------------- | --------------------------------------------------------------------------------------- |
-| `ok`   | 200                         | `ok: true`                                                                              |
-| `500`  | 500                         | `wrong_status`                                                                          |
+| `ok`   | 200                         | `outcome: up`, `ok: true`                                                               |
+| `500`  | 500                         | `outcome: down`, `wrong_status`                                                         |
 | `slow` | waits 10 s, then 200 (`"slow_seconds": 14` in the body changes the wait) | `timeout` (with `timeout_s` below the wait)              |
 | down   | `docker compose stop flaky` | `dns`: a stopped container disappears from Docker's DNS, so the name no longer resolves |
 
 `down` is deliberately not a mode: a crashed service doesn't answer politely, so
 stopping the container is the realistic test. `docker compose start flaky` brings it back.
+
+An answer that comes back after `timeout_s` is a `timeout` too, even when it is
+whole: an empty body, or the answer to a `HEAD`, is never stopped by the deadline
+between chunks of the body, so before outcomes such an answer passed
+([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-02).
 
 ## shop: a target with real dependencies
 
@@ -1566,7 +1595,8 @@ With `Accept: application/json`, `/ht/` returns one key per component:
 ```
 
 Two monitors show the difference. The deep one asserts on the two components
-that matter and ignores the status code:
+that matter and ignores the status code, unless it is from 600 to 999: those are
+invalid, and always `down` ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)):
 
 ```bash
 curl -X POST localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @- <<'EOF'
@@ -1946,7 +1976,17 @@ against schemas not migrated yet. A release that adds a column to `monitors`, as
 that brings teams does (`team_id`, and `assignee_id` renamed `contact_id`), makes
 an organization's monitor routes answer 500 and its scheduled checks fail,
 recording nothing, until its schema is migrated: run `migrate_all` straight after
-`up` ([ADR 0034](docs/adr/0034-teams.md), its amendment of 2026-12-02).
+`up` ([ADR 0034](docs/adr/0034-teams.md), its amendment of 2026-12-02). The release
+that brings a check's outcome (`monitors.0018` to `0020`) does the same to
+`checks` and `monitors`: until a schema has `0018`, its monitor routes, uptime
+and status page answer 500, and its checks fail and record nothing. `0018` then holds that organization's `checks`
+while it fills `outcome` from `ok`, about 0.6 s per million raw checks: checks
+wait to be saved and uptime reads wait meanwhile. The index swap after it builds
+concurrently and holds nothing back. A window open at the release starts at the
+migration: an incident already open then counts as from before it, even one
+opened by hand during it, so it resolves once checks pass
+([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md), its amendment of
+2026-12-02).
 
 If `up -d --build --wait` fails because `api`, `worker` or `beat` exited, a setting in
 `.env` is probably out of its bounds: read the message with
@@ -2016,6 +2056,25 @@ brings that back. Their `teams` and `team_members` tables stay, with their rows
 and their migration recorded; the older code never reads them, and the next
 `migrate_all` leaves them as they are. Without the second, the older code answers
 500 to every request that reads a monitor.
+
+Between versions with organizations: going back to one without a check's outcome
+(`monitors.0018` to `0020`) needs two steps first, while the newer version still
+runs, in this order, for the same reasons:
+
+```bash
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0017 --schema=tenant_template
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0017
+```
+
+The first unapplies them from the template. The second, in every organization,
+gives each raw check its `ok` back from its outcome (`degraded` counts as `ok`),
+builds the old index concurrently, and drops `outcome`, the maintenance marks,
+the windows' starts and the hourly counts of `degraded` and maintenance checks:
+nothing brings those back, so uptime counts the windows' checks again. It
+writes `ok` into every raw check and holds each organization's `checks` while it
+does: about 6 s per million. From the second
+step until the older version runs, the newer code's checks fail and record
+nothing.
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
@@ -2225,7 +2284,7 @@ The kinds of tests, fastest first:
 
 | Where                                                                | What                                                                        | Needs             |
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------- | ----------------- |
-| `tests/monitors/test_incidents.py`, `test_validators.py`             | pure logic                                                                  | nothing           |
+| `tests/monitors/test_incidents.py`, `test_verdict.py`, `test_validators.py` | pure logic: the state machine, the verdict as a table                | nothing           |
 | `tests/monitors/test_incidents_properties.py`                        | Hypothesis: random up/down sequences through `decide()`, four invariants    | nothing           |
 | `tests/monitors/test_checks.py`                                      | `probe()` against `httpx.MockTransport`: every `error_type`, no network     | nothing           |
 | `tests/monitors/test_clients.py`                                     | the two shared httpx clients against a loopback server that counts connections | nothing        |
