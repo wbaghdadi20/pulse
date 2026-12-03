@@ -19,7 +19,8 @@ accepted on 2026-12-02; the whole design in
 In their diagrams a dashed border marks what is new. Everything outside them
 describes Pulse as it runs today, teams included: the `teams` app, a monitor's
 team and contact, and reading teams are built (ADR 0034), and so are a check's
-outcome and the checks run during maintenance (ADR 0037, in part), the three
+outcome, the checks run during maintenance and the expected status as classes
+and codes (ADR 0037), the three
 organization roles, the role table of `orgs/policy.py`, every member reading
 every monitor and every change to a monitor held to the caller's roles (ADRs
 0035 and 0036), with the maintenance limits. Not built of those: managing teams
@@ -705,7 +706,8 @@ erDiagram
         boolean is_public "default false"
         timestamptz public_since "set when made public, null while private"
         varchar method "GET or HEAD"
-        smallint expected_status "default 200"
+        varchar expected_status_classes "array of 2xx to 5xx, default 2xx"
+        smallint expected_status_codes "array of 200 to 599, at most 20"
         smallint timeout_s "1 to 30, less than interval_s"
         int interval_s "10 to 86400, a day"
         jsonb assertions "nullable"
@@ -773,6 +775,7 @@ erDiagram
 | `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
 | `monitors`  | `ck_monitor_timeout_below_interval` check `timeout_s < interval_s`           | `timeout_s` is below `interval_s`, also when two PATCHes each send one of them |
 | `monitors`  | `ck_monitor_interval_at_most_day` check `interval_s <= 86400`                | no writer stores an interval above a day, the shell and seeds included; the API's validator answers 400 first |
+| `monitors`  | `ck_monitor_status_classes_valid` check classes contained in `2xx` to `5xx`; `ck_monitor_status_codes_valid` check codes contained in 200 to 599, at most 20; both one-dimensional; `ck_monitor_expects_a_status` check at least one class or code | no writer stores an expectation no answer can meet, a 1xx included; the serializer answers 400 first |
 | `monitors`  | index on `(contact_id)`, and no foreign key: it would cross schemas          | "the monitors whose contact I am"; `require_active_member` stands in for the constraint |
 | `monitors`  | `monitors_team_id_idx` on `(team_id)`; foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, `PROTECT` | `?team=<id>` and `?team=none` (Postgres indexes nulls); a team with monitors is not deleted |
 | `teams`     | `uq_team_name` unique index on `lower(name)`; `ck_team_name_trimmed` check: not empty, no whitespace at either end (`name !~ '^\s\|\s$'`) | "ERP" and "erp" are one team, in every organization (a clone keeps an index's name); the list's order |
@@ -818,8 +821,6 @@ erDiagram
     }
     MONITOR {
         bigint id PK
-        varchar expected_status_classes "array of 2xx to 5xx; replaces expected_status"
-        smallint expected_status_codes "array of 200 to 599, at most 20"
         int degraded_latency_ms "nullable: the team's"
     }
     INCIDENT {
@@ -831,17 +832,17 @@ erDiagram
 | Table          | Index or constraint (planned)                                                  | Serves                                         |
 | -------------- | ------------------------------------------------------------------------------ | ---------------------------------------------- |
 | `teams`        | `ck_team_degraded_latency_range` (1 to 29,999)                                 | a team default no writer can set out of range  |
-| `monitors`     | `ck_monitor_status_classes_valid`, `ck_monitor_status_codes_valid` (at most 20), `ck_monitor_expects_a_status`, `ck_monitor_degraded_below_timeout` | only allowed classes and codes, at least one; a threshold below `timeout_s` × 1,000 |
+| `monitors`     | `ck_monitor_degraded_below_timeout`                                            | a threshold below `timeout_s` × 1,000          |
 | `incidents`    | `ck_incident_kind`                                                             | `availability` or `latency`, nothing else      |
 
 Existing rows (ADR 0037; ADR 0034's step is built: every monitor was left in no
-team with its contact, the assignee renamed). A monitor's `expected_status` X becomes the code list `[X]` with no
+team with its contact, the assignee renamed). Built (ADR 0037, amended
+2026-12-03): a monitor's `expected_status` X became the code list `[X]` with no
 class, so the same answers pass; new monitors expect `2xx`. `migrate_all`
 refuses to migrate any schema while a monitor of any organization expects a
-code from 100 to 199 or has a user name or password in its URL, and names every
-one (a preflight over every organization; each migration keeps the refusal as a
-backstop). The preflight and its URL check are built (ADR 0036, amended
-2026-12-02); the expected-status check is planned. Built (ADR 0037, amended
+code outside 200 to 599 or has a user name or password in its URL, and names
+every one (a preflight over every organization, ADR 0036, amended 2026-12-02;
+each migration keeps the refusal as a backstop). Built (ADR 0037, amended
 2026-12-02): `checks.ok` became `outcome` (`up` or `down`) for the raw checks
 kept, `during_maintenance` is false for them (past windows were never
 recorded), and the hourly counts of `degraded` and maintenance are 0 for hours
@@ -1302,16 +1303,17 @@ flowchart TD
     X -- no --> D{"assertions set?"}
     D -- yes --> E{"every key holds?"}
     E -- no --> DOWN
-    D -- no --> F{"the code is<br/>expected_status?"}
+    D -- no --> F{"code listed, or<br/>its class listed?"}
     F -- no --> DOWN
     E -- yes --> UP["up"]
     F -- yes --> UP
 ```
 
 An answer that came after `timeout_s` is `down` with `timeout`, its status code
-kept. Planned: the expected status becomes classes and codes ("code listed, or
-its class listed"), and an answer that passed is `degraded` when a slow-response
-threshold is set and `latency_ms` is above it (ADR 0038).
+kept. A code passes when it is in the monitor's `expected_status_codes`, or its
+class (`f"{code // 100}xx"`) is in `expected_status_classes`. Planned: an answer
+that passed is `degraded` when a slow-response threshold is set and `latency_ms`
+is above it (ADR 0038).
 
 ### Planned: a run of slow answers (ADR 0038)
 
@@ -1611,7 +1613,7 @@ table after them lists every record.
 | [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
 | [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; the routes that manage teams check their actions as they are built; amended 2026-12-03: the owner's own actions on people, inviting an admin, promoting and demoting): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight; then every member reading every monitor, and every change held to its action): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
-| [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built in part (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime |
+| [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window; amended 2026-12-03: the expected status as classes and codes): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime; what makes a check `degraded` is ADR 0038's, planned |
 | [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built in part: status codes, causes and outcomes kept per hour for 91 days (built, measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance`; the counts read with `other` and names from `http.HTTPStatus` (planned) |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
 | [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner |
@@ -1641,7 +1643,8 @@ not on this branch.
 | The used refresh tokens of an open session are kept | a session refreshed every 15 minutes holds about 2,880 rows, about 0.85 MB, for at most 60 days, and one refreshed sooner holds more: nothing caps a session's rows but the general limit, 60 refreshes a minute per address; deleting them sooner would let a thief who took over a session keep it when its owner comes back later than that | accepted: ADR 0030, amendment "Review follow-ups" |
 | A client that refreshes twice at once, or loses a refresh's answer, logs itself out | strict reuse detection cannot tell it from a theft | accepted: ADR 0030 |
 | Checks do not follow redirects | a URL that redirects records the 3xx | not scheduled: judge every hop, ADR 0015 |
-| A monitor expects exactly one status code | 204 or 301 fail unless set; nothing says "any 2xx" | planned: classes and codes (ADR 0037) |
+| A mistyped expected code inside 200 to 599 is accepted | 209 for 200 is stored, and the monitor fails every answer until it is corrected | accepted: codes are never checked against the registry, which changes and leaves out codes in use (ADR 0037) |
+| No code fails inside an expected class | with `4xx` expected, a 429 passes like a 404 | later: a list of codes that fail anyway (ADR 0037) |
 | A slow but correct answer is `up` | nothing marks an endpoint getting slower until it times out | planned: a slow-response threshold that makes it `degraded`, and a `latency` incident (ADR 0038) |
 | Status codes and causes per hour have no reader | the hourly rows keep them 91 days (ADR 0038), but no endpoint answers "how many 503s last month" yet | planned: the breakdown endpoint (ADR 0038) |
 | Checks run before outcomes were stored count their maintenance windows | figures over hours from before the release still count failures during past windows; nothing recorded which | accepted: ADR 0037 |

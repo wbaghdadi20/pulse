@@ -634,6 +634,53 @@ More than 5 minutes after the login, the `PATCH` answers 403
 `{"detail": "Confirm your password.", "code": "reauth_required"}`: confirm it with
 `POST /reauth` (_API_, _A recent password_) and send it again with the new token.
 
+### The expected status
+
+A check passes when the status code of its answer is expected. A monitor's
+`expected_status` lists status classes and specific codes, and an answer passes
+when its code is in `codes` or its class is in `classes`
+([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)). A new monitor
+sent without it expects any 2xx: `{"classes": ["2xx"], "codes": []}`.
+
+| `expected_status`                                                      | Passes        | Fails, `down` with `wrong_status` |
+| ---------------------------------------------------------------------- | ------------- | --------------------------------- |
+| `{"classes": ["2xx"], "codes": []}`, the default                       | 200, 204, 299 | 301, 404, 503                     |
+| `{"classes": [], "codes": [200, 301]}`                                 | 200, 301      | 204, 302                          |
+| `{"classes": ["2xx"], "codes": [301]}`: a login page that redirects    | 200, 204, 301 | 302, 401                          |
+| `{"classes": ["2xx"], "codes": [404]}`: a lookup that may find nothing | 200, 404      | 410, 500                          |
+
+- **"Alert on 503" needs nothing more**: with `2xx` expected a 503 is `down`, so
+  three in a row (`PULSE_FAIL_THRESHOLD`) open an availability incident, and its
+  alert goes out.
+- **Any code from 200 to 599**, registered or not: Cloudflare's 522 is expected,
+  or alerted on, like any other. At most 20 codes, counted as sent. **`1xx` is
+  refused**, as a class and as codes 100 to 199: a final answer is never 1xx, so
+  such a monitor would be down forever. An answer from 600 to 999 never passes.
+- **Both lists in every write**, a `PATCH` included: the pair sent replaces the
+  stored one. Repeats are removed and both lists are sorted; the answer shows
+  what was stored.
+- **A refused value is a 400 on `expected_status`** that names the list and the
+  position: `{"expected_status": {"codes": {"1": ["Ensure this value is greater
+  than or equal to 200."]}}}` for `"codes": [301, 102]`. A list left out answers
+  `{"expected_status": {"codes": ["This field is required."]}}`, two empty lists
+  `{"expected_status": {"non_field_errors": ["Expect at least one class or code."]}}`.
+  The database refuses the same values (_Rules the database enforces_).
+- **With `assertions`** the body decides and the status code is ignored, except
+  from 600 to 999, always `down`.
+- **Redirects are not followed**: a check sees the 3xx, so a URL that redirects
+  expects `3xx` or its code.
+- **A monitor from before** this was built expects exactly its one code, as a
+  list: `{"classes": [], "codes": [301]}` for one that expected 301, so it passes
+  and fails the same answers as before.
+
+```bash
+curl -X PATCH localhost:8100/t/my-team/monitors/<id>/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"expected_status": {"classes": ["2xx"], "codes": [301]}}'
+```
+
+`-X PATCH` changes only the fields sent, here the pair; `<id>` is the monitor's
+`id`. It answers the monitor, with
+`"expected_status": {"classes": ["2xx"], "codes": [301]}`.
+
 ### Incidents and flap protection
 
 Every check result feeds a small state machine (`monitors/incidents.py`):
@@ -940,6 +987,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | Monitor names are unique in an organization | `uq_monitor_name` (unique on `name`, in each organization's schema)        | 409             |
 | A monitor's `timeout_s` is less than its `interval_s` | `ck_monitor_timeout_below_interval` (check)                      | 400             |
 | A monitor's `interval_s` is at most 86,400 | `ck_monitor_interval_at_most_day` (check), also a validator: the API answers 400 before Postgres sees it | 500, a bug      |
+| A monitor expects classes `2xx` to `5xx` and codes 200 to 599, at most 20 codes, and at least one class or code | `ck_monitor_status_classes_valid`, `ck_monitor_status_codes_valid`, `ck_monitor_expects_a_status` (checks), also the serializer's rules: the API answers 400 before Postgres sees it | 500, a bug      |
 | One organization per slug     | `uq_organization_slug` (unique)                                                          | 409             |
 | An organization's schema is named after its id, and is no other's | `ck_organization_schema_name_is_id` (check: `org_` and the id, or `public`), `uq_organization_schema_name` (unique) | 500, logged at ERROR: ids and schemas disagree |
 | One public id per organization | `uq_organization_public_id` (unique)                                                    | 500             |
@@ -1999,6 +2047,30 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   `'i'`: a scheme in any case). `\q` leaves. Undo: none; the old URL is gone, as intended. Then `make preflight`
   (for a release, the preflight line of _Running one_) until it prints
   `Nothing to refuse`, and carry on.
+
+  For `an expected status outside 200 to 599`: the monitor expects a code from
+  100 to 199, which a final answer never has, so it has never passed unless it
+  has `assertions`, which ignore the status (or a code outside 100 to 599,
+  written around the API). This version expects classes and codes from 200 to
+  599 only (_The expected status_). Tell the organization: with the version that
+  is running, someone who may change the monitor sends
+  `PATCH /t/<slug>/monitors/<id>/` with the code its URL answers,
+  `{"expected_status": 200}`, or deletes the monitor. Once the new version runs
+  (the preflight was skipped), that organization's monitor routes answer 500
+  until it is migrated, so only the operator can change it. The operator, with
+  `make psql` and the slug and the id from the line:
+
+  ```sql
+  SELECT set_config('search_path', schema_name, false) FROM organizations WHERE slug = '<slug>';
+  SELECT expected_status FROM monitors WHERE id = <id>;
+  UPDATE monitors SET expected_status = 200 WHERE id = <id>;
+  ```
+
+  The first line puts the session in that organization's schema; the second
+  prints the code it expects now, to note for the undo; the third makes it
+  expect 200, so it passes once its URL answers 200. Undo: the same `UPDATE`
+  with the noted code. Then `make preflight` until it prints `Nothing to refuse`,
+  and carry on.
 - **`make preflight` fails with `The preflight failed in <slug>` and `a lock was
   not granted within 5000 ms`**: another `migrate_all`, or
   `make restore-tenant-undo` dropping that organization's schema, holds one of its
@@ -2180,7 +2252,12 @@ concurrently and holds nothing back. A window open at the release starts at the
 migration: an incident already open then counts as from before it, even one
 opened by hand during it, so it resolves once checks pass
 ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md), its amendment of
-2026-12-02).
+2026-12-02). The release that brings expected status classes and codes
+(`monitors.0023`) does the same to `monitors`: until a schema has it, its
+monitor routes and uptime answer 500, and its checks fail and record nothing;
+its status page reads no column it changes and keeps answering. `0023` then holds that organization's `monitors` about 0.1 s per
+10,000 monitors while it turns each monitor's code into a list (its amendment of
+2026-12-03).
 
 If `up -d --build --wait` fails because `api`, `worker` or `beat` exited, a setting in
 `.env` is probably out of its bounds: read the message with
@@ -2298,6 +2375,26 @@ it stays recorded above the ones they unapply, and the next `migrate_all` of a
 newer version stops in the first organization with `InconsistentMigrationHistory`.
 Postgres keeps the dropped bytes in each hourly row until the row is deleted, at
 most 91 days later.
+
+Between versions with organizations: going back to one without expected status
+classes and codes (`monitors.0023`) needs two steps first, while the newer version
+still runs, in this order, for the same reasons as for teams:
+
+```bash
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0022 --schema=tenant_template
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0022
+```
+
+The first unapplies it from the template. The second, in every organization,
+gives each monitor one expected code again and drops the two lists: a monitor
+from before the newer version gets its own code back; one created or changed
+since gets the smallest code it expects, a class counting as its first code
+(`2xx` as 200), so one that expected `2xx` and is answered 204 fails on the older
+version until its code is changed. Each organization's `monitors` is held about
+0.1 s per 10,000 monitors. From the second step until the older version runs,
+the newer code's monitor routes and uptime answer 500, and its checks fail and
+record nothing. Without the second, the older code answers 500 to every request
+that reads a monitor.
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
