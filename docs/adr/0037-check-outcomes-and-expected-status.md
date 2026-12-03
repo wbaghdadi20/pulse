@@ -1,9 +1,10 @@
 # 37. A check's outcome is up, degraded or down, and the expected status is classes and codes
 
 - Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
-  comments in this pull request. Built in part, amended 2026-12-02 ("A check's
-  outcome": the outcome, the verdict, and checks during maintenance; below).
-  "Expected status classes and codes" records what it builds. The project owner decided on 2026-12-01 that a slow but correct
+  comments in this pull request. Built, amended 2026-12-02 ("A check's
+  outcome": the outcome, the verdict, and checks during maintenance; below) and
+  2026-12-03 ("Expected status classes and codes": the expected status; below).
+  What makes a check `degraded` is ADR 0038's. The project owner decided on 2026-12-01 that a slow but correct
   answer counts as up (question Q5 of the design), and on 2026-12-02 how the
   expected status is written and which codes are allowed, expected and recorded
   (question Q4). A review of the open choices the same day added that a check
@@ -385,3 +386,67 @@ index-only scan with no heap fetch, in 0.34 ms.
   work with a second window (seen in the audit log once it exists, or a team
   asking why its planned incident resolved early): store "opened during
   maintenance" on the incident (option (b) above).
+
+## Amended 2026-12-03: what "Expected status classes and codes" built and measured
+
+**Built.**
+
+- `monitors.models.StatusClass` (`2xx` to `5xx`, a `TextChoices`), and in place
+  of `monitors.expected_status`: `expected_status_classes` (`varchar(3)[]`, not
+  null, default `{2xx}`) and `expected_status_codes` (`smallint[]`, not null,
+  default `{}`). The defaults are the database's too, so a writer that names
+  neither column gets any 2xx. Constraints: `ck_monitor_status_classes_valid`
+  (contained in the four classes), `ck_monitor_status_codes_valid` (contained in
+  200 to 599, and at most 20) and `ck_monitor_expects_a_status` (at least one of
+  either). Both lists must have one dimension (`array_ndims`): `contained_by`
+  ignores dimensions and Django's `len` counts the first one only, so
+  `{{200,201},{202,203}}` would otherwise pass, and a monitor holding it would
+  answer 500 to every read.
+- The API field `expected_status`, `{"classes": [...], "codes": [...]}`, as the
+  Decision says: optional on create, both lists required in every write, the
+  pair replaced, repeats removed, both sorted, 400 when both are empty. In the
+  OpenAPI schema: `ExpectedStatus`, `ExpectedStatusRequest` and
+  `StatusClassEnum`, fixed in `SPECTACULAR_SETTINGS["ENUM_NAME_OVERRIDES"]`; the
+  codes are integers with `minimum: 200` and `maximum: 599`.
+- `verdict.judge()`, step 5 of the Decision.
+- `monitors.0023`: it refuses first while a monitor of its schema expects a code
+  outside 200 to 599, naming each; then each monitor's `expected_status` X
+  becomes `codes = {X}`, `classes = {}`; then `expected_status` is dropped.
+  `migrate_all`'s preflight gained the same check (`monitors/preflight.py`,
+  `EXPECTED_STATUS_OUT_OF_RANGE`), so every such monitor of every organization is
+  named before any schema is migrated ([ADR 0036](0036-visibility-inside-an-organization.md),
+  amended 2026-12-02).
+- `django.contrib.postgres` in `INSTALLED_APPS`: Django refuses to start with an
+  `ArrayField` without it (system check `postgres.E005`). It has no tables.
+
+**Measured**, in one organization holding 10,003 monitors, while another
+connection read a monitor every 20 ms: `0023` took 0.53 s, of which about 0.42 s
+is Django starting (a run with nothing to apply took 0.41 to 0.43 s); the
+slowest read waited 115 ms. Back to `0022`: 0.60 s, the slowest read 97 ms.
+`migrate_all` with the preflight, over the template and two organizations, the
+large one included: 0.70 s.
+
+**Choices made while building, with what each gives and costs.**
+
+| Choice | Options | Chosen, and why |
+| --- | --- | --- |
+| How the migration ships | (a) one release: refuse, convert and drop in one migration; (b) two releases: the new columns written next to `expected_status`, then dropped (design, 3.7) | (a): the table holds one row per monitor, and is held about 0.1 s per 10,000 of them. Cost: between `up` and the end of `migrate_all`, an organization not migrated yet answers 500 on its monitor routes and its checks fail, as with teams (README, _Running one_) |
+| Going back | (a) refuse while a monitor expects anything but one code; (b) no way back; (c) one code again: a monitor from before gets its own, one created or changed since the smallest code it expects, a class counting as its first code (`2xx` as 200) | (c): the release can be undone at any time, and every monitor from before keeps its exact verdict. Cost: a monitor created since that expected `2xx` and is answered 204 fails on the older version until its code is changed (README, going back) |
+| A 400 on `expected_status` | (a) DRF's shape: an object per key, a list's messages by position (`{"expected_status": {"codes": {"1": [...]}}}`, as the design shows); (b) one flat list of messages, `"codes[1]: ..."`, built by hand | (a): no code, the shape the design and DRF document, and a client can find the value it sent. Cost: the documented 400 (`FieldErrors`) now says that a field's messages are a list, or an object for a field that takes one; a client that reads 400s handles both |
+| Both lists in a `PATCH` | (a) DRF's partial update, which skips a key left out, so `{"classes": ["2xx"]}` would keep the stored codes; (b) each list required in every write | (b), as decided: a write replaces the pair, so nobody keeps a list they did not see. Cost: a small `ListField` that is required in a `PATCH` too (`ListInEveryWrite`) |
+| What the preflight refuses | (a) codes from 100 to 199, which the validators allowed; (b) any code outside 200 to 599 | (b): the same rule as the new constraint, so a value written around the validators (0, 600) stops the release the same way instead of failing the migration halfway |
+
+**When to revisit.**
+
+- An organization holds more than about 100,000 monitors (`SELECT count(*) FROM
+  monitors` in its schema): a migration that rewrites every monitor then holds
+  the table about a second, and the scheduler's claim waits as long. Ship such a
+  change in two releases.
+- Clients send one list in a `PATCH` and are refused (support asked why more
+  than once): accept a change of one list, the other kept.
+- Generated clients cannot read a 400 that is a list or an object (a client team
+  asks): a flat list of messages for nested fields, option (b) above.
+- Every deployed database has applied `monitors.0023` (no deployment runs a
+  version older than the one that brings it): `EXPECTED_STATUS_OUT_OF_RANGE` can
+  leave `PREFLIGHT_CHECKS`, as ADR 0036 says of its own check; the migration
+  keeps its refusal.
