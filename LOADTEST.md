@@ -12,6 +12,11 @@ The result below and everything from _Baseline_ to the end of _What I would look
 at next_ was measured on D10, before organizations, with the URLs of then
 (`/status`, `/monitors/`).
 
+**Roles.** Since every member reads every monitor of the organization (ADR 0036),
+the monitor list counts 500 monitors instead of the caller's 10, and pages through
+them. Not measured again; `make loadtest-compare` against a commit before roles
+measures it.
+
 **Result (D10, before organizations).** With 50 concurrent users and 4 gunicorn workers Pulse served about
 475 requests a second with no errors. The slowest endpoint was the uptime
 query: each request made Postgres read about 8,200 pages to aggregate 8,600
@@ -46,8 +51,8 @@ own account, then:
 | Share | Request | |
 | --- | --- | --- |
 | 70% | `GET /t/loadtest/status` | public, sent without a token |
-| 20% | `GET /t/loadtest/monitors/` | the 10 monitors whose contact is the account |
-| 10% | `GET /t/loadtest/monitors/<id>/uptime/?days=30` | one of those monitors, picked at random |
+| 20% | `GET /t/loadtest/monitors/` | the first 20 of the organization's 500 monitors: every member reads them all |
+| 10% | `GET /t/loadtest/monitors/<id>/uptime/?days=30` | one of the account's own 10 monitors, picked at random (read once at the start with `?limit=10&offset=`) |
 
 A user refreshes its tokens a minute before its access token expires (15 minutes
 by default), one refresh at a time, so a run longer than that keeps its logins; a
