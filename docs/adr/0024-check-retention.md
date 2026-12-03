@@ -1,7 +1,7 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"); the thresholds line
-  edited 2026-11-25 (ADR 0004's amendment of that day); a change accepted 2026-12-02, planned (an hour keeps status codes, causes and outcomes, ADR 0038)
+  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02, planned (an hour keeps status codes and causes, ADR 0038)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -125,14 +125,31 @@ parameters and identifiers through `psycopg.sql.Identifier`.
 
 When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
 
-## Accepted 2026-12-02, planned: an hour keeps status codes, causes and outcomes ([ADR 0038](0038-slow-responses-and-status-codes.md))
+## Amended 2026-12-02: an hour counts outcomes and checks run during maintenance ([ADR 0037](0037-check-outcomes-and-expected-status.md))
 
-Not built yet. When ADRs 0037 and 0038 are built, `failures` counts `down` checks
-(what "not ok" meant), and each hourly row also keeps `degraded` (a count),
+Built by "A check's outcome". `failures` counts `down` checks, which is what "not
+ok" meant, and each hourly row also keeps `degraded` and, for the checks run
+during maintenance, `maintenance_checks`, `maintenance_failures` (`down`) and
+`maintenance_degraded`: four integers, 0 for every hour rolled up before (no
+check was `degraded` or marked then), in the same single, repeatable statement.
+Uptime over hourly rows leaves the checks run during maintenance out, as over raw
+checks. `maintenance_degraded` is read by nothing yet; it cannot be rebuilt once
+the raw checks are gone, and a later target on the slow share needs it.
+
+Measured on one organization's week of 1,008,000 raw checks of 500 monitors: the
+first run summed 1,002,000 of them into 83,500 hourly rows in 1.8 s; a row is 255
+bytes (`pg_column_size`, without its indexes), the four integers 16 of them.
+Adding the columns to 1,008,500 existing hourly rows is part of migration `0018`
+(ADR 0037's amendment). Options and why: ADR 0037.
+
+When to revisit: this note makes no choice of its own; the signals are ADR 0037's
+and this ADR's.
+
+## Accepted 2026-12-02, planned: an hour keeps status codes and causes ([ADR 0038](0038-slow-responses-and-status-codes.md))
+
+Not built yet. When ADR 0038 is built, each hourly row also keeps
 `status_counts` per code received, `error_counts` per cause and
-`passing_latency_buckets` (correct answers only), and, from ADR 0037,
-`maintenance_checks`, `maintenance_failures` and `maintenance_degraded` (checks
-run during maintenance, and the `down` and `degraded` ones among them), in the
+`passing_latency_buckets` (correct answers only), next to the counts above, in the
 same single, repeatable statement. A code from 600 to 999 is counted like any other; the breakdown sums
 those under `other` when it reads them. Hours rolled up before have `{}`. The estimate, to be measured on the
 load-test copy as this ADR's numbers were, the measurement deciding: 150 to 250

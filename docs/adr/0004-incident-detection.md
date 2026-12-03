@@ -2,7 +2,7 @@
 
 - Status: accepted, amended 2026-11-25 (thresholds that fit the kept checks, and
   each monitor's time to detect); the refusal's trade-off edited 2026-11-25
-  (ADR 0032); a change accepted 2026-12-02, planned (a second kind, `latency`, ADR 0038; what maintenance does to incidents, ADR 0037)
+  (ADR 0032); amended 2026-12-02 (incidents around maintenance, ADR 0037); a change accepted 2026-12-02, planned (a second kind, `latency`, ADR 0038)
 - Date: 2026-11-05 (D4), recorded 2026-11-10
 
 ## Context
@@ -189,9 +189,9 @@ for the organization looked at: its schema is named after its id (ADR 0033).
   JOIN monitors m ON m.id = i.monitor_id
   CROSS JOIN LATERAL (
       SELECT min(c.checked_at) AS first_failed FROM checks c
-      WHERE c.monitor_id = i.monitor_id AND NOT c.ok AND c.checked_at <= i.opened_at
+      WHERE c.monitor_id = i.monitor_id AND c.outcome = 'down' AND c.checked_at <= i.opened_at
         AND c.checked_at > coalesce((SELECT max(g.checked_at) FROM checks g
-            WHERE g.monitor_id = i.monitor_id AND g.ok AND g.checked_at <= i.opened_at), '-infinity')
+            WHERE g.monitor_id = i.monitor_id AND g.outcome <> 'down' AND g.checked_at <= i.opened_at), '-infinity')
   ) AS run
   WHERE i.cause LIKE '%failed checks in a row' AND i.opened_at > now() - interval '7 days'
     AND m.interval_s >= 3600;
@@ -227,7 +227,34 @@ for the organization looked at: its schema is named after its id (ADR 0033).
 - **`MAX_INTERVAL_S` or the retention changes**: the check reads both, so it
   follows; reread the table above if the prune stops cutting at the top of an hour.
 
-## Accepted 2026-12-02, planned: a second kind, `latency` ([ADR 0038](0038-slow-responses-and-status-codes.md)), and incidents around maintenance ([ADR 0037](0037-check-outcomes-and-expected-status.md))
+## Amended 2026-12-02: incidents around maintenance ([ADR 0037](0037-check-outcomes-and-expected-status.md))
+
+Built by "A check's outcome". A failed check is a `down` one (`checks.ok` became
+`checks.outcome`; the queries under "When to revisit" read it). Maintenance acts
+on incidents differently from before, and `decide()` does not change:
+
+- No incident opens during a window, as before.
+- One opened before the window (`opened_at` before `monitors.maintenance_started_at`)
+  is still judged on every check and resolves after M passing ones; its checks
+  are not marked as run during maintenance, so they count in uptime.
+- One opened by hand during the window, a planned outage, waits for its end, as
+  before.
+- With no incident open, `evaluate_incidents` hands `decide()` only the checks
+  after the newest one marked as run during maintenance among the last max(N, M),
+  so after a window an incident opens on N failures in a row made after it, also
+  when M is above N.
+
+Before, the first failure after a window whose last checks failed opened an
+incident at once, and an outage fixed during a window stayed open until it ended.
+Options and why: ADR 0037, the table "Which checks are in maintenance". Queries
+per check outside a window stay two (the window read again with the open
+incident, then the last checks); in a window, one, and the last checks only
+while an incident from before it is open.
+
+When to revisit: this note makes no choice of its own; the signals are ADR 0037's,
+its amendment of 2026-12-02 included.
+
+## Accepted 2026-12-02, planned: a second kind, `latency` ([ADR 0038](0038-slow-responses-and-status-codes.md))
 
 Not built yet. When ADR 0038 is built, `evaluate_incidents` runs two rules over the
 same last max(N, M) checks, each with `decide()` unchanged: `availability`
@@ -235,16 +262,6 @@ same last max(N, M) checks, each with `decide()` unchanged: `availability`
 with `down` checks left out, and only while a slow-response threshold is set).
 N and M stay global and the same for both kinds; it is still two queries per
 check. The tripwire in `tests/monitors/test_incident_kinds.py` is changed with
-it. With ADR 0037 the checks run during maintenance are marked
-`during_maintenance` (not while an availability incident opened before the
-window is open) and left out of uptime, and maintenance acts on both kinds
-differently from today: no incident opens during a window, but one opened
-before it is still judged and may resolve in it (one opened by hand during it
-still waits for its end), and a rule with no incident open judges only the
-checks after the newest marked one, so after a window an incident needs N
-failing checks in a row made after it. `decide()` itself does not change. With
-[ADR 0037](0037-check-outcomes-and-expected-status.md) `checks.ok` becomes
-`checks.outcome`, so the query under "When to revisit" reads
-`outcome <> 'down'` where it reads `ok`.
+it. Maintenance acts on the latency rule as on availability above.
 
 When to revisit: when ADR 0038 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.

@@ -1,9 +1,9 @@
 # 37. A check's outcome is up, degraded or down, and the expected status is classes and codes
 
 - Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
-  comments in this pull request. Not built: the pull requests that build it ("A
-  check's outcome", then "Expected status classes and codes") record what was
-  built there. The project owner decided on 2026-12-01 that a slow but correct
+  comments in this pull request. Built in part, amended 2026-12-02 ("A check's
+  outcome": the outcome, the verdict, and checks during maintenance; below).
+  "Expected status classes and codes" records what it builds. The project owner decided on 2026-12-01 that a slow but correct
   answer counts as up (question Q5 of the design), and on 2026-12-02 how the
   expected status is written and which codes are allowed, expected and recorded
   (question Q4). A review of the open choices the same day added that a check
@@ -314,3 +314,74 @@ Why, in plain words:
 - **History must be judged again after a rule change** (a customer contract
   measured on the new threshold): store observations only and judge when reading,
   within the 7 days of raw checks.
+
+## Amended 2026-12-02: what "A check's outcome" built and measured
+
+**Built.**
+
+- `checks.probe()` returns an `Observation` (status code, latency, why no answer
+  was read, whether the assertions held); `monitors/verdict.judge()` returns the
+  outcome and the error type in the order of the Decision. The expected status
+  is still the monitor's one code, compared exactly, until "Expected status
+  classes and codes"; no monitor has a slow-response threshold yet, so nothing is
+  `degraded` until "Slow responses" (ADR 0038).
+- `checks.outcome` (`ck_check_outcome`) in place of `checks.ok`;
+  `ck_check_status_code` (null, or 100 to 999). The API keeps `ok`, computed;
+  `latest_check` and the answer of check now carry `outcome`.
+- `checks.during_maintenance`; `monitors.maintenance_started_at`, set by the write
+  that opens a window and kept by one that moves its end, not in the API yet
+  ("Roles and who may do what" shows it and limits windows by it).
+- `evaluate_incidents` as the Decision says, around a window; the open incident is
+  read before the check is saved, since it decides the check's mark.
+- The hourly `degraded`, `maintenance_checks`, `maintenance_failures` and
+  `maintenance_degraded`; `failures` counts `down` checks.
+- `uptime_percent` without the checks run during maintenance, and
+  `maintenance_percent` next to it, on the uptime endpoint and the status page.
+- Migrations `monitors.0018` to `0020`; the covering index swapped concurrently
+  ([ADR 0022](0022-uptime-covering-index.md), amended).
+
+**Measured**, in one organization holding 1,008,000 raw checks (500 monitors, a
+week at one check every 5 minutes) and 1,008,500 hourly rows, while another
+connection inserted a check every 20 ms:
+
+| Step | Time | Inserts held back |
+| --- | --- | --- |
+| `0018`: `ok` nullable, `outcome` added as `up` and the failed checks set `down`, the constraints, the new columns | 1.5 s | one insert waited 0.59 s |
+| `0019`: the new index built concurrently, the old one dropped concurrently | 1.5 s | none over 100 ms |
+| `0020`: `ok` dropped | 0.9 s | none over 100 ms |
+| `migrate_all` over the template and two organizations, the large one included | 2.1 s | one insert waited 0.50 s |
+| Back to `0017`, from `0020` | 0.9 s, 1.6 s, 6.5 s | two inserts waited 0.29 s and 0.22 s while the old index was built again, one 5.5 s during the way back of `0018` |
+
+Each step's time includes about 0.9 s of Django starting. `outcome` is added with
+a default of `up`, which Postgres keeps aside instead of writing it into every
+row, and only the failed checks (1% here) are written; the default is then
+dropped. The table's files grew from 134 MB to 144 MB. A first version filled
+every row (`CASE WHEN ok THEN 'up' ELSE 'down' END`): 6.5 s, one insert held
+5.6 s, the files doubled to 312 MB. The way back still writes `ok` into every
+row. After it, the uptime query of one monitor over 7 days (2,010 checks) was an
+index-only scan with no heap fetch, in 0.34 ms.
+
+**Choices made while building, with what each gives and costs.**
+
+| Choice | Options | Chosen, and why |
+| --- | --- | --- |
+| How the migration ships | (a) one release: `0018` fills `outcome` inside its transaction, holding the table: every row written, or (a') `up` as a default kept aside and only the failed checks written; (b) two releases: the code writes both columns, a non-atomic migration fills in batches, the next release swaps the index and drops `ok` (design, 3.7) | (a'): Pulse has no production data, and the table is held about 0.6 s per million raw checks in one organization, where (a) held it 5.6 s and doubled its files. A held insert holds a worker process, and so delays the checks of every organization behind it. `0018` makes `ok` nullable first, so the new code saves checks in a schema as soon as `0018` is applied there; on the way back it fills `ok` from `outcome` for the checks saved without it (`degraded` becomes true) |
+| Concurrent index operations and transactions | (a) Django's `AddIndexConcurrently`: refuses inside a transaction, so every test that migrates back past `0019` fails; a run stopped part-way (a build that failed leaves an invalid index; a build done, then the drop of the old one stopped) cannot run again: "already exists"; (b) tests that migrate run outside a transaction: slower, and each must undo its schema changes; (c) `core/migration_operations.py`: concurrent outside a transaction, as `migrate_all` runs it; an invalid leftover of its own name dropped and built again, a valid one kept; plain in a non-atomic migration run inside a transaction, as tests do; an atomic migration refused, as Django refuses it | (c). `migrate_all` sets a 5 s lock timeout, and a backup's `pg_dump` holds a snapshot that a concurrent build waits for: measured, the build failed after 5 s and left `checks_monitor_checked_outcome` invalid, and the next run failed with "already exists" until the leftover was dropped. Now the next run succeeds, as the README promises after a lock timeout. Cost: an index of the same name made by hand is taken as built; two runs migrating one schema at once can drop each other's build in progress, as they would collide anyway |
+| When the open incident is read | (a) before the check is saved, always, in one query with the monitor's window read again; (b) only during a window, the window query first otherwise; (c) the window as loaded before the probe | (a): one code path, the same two reads as before outside a window (the open incident and the last max(N, M) checks); in a window the last checks are read only while an incident from before it is open. (c) missed a window a PATCH opened while the probe ran (up to `timeout_s`): the check was not marked and could open an incident that then counted as opened during the window |
+| An incident opened by hand that outlives its window | (a) the current window's start decides: in a window opened later it counts as an outage, its checks unmarked, and resolves when checks pass; (b) a mark stored on the incident, "opened during maintenance", that keeps it waiting in any later window | (a), the design's rule as written: still open after its planned window, it is an outage. (b) is one more column, and a planned outage could then hide a real one for as long as windows follow each other |
+| A window whose start is unknown | (a) its checks marked and incidents left alone, as before this change; (b) every open incident counted as from before it | (a): only a writer that skips the services can open such a window (the migration gives every open window a start); (b) would put a deploy announced by hand back into uptime |
+| Where the outcome's values live | `Check.Outcome`, nested as `Check.ErrorType` is, or `CheckOutcome` at module level | `monitors.models.CheckOutcome`: `ck_check_outcome` is built from its values inside the model's `Meta`, which cannot see a class nested in the model. The OpenAPI component is `CheckOutcomeEnum`, as decided |
+
+**When to revisit.**
+
+- Pulse holds production data before the next migration that writes most rows
+  of `checks` (its way back here does: about 6 s per million raw checks), or an
+  organization holds more than about 10 million raw checks: ship such a
+  migration in two releases, filling in batches outside a transaction.
+- A concurrent build fails for a reason other than a lock timeout (a unique index
+  over duplicates, a full disk): dropping its leftover and building again then
+  fails again the same way; the operator reads the error, as before.
+- Teams announce deploys with an incident opened by hand and then extend the
+  work with a second window (seen in the audit log once it exists, or a team
+  asking why its planned incident resolved early): store "opened during
+  maintenance" on the incident (option (b) above).
