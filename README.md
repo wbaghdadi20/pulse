@@ -515,8 +515,8 @@ On a monitor of a team:
 
 | Who | May |
 | --- | --- |
-| A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public |
-| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one |
+| A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public, set maintenance ending at most 24 hours after the window's start, shorten or end any window |
+| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance |
 | The owner, an admin | all of it, on every team's monitors |
 | Anyone else in the organization | read them, nothing more |
 
@@ -533,8 +533,9 @@ or above changes the text the status page shows (a public monitor's name, a caus
 typed by hand), and the page lists a monitor's incidents opened since it was last
 made public (_Status page_).
 
-Planned, not built: a team member may set `maintenance_until` at most 24 hours
-after the window's start, a lead or above further, nobody more than 92 days ahead
+Maintenance: a member of the monitor's team sets `maintenance_until` at most 24
+hours after the window's start, a lead or above further; anyone who may change
+the monitor shortens or ends any window; nobody sets one more than 92 days ahead
 (_Maintenance windows_).
 
 ### Incidents and flap protection
@@ -1005,11 +1006,30 @@ open: `checked_at` is when its probe ended, as everywhere else. Checks saved
 before this was built (release with migration `monitors.0018`) are
 not marked: past windows were never recorded, and their failures still count in
 uptime over those hours ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)).
-The window's start is kept (`maintenance_started_at`, not in the API yet).
-Planned, not built: the public page shows `maintenance`
-([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)); and an end at
-most 92 days ahead, 24 hours from the window's start for a team member
-([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)).
+The window's start is kept, and every monitor answer shows it as
+`maintenance_started_at`: the change that opens a window sets it, and one that
+moves its end keeps it.
+
+How far ahead ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)):
+
+- A member of the monitor's team may set an end at most 24 hours after the
+  window's start; a later one answers 403 `role_not_allowed`. Moving the end
+  keeps the start, so renewing a window every day stops at 24 hours. A window
+  opened at 08:00 can be moved to end at 07:00 the next day, not at 09:00.
+- The team's lead, an admin or the owner may set a later end, such as three days
+  for a weekend migration.
+- Anyone who may change the monitor may shorten or end any window, a lead's
+  included, or send the stored end back unchanged.
+- Nobody sets an end more than 92 days from now: 400
+  `{"maintenance_until": ["Maintenance can end at most 92 days from now."]}`,
+  whoever asks. It catches a mistyped year.
+- A monitor created in maintenance starts its window then: more than 24 hours
+  ahead needs a lead of its team, an admin or the owner.
+
+The limit stops mistakes, not someone set on silencing a monitor: a team member
+can end a window and open another, or change the URL, the interval or the
+expected status. Planned, not built: the public page shows `maintenance`
+([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)).
 
 ### catcher: the alert inbox
 

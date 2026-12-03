@@ -1,11 +1,11 @@
 # 35. Roles in two scopes: the organization and the team
 
 - Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
-  comments in this pull request. Built in part, amended 2026-12-02 twice: the
+  comments in this pull request. Built, amended 2026-12-02 three times: the
   organization roles, one owner per organization, and the role table with its
   `Actor`; then the table applied to every monitor write, publishing and the
-  public page, and the seed (below). The maintenance limits come last, on the
-  window's start that "A check's outcome" stores. The shape, two
+  public page, and the seed; then the maintenance limits (below). The routes
+  that manage teams and their people check their actions as they are built. The shape, two
   scopes (option A below), was decided by the project owner on 2026-12-01
   (question Q1 of the design); what a member in no team, a team member and a
   lead may do on 2026-12-02 (question Q6). A review of the open choices the
@@ -490,3 +490,63 @@ the same pull request, follow it (above).
 **When to revisit**, besides the signals above: a lead says a monitor went public
 under a name they had not seen (from the audit log, once it exists): a
 precondition on publishing.
+
+## Amended 2026-12-02: the maintenance limits, built
+
+The last part of "Roles and who may do what", on `monitors.maintenance_started_at`,
+which "A check's outcome" added with the rule that sets it (the change that opens
+a window sets it to its time; one that moves the end of an open window keeps it).
+
+**Built.**
+
+- `MEMBER_MAINTENANCE_LIMIT` (24 hours) and `MAX_MAINTENANCE` (92 days) in
+  `orgs/policy.py`.
+- `update_monitor` asks `LONG_MAINTENANCE` on the monitor's team for a new
+  `maintenance_until` later than both the open window's end and 24 hours after the
+  window's start; with no window open, the window starts with the request, so the
+  limit is 24 hours from now. It reads the window under the row lock it already
+  takes (ADR 0036), so a window another request opened or moved meanwhile is the
+  one judged. Shortening or ending any window, and sending the stored end back,
+  need nothing more than `CHANGE_MONITOR`. `create_monitor` asks
+  `LONG_MAINTENANCE` on the body's team for an end more than 24 hours ahead.
+- An end more than 92 days after the request is refused for everyone by the
+  serializer, 400 `{"maintenance_until": ["Maintenance can end at most 92 days
+  from now."]}`, before any role is asked.
+- Monitor answers show `maintenance_started_at`, read-only.
+- Tests: `tests/monitors/test_maintenance_limits.py` (24 hours for a team member,
+  a minute either side of 24 hours for a new window and a microsecond either side
+  for an open one, three days for a lead, a minute either side of 92 days, 100
+  days for nobody, renewing counted from the start, a lead's window shortened and ended by a team
+  member, the stored end sent back, an ended window starting again, a create in
+  maintenance); `tests/orgs/test_route_actions.py` gains 2 hours, 3 days and 100
+  days ahead and a create 3 days ahead, for every caller.
+
+**Choices made while building it.**
+
+A window open with no start stored (one opened before "A check's outcome" whose
+migration found it closed, or written by hand):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Count from the request, as for a new window** (chosen) | the same start `update_monitor` then stores (`_with_window_start` starts such a window now), so the limit and the stored start agree | a member gets a fresh 24 hours once, on such a window |
+| Refuse any extension until a lead sets an end | no fresh 24 hours | a team member cannot extend a short window opened before the release |
+
+One start for both: `_with_window_start` decides first whether the change opens a
+window and stamps its start, and the limit is judged against that same stamp, or
+the open window's stored start. A limit taken from its own clock would end a
+created window a few milliseconds past 24 hours after the start it stores.
+
+An end more than 92 days ahead that was stored before the cap existed, sent back
+unchanged (a client that `PATCH`es a whole monitor back to rename it), answers 400
+too: such a window can be shortened or ended, not repeated. Exempting the stored
+value would have the serializer read the monitor; no such window exists outside
+development databases, since the cap shipped with the limits.
+
+**Deviations from the design.** The design's "sending back the stored value
+unchanged needs nothing more" holds for `LONG_MAINTENANCE`, not for the 92-day
+cap, for a value stored before it (above).
+
+**When to revisit**: as above, from the audit log once it exists: members asking
+leads to extend maintenance more than once a week; a window ended and reopened
+within minutes more than once a month. A client refused for sending back an old
+end beyond 92 days: exempt the stored value in the serializer.

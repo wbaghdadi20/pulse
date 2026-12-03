@@ -311,17 +311,19 @@ publishing it at the same moment waits, and the incident is older than
 `public_since`; published first, the team member is refused.
 `tests/monitors/test_public_since.py`, on two connections.
 
-Planned, not built: maintenance as a way to silence a monitor. A
-`maintenance_until` years ahead switches the monitor's incidents off as surely as
-deleting it, and any team member may set it today. A team member will set it at
-most 24 hours after the window's start, which is stored, so moving the end
-forward every day stops there; a lead or above further; nobody more than 92
-days ahead (400), which also catches a mistyped year. The 24-hour limit stops
+Maintenance as a way to silence a monitor. A `maintenance_until` years ahead
+switches the monitor's incidents off as surely as deleting it. A team member sets
+it at most 24 hours after the window's start, `maintenance_started_at`, which a
+change of the end keeps, so moving the end forward every day stops there (403
+`role_not_allowed`); a lead or above further; nobody more than 92 days ahead
+(400), which also catches a mistyped year. `tests/monitors/test_maintenance_limits.py`,
+and the per-role test with 2 hours, 3 days and 100 days. The 24-hour limit stops
 mistakes, not a member set on silencing a monitor: the role also lets them end
 the window and open another, or change its URL, its interval or its expected
-status. What makes any such silence visible is the audit entry (who, the
+status. What will make any such silence visible is the audit entry (who, the
 window's start, the old end, the new end, once audit recording is built), the
-public page, which shows `maintenance`, and `?in_maintenance=true` for members.
+public page's `maintenance` and `?in_maintenance=true` for members, both planned
+(ADR 0038).
 Built already: checks run during maintenance are stored, marked as such, and
 left out of uptime with `maintenance_percent` shown next to it, so a long window
 cannot quietly raise the figure, and a check made while an availability incident
