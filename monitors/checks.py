@@ -1,28 +1,19 @@
 import json
 import socket
 import time
-from typing import TypedDict
 
 import httpx
 
 from . import clients, ssrf
 from .models import Monitor
+from .verdict import Observation
 
 
-class CheckResult(TypedDict):
-    """One check's outcome: the columns of a `checks` row, and the "check now" response."""
+def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
+    """Call the monitor's URL once and say what came back; verdict.judge() decides
+    what it means.
 
-    ok: bool
-    status_code: int | None
-    latency_ms: int
-    error_type: str | None
-
-
-def probe(monitor: Monitor, client: httpx.Client | None = None) -> CheckResult:
-    """Call the monitor's URL once.
-
-    A failing target is a normal result for a monitor, so this never raises:
-    every outcome comes back as a CheckResult.
+    A failing target is a normal result for a monitor, so this never raises.
 
     `client` defaults to this process's probe client (see clients.py). Tests pass
     one built on httpx.MockTransport instead of the network.
@@ -45,21 +36,13 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> CheckResult:
     except httpx.HTTPError as exc:
         return _failed(started, _classify(exc))
 
-    if monitor.assertions:
-        # Deep health checks answer 500 when any component fails; the status code
-        # would mark the service down for things we don't care about. Judge the
-        # body by the asserted keys only.
-        ok = _assertions_hold(body, monitor.assertions)
-        error_type = None if ok else "assertion_failed"
-    else:
-        ok = status_code == monitor.expected_status
-        error_type = None if ok else "wrong_status"
-    return {
-        "ok": ok,
-        "status_code": status_code,
-        "latency_ms": _elapsed_ms(started),
-        "error_type": error_type,
-    }
+    return Observation(
+        status_code=status_code,
+        latency_ms=_elapsed_ms(started),
+        assertions_held=(
+            _assertions_hold(body, monitor.assertions) if monitor.assertions else None
+        ),
+    )
 
 
 def _fetch(
@@ -110,13 +93,10 @@ def _assertions_hold(body: bytes, assertions: dict[str, str]) -> bool:
     return all(parsed.get(key) == expected for key, expected in assertions.items())
 
 
-def _failed(started: float, error_type: str) -> CheckResult:
-    return {
-        "ok": False,
-        "status_code": None,
-        "latency_ms": _elapsed_ms(started),
-        "error_type": error_type,
-    }
+def _failed(started: float, error: str) -> Observation:
+    return Observation(
+        status_code=None, latency_ms=_elapsed_ms(started), transport_error=error
+    )
 
 
 def _elapsed_ms(started: float) -> int:

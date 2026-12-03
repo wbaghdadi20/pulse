@@ -110,6 +110,12 @@ class Monitor(models.Model):
         return self.maintenance_until > (now or timezone.now())
 
 
+class CheckOutcome(models.TextChoices):
+    UP = "up"
+    DEGRADED = "degraded"  # answered as expected, slower than its threshold
+    DOWN = "down"
+
+
 class Check(models.Model):
     class ErrorType(models.TextChoices):
         TIMEOUT = "timeout"

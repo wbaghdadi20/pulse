@@ -263,23 +263,26 @@ class UptimeQuerySerializer(serializers.Serializer[Any]):
 # nothing; tests/core/test_openapi.py compares them with real answers.
 
 
-# monitors.checks.CheckResult.
+# services.CheckResult.
 class CheckResultSerializer(serializers.Serializer[Any]):
     """One check of the monitor's URL."""
 
     ok = serializers.BooleanField(help_text="Whether the check passed.")
     status_code = serializers.IntegerField(
-        allow_null=True, help_text="null when no answer came."
+        allow_null=True,
+        help_text="As it came, from 100 to 999; from 600 on, always failed. null "
+        "when no answer came.",
     )
     latency_ms = serializers.IntegerField()
     error_type = serializers.ChoiceField(
         choices=Check.ErrorType.choices,
         allow_null=True,
         help_text=(
-            "Why it failed, null when it passed. `wrong_status`: not "
-            "`expected_status`; `assertion_failed`: a key of `assertions` missing or "
-            "different; `blocked`: the host is on a private or internal address; "
-            "`error`: anything else, such as TLS."
+            "Why it failed, null when it passed. `timeout`: no answer within "
+            "`timeout_s`, or one that came after it; `wrong_status`: not "
+            "`expected_status`, or a code from 600 to 999; `assertion_failed`: a key "
+            "of `assertions` missing or different; `blocked`: the host is on a "
+            "private or internal address; `error`: anything else, such as TLS."
         ),
     )
 

@@ -53,6 +53,7 @@ from core import throttling
 from core.ratelimit import fixed_window
 from monitors import clients, ssrf
 from monitors.models import Monitor
+from monitors.verdict import Observation
 from orgs import lookup, middleware, schemas, template
 from orgs import services as orgs
 from orgs.models import Membership, Organization
@@ -700,24 +701,27 @@ def redis_db(monkeypatch: pytest.MonkeyPatch, settings) -> Iterator[redis.Redis]
 
 
 class FakeCheck:
-    """Stand-in for monitors.checks.probe that returns a canned result.
+    """Stand-in for monitors.checks.probe that returns a canned observation, which
+    the real verdict.judge() then judges.
 
-    Call it to set what the next checks report, e.g. fake_check(ok=False).
-    `calls` lists the monitors probe was called with, in order.
+    Call it to set what the next checks see: fake_check(ok=False) for no answer
+    (a timeout), fake_check(error_type="dns") for another cause, fake_check(
+    status_code=503) for an answer. `calls` lists the monitors probe was called
+    with, in order.
     """
 
     def __init__(self) -> None:
-        self.result = _result(ok=True)
+        self.observation = _observation()
         self.calls: list[Monitor] = []
 
     def __call__(self, **kwargs: Any) -> None:
-        self.result = _result(**kwargs)
+        self.observation = _observation(**kwargs)
 
     def probe(
         self, monitor: Monitor, client: httpx.Client | None = None
-    ) -> dict[str, Any]:
+    ) -> Observation:
         self.calls.append(monitor)
-        return dict(self.result)
+        return self.observation
 
 
 @pytest.fixture
@@ -729,14 +733,20 @@ def fake_check(monkeypatch: pytest.MonkeyPatch) -> FakeCheck:
     return fake
 
 
-def _result(ok: bool = True, **overrides: Any) -> dict[str, Any]:
-    base = {
-        "ok": ok,
-        "status_code": 200 if ok else None,
-        "latency_ms": 12,
-        "error_type": None if ok else "timeout",
-    }
-    return {**base, **overrides}
+def _observation(
+    ok: bool = True,
+    status_code: int | None = None,
+    latency_ms: int = 12,
+    error_type: str | None = None,
+) -> Observation:
+    if error_type is None and status_code is None:
+        if ok:
+            status_code = 200
+        else:
+            error_type = "timeout"
+    return Observation(
+        status_code=status_code, latency_ms=latency_ms, transport_error=error_type
+    )
 
 
 @pytest.fixture

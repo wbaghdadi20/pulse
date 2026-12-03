@@ -2741,17 +2741,19 @@ components:
         status_code:
           type: integer
           nullable: true
-          description: null when no answer came.
+          description: As it came, from 100 to 999; from 600 on, always failed. null
+            when no answer came.
         latency_ms:
           type: integer
         error_type:
           allOf:
           - $ref: '#/components/schemas/ErrorTypeEnum'
           nullable: true
-          description: 'Why it failed, null when it passed. `wrong_status`: not `expected_status`;
-            `assertion_failed`: a key of `assertions` missing or different; `blocked`:
-            the host is on a private or internal address; `error`: anything else,
-            such as TLS.'
+          description: 'Why it failed, null when it passed. `timeout`: no answer within
+            `timeout_s`, or one that came after it; `wrong_status`: not `expected_status`,
+            or a code from 600 to 999; `assertion_failed`: a key of `assertions` missing
+            or different; `blocked`: the host is on a private or internal address;
+            `error`: anything else, such as TLS.'
       required:
       - error_type
       - latency_ms
