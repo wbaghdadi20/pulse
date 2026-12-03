@@ -56,6 +56,7 @@ from orgs import lookup, middleware, schemas, template
 from orgs import services as orgs
 from orgs.models import Membership, Organization
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
+from teams.models import Team, TeamMember, TeamRole
 
 # Property tests: a fast everyday profile, a thorough one for CI.
 # Select with HYPOTHESIS_PROFILE=ci pytest
@@ -499,6 +500,46 @@ def create_monitor(
     return Monitor.objects.create(assignee=assignee, **{**MONITOR_PAYLOAD, **fields})
 
 
+def create_team(
+    name: str = "ERP", people: dict[Membership, TeamRole] | None = None
+) -> Team:
+    """A saved team, with `people` in it in their roles. It skips the services'
+    checks, as create_monitor does."""
+    team = Team.objects.create(name=name)
+    TeamMember.objects.bulk_create(
+        TeamMember(team=team, membership=membership, role=role)
+        for membership, role in (people or {}).items()
+    )
+    return team
+
+
+def active_memberships_by_organization() -> dict[Organization, set[int]]:
+    return {
+        org: set(
+            Membership.objects.active()
+            .filter(organization=org)
+            .values_list("pk", flat=True)
+        )
+        for org in orgs.active_tenants()
+    }
+
+
+def team_member_problems() -> list[str]:
+    """The rule for the people of teams: each one's membership is an active
+    membership of the team's organization. One line per team member that breaks it."""
+    problems = []
+    for org, valid in active_memberships_by_organization().items():
+        with org:
+            for team, membership in TeamMember.objects.values_list(
+                "team_id", "membership_id"
+            ):
+                if membership not in valid:
+                    problems.append(
+                        f"{org.slug}: team {team} -> membership {membership}"
+                    )
+    return problems
+
+
 def assignee_problems() -> list[str]:
     """The rule, checked in every organization: each monitor's assignee is empty
     or an active membership of that organization. One line per monitor that breaks it."""
@@ -559,6 +600,12 @@ def api(user) -> APIClient:
 def anon() -> APIClient:
     """The same client with no token."""
     return TenantClient()
+
+
+@pytest.fixture
+def team(db) -> Team:
+    """A team, ERP, with nobody in it."""
+    return create_team()
 
 
 @pytest.fixture
