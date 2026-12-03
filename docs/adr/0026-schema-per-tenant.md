@@ -1,7 +1,8 @@
 # 26. One Postgres schema per organization, with django-tenants
 
 - Status: accepted, amended 2026-11-24 (Tenancy, "Cost of a request, then to main"),
-  2026-11-25, 2026-11-27 and 2026-12-02 (Teams, "Teams and the monitors they own": teams in each organization's schema, ADR 0034)
+  2026-11-25, 2026-11-27 and 2026-12-02 (Teams, "Teams and the monitors they own": teams in each organization's schema, ADR 0034;
+  "No credentials in monitor URLs": `migrate_all`'s preflight, ADR 0036)
 - Date: 2026-11-19 (Tenancy, "Spike: one schema per organization"), accepted 2026-11-20 ("Organizations and their schemas")
 
 ## Context
@@ -372,3 +373,15 @@ SELECT 'monitors', contact_id FROM monitors c
 WHERE contact_id IS NOT NULL AND NOT EXISTS (SELECT FROM public.memberships m JOIN public.organizations o ON o.id = m.organization_id
                   WHERE m.id = c.contact_id AND m.user_id IS NOT NULL AND o.schema_name = current_schema());
 ```
+
+## Amended 2026-12-02: a preflight before any schema is migrated ([ADR 0036](0036-visibility-inside-an-organization.md))
+
+Built by "No credentials in monitor URLs". **Migrations**, above, gains a step
+before `public`: `migrate_all` asks every organization for the monitors a
+migration of the code would refuse (`orgs/preflight.py`, the checks listed in
+`migrate_all.PREFLIGHT_CHECKS`), names each by slug and id, and migrates nothing
+while one is found; `migrate_all --preflight` runs that step alone, before the new
+code starts. A refusal inside one schema's migration alone would leave the
+organizations before it migrated under the new code. It costs 0.22 s per 200
+organizations, 1 to 3% of a `migrate_all` with nothing to apply; the options, the
+measurements and when to revisit are in ADR 0036's amendment.

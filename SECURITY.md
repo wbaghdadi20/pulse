@@ -242,12 +242,12 @@ organization of its own, never a team in the company's.
 
 Because every member reads every URL:
 
-- A monitor URL with a user name or password (`https://user:password@host/`) is
-  refused with a 400 on `url`, and a data migration refuses to run while an
-  existing monitor has one, naming each. The `url` help text says every member
-  reads the URL and a token must not be put in it; a token in a query string
-  cannot be told from an ordinary parameter, so it is warned against, not
-  refused.
+- Built ahead of the rest, so that no credential is in a URL when every member
+  can read it: a monitor URL with a user name or password
+  (`https://user:password@host/`) is refused, and the release that brings the
+  rule migrates nothing while one is left (_Secrets_, _In a monitor's URL_). A
+  token in a query string cannot be told from an ordinary parameter, so it is
+  warned against, not refused.
 - Every credential field added later (headers, passwords for authenticated
   checks) is write-only: never returned (a `"set": true` marker instead), kept
   when an update sends `null`, never logged or sent in an alert, encrypted at
@@ -832,6 +832,37 @@ its integer id or its schema name.
 Redis that exist for one run. The release logs in to ghcr.io with the workflow's
 own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 
+### In a monitor's URL
+
+A monitor's URL is not a secret. It is in every answer about the monitor, read by
+its contact today and by every member of the organization once roles arrive
+([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)), and it is in
+every dump.
+
+- A user name or password in it is refused: `POST` and a `PATCH` of `url` answer
+  400 `{"url": ["A URL must not hold a user name or password: every member of the
+  organization can read it."]}`, for a user name alone, a password alone, both,
+  either empty or percent-encoded, and an IPv6 host. Any `@` before the host
+  counts; one in the path, the query or the fragment is accepted. The check reads
+  the URL with `urlsplit`; httpx, which sends the request, ends the host part at
+  the same characters, so an accepted URL sends no credentials.
+- A token in the query string (`?token=...`) cannot be told from an ordinary
+  parameter and is accepted. The `url` description in `/docs` says every member
+  of the organization can read it and that no token or other secret belongs in
+  it.
+- A database from before the rule may hold such URLs. The release that brings the
+  rule migrates no schema while a monitor of any organization has one: it names
+  each by its organization's slug and its id, never by its URL, and the operator
+  can list them before starting the new code (`make preflight`; README,
+  _Running one_ and _Troubleshooting_). None is kept silently, and none is
+  rewritten without its organization knowing, since its target may need them.
+- A check that needs credentials has nowhere to put them yet. When authenticated
+  checks are built, their fields are write-only: never returned (`"set": true`
+  instead), kept when an update sends `null`, never logged or sent in an alert,
+  encrypted at rest.
+
+`tests/monitors/test_url_credentials.py`, `tests/orgs/test_preflight.py`.
+
 ### In the backups
 
 A dump holds every organization's data and every account's email and password
@@ -898,6 +929,7 @@ A restore must not hand an organization's data or access to someone else
 | Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are the Limits task's |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
+| A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: its contact, and every member of the organization once roles arrive. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve |
 | An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go |
