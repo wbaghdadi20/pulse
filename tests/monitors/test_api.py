@@ -428,8 +428,11 @@ def test_a_monitor_created_in_maintenance_starts_its_window(api):
 
     created = api.post(reverse("monitor-list"), body, format="json").json()
 
-    assert Monitor.objects.get(pk=created["id"]).maintenance_started_at is not None
-    assert "maintenance_started_at" not in created
+    started = Monitor.objects.get(pk=created["id"]).maintenance_started_at
+    assert started is not None
+    assert created["maintenance_started_at"] == started.isoformat().replace(
+        "+00:00", "Z"
+    )
 
 
 def test_the_start_of_a_window_cannot_be_written(api, monitor):

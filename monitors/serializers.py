@@ -7,6 +7,7 @@ from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 
+from orgs.policy import MAX_MAINTENANCE
 from orgs.serializers import MemberSerializer
 from teams.serializers import TeamSummarySerializer
 
@@ -130,9 +131,16 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "last_checked_at",
             "next_check_at",
             "maintenance_until",
+            "maintenance_started_at",
             "latest_check",
         ]
-        read_only_fields = ["id", "created_at", "last_checked_at", "next_check_at"]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "last_checked_at",
+            "next_check_at",
+            "maintenance_started_at",
+        ]
         # ModelSerializer adds a UniqueValidator to `name` (from the model's
         # UniqueConstraint): a SELECT before the INSERT that answers 400 and still
         # races. Uniqueness is left to the database instead; the service turns a
@@ -168,7 +176,16 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
                 "run during maintenance, which uptime leaves out, and no incident "
                 "opens. An incident open since before the window still resolves "
                 "when checks pass, and its checks still count in uptime. A time "
-                "without an offset is UTC. null: no maintenance."
+                "without an offset is UTC. null: no maintenance. A member of the "
+                "monitor's team may set an end at most 24 hours after the window's "
+                "start (`maintenance_started_at`), and shorten or end any window; "
+                "its lead, an admin or the owner, further; nobody more than 92 days "
+                "from now."
+            },
+            "maintenance_started_at": {
+                "help_text": "When the current or the last window began: set by the "
+                "change that opens one, kept by those that move its end. null: "
+                "never in maintenance since it was recorded."
             },
         }
 
@@ -194,6 +211,10 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         if value is not None and value <= timezone.now():
             raise serializers.ValidationError(
                 "Must be in the future. Send null to end maintenance now."
+            )
+        if value is not None and value > timezone.now() + MAX_MAINTENANCE:
+            raise serializers.ValidationError(
+                f"Maintenance can end at most {MAX_MAINTENANCE.days} days from now."
             )
         return value
 
