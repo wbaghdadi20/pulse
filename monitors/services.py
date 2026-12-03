@@ -126,6 +126,8 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
         _team_foreign_key_immediate()
         team = None if team_id is None else given_team(team_id, "team_id")
         policy.require(actor, Action.CREATE_MONITOR, team_id)
+        if _past_member_limit(fields, None):
+            policy.require(actor, Action.LONG_MAINTENANCE, team_id)
         monitor = Monitor(contact=contact, team=team, **fields)
         if monitor.is_public:
             policy.require(actor, Action.PUBLISH_MONITOR, team_id)
@@ -152,11 +154,11 @@ def _team_foreign_key_immediate() -> None:
 def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> Monitor:
     with transaction.atomic():
         _read_again_locked(monitor)
+        changes = _with_window_start(changes, monitor)
         _require_to_change(actor, monitor, changes)
         contact = changes.get("contact")
         if contact is not None:
             require_active_member(contact.pk)
-        changes = _with_window_start(changes, monitor)
         was_public = monitor.is_public
         for field, value in changes.items():
             setattr(monitor, field, value)
@@ -194,6 +196,23 @@ def _require_to_change(actor: Actor, monitor: Monitor, changes: dict[str, Any]) 
         policy.require(actor, Action.PUBLISH_MONITOR, team)
     if "contact" in changes:
         policy.require(actor, Action.SET_CONTACT, team)
+    if _past_member_limit(changes, monitor):
+        policy.require(actor, Action.LONG_MAINTENANCE, team)
+
+
+def _past_member_limit(changes: dict[str, Any], monitor: Monitor | None) -> bool:
+    """After _with_window_start: a new window carries its start in `changes`, an open
+    one keeps the monitor's, and then only an end past its current one counts."""
+    end = changes.get("maintenance_until")
+    if end is None:
+        return False
+    if "maintenance_started_at" in changes:
+        start, current = changes["maintenance_started_at"], None
+    else:
+        assert monitor is not None and monitor.maintenance_started_at is not None
+        start, current = monitor.maintenance_started_at, monitor.maintenance_until
+    beyond = end > start + policy.MEMBER_MAINTENANCE_LIMIT
+    return beyond and (current is None or end > current)
 
 
 def _changes_the_public_page(monitor: Monitor, changes: dict[str, Any]) -> bool:
