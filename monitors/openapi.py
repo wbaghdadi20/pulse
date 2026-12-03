@@ -12,6 +12,8 @@ from core import openapi
 from orgs.openapi import SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .serializers import (
+    NOT_A_TEAM_FILTER,
+    TEAM_FILTER,
     UPTIME_WINDOWS_DAYS,
     CheckResultSerializer,
     IncidentSerializer,
@@ -22,6 +24,7 @@ from .serializers import (
     StatusPageSerializer,
     UptimeSerializer,
 )
+from .services import NO_TEAM
 
 MONITOR_NOT_FOUND = openapi.error(
     f"{SAME_404} Or no such monitor, or its contact is another member: both "
@@ -120,6 +123,18 @@ NAME_TAKEN = openapi.error(
     name_taken='A monitor named "shop" already exists.',
 )
 
+TEAM = OpenApiParameter(
+    "team",
+    {"type": "string", "pattern": TEAM_FILTER},
+    description=(
+        "A team's id: that team's monitors only. `none`: the monitors in no team, "
+        "the organization's own."
+    ),
+    examples=[
+        OpenApiExample("a team", value="3"),
+        OpenApiExample("in no team", value=NO_TEAM),
+    ],
+)
 LIMIT = openapi.limit_parameter("Monitors")
 OFFSET = openapi.offset_parameter("by id")
 AFTER = OpenApiParameter(
@@ -143,17 +158,20 @@ monitors_list = extend_schema(
     summary="List your monitors",
     description=(
         "The monitors whose contact you are in this organization, by id, each with "
-        "its team and latest check. Two kinds of page: without `after` (`limit` "
-        "and `offset`, or nothing) the answer has `count`, `next`, `previous` and "
-        "`results`; with `after`, only `next` and `results`. Follow `next` until it "
-        "is null."
+        "its team and latest check; with `team`, those of one team, or those in "
+        "none. Two kinds of page: without `after` (`limit` and `offset`, or "
+        "nothing) the answer has `count`, `next`, `previous` and `results`; with "
+        "`after`, only `next` and `results`. Follow `next` until it is null."
     ),
     tags=["monitors"],
-    parameters=[*TENANT_PARAMETERS, LIMIT, OFFSET, AFTER],
+    parameters=[*TENANT_PARAMETERS, TEAM, LIMIT, OFFSET, AFTER],
     responses={
         200: MONITOR_PAGE,
         400: openapi.field_errors(
-            "`after` is not a number of 0 or more.",
+            "`team` is neither a team's id nor `none`, or no team of this "
+            "organization has that id; or `after` is not a number of 0 or more.",
+            bad_team={"team": [NOT_A_TEAM_FILTER]},
+            unknown_team={"team": [UNKNOWN_TEAM]},
             bad_after={
                 "after": ["Must be the id of the last row seen, or 0 to start."]
             },

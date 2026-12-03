@@ -501,6 +501,10 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         (api.get("/monitors/"), "get", "/t/{slug}/monitors/"),
         (api.get("/monitors/?after=0"), "get", "/t/{slug}/monitors/"),
         (api.get("/monitors/?after=x"), "get", "/t/{slug}/monitors/"),
+        (api.get(f"/monitors/?team={team.pk}"), "get", "/t/{slug}/monitors/"),
+        (api.get("/monitors/?team=none&after=0"), "get", "/t/{slug}/monitors/"),
+        (api.get("/monitors/?team=x"), "get", "/t/{slug}/monitors/"),
+        (api.get("/monitors/?team=999999"), "get", "/t/{slug}/monitors/"),
         (anon.get("/monitors/"), "get", "/t/{slug}/monitors/"),
         (
             api.post("/monitors/", {**MONITOR_PAYLOAD, "name": "new"}, format="json"),

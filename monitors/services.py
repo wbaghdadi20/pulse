@@ -9,7 +9,7 @@ schema: other organizations' monitors are not in reach at all.
 """
 
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
@@ -49,6 +49,8 @@ from .models import TEAM_FOREIGN_KEY, Alert, Check, Incident, Monitor
 # How long a claim waits for a lock on the monitors table before its organization's
 # tick gives up; the next tick tries again.
 CLAIM_LOCK_TIMEOUT_MS = 1000
+# ?team=none: the monitors in no team, the organization's own.
+NO_TEAM = "none"
 
 
 def _monitors(caller: Membership) -> QuerySet[Monitor]:
@@ -78,9 +80,17 @@ def _monitors(caller: Membership) -> QuerySet[Monitor]:
     )
 
 
-def list_monitors(caller: Membership) -> QuerySet[Monitor]:
+def list_monitors(
+    caller: Membership, team: int | Literal["none"] | None = None
+) -> QuerySet[Monitor]:
+    """`team`: a team's id, NO_TEAM for the monitors in none, None for every one."""
+    monitors = _monitors(caller)
+    if isinstance(team, int):
+        monitors = monitors.filter(team=given_team(team, "team"))
+    elif team == NO_TEAM:
+        monitors = monitors.filter(team=None)
     # Lazy: the paginator adds COUNT(*) and LIMIT/OFFSET before anything runs.
-    return _monitors(caller).order_by("id")
+    return monitors.order_by("id")
 
 
 def get_monitor(pk: int, caller: Membership) -> Monitor:
