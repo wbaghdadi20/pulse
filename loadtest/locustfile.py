@@ -30,8 +30,10 @@ class PulseUser(FastHttpUser):
         self.visitor = {"X-Forwarded-For": f"10.0.0.{number + 1}"}
         self.email = f"loadtest-{number:02}@example.com"
         self.log_in()
-        monitors = self.client.get(f"{BASE}/monitors/", headers=self.headers).json()
-        self.monitor_ids = [monitor["id"] for monitor in monitors["results"]]
+        # Every member reads all 500; the seed made each account's 10 in a row.
+        own = f"{BASE}/monitors/?limit=10&offset={number * 10}"
+        monitors = self.client.get(own, headers=self.headers, name=f"{BASE}/monitors/")
+        self.monitor_ids = [monitor["id"] for monitor in monitors.json()["results"]]
 
     @task(70)
     def status_page(self) -> None:
