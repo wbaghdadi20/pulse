@@ -204,6 +204,12 @@ class CheckHour(models.Model):
     # of monitors/latency.py. Not the hour's p95: that could not be combined with
     # another hour's, and counts can.
     latency_buckets = models.JSONField()
+    # The same, of the up and degraded checks only.
+    passing_latency_buckets = models.JSONField(default=dict, db_default={})
+    # {"<status code>": <how many checks>}, whatever their outcome.
+    status_counts = models.JSONField(default=dict, db_default={})
+    # {"<error_type>": <how many checks>}
+    error_counts = models.JSONField(default=dict, db_default={})
 
     class Meta:
         db_table = "check_hours"
