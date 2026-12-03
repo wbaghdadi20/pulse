@@ -62,6 +62,31 @@ def test_the_same_from_hourly_sums_once_the_checks_are_gone(api, monitor):
     assert body["checks"] == DAY_OF_CHECKS
 
 
+def test_hourly_sums_and_the_checks_since_add_up_with_their_marks(api, monitor):
+    a_day_with_a_deploy(monitor, ending=timedelta(days=10))
+    tasks.roll_up_checks()
+    now = timezone.now()
+    for minutes, outcome, marked in [
+        (1, "down", True),
+        (2, "down", False),
+        (3, "up", False),
+    ]:
+        Check.objects.create(
+            monitor=monitor,
+            checked_at=now - timedelta(minutes=minutes),
+            outcome=outcome,
+            latency_ms=10,
+            during_maintenance=marked,
+        )
+
+    body = uptime_of(api, monitor, days=30)
+
+    # 2,883 checks, 61 in maintenance; 8 down, 7 of them in maintenance
+    assert body["checks"] == DAY_OF_CHECKS + 3
+    assert body["uptime_percent"] == round((2822 - 1) / 2822 * 100, 2)
+    assert body["maintenance_percent"] == round(61 / 2883 * 100, 2)
+
+
 def test_failures_outside_the_window_still_count(api, monitor):
     now = timezone.now()
     for minutes, outcome, marked in [

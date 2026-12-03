@@ -272,8 +272,13 @@ monitors_partial_update = extend_schema(
         "`interval_s`, compared with the stored one when only one is sent.\n\n"
         "Around a deploy: before it, send `maintenance_until`, a time in the "
         "future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks "
-        "go on and are recorded, but no incident opens or resolves and no alert "
-        "is sent until then. After the deploy, send `null` to end it sooner."
+        "go on and are recorded as run during maintenance, which uptime leaves "
+        "out, and no incident opens until then. An incident open since before the "
+        "window still resolves when checks pass, and its checks still count in "
+        "uptime: an outage that began before the window is still an outage. One "
+        "opened by hand during the window stays open until it ends. After the "
+        "window, an incident opens once checks made after it fail, as many in a "
+        "row as always. After the deploy, send `null` to end it sooner."
     ),
     tags=["monitors"],
     parameters=MONITOR_PARAMETERS,

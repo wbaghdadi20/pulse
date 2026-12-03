@@ -349,3 +349,95 @@ def test_null_ends_maintenance_now(api, monitor):
     assert response.status_code == 200
     monitor.refresh_from_db()
     assert not monitor.in_maintenance()
+
+
+def patch_maintenance(api, monitor, until):
+    return api.patch(
+        reverse("monitor-detail", args=[monitor.pk]),
+        {"maintenance_until": None if until is None else until.isoformat()},
+        format="json",
+    )
+
+
+def test_opening_a_window_records_when_it_started(api, monitor):
+    before = timezone.now()
+
+    patch_maintenance(api, monitor, timezone.now() + timedelta(hours=1))
+
+    monitor.refresh_from_db()
+    assert before <= monitor.maintenance_started_at <= timezone.now()
+
+
+def test_moving_the_end_of_an_open_window_keeps_its_start(api, monitor):
+    patch_maintenance(api, monitor, timezone.now() + timedelta(hours=1))
+    monitor.refresh_from_db()
+    started = monitor.maintenance_started_at
+
+    patch_maintenance(api, monitor, timezone.now() + timedelta(hours=3))
+    patch_maintenance(api, monitor, timezone.now() + timedelta(minutes=30))
+
+    monitor.refresh_from_db()
+    assert monitor.maintenance_started_at == started
+
+
+def test_a_window_after_one_that_ended_starts_again(api, monitor):
+    long_ago = timezone.now() - timedelta(days=2)
+    Monitor.objects.filter(pk=monitor.pk).update(
+        maintenance_started_at=long_ago,
+        maintenance_until=long_ago + timedelta(hours=1),
+    )
+
+    patch_maintenance(api, monitor, timezone.now() + timedelta(hours=1))
+
+    monitor.refresh_from_db()
+    assert monitor.maintenance_started_at > long_ago + timedelta(days=1)
+
+
+def test_moving_the_end_of_a_window_with_no_stored_start_starts_it(api, monitor):
+    """Only a writer that skips the services opens such a window."""
+    Monitor.objects.filter(pk=monitor.pk).update(
+        maintenance_until=timezone.now() + timedelta(hours=1)
+    )
+    before = timezone.now()
+
+    patch_maintenance(api, monitor, timezone.now() + timedelta(hours=2))
+
+    monitor.refresh_from_db()
+    assert monitor.maintenance_started_at >= before
+
+
+def test_ending_a_window_keeps_when_it_started(api, monitor):
+    patch_maintenance(api, monitor, timezone.now() + timedelta(hours=1))
+    monitor.refresh_from_db()
+    started = monitor.maintenance_started_at
+
+    patch_maintenance(api, monitor, None)
+
+    monitor.refresh_from_db()
+    assert (monitor.maintenance_until, monitor.maintenance_started_at) == (
+        None,
+        started,
+    )
+
+
+def test_a_monitor_created_in_maintenance_starts_its_window(api):
+    body = {
+        **MONITOR_PAYLOAD,
+        "maintenance_until": (timezone.now() + timedelta(hours=1)).isoformat(),
+    }
+
+    created = api.post(reverse("monitor-list"), body, format="json").json()
+
+    assert Monitor.objects.get(pk=created["id"]).maintenance_started_at is not None
+    assert "maintenance_started_at" not in created
+
+
+def test_the_start_of_a_window_cannot_be_written(api, monitor):
+    api.patch(
+        reverse("monitor-detail", args=[monitor.pk]),
+        {"maintenance_started_at": "2001-01-01T00:00:00Z"},
+        format="json",
+    )
+
+    monitor.refresh_from_db()
+    assert monitor.maintenance_started_at is None

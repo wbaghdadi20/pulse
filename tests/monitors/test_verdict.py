@@ -1,11 +1,14 @@
-"""verdict.judge() as a table: no network, no database."""
+"""verdict.judge() and verdict.during_maintenance() as tables: no network, no database."""
+
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from monitors.models import CheckOutcome, Monitor
-from monitors.verdict import Observation, Verdict, judge, passed
+from monitors.models import CheckOutcome, Incident, Monitor
+from monitors.verdict import Observation, Verdict, during_maintenance, judge, passed
 
 UP = Verdict(CheckOutcome.UP, None)
+NOON = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
 DEEP = {"database": "ok"}
 
 
@@ -142,3 +145,57 @@ def test_blocked_is_down_even_for_a_monitor_with_assertions():
 )
 def test_up_and_degraded_pass_down_does_not(outcome, passes):
     assert passed(outcome) is passes
+
+
+# --- maintenance -------------------------------------------------------------------
+
+
+def in_window(
+    started: datetime | None = NOON, ends: datetime = NOON + timedelta(hours=1)
+):
+    return make_monitor(maintenance_started_at=started, maintenance_until=ends)
+
+
+def incident(opened_at: datetime) -> Incident:
+    return Incident(kind=Incident.Kind.AVAILABILITY, opened_at=opened_at)
+
+
+def test_a_check_outside_any_window_is_not_marked():
+    assert not during_maintenance(make_monitor(), NOON, None)
+
+
+def test_a_check_in_a_window_is_marked():
+    assert during_maintenance(in_window(), NOON + timedelta(minutes=5), None)
+
+
+def test_a_check_after_the_window_ended_is_not_marked():
+    monitor = in_window(ends=NOON + timedelta(minutes=30))
+
+    assert not during_maintenance(monitor, NOON + timedelta(minutes=30), None)
+    assert not during_maintenance(monitor, NOON + timedelta(minutes=31), None)
+
+
+def test_a_check_during_an_outage_that_began_before_the_window_is_not_marked():
+    outage = incident(opened_at=NOON - timedelta(minutes=2))
+
+    assert not during_maintenance(in_window(), NOON + timedelta(minutes=5), outage)
+
+
+def test_a_check_during_an_incident_opened_in_the_window_is_marked():
+    planned = incident(opened_at=NOON + timedelta(minutes=1))
+
+    assert during_maintenance(in_window(), NOON + timedelta(minutes=5), planned)
+
+
+def test_an_incident_opened_as_the_window_starts_is_the_windows():
+    planned = incident(opened_at=NOON)
+
+    assert during_maintenance(in_window(), NOON + timedelta(minutes=5), planned)
+
+
+def test_a_window_with_no_known_start_marks_its_checks():
+    outage = incident(opened_at=NOON - timedelta(minutes=2))
+
+    assert during_maintenance(
+        in_window(started=None), NOON + timedelta(minutes=5), outage
+    )

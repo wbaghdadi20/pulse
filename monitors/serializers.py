@@ -161,9 +161,11 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "last_checked_at": {"help_text": "null before the first check."},
             "next_check_at": {"help_text": "When the next check is due."},
             "maintenance_until": {
-                "help_text": "While in the future, checks run but no incident opens "
-                "or resolves and no alert is sent. A time without an offset is UTC. "
-                "null: no maintenance."
+                "help_text": "While in the future, checks run and are recorded as "
+                "run during maintenance, which uptime leaves out, and no incident "
+                "opens. An incident open since before the window still resolves "
+                "when checks pass, and its checks still count in uptime. A time "
+                "without an offset is UTC. null: no maintenance."
             },
         }
 
