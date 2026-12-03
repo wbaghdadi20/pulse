@@ -1,7 +1,8 @@
 """Mass assignment: a body can carry fields its sender has no business setting.
 
-Nothing here needed a fix: a serializer only reads the fields it lists as writable,
-and `assignee` is not a field at all. These tests fail if that list ever grows by mistake.
+Nothing here needed a fix: a serializer only reads the fields it lists as writable.
+`contact` and `team` are in answers only, and `team_id` is read when a monitor is
+created, never on a change. These tests fail if that list ever grows by mistake.
 """
 
 import pytest
@@ -21,11 +22,20 @@ def victim() -> Membership:
     return membership_of(User.objects.create_user("victim@example.com"))
 
 
-FIELDS = ["assignee", "assignee_id", "owner", "owner_id", "user", "user_id"]
+FIELDS = [
+    "contact",
+    "contact_id",
+    "assignee",
+    "assignee_id",
+    "owner",
+    "owner_id",
+    "user",
+    "user_id",
+]
 
 
 @pytest.mark.parametrize("field", FIELDS)
-def test_a_monitor_is_assigned_to_its_creator_whatever_the_body_says(
+def test_the_contact_of_a_new_monitor_is_its_creator_whatever_the_body_says(
     api, membership, victim, field
 ):
     body = {**MONITOR_PAYLOAD, field: victim.pk}
@@ -33,7 +43,7 @@ def test_a_monitor_is_assigned_to_its_creator_whatever_the_body_says(
     response = api.post(reverse("monitor-list"), body, format="json")
 
     assert response.status_code == 201
-    assert Monitor.objects.get().assignee == membership
+    assert Monitor.objects.get().contact == membership
     assert not victim.monitors.exists()
 
 
@@ -55,7 +65,37 @@ def test_a_monitor_cannot_be_given_away_or_taken_by_editing_it(
 
     monitor.refresh_from_db()
     theirs.refresh_from_db()
-    assert (monitor.assignee, theirs.assignee) == (membership, victim)
+    assert (monitor.contact, theirs.contact) == (membership, victim)
+
+
+def test_a_change_that_sends_team_id_does_not_move_the_monitor(api, monitor, team):
+    response = api.patch(
+        reverse("monitor-detail", args=[monitor.pk]),
+        {"team_id": team.pk, "name": "renamed"},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    assert (response.json()["name"], response.json()["team"]) == ("renamed", None)
+    stored = Monitor.objects.get()
+    assert (stored.name, stored.team) == ("renamed", None)
+
+
+def test_team_in_a_body_is_not_read(api, team):
+    sent = {"id": team.pk, "name": team.name}
+
+    created = api.post(
+        reverse("monitor-list"), {**MONITOR_PAYLOAD, "team": sent}, format="json"
+    )
+    changed = api.patch(
+        reverse("monitor-detail", args=[created.json()["id"]]),
+        {"team": sent},
+        format="json",
+    )
+
+    assert (created.status_code, created.json()["team"]) == (201, None)
+    assert (changed.status_code, changed.json()["team"]) == (200, None)
+    assert Monitor.objects.get().team is None
 
 
 def test_fields_the_server_sets_cannot_be_set_from_the_body(api):

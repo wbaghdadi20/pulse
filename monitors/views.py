@@ -23,7 +23,12 @@ from orgs.permissions import current_membership
 
 from . import openapi, services, status_page
 from .models import Monitor
-from .serializers import IncidentSerializer, MonitorSerializer, UptimeQuerySerializer
+from .serializers import (
+    IncidentSerializer,
+    MonitorCreateSerializer,
+    MonitorSerializer,
+    UptimeQuerySerializer,
+)
 
 # How often the live page asks. Most answers are a 304, so asking often is cheap.
 LIVE_POLL_SECONDS = 5
@@ -43,13 +48,13 @@ CORS_PREFLIGHT = {
 
 
 def own_monitor(request: Request, pk: int) -> Monitor:
-    """The caller's monitor with this id. 404 if there is none, or it is assigned to
+    """The caller's monitor with this id. 404 if there is none, or its contact is
     someone else."""
     return services.get_monitor(pk, current_membership(request))
 
 
 class MonitorListView(APIView):
-    """/monitors/ : the monitors assigned to the caller."""
+    """/monitors/ : the monitors whose contact is the caller."""
 
     @openapi.monitors_list
     def get(self, request: Request) -> Response:
@@ -64,7 +69,7 @@ class MonitorListView(APIView):
 
     @openapi.monitors_create
     def post(self, request: Request) -> Response:
-        serializer = MonitorSerializer(data=request.data)
+        serializer = MonitorCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         monitor = services.create_monitor(
             current_membership(request), serializer.validated_data

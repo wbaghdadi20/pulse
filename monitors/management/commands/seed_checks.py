@@ -45,7 +45,7 @@ class Command(BaseCommand):
             self._seed(options["count"], options["monitors"])
 
     def _seed(self, count: int, monitors: int) -> None:
-        # Assigned to nobody: no one has to own them for checks to count.
+        # No contact and no team: neither is needed for checks to count.
         monitor_ids = [
             Monitor.objects.get_or_create(
                 name=f"seed-{i}",

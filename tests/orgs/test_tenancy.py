@@ -673,7 +673,7 @@ def test_no_foreign_key_crosses_from_an_organization_into_public(acme, globex):
 # The fixtures: their defaults are acme's, and never grant anything in globex.
 
 
-def test_a_monitor_made_in_globex_needs_an_assignee_named_by_the_test(globex):
+def test_a_monitor_made_in_globex_needs_a_contact_named_by_the_test(globex):
     with (
         globex,
         pytest.raises(AssertionError, match=f"is acme's; in {schema_of('globex')}"),

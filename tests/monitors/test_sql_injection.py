@@ -17,21 +17,23 @@ EVERYTHING = "' OR '1'='1"
 OTHER_TABLE = "' UNION SELECT password_hash FROM users --"
 
 
-def find_by_name_unsafe(assignee_id: int, name: str) -> list[str]:
+def find_by_name_unsafe(contact_id: int, name: str) -> list[str]:
     """The mistake: the value is pasted into the SQL text, so a quote in it ends the
     string and whatever follows is run as SQL."""
-    sql = f"SELECT name FROM monitors WHERE assignee_id = {assignee_id} AND name = '{name}'"
+    sql = (
+        f"SELECT name FROM monitors WHERE contact_id = {contact_id} AND name = '{name}'"
+    )
     with connection.cursor() as cursor:
         cursor.execute(sql)
         return [row[0] for row in cursor.fetchall()]
 
 
-def find_by_name(assignee_id: int, name: str) -> list[str]:
+def find_by_name(contact_id: int, name: str) -> list[str]:
     """The fix: the SQL and the values travel separately. The database is told
     "this is a value" and never parses it, whatever it contains."""
-    sql = "SELECT name FROM monitors WHERE assignee_id = %s AND name = %s"
+    sql = "SELECT name FROM monitors WHERE contact_id = %s AND name = %s"
     with connection.cursor() as cursor:
-        cursor.execute(sql, [assignee_id, name])
+        cursor.execute(sql, [contact_id, name])
         return [row[0] for row in cursor.fetchall()]
 
 
@@ -49,7 +51,7 @@ def test_both_queries_find_a_monitor_by_its_name(find, monitor, membership):
 
 
 def test_the_formatted_query_returns_everyones_monitors(monitor, membership, victim):
-    """WHERE assignee_id = 1 AND name = '' OR '1'='1'  -- the OR is true for every row."""
+    """WHERE contact_id = 1 AND name = '' OR '1'='1'  -- the OR is true for every row."""
     found = find_by_name_unsafe(membership.pk, EVERYTHING)
 
     assert sorted(found) == ["backend", "victims-secret-project"]
@@ -89,6 +91,7 @@ def test_the_api_stores_and_returns_an_attack_string_as_a_plain_name(api, victim
             "url": "http://example.com/",
             "timeout_s": 5,
             "interval_s": 30,
+            "team_id": None,
         },
         format="json",
     )

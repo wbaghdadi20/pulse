@@ -22,8 +22,8 @@ Every `/t/<slug>/` URL answers in this order:
 
 The 404s of rows 1 and 4 are the same answer, status, body and headers: an
 organization you are not in cannot be told from one that does not exist. Inside an
-organization, a monitor assigned to another member answers the same `404` as an id
-that was never used.
+organization, a monitor whose contact is another member answers the same `404` as
+an id that was never used.
 
 ## Logging in
 

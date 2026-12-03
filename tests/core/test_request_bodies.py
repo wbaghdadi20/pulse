@@ -11,6 +11,8 @@ from tests.conftest import MONITOR_PAYLOAD
 pytestmark = pytest.mark.django_db
 
 FORM = "application/x-www-form-urlencoded"
+# A form has no null: an empty value is the nearest.
+AS_A_FORM = {**MONITOR_PAYLOAD, "team_id": ""}
 
 
 def test_a_json_body_is_read(api):
@@ -40,7 +42,7 @@ def test_malformed_json_is_a_400_with_a_detail(api):
 
 
 def test_a_form_body_is_a_415_and_creates_nothing(api):
-    response = api.post("/monitors/", urlencode(MONITOR_PAYLOAD), content_type=FORM)
+    response = api.post("/monitors/", urlencode(AS_A_FORM), content_type=FORM)
 
     assert response.status_code == 415
     assert response.json() == {"detail": f'Unsupported media type "{FORM}" in request.'}
@@ -48,7 +50,7 @@ def test_a_form_body_is_a_415_and_creates_nothing(api):
 
 
 def test_a_multipart_body_is_a_415_and_creates_nothing(api):
-    response = api.post("/monitors/", MONITOR_PAYLOAD, format="multipart")
+    response = api.post("/monitors/", AS_A_FORM, format="multipart")
 
     assert response.status_code == 415
     assert response.json()["detail"].startswith(

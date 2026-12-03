@@ -32,7 +32,7 @@ class NotAnActiveMember(InvalidInputError):
     def __init__(self, membership_id: int) -> None:
         super().__init__(
             f"Membership {membership_id} is not an active member of this organization.",
-            field="assignee",
+            field="contact",
         )
         self.membership_id = membership_id
 

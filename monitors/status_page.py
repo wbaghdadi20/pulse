@@ -60,7 +60,7 @@ def invalidate() -> None:
 
 def build_status_page(now: datetime | None = None) -> dict[str, Any]:
     """Seven queries at most, however many monitors there are. Only the organization's
-    is_public monitors, whoever they are assigned to: nothing about a private one is
+    is_public monitors, whatever their team or contact: nothing about a private one is
     read, let alone shown."""
     now = now or timezone.now()
 

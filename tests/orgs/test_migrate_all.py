@@ -83,8 +83,8 @@ def has_column(schema: str, table: str, column: str) -> bool:
 
 
 def test_every_organization_behind_the_code_is_migrated(acme, globex):
-    """Both organizations from before the assignee (0014): migrate_all applies it, and
-    whatever came after it, in each."""
+    """Both organizations from before the assignee (0014), later the contact:
+    migrate_all applies it, and whatever came after it, in each."""
     (newest,) = MigrationLoader(None, ignore_no_migrations=True).graph.leaf_nodes(
         "monitors"
     )
@@ -106,7 +106,8 @@ def test_every_organization_behind_the_code_is_migrated(acme, globex):
 
     for schema in schemas:
         assert last_monitors_migration(schema) == newest[1]
-        assert has_column(schema, "monitors", "assignee_id")
+        assert has_column(schema, "monitors", "contact_id")
+        assert has_column(schema, "monitors", "team_id")
 
 
 def test_make_migrate_runs_this_command():

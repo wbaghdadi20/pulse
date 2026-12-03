@@ -80,7 +80,7 @@ def test_a_row_deleted_between_pages_does_not_shift_the_next_page(api, monitors)
 
 def test_limit_defaults_and_is_capped_like_offset_pagination(api, membership):
     Monitor.objects.bulk_create(
-        Monitor(assignee=membership, **{**MONITOR_PAYLOAD, "name": f"m{n}"})
+        Monitor(contact=membership, **{**MONITOR_PAYLOAD, "name": f"m{n}"})
         for n in range(105)
     )
 

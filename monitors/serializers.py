@@ -4,8 +4,11 @@ from typing import Any
 import httpx
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
-from drf_spectacular.utils import extend_schema_field
+from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
+
+from orgs.serializers import MemberSerializer
+from teams.serializers import TeamSummarySerializer
 
 from . import ssrf
 from .models import Check, Incident, Monitor
@@ -45,8 +48,20 @@ class AssertionsField(serializers.JSONField):
 
 # Fields, limits and the URL validator all come from the Monitor model.
 class MonitorSerializer(serializers.ModelSerializer[Monitor]):
-    """A URL Pulse checks every `interval_s` seconds, assigned to one member."""
+    """A URL Pulse checks every `interval_s` seconds."""
 
+    # Read only, loaded with the monitor (services._monitors), or given to a new one.
+    team = TeamSummarySerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="The team it belongs to. null: the organization's own.",
+    )
+    contact = MemberSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="The person to ask about it: the member who created it. null: "
+        "nobody.",
+    )
     # Absent on a monitor that was not loaded through services._monitors(), which
     # is only one just created: it has no checks, and allow_null renders null.
     latest_check = LatestCheckSerializer(read_only=True, allow_null=True)
@@ -86,6 +101,8 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "id",
             "name",
             "url",
+            "team",
+            "contact",
             "method",
             "expected_status",
             "timeout_s",
@@ -173,6 +190,22 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
                     f'The expected value for "{key}" must be a string.'
                 )
         return value
+
+
+# POST /monitors/: a PATCH's fields and the team. Named Monitor, so that its request
+# schema keeps its name, MonitorRequest.
+@extend_schema_serializer(component_name="Monitor")
+class MonitorCreateSerializer(MonitorSerializer):
+    team_id = serializers.IntegerField(
+        write_only=True,
+        allow_null=True,
+        help_text="The id of the team it belongs to, from `GET "
+        "/t/<slug>/teams/`; null for the organization's own monitor, in no team. "
+        "Set at creation only: a PATCH that sends it changes nothing.",
+    )
+
+    class Meta(MonitorSerializer.Meta):
+        fields = [*MonitorSerializer.Meta.fields, "team_id"]
 
 
 class IncidentSerializer(serializers.ModelSerializer[Incident]):

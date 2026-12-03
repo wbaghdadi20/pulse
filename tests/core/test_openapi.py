@@ -18,7 +18,8 @@ from accounts.models import User
 from core.openapi import PulseSchemaGenerator
 from monitors.models import Incident
 from orgs.openapi import SAME_404
-from tests.conftest import MONITOR_PAYLOAD, create_monitor
+from teams.models import TeamRole
+from tests.conftest import MONITOR_PAYLOAD, create_monitor, create_team, membership_of
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 COMMITTED = ROOT / "docs" / "openapi.yaml"
@@ -468,8 +469,9 @@ def answer_schema(schema: dict[str, Any], method: str, path: str, status: int) -
 @pytest.mark.django_db
 def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check):
     """Success and error answers of every kind of operation, as Pulse sends them."""
-    User.objects.create_user("owner@acme.example", password="a long passphrase")
-    monitor = create_monitor(is_public=True, name="shop")
+    owner = User.objects.create_user("owner@acme.example", password="a long passphrase")
+    team = create_team(people={membership_of(owner): TeamRole.LEAD})
+    monitor = create_monitor(is_public=True, name="shop", team=team)
     Incident.objects.create(
         monitor=monitor, cause="planned", resolved_at=timezone.now()
     )
@@ -513,6 +515,22 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         (
             api.post(
                 "/monitors/", {**MONITOR_PAYLOAD, "interval_s": 86_401}, format="json"
+            ),
+            "post",
+            "/t/{slug}/monitors/",
+        ),
+        (
+            api.post(
+                "/monitors/",
+                {**MONITOR_PAYLOAD, "name": "in a team", "team_id": team.pk},
+                format="json",
+            ),
+            "post",
+            "/t/{slug}/monitors/",
+        ),
+        (
+            api.post(
+                "/monitors/", {**MONITOR_PAYLOAD, "team_id": 999_999}, format="json"
             ),
             "post",
             "/t/{slug}/monitors/",

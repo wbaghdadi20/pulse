@@ -1,10 +1,12 @@
 """A monitor's interval_s is at most 86,400 s, a day, from the API and from any writer."""
 
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from django.core.management import call_command
 from django.db import IntegrityError, connection, migrations, transaction
+from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
 from django.urls import reverse
 from django.utils import timezone
@@ -13,7 +15,7 @@ from core.db import violated_constraint
 from monitors.models import Monitor
 from orgs import services, template
 from orgs.models import Organization
-from tests.conftest import MONITOR_PAYLOAD, create_monitor
+from tests.conftest import MONITOR_PAYLOAD
 
 CONSTRAINT = "ck_monitor_interval_at_most_day"
 TOO_LONG = {"interval_s": ["Ensure this value is less than or equal to 86400."]}
@@ -152,6 +154,15 @@ def migrate_back(schema: str) -> None:
     call_command("migrate_schemas", "monitors", BEFORE, schema_name=schema, verbosity=0)
 
 
+def monitor_before(**fields) -> Any:
+    """A monitor saved with the model as it was at BEFORE, in a schema migrated back
+    to it: no team, its contact still called assignee."""
+    state = MigrationExecutor(connection).loader.project_state(("monitors", BEFORE))
+    old_model = state.apps.get_model("monitors", "Monitor")
+    payload = {k: v for k, v in MONITOR_PAYLOAD.items() if k != "team_id"}
+    return old_model.objects.create(**{**payload, **fields})
+
+
 @pytest.mark.django_db
 @pytest.mark.starts_in_public
 def test_the_migration_lowers_longer_intervals_in_every_organization(
@@ -166,18 +177,15 @@ def test_the_migration_lowers_longer_intervals_in_every_organization(
     # (interval_s, next_check_at): the first is in range, the second due before
     # a day has passed, the third not for weeks.
     rows = [(86_400, later), (86_401, now), (600_000, later)]
-    monitors: dict[Organization, list[Monitor]] = {}
+    monitors: dict[Organization, list[Any]] = {}
     for org in orgs:
         with org:
             monitors[org] = [
-                Monitor.objects.create(
-                    **{
-                        **MONITOR_PAYLOAD,
-                        "name": f"every {interval_s} s",
-                        "timeout_s": 30,
-                        "interval_s": interval_s,
-                        "next_check_at": next_check_at,
-                    }
+                monitor_before(
+                    name=f"every {interval_s} s",
+                    timeout_s=30,
+                    interval_s=interval_s,
+                    next_check_at=next_check_at,
                 )
                 for interval_s, next_check_at in rows
             ]
@@ -230,7 +238,7 @@ def test_the_migration_lowers_longer_intervals_in_every_organization(
 def test_a_schema_with_no_longer_interval_prints_nothing(acme, capsys):
     migrate_back(acme.schema_name)
     with acme:
-        create_monitor(interval_s=86_400)
+        monitor_before(interval_s=86_400)
     capsys.readouterr()
 
     call_command("migrate_all", "--no-input", verbosity=0)

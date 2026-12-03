@@ -1,4 +1,4 @@
-"""A monitor's assignee: a membership id with no database constraint behind it, so
+"""A monitor's contact: a membership id with no database constraint behind it, so
 the services keep it valid (docs/adr/0026)."""
 
 import pytest
@@ -11,7 +11,7 @@ from orgs.members import require_active_member
 from orgs.models import Membership, Organization
 from tests.conftest import (
     MONITOR_PAYLOAD,
-    assignee_problems,
+    contact_problems,
     create_monitor,
     membership_of,
     use_public,
@@ -30,42 +30,50 @@ def gina(globex) -> Membership:
     return membership_of(User.objects.create_user("gina@example.com"), globex)
 
 
-def test_a_monitor_can_be_assigned_to_an_active_member_of_its_organization(alice):
+def test_the_contact_can_be_an_active_member_of_its_organization(alice):
     monitor = services.create_monitor(alice, {**MONITOR_PAYLOAD})
 
-    assert monitor.assignee == alice
-    assert assignee_problems() == []
+    assert monitor.contact == alice
+    assert contact_problems() == []
 
 
-def test_a_monitor_can_be_assigned_to_nobody(db):
-    assert services.create_monitor(None, {**MONITOR_PAYLOAD}).assignee is None
-    assert assignee_problems() == []
+def test_the_contact_is_the_same_in_a_team_or_in_none(alice, team):
+    in_team = services.create_monitor(alice, {**MONITOR_PAYLOAD, "team_id": team.pk})
+    in_none = services.create_monitor(alice, {**MONITOR_PAYLOAD, "name": "own"})
+
+    assert (in_team.team, in_team.contact) == (team, alice)
+    assert (in_none.team, in_none.contact) == (None, alice)
+    assert contact_problems() == []
 
 
-def test_a_member_of_another_organization_cannot_be_assigned(gina):
+def test_a_monitor_can_have_no_contact(db):
+    assert services.create_monitor(None, {**MONITOR_PAYLOAD}).contact is None
+    assert contact_problems() == []
+
+
+def test_a_member_of_another_organization_cannot_be_the_contact(gina):
     with pytest.raises(NotAnActiveMember):
         services.create_monitor(gina, {**MONITOR_PAYLOAD})
     assert not Monitor.objects.exists()
 
 
-def test_a_monitor_cannot_be_reassigned_to_a_member_of_another_organization(
-    alice, gina
-):
+def test_the_contact_cannot_become_a_member_of_another_organization(alice, gina):
     monitor = services.create_monitor(alice, {**MONITOR_PAYLOAD})
 
-    with pytest.raises(NotAnActiveMember):
-        services.update_monitor(monitor, {"assignee": gina})
+    with pytest.raises(NotAnActiveMember) as refused:
+        services.update_monitor(monitor, {"contact": gina})
     monitor.refresh_from_db()
-    assert monitor.assignee == alice
-    assert assignee_problems() == []
+    assert monitor.contact == alice
+    assert refused.value.field == "contact"
+    assert contact_problems() == []
 
 
-def test_a_membership_that_does_not_exist_cannot_be_assigned(db):
+def test_a_membership_that_does_not_exist_cannot_be_the_contact(db):
     with pytest.raises(NotAnActiveMember):
         require_active_member(10**9)
 
 
-def test_a_membership_whose_account_is_gone_cannot_be_assigned(alice):
+def test_a_membership_whose_account_is_gone_cannot_be_the_contact(alice):
     assert alice.user
     alice.user.delete()
 
@@ -73,7 +81,7 @@ def test_a_membership_whose_account_is_gone_cannot_be_assigned(alice):
         require_active_member(alice.pk)
 
 
-def test_nothing_can_be_assigned_outside_an_organization(alice):
+def test_nobody_can_be_the_contact_outside_an_organization(alice):
     use_public()
 
     with pytest.raises(NotAnActiveMember):
@@ -81,9 +89,9 @@ def test_nothing_can_be_assigned_outside_an_organization(alice):
 
 
 def test_the_checker_finds_a_monitor_pointing_at_another_organization(gina):
-    Monitor.objects.create(assignee=gina, **MONITOR_PAYLOAD)  # past the services
+    Monitor.objects.create(contact=gina, **MONITOR_PAYLOAD)  # past the services
 
-    assert assignee_problems() == [
+    assert contact_problems() == [
         f"acme: monitor {Monitor.objects.get().pk} -> membership {gina.pk}"
     ]
 
@@ -96,12 +104,14 @@ def test_deleting_a_membership_in_public_never_touches_an_organization(alice):
     Membership.objects.filter(pk=alice.pk).delete()
 
     with Organization.objects.get(slug="acme"):
-        assert Monitor.objects.get(pk=monitor.pk).assignee_id == alice.pk
+        assert Monitor.objects.get(pk=monitor.pk).contact_id == alice.pk
 
 
-def test_a_deleted_account_leaves_its_monitors_assigned_and_checked(monitor, user):
+def test_a_deleted_account_stays_the_contact_and_its_monitors_are_checked(
+    monitor, user
+):
     """No API call deletes an account: this is what a delete from the shell does
-    today. Removing a member, which unassigns their monitors, comes with "Remove,
+    today. Removing a member, which clears them as contact, comes with "Remove,
     leave, rejoin, deactivate"."""
     membership = Membership.objects.get(user=user)
 
@@ -109,5 +119,5 @@ def test_a_deleted_account_leaves_its_monitors_assigned_and_checked(monitor, use
 
     membership.refresh_from_db()
     assert membership.user_id is None
-    assert Monitor.objects.get(pk=monitor.pk).assignee_id == membership.pk
+    assert Monitor.objects.get(pk=monitor.pk).contact_id == membership.pk
     assert services.claim_due_monitors() == [(monitor.pk, monitor.interval_s)]

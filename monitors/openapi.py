@@ -16,6 +16,7 @@ from .serializers import (
     CheckResultSerializer,
     IncidentSerializer,
     MonitorAfterPageSerializer,
+    MonitorCreateSerializer,
     MonitorPageSerializer,
     MonitorSerializer,
     StatusPageSerializer,
@@ -23,7 +24,7 @@ from .serializers import (
 )
 
 MONITOR_NOT_FOUND = openapi.error(
-    f"{SAME_404} Or no such monitor, or it is assigned to another member: both "
+    f"{SAME_404} Or no such monitor, or its contact is another member: both "
     "answer the same.",
     no_organization="Not found.",
     no_monitor="Monitor 5 not found.",
@@ -43,6 +44,8 @@ SHOP = {
     "id": 5,
     "name": "shop",
     "url": "https://shop.acme.example/health",
+    "team": None,
+    "contact": {"id": 12, "email": "owner@acme.example"},
     "method": "GET",
     "expected_status": 200,
     "timeout_s": 5,
@@ -67,31 +70,53 @@ SHOP = {
 NEW_SHOP = {
     "name": "shop",
     "url": "https://shop.acme.example/health",
+    "team_id": None,
     "timeout_s": 5,
     "interval_s": 60,
     "is_public": True,
 }
+ERP_LOGIN = {
+    "name": "erp-login",
+    "url": "https://erp.acme.example/login",
+    "team_id": 3,
+    "timeout_s": 10,
+    "interval_s": 60,
+}
 
-FIELD_ERRORS = openapi.field_errors(
-    "A field is refused. Every field refused on its own is named at once; "
-    "`timeout_s` is compared with `interval_s` only once both are valid.",
-    interval_above_a_day={
+FIELD_ERROR_EXAMPLES = {
+    "interval_above_a_day": {
         "interval_s": ["Ensure this value is less than or equal to 86400."]
     },
-    timeout_not_below_interval={"timeout_s": ["Must be less than interval_s (20 s)."]},
-    maintenance_in_the_past={
+    "timeout_not_below_interval": {
+        "timeout_s": ["Must be less than interval_s (20 s)."]
+    },
+    "maintenance_in_the_past": {
         "maintenance_until": [
             "Must be in the future. Send null to end maintenance now."
         ]
     },
-    private_address={
+    "private_address": {
         "url": [
             "This host is on a private or internal address, which Pulse does not check."
         ]
     },
+}
+FIELD_ERRORS = openapi.field_errors(
+    "A field is refused. Every field refused on its own is named at once; "
+    "`timeout_s` is compared with `interval_s` only once both are valid.",
+    **FIELD_ERROR_EXAMPLES,
+)
+UNKNOWN_TEAM = "No team of this organization has this id."
+CREATE_ERRORS = openapi.field_errors(
+    "A field is refused. Every field refused on its own is named at once; "
+    "`timeout_s` is compared with `interval_s`, and `team_id` with the "
+    "organization's teams, only once the others are valid.",
+    no_team_id={"team_id": ["This field is required."]},
+    unknown_team={"team_id": [UNKNOWN_TEAM]},
+    **FIELD_ERROR_EXAMPLES,
 )
 NAME_TAKEN = openapi.error(
-    "Another monitor of the organization has this name, whoever it is assigned to.",
+    "Another monitor of the organization has this name, whatever its team or contact.",
     name_taken='A monitor named "shop" already exists.',
 )
 
@@ -117,10 +142,11 @@ monitors_list = extend_schema(
     operation_id="monitors_list",
     summary="List your monitors",
     description=(
-        "The monitors assigned to you in this organization, by id, each with its "
-        "latest check. Two kinds of page: without `after` (`limit` and `offset`, "
-        "or nothing) the answer has `count`, `next`, `previous` and `results`; "
-        "with `after`, only `next` and `results`. Follow `next` until it is null."
+        "The monitors whose contact you are in this organization, by id, each with "
+        "its team and latest check. Two kinds of page: without `after` (`limit` "
+        "and `offset`, or nothing) the answer has `count`, `next`, `previous` and "
+        "`results`; with `after`, only `next` and `results`. Follow `next` until it "
+        "is null."
     ),
     tags=["monitors"],
     parameters=[*TENANT_PARAMETERS, LIMIT, OFFSET, AFTER],
@@ -160,26 +186,47 @@ monitors_create = extend_schema(
     operation_id="monitors_create",
     summary="Create a monitor",
     description=(
-        "Pulse checks it within about 10 seconds, then every `interval_s`. It is "
-        "assigned to you. Its URL's host must not be on a private or internal "
-        "address; a host that does not resolve yet is accepted."
+        "Pulse checks it within about 10 seconds, then every `interval_s`. You are "
+        "its contact. `team_id` is required: the id of one of the organization's "
+        "teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the "
+        "organization's own, in no team. Its URL's host must not be on a private or "
+        "internal address; a host that does not resolve yet is accepted."
     ),
     tags=["monitors"],
     parameters=TENANT_PARAMETERS,
-    request=MonitorSerializer,
+    request=MonitorCreateSerializer,
     responses={
         201: MonitorSerializer,
-        400: FIELD_ERRORS,
+        400: CREATE_ERRORS,
         409: NAME_TAKEN,
         **TENANT_ERRORS,
     },
     examples=[
-        OpenApiExample("shop", request_only=True, value=NEW_SHOP),
+        OpenApiExample("shop, in no team", request_only=True, value=NEW_SHOP),
+        OpenApiExample("erp-login, in a team", request_only=True, value=ERP_LOGIN),
         OpenApiExample(
             "shop",
             response_only=True,
             status_codes=[201],
             value={**SHOP, "last_checked_at": None, "latest_check": None},
+        ),
+        OpenApiExample(
+            "erp-login",
+            response_only=True,
+            status_codes=[201],
+            value={
+                **SHOP,
+                **{k: v for k, v in ERP_LOGIN.items() if k != "team_id"},
+                "id": 41,
+                "team": {"id": 3, "name": "ERP"},
+                "is_public": False,
+                "time_to_detect_s": 180,
+                "time_to_resolve_s": 120,
+                "created_at": "2026-12-01T10:15:02Z",
+                "last_checked_at": None,
+                "next_check_at": "2026-12-01T10:15:02Z",
+                "latest_check": None,
+            },
         ),
     ],
 )

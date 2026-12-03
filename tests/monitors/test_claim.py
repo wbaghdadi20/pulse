@@ -115,7 +115,7 @@ def claim_on_another_connection(org: Organization) -> list[tuple[int, int]] | No
 
 
 def test_what_a_committed_test_writes_another_connection_sees(committed):
-    monitor = make_monitor("visible", assignee=None)
+    monitor = make_monitor("visible", contact=None)
 
     assert on_another_connection(
         committed, lambda: Monitor.objects.filter(pk=monitor.pk).exists()
@@ -124,7 +124,7 @@ def test_what_a_committed_test_writes_another_connection_sees(committed):
 
 def test_a_monitor_another_worker_is_claiming_is_skipped_not_waited_for(committed):
     """Two workers run enqueue_due_checks at the same moment."""
-    monitor = make_monitor("contended", assignee=None)
+    monitor = make_monitor("contended", contact=None)
     assert on_another_connection(
         committed, lambda: Monitor.objects.filter(pk=monitor.pk).exists()
     ), "the other worker must see the monitor, or skipping it proves nothing"

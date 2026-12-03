@@ -16,6 +16,7 @@ from accounts.models import User
 from orgs import members, template
 from orgs.errors import InvalidSlug, OrganizationsBusy, TemplateNotReady
 from orgs.models import Membership, Organization
+from teams.models import Team, TeamMember
 from tests.conftest import schemas_without_a_row
 from tests.orgs.test_organizations import next_id
 from tests.orgs.test_slugs import HOSTILE
@@ -60,12 +61,26 @@ def test_the_new_owner_can_use_their_organization_straight_away(anon):
 
     created = anon.post(
         "/t/initech/monitors/",
-        {"name": "web", "url": "http://target:8000/", "timeout_s": 5, "interval_s": 30},
+        {
+            "name": "web",
+            "url": "http://target:8000/",
+            "timeout_s": 5,
+            "interval_s": 30,
+            "team_id": None,
+        },
         format="json",
     )
 
     assert created.status_code == 201
     assert anon.get("/t/initech/monitors/").json()["count"] == 1
+
+
+def test_a_new_organization_has_no_team_and_its_monitors_are_its_own(anon):
+    anon.post("/signup", SIGNUP, format="json")
+
+    with Organization.objects.get(slug="initech"):
+        assert not Team.objects.exists()
+        assert not TeamMember.objects.exists()
 
 
 def test_a_schema_left_under_the_next_ids_name_is_a_500_not_a_taken_slug(db, caplog):
