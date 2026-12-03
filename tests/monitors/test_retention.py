@@ -4,7 +4,9 @@ keep, and uptime that still adds up once they are gone."""
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from django.db import connection
 from django.db.models import Q
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from hypothesis import given
@@ -259,6 +261,19 @@ def test_the_keep_is_a_setting(monitor, settings):
     assert retention.prune(NOW) == 1
 
 
+def test_deleting_old_checks_reads_none_of_them(monitor):
+    for minute in range(3):
+        add_check(monitor, NOW - timedelta(days=8, minutes=minute))
+    retention.roll_up(NOW)
+
+    with CaptureQueriesContext(connection) as queries:
+        assert retention.prune(NOW) == 3
+
+    rolled_up_until, delete = [query["sql"] for query in queries]
+    assert rolled_up_until.startswith('SELECT "check_hours"."hour"'), rolled_up_until
+    assert delete.startswith('DELETE FROM "checks"'), delete
+
+
 # --- deleting old hours -------------------------------------------------------------
 
 
@@ -272,6 +287,18 @@ def test_hours_older_than_any_window_reads_are_deleted(monitor):
     assert [hour for hour, *_ in hours_of(monitor)] == [
         retention.start_of_hour(kept.checked_at)
     ]
+
+
+def test_deleting_old_hours_reads_none_of_them(monitor):
+    for hour in range(3):
+        add_check(monitor, NOW - timedelta(days=92, hours=hour))
+    retention.roll_up(NOW)
+
+    with CaptureQueriesContext(connection) as queries:
+        assert retention.forget(NOW) == 3
+
+    (delete,) = [query["sql"] for query in queries]
+    assert delete.startswith('DELETE FROM "check_hours"'), delete
 
 
 def test_hours_are_kept_longer_than_the_longest_window_read():
