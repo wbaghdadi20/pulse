@@ -2,13 +2,15 @@
 shared, in public: the request needs them before it can enter a schema."""
 
 import uuid
+from datetime import datetime
 from typing import Any, TypeAlias
 
 from django.db import models
-from django.db.models.functions import Cast, Concat
+from django.db.models.functions import Cast, Concat, Lower
 from django_tenants.models import TenantMixin
 
 from accounts.models import User
+from core.db import FixedCharField
 
 from .errors import PublicIdChanged, SlugChanged
 from .schemas import PREFIX
@@ -123,6 +125,12 @@ class Membership(models.Model):
     )
     role = models.CharField(max_length=20, choices=Role.choices)
     created_at = models.DateTimeField(auto_now_add=True)
+    # Whose invite it joined by; null for the owner who signed up, or once that
+    # account is gone. Python's SET_NULL, as `user`: Django refuses a model whose
+    # references mix Python's and the database's kinds (check models.E050).
+    invited_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
 
     objects = MembershipQuerySet.as_manager()
 
@@ -148,3 +156,54 @@ class Membership(models.Model):
 
     def __str__(self) -> str:
         return f"{self.user_id} in {self.organization_id} as {self.role}"
+
+
+# The roles an invite can give. Never owner: ownership moves only by a transfer.
+INVITE_ROLES = [MembershipRole.ADMIN, MembershipRole.MEMBER]
+
+
+class InviteQuerySet(models.QuerySet["Invite"]):
+    def pending(self, now: datetime) -> "InviteQuerySet":
+        """Neither used nor revoked, and not expired at `now`: the ones that work."""
+        return self.filter(
+            used_at__isnull=True, revoked_at__isnull=True, expires_at__gt=now
+        )
+
+
+class Invite(models.Model):
+    """A one-time invitation into an organization, for one email and a role. Only the
+    token's sha256 is kept (docs/adr/0040)."""
+
+    organization = models.ForeignKey(
+        Organization, on_delete=models.DB_CASCADE, related_name="invites"
+    )
+    email = models.EmailField()
+    role = models.CharField(
+        max_length=20, choices=[(r.value, r.label) for r in INVITE_ROLES]
+    )
+    token_hash = FixedCharField(max_length=64)
+    created_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.DB_SET_NULL, related_name="+"
+    )
+    created_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    objects = InviteQuerySet.as_manager()
+
+    class Meta:
+        db_table = "invites"
+        constraints = [
+            models.UniqueConstraint(fields=["token_hash"], name="uq_invite_token_hash"),
+            models.CheckConstraint(
+                condition=models.Q(email=Lower("email")),
+                name="ck_invite_email_lowercase",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(role__in=INVITE_ROLES), name="ck_invite_role"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"invite {self.pk} to {self.organization_id} as {self.role}"

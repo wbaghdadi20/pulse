@@ -10,7 +10,7 @@ from django.conf import settings
 from django.db import models
 
 from accounts.models import AccountEvent, RefreshToken, Session, User
-from orgs.models import Membership, Organization
+from orgs.models import Invite, Membership, Organization
 
 BACKUP = Path(__file__).resolve().parents[2] / "backup" / "backup.py"
 
@@ -23,9 +23,12 @@ NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
 }
 
 # A restored account comes back logged out and without its account events, so that
-# no refresh token from before the dump works again. Undoing the restore deletes the
-# account with SQL, and the database deletes these rows with it.
-LEFT_OUT: set[type[models.Model]] = {Session, RefreshToken, AccountEvent}
+# no refresh token from before the dump works again. A restored organization comes
+# back without its invites, so that no invite used or revoked since the dump works
+# again (docs/adr/0029, amended for invites). Undoing the restore deletes the
+# organization and the account with SQL, and the database deletes or empties these
+# rows' references with them.
+LEFT_OUT: set[type[models.Model]] = {Session, RefreshToken, AccountEvent, Invite}
 
 
 def backup_tool() -> ModuleType:
@@ -78,11 +81,21 @@ def test_every_shared_table_holding_an_account_or_an_organization_is_restored():
     )
 
 
-def test_what_a_restore_leaves_out_goes_with_the_account_its_undo_deletes():
+# An invite's maker may be another account than the ones the undo deletes: its
+# invites stay, without their maker.
+EMPTIED_BY_THE_UNDO = {(Invite, "created_by")}
+
+
+def test_what_a_restore_leaves_out_never_stops_its_undo():
     for model in LEFT_OUT:
         for field in model._meta.concrete_fields:
             if field.remote_field is not None:
-                assert field.remote_field.on_delete is models.DB_CASCADE, (
+                kind = (
+                    models.DB_SET_NULL
+                    if (model, field.name) in EMPTIED_BY_THE_UNDO
+                    else models.DB_CASCADE
+                )
+                assert field.remote_field.on_delete is kind, (
                     f"{model._meta.db_table}.{field.column} would stop the undo"
                 )
 

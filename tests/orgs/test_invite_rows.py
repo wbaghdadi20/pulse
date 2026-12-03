@@ -1,0 +1,78 @@
+"""The invites table and memberships.invited_by in the database: what any writer is
+refused, and what deleting an account or an organization does to them."""
+
+from datetime import timedelta
+
+import pytest
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+
+from accounts.models import User
+from core.db import delete_at_once, violated_constraint
+from orgs.models import Invite, Membership, Organization
+from tests.conftest import organization_row
+
+pytestmark = pytest.mark.django_db
+
+
+def invite_row(org: Organization, **fields) -> Invite:
+    now = timezone.now()
+    values = {
+        "email": "dan@example.com",
+        "role": "member",
+        "token_hash": "a" * 64,
+        "created_at": now,
+        "expires_at": now + timedelta(days=7),
+        **fields,
+    }
+    return Invite.objects.create(organization=org, **values)
+
+
+def insert_fails(org: Organization, **fields) -> str | None:
+    """The constraint that refused the invite, None if it was saved."""
+    try:
+        with transaction.atomic():
+            invite_row(org, **fields)
+    except IntegrityError as exc:
+        return violated_constraint(exc)
+    return None
+
+
+def test_the_database_refuses_an_owner_invite_an_uppercase_email_and_a_reused_hash(
+    acme,
+):
+    invite_row(acme)
+
+    assert insert_fails(acme, role="owner", token_hash="b" * 64) == "ck_invite_role"
+    assert insert_fails(acme, role="", token_hash="b" * 64) == "ck_invite_role"
+    assert (
+        insert_fails(acme, email="Dan@example.com", token_hash="b" * 64)
+        == "ck_invite_email_lowercase"
+    )
+    assert insert_fails(acme, role="admin") == "uq_invite_token_hash"
+    assert insert_fails(acme, role="admin", token_hash="b" * 64) is None
+
+
+def test_deleting_the_inviters_account_keeps_the_invite_and_the_membership(acme):
+    alice = User.objects.create_user("alice@example.com")
+    dan = User.objects.create_user("dan@example.com")
+    invite = invite_row(acme, created_by=alice)
+    joined = Membership.objects.create(
+        organization=acme, user=dan, role="member", invited_by=alice
+    )
+
+    alice.delete()
+
+    invite.refresh_from_db()
+    joined.refresh_from_db()
+    assert (invite.created_by_id, joined.invited_by_id) == (None, None)
+
+
+def test_the_database_deletes_an_organizations_invites_with_it(acme):
+    gone = organization_row("Gone", "gone")
+    invite_row(gone)
+    kept = invite_row(acme, token_hash="b" * 64)
+
+    delete_at_once(Organization.objects.filter(pk=gone.pk))
+
+    assert list(Invite.objects.values_list("pk", flat=True)) == [kept.pk]

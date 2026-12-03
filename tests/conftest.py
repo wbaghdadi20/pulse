@@ -153,7 +153,7 @@ def repair_kept_test_database() -> None:
         conn.execute("DELETE FROM memberships")
         # Before the users they reference. Kept from before the migration that made
         # them, the tables may not exist.
-        for table in ("refresh_tokens", "sessions", "account_events"):
+        for table in ("refresh_tokens", "sessions", "account_events", "invites"):
             if conn.execute(
                 "SELECT to_regclass(%s)", [f"public.{table}"]
             ).fetchone() != (None,):
