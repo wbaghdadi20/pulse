@@ -3,6 +3,7 @@ code decides by role. Why two scopes and these rows: docs/adr/0035."""
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import Enum, StrEnum
 from functools import cached_property
 
@@ -34,6 +35,12 @@ class Action(StrEnum):
     SET_CONTACT = "set_contact"
     LONG_MAINTENANCE = "long_maintenance"
 
+
+# A team member's maintenance window ends at most this long after it began; a
+# later end needs LONG_MAINTENANCE. Nobody sets one ending more than MAX_MAINTENANCE
+# after the request.
+MEMBER_MAINTENANCE_LIMIT = timedelta(hours=24)
+MAX_MAINTENANCE = timedelta(days=92)
 
 SCOPE: dict[Action, Scope] = {
     Action.CREATE_TEAM: Scope.ORGANIZATION,

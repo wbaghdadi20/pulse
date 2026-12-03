@@ -1301,6 +1301,7 @@ paths:
                       last_checked_at: '2026-11-25T09:41:00Z'
                       next_check_at: '2026-11-25T09:42:00Z'
                       maintenance_until: null
+                      maintenance_started_at: null
                       latest_check:
                         checked_at: '2026-11-25T09:41:00Z'
                         outcome: up
@@ -1332,6 +1333,7 @@ paths:
                       last_checked_at: '2026-11-25T09:41:00Z'
                       next_check_at: '2026-11-25T09:42:00Z'
                       maintenance_until: null
+                      maintenance_started_at: null
                       latest_check:
                         checked_at: '2026-11-25T09:41:00Z'
                         outcome: up
@@ -1420,10 +1422,11 @@ paths:
         You are its contact. `team_id` is required: the id of one of the organization''s
         teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the organization''s
         own, in no team. In a team, its lead and members may create it, and admins
-        and the owner; in no team, admins and the owner only; created public, a lead
-        of its team, an admin or the owner. Its URL holds no user name or password,
-        since every member of the organization can read it, and its host must not
-        be on a private or internal address; a host that does not resolve yet is accepted.'
+        and the owner; in no team, admins and the owner only; created public, or in
+        maintenance more than 24 hours ahead, a lead of its team, an admin or the
+        owner. Its URL holds no user name or password, since every member of the organization
+        can read it, and its host must not be on a private or internal address; a
+        host that does not resolve yet is accepted.'
       summary: Create a monitor
       parameters:
       - in: path
@@ -1498,6 +1501,7 @@ paths:
                     last_checked_at: null
                     next_check_at: '2026-11-25T09:42:00Z'
                     maintenance_until: null
+                    maintenance_started_at: null
                     latest_check: null
                   summary: shop
                 Erp-login:
@@ -1523,6 +1527,7 @@ paths:
                     last_checked_at: null
                     next_check_at: '2026-12-01T10:15:02Z'
                     maintenance_until: null
+                    maintenance_started_at: null
                     latest_check: null
                   summary: erp-login
           description: ''
@@ -1557,6 +1562,11 @@ paths:
                     maintenance_until:
                     - Must be in the future. Send null to end maintenance now.
                   summary: maintenance in the past
+                MaintenanceTooFar:
+                  value:
+                    maintenance_until:
+                    - Maintenance can end at most 92 days from now.
+                  summary: maintenance too far
                 PrivateAddress:
                   value:
                     url:
@@ -1711,6 +1721,7 @@ paths:
                     last_checked_at: '2026-11-25T09:41:00Z'
                     next_check_at: '2026-11-25T09:42:00Z'
                     maintenance_until: null
+                    maintenance_started_at: null
                     latest_check:
                       checked_at: '2026-11-25T09:41:00Z'
                       outcome: up
@@ -1783,6 +1794,8 @@ paths:
         Who may: a lead or a member of the monitor's team, an admin or the owner; for a monitor in no team, an admin or the owner. Making it public or private, or renaming it while it is public, writes on the public status page: the lead of its team, an admin or the owner.
 
         Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded as run during maintenance, which uptime leaves out, and no incident opens until then. An incident open since before the window still resolves when checks pass, and its checks still count in uptime: an outage that began before the window is still an outage. One opened by hand during the window stays open until it ends. After the window, an incident opens once checks made after it fail, as many in a row as always. After the deploy, send `null` to end it sooner.
+
+        A member of the monitor's team may set an end at most 24 hours after the window's start, `maintenance_started_at`, which moving the end keeps: renewing a window does not go past it. A later end needs the lead of the team, an admin or the owner. Anyone who may change the monitor may shorten or end any window. Nobody sets an end more than 92 days from now.
       summary: Change a monitor
       parameters:
       - in: path
@@ -1856,6 +1869,7 @@ paths:
                     last_checked_at: '2026-11-25T09:41:00Z'
                     next_check_at: '2026-11-25T09:42:00Z'
                     maintenance_until: null
+                    maintenance_started_at: null
                     latest_check:
                       checked_at: '2026-11-25T09:41:00Z'
                       outcome: up
@@ -1886,6 +1900,11 @@ paths:
                     maintenance_until:
                     - Must be in the future. Send null to end maintenance now.
                   summary: maintenance in the past
+                MaintenanceTooFar:
+                  value:
+                    maintenance_until:
+                    - Maintenance can end at most 92 days from now.
+                  summary: maintenance too far
                 PrivateAddress:
                   value:
                     url:
@@ -3162,7 +3181,18 @@ components:
             maintenance, which uptime leaves out, and no incident opens. An incident
             open since before the window still resolves when checks pass, and its
             checks still count in uptime. A time without an offset is UTC. null: no
-            maintenance.'
+            maintenance. A member of the monitor''s team may set an end at most 24
+            hours after the window''s start (`maintenance_started_at`), and shorten
+            or end any window; its lead, an admin or the owner, further; nobody more
+            than 92 days from now.'
+        maintenance_started_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: 'When the current or the last window began: set by the change
+            that opens one, kept by those that move its end. null: never in maintenance
+            since it was recorded.'
         latest_check:
           allOf:
           - $ref: '#/components/schemas/LatestCheck'
@@ -3178,6 +3208,7 @@ components:
       - is_public
       - last_checked_at
       - latest_check
+      - maintenance_started_at
       - maintenance_until
       - method
       - name
@@ -3291,7 +3322,10 @@ components:
             maintenance, which uptime leaves out, and no incident opens. An incident
             open since before the window still resolves when checks pass, and its
             checks still count in uptime. A time without an offset is UTC. null: no
-            maintenance.'
+            maintenance. A member of the monitor''s team may set an end at most 24
+            hours after the window''s start (`maintenance_started_at`), and shorten
+            or end any window; its lead, an admin or the owner, further; nobody more
+            than 92 days from now.'
         team_id:
           type: integer
           writeOnly: true
@@ -3410,7 +3444,10 @@ components:
             maintenance, which uptime leaves out, and no incident opens. An incident
             open since before the window still resolves when checks pass, and its
             checks still count in uptime. A time without an offset is UTC. null: no
-            maintenance.'
+            maintenance. A member of the monitor''s team may set an end at most 24
+            hours after the window''s start (`maintenance_started_at`), and shorten
+            or end any window; its lead, an admin or the owner, further; nobody more
+            than 92 days from now.'
     Ready:
       type: object
       description: Whether the process and what it needs answer.
