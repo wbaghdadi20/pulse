@@ -1,10 +1,12 @@
-from typing import TYPE_CHECKING
+from functools import cache
+from typing import TYPE_CHECKING, ClassVar
 
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
 
 from .models import Membership
+from .policy import Action, Actor, require
 from .tenancy import request_schema
 
 if TYPE_CHECKING:
@@ -36,3 +38,25 @@ def current_membership(request: Request) -> Membership:
     membership = getattr(request.auth, "membership", None)
     assert isinstance(membership, Membership)
     return membership
+
+
+def current_actor(request: Request) -> Actor:
+    """The caller as orgs/policy.py sees them. Their team roles are read when an
+    action first needs them, once per Actor: a view builds one per request."""
+    return Actor.of(current_membership(request))
+
+
+class _Allows(BasePermission):
+    action: ClassVar[Action]
+
+    def has_permission(self, request: Request, view: "APIView") -> bool:
+        require(current_actor(request), self.action)
+        return True
+
+
+@cache
+def Allows(action: Action) -> type[BasePermission]:
+    """The permission class of an organization action, named like one since it is
+    used as one: 403 role_not_allowed unless the caller's organization role allows
+    it. After IsMember, where `sensitive(Allows(...))` and the defaults put it."""
+    return type(f"Allows({action})", (_Allows,), {"action": action})
