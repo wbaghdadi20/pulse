@@ -1,8 +1,9 @@
 # 36. Who reads what inside an organization, and how every change is held to its action
 
-- Status: accepted, 2026-12-02. Decided by the owner. Built in part, amended
+- Status: accepted, 2026-12-02. Decided by the owner. Built, amended
   2026-12-02 ("No credentials in monitor URLs": the URL rule and `migrate_all`'s
-  preflight); "Roles and who may do what" builds the rest and records it there.
+  preflight) and 2026-12-02 ("Roles and who may do what": every member reads
+  every monitor, and every change is held to its action).
   Who reads what is question Q2 of the design, decided on
   2026-12-02: everyone in the organization reads everything in it. How a change
   is held to its action is an engineering choice.
@@ -335,3 +336,80 @@ with nothing to apply takes 6.8 s on them, so the preflight adds 1 to 3%.
   row of that app instead of a monitor; and if the list in `orgs` is edited more
   often than read, each app declares its own checks (the second option above).
 - Tokens found in query strings: as decided above.
+
+## Amended 2026-12-02: what "Roles and who may do what" built
+
+**Built.**
+
+- **V1.** `monitors.services._monitors(caller)` no longer filters: every member
+  reads every monitor of the organization, its uptime and its incidents, through
+  `get_monitor(pk, caller)` and `list_monitors(caller, team)`. `caller` is an
+  `orgs.policy.Actor` ([ADR 0035](0035-roles-in-two-scopes.md)), not a membership,
+  so an API key will read through the same function. Teams were already read by
+  every member (`teams.services.get_team`, `list_teams`). The per-team switch is
+  not built.
+- **Every change held to its action.** `create_monitor(actor, data)`
+  (`CREATE_MONITOR` on the body's team, `PUBLISH_MONITOR` when `is_public`),
+  `update_monitor(actor, monitor, changes)` (`CHANGE_MONITOR`; `PUBLISH_MONITOR`
+  when `is_public` changes or a public monitor is renamed; `SET_CONTACT` when the
+  contact changes, which no route does yet), `delete_monitor(actor, monitor)`
+  (`DELETE_MONITOR`), `check_monitor_now(actor, monitor)` (`CHECK_MONITOR`) and
+  `open_incident_by_hand(actor, monitor, cause, kind)` (`OPEN_INCIDENT`, and
+  `PUBLISH_MONITOR` on a public monitor). The scheduled check, `check_monitor`,
+  and `open_incident_for` take no actor. The views only hand the actor over
+  (`orgs.permissions.current_actor`).
+- **Answers.** A refused change is 403 `{"detail": "Your role does not allow
+  this.", "code": "role_not_allowed"}`, documented on each changing operation of
+  `docs/openapi.yaml`. A request is answered in this order: 404 for a monitor that
+  is not in this organization, 400 for an invalid body (on a create, an unknown
+  `team_id` included), then the role's 403.
+- **The guards.** `tests/orgs/test_every_route.py` calls every route as a fourth
+  caller, a member of acme in no team, who reads what the owner reads and gets 403
+  `role_not_allowed` on every unsafe method of every tenant route but
+  `READER_MAY_CHANGE`, empty today. `tests/orgs/test_route_actions.py` holds the
+  map of routes to actions (thirteen uses of five routes) and calls each as the
+  owner, an admin, a lead and a member of ERP, a lead of Payroll and a member in no
+  team, on an ERP monitor and on one in no team, public and private where it
+  matters, against the role table as `tests/orgs/test_policy.py` writes it out; a
+  changing route with no use in the map fails it. Measured on the whole suite:
+  removing the check of check-now fails 8 tests (2 in the tenancy test, 1 in
+  `test_route_actions.py`, 4 in `tests/monitors/test_monitors_of_another_team.py`,
+  1 in `tests/orgs/test_seed.py`); checking `DELETE` as a change fails 2
+  (`test_route_actions.py`, `test_seed.py`).
+
+**Choices made while building it.**
+
+What a change is judged on, when another one may be committed in between (a lead
+publishes the monitor while a team member renames it; later, an admin moves it to
+another team):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| The monitor as the view read it | nothing more | a team member can rename a monitor a lead published a moment ago, writing on the public page without `PUBLISH_MONITOR`; a change can be judged on a team the monitor has left |
+| A lock for opening an incident by hand only (the design) | the incident's race closed | the rename's stays open |
+| **Every change re-reads the monitor's team, name and `is_public` under a row lock** (chosen: update, delete, incident by hand) | each change is judged on what is committed, and waits for a change in progress | one query more per change; the row is locked until the change commits, so the tick's claim (`SKIP LOCKED`) skips that monitor for that instant and takes it at the next tick, as it already does while a plain `UPDATE` holds it |
+
+The lock is `FOR NO KEY UPDATE`, where the design says `FOR SHARE` for opening an
+incident: Django's ORM has no `FOR SHARE`, and `FOR NO KEY UPDATE` keeps a
+concurrent publish waiting just the same, while inserting the monitor's checks
+and incidents, whose foreign key takes `FOR KEY SHARE`, never waits for it. What
+it costs: two incidents opened by hand on one monitor at the same moment wait for
+each other, as they already do on `uq_one_open_incident_per_kind`; and a check
+finishing during a change waits for it to commit before it records
+`last_checked_at`, a few milliseconds.
+
+Check now re-reads nothing and takes no lock: the probe can take `timeout_s`, up
+to 30 seconds, and a lock held that long would keep every change to the monitor
+waiting. It is judged on the team the view read; checking a monitor that was
+moved to another team a moment before changes nothing about the monitor.
+
+The contact of a new monitor: `require_active_member` now answers the membership
+it checked, with its user and organization, in the same one query, and the new
+monitor's answer shows its contact without another query.
+
+**Deviations from the design.** The lock above. Nothing else.
+
+**When to revisit**, besides the signals above: a change that takes more than a
+moment while it holds the monitor's row (a write that calls out, say) would delay
+that monitor's check by one tick each time; then lock later, or re-read without a
+lock and compare before the `UPDATE`.

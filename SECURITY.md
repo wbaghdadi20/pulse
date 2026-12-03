@@ -162,7 +162,9 @@ alice GET -> 200
 open an incident), the body matches that of an unused id, and nothing changed
 afterwards. One test compares that list with the URL configuration, so a new
 `/monitors/<id>/...` route fails until it is covered. With the assignee filter
-removed, 15 of its 19 tests fail.
+removed, 15 of its 19 tests failed. Since roles (below) it is
+`tests/monitors/test_monitors_of_another_team.py`: every member reads a colleague's
+monitor, and a change outside the caller's roles is a 403.
 
 The public status page is the deliberate exception: it shows the monitors of every
 member of the organization, but only those with `is_public` set (default off), and nothing about the
@@ -175,12 +177,12 @@ a member of the organization gets 404 before any monitor is looked up, the same
 as an unknown slug. Inside one organization the filter above is by the caller's
 membership (`assignee_id`) instead of `owner_id`, and names are unique in the
 organization: a 409 tells a member that a colleague uses a name, and nothing
-outside it. `tests/orgs/test_tenancy.py`, `tests/monitors/test_assigned_to_another_member.py`,
+outside it. `tests/orgs/test_tenancy.py`, `tests/monitors/test_monitors_of_another_team.py`,
 [ADR 0026](docs/adr/0026-schema-per-tenant.md).
 
 **Since teams (2026-12-02).** The assignee is renamed the monitor's contact
-(`contact_id`), and the filter above is by it, until roles change who reads what.
-Teams are not filtered: every member of an organization reads every team of it,
+(`contact_id`); the filter above was by it until roles (below). Teams are not
+filtered: every member of an organization reads every team of it,
 `GET /t/<slug>/teams/` and `/t/<slug>/teams/<id>/`, which name everyone in a team
 by membership id and email. So a member learns the email of every colleague in a
 team, and that colleague's team and role in it; a separate organization is the
@@ -224,93 +226,115 @@ are JSON, never Django's HTML pages, except with `DEBUG` on: an unknown path, a
 refused request and an unhandled error then get Django's debug pages. An unknown
 slug is JSON either way.
 
-**Planned: who may do what inside an organization.** Decided by the project
-owner (the two scopes of roles on 2026-12-01, the rest on 2026-12-02) in [ADR 0034](docs/adr/0034-teams.md), [ADR 0035](docs/adr/0035-roles-in-two-scopes.md) and
-[ADR 0036](docs/adr/0036-visibility-inside-an-organization.md), not built:
-everything above this paragraph is how Pulse works today. The plan replaces "a
-member reaches only the monitors assigned to them" with teams and two kinds of
-role, an organization role (owner, admin, member) and a role in each team
-(lead, member). Built so far: the three organization roles, with at most one
-owner per organization enforced by Postgres (`uq_membership_one_owner`), and the
-role table, `orgs/policy.py`, which no route applies yet; every membership made
-through the API is still an owner, by sign-up.
+**Since roles (2026-12-02): who may do what inside an organization.** Decided by
+the project owner (the two scopes of roles on 2026-12-01, the rest on 2026-12-02)
+in [ADR 0034](docs/adr/0034-teams.md), [ADR 0035](docs/adr/0035-roles-in-two-scopes.md) and
+[ADR 0036](docs/adr/0036-visibility-inside-an-organization.md). "A member reaches
+only the monitors assigned to them" is replaced by two kinds of role: an
+organization role (owner, admin, member; one owner, `uq_membership_one_owner`) and
+a role in each team (lead, member).
 
 Who reads what: **every member reads everything in the organization**, its teams
 and their rosters (membership id, email, role) and every monitor with its URL,
-assertions, checks, counts and incidents. Every read goes through one function,
-so a per-team "members only" switch can be added later; it is not built. The
-organization stays the wall: another organization's rows are in another schema,
-and its ids answer 404 as today. A client whose staff must log in gets an
-organization of its own, never a team in the company's.
+assertions, checks, uptime and incidents. Every read goes through one function,
+`monitors.services._monitors(caller)`, so a per-team "members only" switch can be
+added later; it is not built. The organization stays the wall: another
+organization's rows are in another schema, and its ids answer 404 as before. A
+client whose staff must log in gets an organization of its own, never a team in
+the company's.
 
 Because every member reads every URL:
 
-- Built ahead of the rest, so that no credential is in a URL when every member
-  can read it: a monitor URL with a user name or password
-  (`https://user:password@host/`) is refused, and the release that brings the
-  rule migrates nothing while one is left (_Secrets_, _In a monitor's URL_). A
-  token in a query string cannot be told from an ordinary parameter, so it is
-  warned against, not refused.
+- Built first, so that no credential was in a URL when every member could read
+  it: a monitor URL with a user name or password (`https://user:password@host/`)
+  is refused, and the release that brought the rule migrated nothing while one
+  was left (_Secrets_, _In a monitor's URL_). A token in a query string cannot be
+  told from an ordinary parameter, so it is warned against, not refused.
 - Every credential field added later (headers, passwords for authenticated
   checks) is write-only: never returned (a `"set": true` marker instead), kept
   when an update sends `null`, never logged or sent in an alert, encrypted at
   rest, and no role can reveal it.
 
-Who may change what:
+Who may change what (the whole table, one row per action, is `orgs/policy.py`):
 
 | Who | May change |
 | --- | ---------- |
-| The owner | everything; alone: inviting, promoting, demoting or removing an admin, transferring ownership, deleting or restoring the organization |
-| An admin | everything else, in every team: teams, leads, members and invites, every monitor, moving a monitor to another team, the organization's destinations. With the owner, alone: the monitors in no team, which are the organization's |
-| A team's lead | the team's members (not its leads) and default thresholds; its monitors, including deleting, setting their contact, making one public, renaming a public one, opening an incident by hand on a public one, maintenance longer than 24 hours, and choosing and testing their alert destinations |
-| A team's member | the team's monitors: create, change (their thresholds and expected status included), check now, maintenance for up to 24 hours from the window's start, shortening or ending any window, an incident by hand on one that is not public, and, once built, acknowledging incidents |
-| A member in no team | nothing but stepping down as a monitor's contact, and their personal destinations |
+| The owner, an admin | every monitor, in every team and in none. Admins equal the owner until the owner's own actions are built (inviting or promoting an admin, transferring ownership, deleting the organization) |
+| A team's lead | the team's monitors: as its members, and also deleting one, making one public or private, renaming a public one, opening an incident by hand on a public one |
+| A team's member | the team's monitors: create, change (every field but `is_public`, and the name while public), check now, open an incident by hand on one that is not public |
+| A member in no team | nothing: in effect a viewer |
 
-- A refused change on a monitor the caller can read is 403 `{"detail": "Your
-  role does not allow this.", "code": "role_not_allowed"}`.
-- The attack of this section, changing a colleague's monitor by its id, stays
-  closed inside the services: every service that changes a monitor takes the
-  caller and checks its own action against the caller's roles before writing,
-  so a view can neither skip the check nor name the wrong action. The tenancy
-  test gains a fourth caller, a member of the organization in no team, who must
-  get 403 on every `POST`, `PUT`, `PATCH` and `DELETE` of every route under
-  `/t/<slug>/` except a written list (leaving a team, stepping down as a
-  monitor's contact, personal destinations); a per-role test built from a map
-  of routes to actions, on a team's monitor and on one in no team, fails a
-  route checked for the wrong action.
-- A monitor's `contact` (today's assignee, renamed) is the person to ask and
-  grants nothing: being a monitor's contact gives no right over it.
-- Maintenance as a way to silence a monitor. A `maintenance_until` years ahead
-  switches the monitor's incidents off as surely as deleting it. A team member
-  may set it at most 24 hours after the window's start, which is stored, so
-  moving the end forward every day stops there; a lead or above further; nobody
-  more than 92 days ahead (400), which also catches a mistyped year. The
-  24-hour limit stops mistakes, not a member set on silencing a monitor: the
-  role also lets them end the window and open another, or change its URL, its
-  interval or its expected status. What makes any such silence visible is the
-  audit entry (who, the window's start, the old end, the new end, once audit
-  recording is built), the public page, which shows `maintenance`, and
-  `?in_maintenance=true` for members. Built already: checks run during
-  maintenance are still stored, marked as such, and left out of uptime with
-  `maintenance_percent` shown next to it, so a long window cannot quietly raise
-  the figure, and a check made while an availability incident opened before the
-  window is open is not marked, so a window set during an outage does not hide
-  the rest of it ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md),
-  amended 2026-12-02).
-- Text on the public page. Only a lead or above makes a monitor public, renames
-  a public one or opens an incident by hand on one, and the page lists only the
-  incidents opened since a monitor was last made public, so a cause a team
-  member typed while it was private never reaches the page when it is
-  published.
-- Roles are read from the database on every request, as the membership is
-  today: a demoted lead loses the lead's powers from their next request.
-- Given away, on purpose: every member reads every monitor's URL and
-  assertions and every roster; a lead adds people by email and so learns
-  whether an email belongs to a member; a refused change confirms, inside the
-  organization only, that a monitor exists. The whole table, one row per
-  action, is in the design,
-  [docs/design/teams-roles-and-signals.md](docs/design/teams-roles-and-signals.md),
-  4.3 and 4.4.
+A monitor in no team is the organization's: only the owner and admins change it.
+
+**What I tried.** In acme, an owner, an admin, a lead and a member of ERP, a lead
+of Payroll and a member in no team, against a monitor of ERP and one in no team,
+public and private: every use of every route that changes something.
+
+**What happened before.** Nothing to try: every membership was an owner, and a
+member reached only the monitors whose contact they were.
+
+**The fix.** Every service that changes a monitor takes the caller (an `Actor`)
+and checks its own action against the caller's roles on the monitor's team
+before writing: `create_monitor`, `update_monitor`, `delete_monitor`,
+`check_monitor_now`, `open_incident_by_hand`. The action is bound to the
+operation inside the service, so a view can neither skip the check nor name the
+wrong action. A refused change on a monitor the caller can read is 403
+`{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`, after
+the 404 of a monitor that is not there and the 400 of an invalid body. A team
+action asked without its team falls back to the organization role, so the
+mistake refuses rather than allows. Roles are read from the database on every
+request, the team roles once per request and only when a member's change needs
+them: a demoted lead loses the lead's powers from their next request. Changing,
+deleting and opening an incident by hand re-read the monitor's team, name and
+`is_public` under a row lock, so a change committed meanwhile (a lead publishing
+it) is the one judged.
+
+**The tests.** `tests/orgs/test_policy.py` writes the role table out a second
+time and checks each cell. `tests/orgs/test_route_actions.py` calls each use of
+each changing route as the six callers above, on a team's monitor and on one in
+no team, public and private, against that table; a route that changes something
+and has no use there fails it, and so does a delete checked as a change. The
+tenancy test, `tests/orgs/test_every_route.py`, gains a fourth caller, a member
+of the organization in no team, who gets 403 `role_not_allowed` on every `POST`,
+`PUT`, `PATCH` and `DELETE` of every route under `/t/<slug>/`, except a written
+list (empty today; leaving a team, stepping down as a monitor's contact and
+personal destinations join it with their routes): a route added without any
+check fails it. With the check of check-now removed, 8 tests of the suite fail,
+in four files; with `DELETE` checked as a change, 2.
+
+Text on the public page. Only a lead or above makes a monitor public, renames a
+public one or opens an incident by hand on one, and the page lists only the
+incidents opened since a monitor was last made public (`monitors.public_since`),
+so a cause a team member typed while it was private never reaches the page when
+it is published. An incident opened by hand locks the monitor first, so a lead
+publishing it at the same moment waits, and the incident is older than
+`public_since`; published first, the team member is refused.
+`tests/monitors/test_public_since.py`, on two connections.
+
+Planned, not built: maintenance as a way to silence a monitor. A
+`maintenance_until` years ahead switches the monitor's incidents off as surely as
+deleting it, and any team member may set it today. A team member will set it at
+most 24 hours after the window's start, which is stored, so moving the end
+forward every day stops there; a lead or above further; nobody more than 92
+days ahead (400), which also catches a mistyped year. The 24-hour limit stops
+mistakes, not a member set on silencing a monitor: the role also lets them end
+the window and open another, or change its URL, its interval or its expected
+status. What makes any such silence visible is the audit entry (who, the
+window's start, the old end, the new end, once audit recording is built), the
+public page, which shows `maintenance`, and `?in_maintenance=true` for members.
+Built already: checks run during maintenance are stored, marked as such, and
+left out of uptime with `maintenance_percent` shown next to it, so a long window
+cannot quietly raise the figure, and a check made while an availability incident
+opened before the window is open is not marked, so a window set during an outage
+does not hide the rest of it
+([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md), amended
+2026-12-02).
+
+Given away, on purpose: every member reads every monitor's URL and assertions and
+every roster; a refused change confirms, inside the organization only, that a
+monitor exists; a monitor's `contact` (the assignee, renamed) is the person to
+ask and grants nothing. Later: a lead adds people by email and so learns whether
+an email belongs to a member.
 
 ## 3. Making Pulse call internal addresses (SSRF)
 
@@ -839,7 +863,7 @@ own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 ### In a monitor's URL
 
 A monitor's URL is not a secret. It is in every answer about the monitor, read by
-its contact today and by every member of the organization once roles arrive
+every member of the organization
 ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)), and it is in
 every dump.
 
@@ -933,9 +957,9 @@ A restore must not hand an organization's data or access to someone else
 | Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are the Limits task's |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
-| A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: its contact, and every member of the organization once roles arrive. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
+| A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: every member of the organization. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
-| Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve |
+| Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve; the body is judged before the role, so a member whose role refuses the change learns it too, from a `POST` or a `PATCH` |
 | An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go |
 | `api` is allow-listed, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. See [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | The API's docs are public | anyone can list every route, its fields and its errors, as the repository already shows; building the schema costs CPU, bounded by the rate limit ([ADR 0028](docs/adr/0028-api-documentation.md)) |
