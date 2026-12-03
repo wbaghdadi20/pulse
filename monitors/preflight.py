@@ -27,3 +27,19 @@ CREDENTIALS_IN_URLS = Check(
     problem="a user name or password in its URL",
     find=_credentials_in_urls,
 )
+
+
+def _expected_status_out_of_range(cursor: CursorWrapper) -> list[int]:
+    cursor.execute(
+        "SELECT id FROM monitors WHERE expected_status NOT BETWEEN 200 AND 599"
+        " ORDER BY id"
+    )
+    return [pk for (pk,) in cursor.fetchall()]
+
+
+# Validators allowed 100 to 599; no final answer is 1xx.
+EXPECTED_STATUS_OUT_OF_RANGE = Check(
+    migration=("monitors", "0023_expected_status_classes_and_codes"),
+    problem="an expected status outside 200 to 599",
+    find=_expected_status_out_of_range,
+)

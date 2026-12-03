@@ -8,14 +8,14 @@ from django.db.backends.signals import connection_created
 from django_tenants.signals import schema_pre_migration
 
 from core.db import lock_not_granted, time_out_lock_waits
-from monitors.preflight import CREDENTIALS_IN_URLS
+from monitors.preflight import CREDENTIALS_IN_URLS, EXPECTED_STATUS_OUT_OF_RANGE
 from orgs import preflight, services, template
 from orgs.errors import PreflightFailed
 from orgs.preflight import Refusal
 
 MIGRATE_LOCK_TIMEOUT_MS = 5000
 # A migration that refuses rows brings its check here (orgs/preflight.py).
-PREFLIGHT_CHECKS = (CREDENTIALS_IN_URLS,)
+PREFLIGHT_CHECKS = (CREDENTIALS_IN_URLS, EXPECTED_STATUS_OUT_OF_RANGE)
 
 
 def time_out_migration_lock_waits(
