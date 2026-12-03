@@ -357,8 +357,7 @@ It answers `{"count": 1, "next": null, "previous": null, "results": [...]}`, the
 organization's monitors.
 
 **A monitor's URL is not a secret.** Every member of the organization can read
-it, once roles arrive ("Roles and who may do what"; until then, the monitor's
-contact). A user name or password before the host (`https://user:password@host/`)
+it. A user name or password before the host (`https://user:password@host/`)
 answers 400 on `url`, on create and on a change; a token in the query string,
 which cannot be told from an ordinary parameter, must not be put there either. A
 target that can only be checked with credentials cannot be monitored yet
@@ -466,9 +465,8 @@ so another organization's teams are out of reach (_Database_).
 - **Every monitor answer carries `team` and `contact`**: `team` is
   `{"id": 3, "name": "ERP"}`, or `null` for the organization's own; `contact` is
   `{"id": <membership id>, "email"}`, the person to ask about the monitor, the
-  member who created it, or `null`. Until roles arrive ("Roles and who may do
-  what"), a member still reads and changes only the monitors whose contact they
-  are.
+  member who created it, or `null`. Being a monitor's contact gives no right
+  over it: who may change it depends on roles (_Roles_, below).
 - **Filtering**: `GET /t/<slug>/monitors/?team=3` lists that team's monitors,
   `?team=none` those in no team; the answer's `count` is how many there are. A
   value that is neither a team's id nor `none`, or an id that is no team here, is
@@ -497,6 +495,47 @@ docker compose exec api python manage.py shell -c 'from orgs.lookup import routa
 
 `routable("my-team")` finds the organization by its slug, and `activate()` puts
 the shell's connection in its schema, where `teams` is.
+
+### Roles
+
+Every member of an organization reads everything in it: every monitor with its
+checks, uptime and incidents, and every team with its people. Who may change what
+depends on two roles ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md),
+[ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)):
+
+- **In the organization** (`role` in `GET /t/<slug>/` and `GET /me/organizations`):
+  `owner`, one per organization, `admin` or `member`. The owner and admins may
+  change everything, in every team, without being in it.
+- **In each team a member is in** (`role` in `GET /t/<slug>/teams/<id>/`'s
+  roster): `lead` or `member`. A member's powers come from their teams only, and
+  add up: a lead of Payroll who is a member of ERP has a lead's powers on Payroll's
+  monitors and a member's on ERP's.
+
+On a monitor of a team:
+
+| Who | May |
+| --- | --- |
+| A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public |
+| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one |
+| The owner, an admin | all of it, on every team's monitors |
+| Anyone else in the organization | read them, nothing more |
+
+A monitor in no team (`"team": null`) is the organization's: only the owner and
+admins create, change, check now, delete or open an incident on it. A member in no
+team, as every new member is until added to one, reads everything and changes
+nothing. No call adds people to teams yet ("Team leads and team members"); `make
+seed` gives `acme` one account of each kind to try (_Shortcuts_).
+
+A change the caller's roles do not allow answers 403
+`{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`, after
+the 404 of a monitor that is not there and the 400 of an invalid body. Only a lead
+or above changes the text the status page shows (a public monitor's name, a cause
+typed by hand), and the page lists a monitor's incidents opened since it was last
+made public (_Status page_).
+
+Planned, not built: a team member may set `maintenance_until` at most 24 hours
+after the window's start, a lead or above further, nobody more than 92 days ahead
+(_Maintenance windows_).
 
 ### Incidents and flap protection
 
@@ -1140,8 +1179,10 @@ again: no rows either, and one check where there had been six.
 `GET /t/<slug>/status` is public: no login. For each of the organization's monitors
 with `is_public` set, whatever its team or contact, it returns `state` (`down` while an incident is open, otherwise `up`),
 `uptime_percent` (checks run during maintenance left out), `maintenance_percent`
-and `p95_latency_ms` over the last 90 days, and its three latest
-incidents. It never returns a monitor's URL, team or contact, and a private monitor is
+and `p95_latency_ms` over the last 90 days, and its three latest incidents opened
+since it was last made public: an incident opened while it was private, whose
+cause a team member may have typed, is never listed, and still makes it `down`
+while it is open. It never returns a monitor's URL, team or contact, and a private monitor is
 not on it at all. Two more values of `state`, `degraded` while a monitor's latency
 incident is open and `maintenance` during a maintenance window, are planned and not
 built ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)): a page that
@@ -1885,6 +1926,10 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   minutes, and the token came from a refresh, or from a login or a `/reauth`
   longer ago.
   `POST /reauth` with the password, then send it again with the new token.
+- **403 `role_not_allowed`** on a monitor you can read: your roles do not allow
+  this change on it. `GET /t/<slug>/` gives your organization role, the monitor's
+  `team` its team, and `GET /t/<slug>/teams/<id>/` your role there; a monitor
+  with `"team": null` is changed by the owner and admins only (_Roles_).
 - **`password authentication failed for user`**: Postgres only applies `POSTGRES_PASSWORD`
   when its data volume is first created. If you changed the password in `.env` later,
   reset the database with `docker compose down -v` (deletes all data), then

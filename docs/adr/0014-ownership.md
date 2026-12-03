@@ -1,6 +1,6 @@
 # 14. A monitor is looked up together with its owner
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-11-24 (Tenancy, "Requests and the tenancy test") and 2026-12-02 (Teams, "Teams and the monitors they own"); a change accepted 2026-12-02, planned (every member reads every monitor, ADR 0036)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-11-24 (Tenancy, "Requests and the tenancy test"), 2026-12-02 (Teams, "Teams and the monitors they own") and 2026-12-02 (Roles, "Roles and who may do what": every member reads every monitor, ADR 0036; built)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -148,3 +148,31 @@ filter costs nothing more than before, and the routes stay as they are.
 When to revisit: when "Roles and who may do what" is built: every member then reads
 every monitor ([ADR 0036](0036-visibility-inside-an-organization.md)), as the
 planned note above says, and this filter goes.
+
+## Amended 2026-12-02 (Roles, "Roles and who may do what")
+
+Built: the change accepted above ([ADR 0036](0036-visibility-inside-an-organization.md),
+its amendment of the same day). Who sees what is no longer this ADR's rule.
+
+- `_monitors(caller)` no longer filters: every member of the organization reads
+  every monitor, its uptime and its incidents, through `get_monitor(pk, caller)`
+  and `list_monitors(caller)`, where `caller` is now an `orgs.policy.Actor`. It
+  stays the one read, so a per-team "members only" switch is one filter there.
+- The owner is no longer in the query, so the query no longer guards changes:
+  every service that changes a monitor checks the caller's role for its own
+  action on the monitor's team (ADR 0035, 0036). A colleague's monitor answers 200
+  to a read and 403 `role_not_allowed` to a refused change, no longer 404; 404
+  stays for an id that is not in this organization's schema.
+- `tests/monitors/test_assigned_to_another_member.py` is
+  `tests/monitors/test_monitors_of_another_team.py`: reads 200 for every member,
+  changes 403 outside the caller's team, and the same list of routes by id,
+  compared with the URL configuration.
+
+What this ADR chose, a filter in the query instead of a check per view, is kept
+for the reason it gave: no view compares roles. The check moved from the query
+into each write service, where the action is named once; the options are in
+ADR 0036.
+
+When to revisit: when the per-team switch is built (a monitor of a team closed to
+the caller answers 404 again), the filter returns to `_monitors(caller)`, and this
+ADR's rule with it, for those teams.
