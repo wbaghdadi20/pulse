@@ -46,7 +46,15 @@ def test_a_new_organizations_schema_matches_the_template():
 
     assert cloned == template
     names = {name for _, name, *_ in cloned["constraints"]}
-    assert {"uq_monitor_name", "uq_alert_incident_kind"} <= names
+    assert {
+        "uq_monitor_name",
+        "uq_alert_incident_kind",
+        "uq_team_member",
+        "ck_team_name_trimmed",
+        "ck_team_member_role",
+    } <= names
+    indexes = {name for _, name, _ in cloned["indexes"]}
+    assert "uq_team_name" in indexes
 
 
 def test_constraint_names_are_restored_after_the_clone():

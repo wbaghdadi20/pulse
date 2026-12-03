@@ -1,0 +1,68 @@
+"""Teams inside an organization, in its schema like its monitors (docs/adr/0026)."""
+
+from django.db import models
+from django.db.models import Q
+from django.db.models.functions import Lower
+
+NAME_MAX_LENGTH = 100
+
+
+class TeamRole(models.TextChoices):
+    LEAD = "lead"
+    MEMBER = "member"
+
+
+class Team(models.Model):
+    name = models.CharField(max_length=NAME_MAX_LENGTH)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "teams"
+        constraints = [
+            # On an expression, so a unique index: a clone keeps its name, where it
+            # renames plain UNIQUE constraints (orgs/template.py).
+            models.UniqueConstraint(Lower("name"), name="uq_team_name"),
+            # Whitespace as Postgres's \s sees it, where btrim() takes spaces only.
+            models.CheckConstraint(
+                condition=~Q(name="") & ~Q(name__regex=r"^\s|\s$"),
+                name="ck_team_name_trimmed",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class TeamMember(models.Model):
+    # No single-column index: uq_team_member below starts with team_id.
+    team = models.ForeignKey(
+        Team, on_delete=models.DB_CASCADE, related_name="members", db_index=False
+    )
+    # A public.memberships id. No database constraint across schemas: the services
+    # that store one check it (docs/adr/0026).
+    membership = models.ForeignKey(
+        "orgs.Membership",
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        db_index=False,
+        related_name="team_memberships",
+    )
+    role = models.CharField(max_length=16, choices=TeamRole.choices)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "team_members"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team", "membership"], name="uq_team_member"
+            ),
+            models.CheckConstraint(
+                condition=Q(role__in=TeamRole.values), name="ck_team_member_role"
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["membership"], name="team_members_membership_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.membership_id} in {self.team_id} as {self.role}"

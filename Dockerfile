@@ -49,6 +49,7 @@ COPY config/ config/
 COPY core/ core/
 COPY monitors/ monitors/
 COPY orgs/ orgs/
+COPY teams/ teams/
 
 # Swagger UI's files into /static, not ReDoc's, with placeholder settings (docs/adr/0019).
 RUN DJANGO_SECRET_KEY=collectstatic POSTGRES_DB=collectstatic POSTGRES_USER=collectstatic \

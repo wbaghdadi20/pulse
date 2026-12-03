@@ -53,7 +53,7 @@ SHARED_APPS = [
     "accounts",
     "orgs",
 ]
-TENANT_APPS = ["monitors"]
+TENANT_APPS = ["monitors", "teams"]
 INSTALLED_APPS = SHARED_APPS + [app for app in TENANT_APPS if app not in SHARED_APPS]
 
 TENANT_MODEL = "orgs.Organization"
