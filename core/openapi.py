@@ -220,6 +220,17 @@ def offset_parameter(order: str) -> OpenApiParameter:
 TOKEN_PARAMETERS = [WWW_AUTHENTICATE, RETRY_AFTER]
 TOKEN_ERRORS = {401: UNAUTHORIZED, 429: THROTTLED}
 
+# The two 403s an action can answer: the caller's roles do not allow it, or it needs
+# a password typed recently.
+ROLE_NOT_ALLOWED = ("Your role does not allow this.", "role_not_allowed")
+REAUTH_REQUIRED = ("Confirm your password.", "reauth_required")
+REAUTH_REQUIRED_TEXT = (
+    "This action needs your password typed in the last 5 minutes: at a login, or "
+    "with `POST /reauth`, which answers a token that does. A token from "
+    "`POST /token/refresh` never does. Confirm, then send the action again with "
+    "the new token."
+)
+
 
 # /health and /ready, the two endpoints of core itself.
 

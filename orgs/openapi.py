@@ -1,11 +1,22 @@
-"""The OpenAPI description of /me/organizations and /t/<slug>/."""
+"""The OpenAPI description of /me/organizations, /t/<slug>/, and its invites."""
 
-from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema
+from drf_spectacular.utils import (
+    OpenApiExample,
+    OpenApiParameter,
+    OpenApiResponse,
+    extend_schema,
+)
 
 from core import openapi
 
 from . import slugs
-from .serializers import MembershipSerializer, OrganizationSerializer
+from .serializers import (
+    InviteCreateSerializer,
+    InvitePageSerializer,
+    MembershipSerializer,
+    NewInviteSerializer,
+    OrganizationSerializer,
+)
 
 SAME_404 = (
     "No such organization, or the caller is not a member of it: both answer the "
@@ -84,4 +95,146 @@ organization_retrieve = extend_schema(
     parameters=TENANT_PARAMETERS,
     responses={200: OrganizationSerializer, **TENANT_ERRORS},
     examples=[OpenApiExample("Acme", response_only=True, value=ACME)],
+)
+
+
+ROLE_NOT_ALLOWED = openapi.coded_error(
+    "Your role here does not allow this.",
+    role_not_allowed=openapi.ROLE_NOT_ALLOWED,
+)
+# An action that checks a role, then asks for the password.
+ROLE_OR_REAUTH = openapi.coded_error(
+    "`role_not_allowed`: your role here does not allow this; confirming the "
+    "password would not help. `reauth_required`: " + openapi.REAUTH_REQUIRED_TEXT,
+    role_not_allowed=openapi.ROLE_NOT_ALLOWED,
+    reauth_required=openapi.REAUTH_REQUIRED,
+)
+ALREADY_A_MEMBER = "Already an active member of this organization."
+PEOPLE_NO_STORE = openapi.response_header(
+    "Cache-Control", "`no-store`: no cache keeps these people's emails.", 200
+)
+
+INVITE_ID = OpenApiParameter(
+    "id",
+    int,
+    OpenApiParameter.PATH,
+    description="The invite's `id`, from `GET /t/<slug>/invites/`.",
+    examples=[OpenApiExample("7", value=7)],
+)
+
+NEW_DEV_INVITE = {
+    "id": 7,
+    "email": "new.dev@acme.example",
+    "role": "member",
+    "created_at": "2026-12-03T09:00:00Z",
+    "expires_at": "2026-12-10T09:00:00Z",
+}
+
+invites_list = extend_schema(
+    operation_id="invites_list",
+    summary="List the pending invites",
+    description=(
+        "The invites of this organization that still work: not used, revoked or "
+        "expired. Newest first. Never their tokens: those were shown once, to "
+        "whoever made each invite. For the owner and admins."
+    ),
+    tags=["organizations"],
+    parameters=[
+        PEOPLE_NO_STORE,
+        *TENANT_PARAMETERS,
+        openapi.limit_parameter("Invites"),
+        openapi.offset_parameter("newest first"),
+    ],
+    responses={200: InvitePageSerializer, 403: ROLE_NOT_ALLOWED, **TENANT_ERRORS},
+    examples=[
+        OpenApiExample(
+            "One, made by the owner",
+            response_only=True,
+            value={
+                "count": 1,
+                "next": None,
+                "previous": None,
+                "results": [{**NEW_DEV_INVITE, "created_by": "owner@acme.example"}],
+            },
+        ),
+    ],
+)
+
+invites_create = extend_schema(
+    operation_id="invites_create",
+    summary="Invite someone",
+    description=(
+        "Makes a one-time invite for this email and role, and answers its `token`, "
+        "this once: Pulse sends no email and keeps only a hash. Hand the token to "
+        "the invitee yourself. Someone new signs up with it (`POST /signup` with "
+        "`invite_token`); someone with an account accepts it (`POST "
+        "/invites/accept`). It works once, for 7 days, and only for an account with "
+        "this email.\n\n"
+        "The answer is the same whether or not the email has an account. Inviting a "
+        "`member`: the owner and admins. Inviting an `admin`: the owner only, with "
+        "the password typed in the last 5 minutes. An email that is an active "
+        "member here already: `409`. Several invites for one email may be pending; "
+        "the first one used joins, the others then answer `409`. A new member is in "
+        "no team: a lead or an admin adds them to one."
+    ),
+    tags=["organizations"],
+    parameters=[
+        openapi.response_header(
+            "Cache-Control", "`no-store`: no cache keeps the token.", 201
+        ),
+        *TENANT_PARAMETERS,
+    ],
+    request=InviteCreateSerializer,
+    responses={
+        201: NewInviteSerializer,
+        400: openapi.field_errors(
+            "The email or the role is missing or refused; `owner` among them: "
+            "ownership moves only by a transfer.",
+            bad_email={"email": ["Enter a valid email address."]},
+            owner={"role": ['"owner" is not a valid choice.']},
+        ),
+        403: ROLE_OR_REAUTH,
+        409: openapi.error(
+            "The email is an active member of this organization already.",
+            member=ALREADY_A_MEMBER,
+        ),
+        **TENANT_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "A new developer, as a member",
+            request_only=True,
+            value={"email": "new.dev@acme.example", "role": "member"},
+        ),
+        OpenApiExample(
+            "A new developer, as a member",
+            response_only=True,
+            status_codes=[201],
+            value={**NEW_DEV_INVITE, "token": "k9Vb..."},
+        ),
+    ],
+)
+
+invites_destroy = extend_schema(
+    operation_id="invites_destroy",
+    summary="Revoke an invite",
+    description=(
+        "The invite stops working at once. An invite to be a member: the owner and "
+        "admins. An invite to be an admin: the owner only. An invite that is used, "
+        "revoked, expired, unknown or of another organization: `404`. No body."
+    ),
+    tags=["organizations"],
+    parameters=[*TENANT_PARAMETERS, INVITE_ID],
+    request=None,
+    responses={
+        204: OpenApiResponse(description="Revoked. No body."),
+        403: ROLE_NOT_ALLOWED,
+        **openapi.TOKEN_ERRORS,
+        404: openapi.error(
+            f"{SAME_404} Or no invite of this organization with this id is pending: "
+            "used, revoked, expired and unknown answer the same.",
+            no_organization="Not found.",
+            no_invite="Invite 7 not found.",
+        ),
+    },
 )

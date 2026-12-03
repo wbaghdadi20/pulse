@@ -294,6 +294,7 @@ SPECTACULAR_SETTINGS = {
         "CheckOutcomeEnum": "monitors.models.CheckOutcome",
         "ReadyCheckEnum": ["ok", "failed"],
         "RoleEnum": "orgs.models.MembershipRole",
+        "AdminOrMemberEnum": "orgs.models.INVITE_ROLES",
         "TeamRoleEnum": "teams.models.TeamRole",
     },
     # A reload forgets the token pasted into Authorize.

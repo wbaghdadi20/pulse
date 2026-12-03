@@ -1,8 +1,9 @@
 """The tenancy test. Every tenant route, with every method it allows, is called as an
 active member of acme, as a member of globex only, and as a person in no
 organization: only the member gets anything but 404, and the status API answers all
-three. A fourth caller, a member of acme in no team, reads what the member reads and
-gets 403 on every unsafe method but those in READER_MAY_CHANGE (docs/adr/0036).
+three. A fourth caller, a member of acme in no team, reads what the member reads but
+READER_MAY_NOT_READ and gets 403 on every unsafe method but those in
+READER_MAY_CHANGE (docs/adr/0036).
 Every public route is called by the same callers, and no answer shows another
 organization's slug, name, members or monitors. Every call comes from a page on
 another website, and only the status API answers it with CORS headers.
@@ -30,8 +31,8 @@ from rest_framework.views import APIView
 from accounts import services as accounts
 from accounts.models import Session, User
 from monitors.models import Incident, Monitor
-from orgs import middleware
-from orgs.models import Membership, Organization
+from orgs import invites, middleware
+from orgs.models import Invite, Membership, Organization
 from orgs.tenancy import current_schema, request_schema
 from teams.models import Team, TeamRole
 from tests.conftest import (
@@ -51,6 +52,12 @@ UNSAFE = {"post", "put", "patch", "delete"}
 # as a monitor's contact, personal destinations. Each added by the work that builds
 # it, with its route.
 READER_MAY_CHANGE: set[tuple[str, str]] = set()
+# Safe tenant routes a member in no team may not call: the organization's people,
+# the owner's and admins' to see.
+READER_MAY_NOT_READ = {
+    ("invite-list", "get"),
+    ("invite-list", "head"),
+}
 REFUSED = {"detail": "Your role does not allow this.", "code": "role_not_allowed"}
 NOT_FOUND = {"detail": "Not found."}
 PASSWORD = "a long passphrase for the tenancy test"
@@ -79,6 +86,12 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("organization", "get"): Case(200),
     ("organization", "head"): Case(200),
     ("organization", "options"): Case(200),
+    ("invite-list", "get"): Case(200),
+    ("invite-list", "head"): Case(200),
+    ("invite-list", "options"): Case(200),
+    ("invite-list", "post"): Case(201, {"email": "new@example.com", "role": "admin"}),
+    ("invite-detail", "delete"): Case(204),
+    ("invite-detail", "options"): Case(200),
     ("monitor-list", "get"): Case(200),
     ("monitor-list", "head"): Case(200),
     ("monitor-list", "options"): Case(200),
@@ -163,6 +176,7 @@ class Rows:
     monitor: Monitor
     incident: Incident
     team: Team
+    invite: Invite
     # The member's session: someone else's to the other callers, so theirs is a 404.
     member_session: uuid.UUID
     # Per organization: strings only its own members may see.
@@ -174,6 +188,7 @@ class Rows:
 FILLERS: dict[str, Callable[[Rows], Any]] = {
     "pk": lambda rows: rows.monitor.pk,
     "team-detail pk": lambda rows: rows.team.pk,
+    "invite-detail pk": lambda rows: rows.invite.pk,
     "session_id": lambda rows: rows.member_session,
 }
 
@@ -225,6 +240,9 @@ def rows(callers, acme, globex, fake_check) -> Rows:
     incident = Incident.objects.create(
         monitor=monitor, cause="acme-outage", resolved_at=timezone.now()
     )
+    invite = invites.create_invite(
+        member, "acme-invitee@example.com", Membership.Role.MEMBER, recent_password=True
+    ).invite
     with globex:
         theirs = Membership.objects.get(organization=globex)
         create_team("globex-payroll", {theirs: TeamRole.LEAD})
@@ -233,6 +251,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         monitor,
         incident,
         team,
+        invite,
         Session.objects.get(user__email="member@example.com").pk,
         secrets={
             "acme": {
@@ -242,6 +261,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
                 "acme-web",
                 "acme-outage",
                 "acme-erp",
+                "acme-invitee@example.com",
             },
             "globex": {
                 "globex",
@@ -397,6 +417,8 @@ def expected_by(
         return 404
     if method in UNSAFE and (name, method) not in READER_MAY_CHANGE:
         return 403
+    if (name, method) in READER_MAY_NOT_READ:
+        return 403
     return case.member
 
 
@@ -439,7 +461,7 @@ def problems_with(
                 problems.append(f"{gets} sends {cors}")
             if response.status_code != expected:
                 problems.append(f"{gets}: {response.status_code}, not {expected}")
-            elif expected == 403 and response.json() != REFUSED:
+            elif expected == 403 and method != "head" and response.json() != REFUSED:
                 problems.append(f"{gets}: {response.json()}, not {REFUSED}")
             elif expected == 404 and method != "head" and response.json() != NOT_FOUND:
                 problems.append(f"{gets}: {response.json()}, not {NOT_FOUND}")

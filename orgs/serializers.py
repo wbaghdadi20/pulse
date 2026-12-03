@@ -2,7 +2,7 @@ from typing import Any
 
 from rest_framework import serializers
 
-from .models import Membership
+from .models import INVITE_ROLES, Invite, Membership
 from .tenancy import current_schema
 
 
@@ -71,3 +71,67 @@ class OrganizationSerializer(MembershipSerializer):
     class Meta(MembershipSerializer.Meta):
         fields = [*MembershipSerializer.Meta.fields, "created_at"]
         read_only_fields: list[Any] = fields
+
+
+INVITE_ROLE_HELP = (
+    "`admin`: changes everything in every team, and invites members; inviting an "
+    "admin is the owner's. `member`: reads everything, and changes the monitors of "
+    "the teams a lead or an admin adds them to; in no team at first."
+)
+
+
+class InviteCreateSerializer(serializers.Serializer[Any]):
+    """Who to invite, and as what."""
+
+    email = serializers.EmailField(
+        max_length=254,
+        help_text="The invitee's email: their account must have exactly this one, "
+        "in any case.",
+    )
+    role = serializers.ChoiceField(choices=INVITE_ROLES, help_text=INVITE_ROLE_HELP)
+
+
+class InviteSerializer(serializers.ModelSerializer[Invite]):
+    """A pending invite: not used, revoked or expired. Never its token."""
+
+    created_by = serializers.EmailField(
+        source="created_by.email",
+        allow_null=True,
+        read_only=True,
+        help_text="Who made it; null once that account is gone.",
+    )
+
+    class Meta:
+        model = Invite
+        fields = ["id", "email", "role", "created_at", "expires_at", "created_by"]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            "id": {"help_text": "Revokes it: `DELETE /t/<slug>/invites/<id>/`."},
+            "role": {"help_text": "What joining by it makes you."},
+            "expires_at": {"help_text": "7 days after it was made."},
+        }
+
+
+class NewInviteSerializer(serializers.Serializer[Any]):
+    """The invite just made, and its token: shown in this answer only."""
+
+    id = serializers.IntegerField(source="invite.id")
+    email = serializers.EmailField(source="invite.email")
+    role = serializers.ChoiceField(source="invite.role", choices=INVITE_ROLES)
+    token = serializers.CharField(
+        help_text="Hand it to the invitee yourself: Pulse sends no email and keeps "
+        "only its hash, so it cannot be shown again. It works once, for 7 days, for "
+        "this email only."
+    )
+    created_at = serializers.DateTimeField(source="invite.created_at")
+    expires_at = serializers.DateTimeField(source="invite.expires_at")
+
+
+# DRF's LimitOffsetPagination, for GET /t/<slug>/invites/.
+class InvitePageSerializer(serializers.Serializer[Any]):
+    """A page of pending invites, newest first."""
+
+    count = serializers.IntegerField(help_text="How many there are in all.")
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = InviteSerializer(many=True)
