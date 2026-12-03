@@ -19,7 +19,9 @@ accepted on 2026-12-02; the whole design in
 In their diagrams a dashed border marks what is new. Everything outside them
 describes Pulse as it runs today, teams included: the `teams` app, a monitor's
 team and contact, and reading teams are built (ADR 0034), and so are a check's
-outcome and the checks run during maintenance (ADR 0037, in part).
+outcome and the checks run during maintenance (ADR 0037, in part), and the three
+organization roles and the role table of `orgs/policy.py` (ADR 0035), which no
+route applies yet.
 
 ## Level 1: system context
 
@@ -513,7 +515,7 @@ flowchart TB
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
-        policy["<b>orgs/policy.py</b><br/>Planned: the role table in two scopes,<br/>organization and team; allows, require.<br/>RoleNotAllowed is a 403"]
+        policy["<b>orgs/policy.py</b><br/>The role table in two scopes, organization<br/>and team; Actor, allows, require.<br/>RoleNotAllowed is a 403. Planned:<br/>every monitor write checked by it"]
         members["<b>orgs/members.py</b><br/>Memberships: active_membership,<br/>require_active_member"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team. Planned: create,<br/>rename and delete teams; add a member<br/>by email, change a role, remove, leave"]
         services["<b>monitors/services.py</b><br/>Planned: every write service takes the<br/>actor and checks its action;<br/>evaluate_incidents runs two rules"]
@@ -553,11 +555,11 @@ flowchart TB
     class policy,thresholds,breakdown planned
 ```
 
-| Rule (planned)                                               | Kept by                                              |
+| Rule (planned, except where it says built)                   | Kept by                                              |
 | ------------------------------------------------------------ | ---------------------------------------------------- |
-| Only `orgs/policy.py` decides by role                        | one mapping per scope; `tests/orgs/test_policy.py` writes the table out again, one test per cell; a test fails for an action without a scope |
+| Only `orgs/policy.py` decides by role (built)                | one mapping per scope; `tests/orgs/test_policy.py` writes the table out again, one test per cell; a test fails for an action without a scope |
 | A change reaches a monitor only after its own action is checked | every write service (`update_monitor`, `delete_monitor`, `check_monitor_now`, `open_incident_by_hand`, `move_monitor`, `create_monitor`) takes the actor and calls `policy.require` for its action before writing; the tenancy test gains a member in no team, who gets 403 on every unsafe method of every route under `/t/<slug>/` but a written list; a per-role test built from the map of routes to actions catches a wrong action |
-| A team action checked without its team fails closed          | `require` then falls back to the organization table: for a member, a 403 |
+| A team action checked without its team fails closed (built)  | `require` then falls back to the organization table: for a member, a 403 |
 | `verdict.judge` still has no I/O                             | it takes the threshold as well, resolved by `thresholds.degraded_latency` from the monitor already loaded with its team |
 | A team membership's membership id is an active member here   | `teams.services` checks it under the organization's row lock; removal deletes the person's team rows in the same transaction; `team_member_problems()` after every lifecycle test |
 | A monitor in no team is changed by the owner and admins only | every action on it is checked with no team, so the organization table decides; the per-role test includes such a monitor |
@@ -645,7 +647,7 @@ erDiagram
         bigint id PK
         bigint user_id FK "nullable, SET NULL"
         bigint organization_id FK
-        varchar role "owner"
+        varchar role "owner, admin or member; one owner"
         timestamptz created_at
     }
     TEAM {
@@ -725,6 +727,7 @@ erDiagram
 | `users`     | `ck_user_email_lowercase` check `email = lower(email)`                       | one account per address whatever its case      |
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
+| `memberships` | `ck_membership_role` check `owner`, `admin` or `member`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner (sign-up makes the first; at least one is the services' to keep) |
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; index on `(session_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
@@ -765,15 +768,10 @@ included, which are built.
 
 ```mermaid
 erDiagram
-    ORGANIZATION ||--o{ MEMBERSHIP : "has"
     TEAM |o--o{ MONITOR : "owns, or none"
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
     MONITOR ||--o{ INCIDENT : "has"
 
-    MEMBERSHIP {
-        bigint id PK
-        varchar role "owner, admin or member; one owner"
-    }
     TEAM {
         bigint id PK
         int degraded_latency_ms "nullable: the team's slow-response default"
@@ -799,7 +797,6 @@ erDiagram
 
 | Table          | Index or constraint (planned)                                                  | Serves                                         |
 | -------------- | ------------------------------------------------------------------------------ | ---------------------------------------------- |
-| `memberships`  | `ck_membership_role`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner, the services keeping at least one |
 | `teams`        | `ck_team_degraded_latency_range` (1 to 29,999)                                 | a team default no writer can set out of range  |
 | `monitors`     | `ck_monitor_status_classes_valid`, `ck_monitor_status_codes_valid` (at most 20), `ck_monitor_expects_a_status`, `ck_monitor_degraded_below_timeout` | only allowed classes and codes, at least one; a threshold below `timeout_s` × 1,000 |
 | `incidents`    | `ck_incident_kind`                                                             | `availability` or `latency`, nothing else      |
@@ -1536,7 +1533,7 @@ table after them lists every record.
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
 | [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
-| [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, not built: roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
+| [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built in part (amended 2026-12-02: the three organization roles, one owner, and the role table with its Actor, not yet applied to any route): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built in part (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
 | [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built in part (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime |
 | [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, not built: a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance`; status codes, causes and outcomes kept per hour for 91 days, read with `other` and names from `http.HTTPStatus` |

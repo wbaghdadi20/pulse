@@ -803,6 +803,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | An organization's schema is named after its id, and is no other's | `ck_organization_schema_name_is_id` (check: `org_` and the id, or `public`), `uq_organization_schema_name` (unique) | 500, logged at ERROR: ids and schemas disagree |
 | One public id per organization | `uq_organization_public_id` (unique)                                                    | 500             |
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
+| A membership's role is `owner`, `admin` or `member`, and an organization has one owner at most | `ck_membership_role` (check), `uq_membership_one_owner` (partial unique index on `organization_id` `WHERE role = 'owner'`) | no endpoint gives a role yet: sign-up makes the owner |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
 | Team names are unique in an organization, ignoring case | `uq_team_name` (unique index on `lower(name)`, in each organization's schema) | no endpoint creates a team yet |
 | A team name has no whitespace around it and is not empty | `ck_team_name_trimmed` (check)                                                | no endpoint creates a team yet |
@@ -1706,6 +1707,17 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   `column "owner_id" ... contains null values`): the user model changed and
   monitors now need an owner, so a database from before D8 cannot be migrated.
   Reset it with `docker compose down -v`, start the stack and run `migrate_all`.
+- **`migrate_all` stops at `orgs.0007_membership_roles`** with `could not create
+  unique index "uq_membership_one_owner"`: an organization has two owners, which
+  only the load-test seed of before roles made (LOADTEST.md: seed that database
+  again). Elsewhere, `make psql`, then
+  `SELECT o.slug, m.id, m.user_id FROM memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.role = 'owner' AND m.organization_id IN (SELECT organization_id FROM memberships WHERE role = 'owner' GROUP BY 1 HAVING count(*) > 1);`
+  lists each such organization's owners by slug, membership id and account id;
+  keep its real owner, and make each other one an admin with
+  `UPDATE memberships SET role = 'admin' WHERE id = <membership id>;`, then
+  `make migrate` again. The index is created in
+  `public` before any organization's schema is migrated, so nothing else has
+  changed.
 - **A monitor's `interval_s` is higher after `make migrate`**: its `timeout_s` was not
   below it, so `monitors.0013` set it to `timeout_s + 1`. The old value is only in
   that command's output, one line per monitor: save it. A PATCH of both fields sets
