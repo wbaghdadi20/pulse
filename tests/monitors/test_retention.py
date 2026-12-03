@@ -1,7 +1,9 @@
 """Data retention: hours summed up into check_hours, raw checks deleted after their
 keep, and uptime that still adds up once they are gone."""
 
+from collections import Counter
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from django.db import connection
@@ -9,7 +11,7 @@ from django.db.models import Q
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
@@ -112,6 +114,108 @@ def test_rolling_the_same_hour_up_twice_gives_the_same_counts(monitor, monkeypat
     retention.roll_up(NOW)
 
     assert outcome_counts(monitor) == [(2, 1, 1, 1, 0, 1)]
+
+
+def add_answer(
+    monitor: Monitor,
+    at: datetime,
+    *,
+    code: int | None,
+    cause: str | None = None,
+    outcome: str = "up",
+    latency_ms: int = 100,
+) -> Check:
+    """A check with this status code; down whenever it has a cause."""
+    return Check.objects.create(
+        monitor=monitor,
+        checked_at=at,
+        outcome="down" if cause else outcome,
+        status_code=code,
+        latency_ms=latency_ms,
+        error_type=cause,
+    )
+
+
+def breakdown_of(monitor: Monitor) -> list[tuple[dict[str, int], ...]]:
+    return list(
+        CheckHour.objects.filter(monitor=monitor)
+        .order_by("hour")
+        .values_list("status_counts", "error_counts", "passing_latency_buckets")
+    )
+
+
+def test_an_hour_counts_each_code_each_cause_and_the_latencies_of_correct_answers(
+    monitor,
+):
+    answers: list[dict[str, Any]] = [
+        {"code": 200, "latency_ms": 100},
+        {"code": 200, "latency_ms": 101},
+        {"code": 200, "latency_ms": 900, "outcome": "degraded"},
+        {"code": 503, "cause": "wrong_status", "latency_ms": 40},
+        {"code": 503, "cause": "wrong_status", "latency_ms": 41},
+        {"code": 999, "cause": "wrong_status", "latency_ms": 30},
+        {"code": None, "cause": "timeout", "latency_ms": 5000},
+        {"code": 200, "cause": "timeout", "latency_ms": 6000},  # after timeout_s
+    ]
+    for minute, answer in enumerate(answers):
+        add_answer(monitor, ELEVEN + timedelta(minutes=minute), **answer)
+
+    retention.roll_up(NOW)
+
+    assert breakdown_of(monitor) == [
+        (
+            {"200": 4, "503": 2, "999": 1},
+            {"wrong_status": 3, "timeout": 2},
+            {B100: 2, "71": 1},
+        )
+    ]
+
+
+def test_an_hour_with_no_answer_has_causes_and_no_code_or_correct_latency(monitor):
+    add_answer(monitor, ELEVEN, code=None, cause="timeout", latency_ms=5000)
+    add_answer(
+        monitor, ELEVEN + timedelta(minutes=1), code=None, cause="dns", latency_ms=3
+    )
+
+    retention.roll_up(NOW)
+
+    assert breakdown_of(monitor) == [({}, {"timeout": 1, "dns": 1}, {})]
+    assert hours_of(monitor) == [(ELEVEN, 2, 2, {"89": 1, "11": 1})]
+
+
+def test_an_hour_of_correct_answers_has_no_cause(monitor):
+    add_answer(monitor, ELEVEN, code=204)
+    add_answer(monitor, ELEVEN + timedelta(minutes=1), code=301)
+
+    retention.roll_up(NOW)
+
+    assert breakdown_of(monitor) == [({"204": 1, "301": 1}, {}, {B100: 2})]
+
+
+def test_rolling_an_hour_up_again_replaces_its_breakdown(monitor, monkeypatch):
+    """Whatever the row held before, running the roll-up over its hour again
+    replaces it, and running it once more changes nothing."""
+    add_answer(monitor, ELEVEN, code=200)
+    add_answer(monitor, ELEVEN + timedelta(minutes=1), code=503, cause="wrong_status")
+    CheckHour.objects.create(
+        monitor=monitor,
+        hour=ELEVEN,
+        checks=9,
+        failures=9,
+        latency_buckets={"60": 9},
+        passing_latency_buckets={"60": 9},
+        status_counts={"500": 9},
+        error_counts={"dns": 9},
+    )
+    monkeypatch.setattr(retention, "rolled_up_until", lambda: None)
+
+    for _ in range(2):
+        assert retention.roll_up(NOW) == 1
+
+        assert breakdown_of(monitor) == [
+            ({"200": 1, "503": 1}, {"wrong_status": 1}, {B100: 1})
+        ]
+        assert hours_of(monitor) == [(ELEVEN, 2, 1, {B100: 2})]
 
 
 def test_each_monitor_and_each_hour_gets_its_own_row(monitor):
@@ -272,6 +376,30 @@ def test_deleting_old_checks_reads_none_of_them(monitor):
     rolled_up_until, delete = [query["sql"] for query in queries]
     assert rolled_up_until.startswith('SELECT "check_hours"."hour"'), rolled_up_until
     assert delete.startswith('DELETE FROM "checks"'), delete
+
+
+def test_ten_days_of_codes_and_causes_outlive_the_raw_checks(monitor):
+    for day in range(1, 11):
+        at = NOW - timedelta(days=day)
+        add_answer(monitor, at, code=200)
+        add_answer(monitor, at + timedelta(minutes=1), code=503, cause="wrong_status")
+        add_answer(
+            monitor,
+            at + timedelta(minutes=2),
+            code=None,
+            cause="timeout",
+            latency_ms=5000,
+        )
+    retention.roll_up(NOW)
+
+    assert retention.prune(NOW) == 9  # days 8, 9 and 10
+
+    assert breakdown_of(monitor) == 10 * [
+        ({"200": 1, "503": 1}, {"wrong_status": 1, "timeout": 1}, {B100: 1})
+    ]
+    assert {(checks, failures) for _, checks, failures, _ in hours_of(monitor)} == {
+        (3, 2)
+    }
 
 
 # --- deleting old hours -------------------------------------------------------------
@@ -480,6 +608,69 @@ def counts_of(totals: uptime.Totals) -> tuple[int, int, int, int]:
         totals.maintenance_checks,
         totals.maintenance_failures,
     )
+
+
+codes = st.sampled_from([None, 200, 301, 503, 999])
+causes = st.sampled_from([None, "timeout", "wrong_status"])
+
+
+@hypothesis_settings(max_examples=40, deadline=None)
+@given(
+    checks=st.lists(
+        st.tuples(st.integers(0, 12 * 24 * 60), outcomes, codes, causes), max_size=25
+    ),
+    hours_since_last_roll_up=st.integers(0, 10 * 24),
+)
+# The roll-up stopped ten days ago, between a check summed up and one that is not.
+@example(
+    checks=[
+        (11 * 24 * 60, "up", 200, None),
+        (9 * 24 * 60, "down", 503, "wrong_status"),
+    ],
+    hours_since_last_roll_up=10 * 24,
+)
+def test_no_code_or_cause_is_lost_or_doubled_by_rolling_up_and_deleting(
+    checks, hours_since_last_roll_up
+):
+    """Whatever the checks, and however long the roll-up has not run: every code,
+    cause and correct answer is counted once, in an hourly row or in a raw check
+    whose hour is not summed up, before deleting and after."""
+    Monitor.objects.all().delete()  # one database transaction holds every example
+    monitor = create_monitor()
+    for minutes, outcome, code, cause in checks:
+        add_answer(
+            monitor,
+            NOW - timedelta(minutes=minutes),
+            code=code,
+            cause=cause,
+            outcome=outcome,
+        )
+    before = counted()
+
+    retention.roll_up(NOW - timedelta(hours=hours_since_last_roll_up))
+    retention.prune(NOW)
+
+    assert counted() == before
+
+
+def counted() -> Counter[tuple[str, str]]:
+    counts: Counter[tuple[str, str]] = Counter()
+    columns = ("status_counts", "error_counts", "passing_latency_buckets")
+    for row in CheckHour.objects.values_list(*columns):
+        for column, values in zip(columns, row, strict=True):
+            counts.update({(column, key): n for key, n in values.items()})
+    summed_until = retention.rolled_up_until()
+    raw = Check.objects.all()
+    if summed_until is not None:
+        raw = raw.filter(checked_at__gte=summed_until)
+    for code, cause, outcome in raw.values_list("status_code", "error_type", "outcome"):
+        if code is not None:
+            counts["status_counts", str(code)] += 1
+        if cause is not None:
+            counts["error_counts", cause] += 1
+        if outcome != "down":
+            counts["passing_latency_buckets", B100] += 1
+    return counts
 
 
 # --- through the API and the task ---------------------------------------------------

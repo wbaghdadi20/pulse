@@ -25,24 +25,25 @@ SETTLE = timedelta(minutes=5)
 # and the uptime endpoint. A test holds the two together.
 HOURS_KEPT = timedelta(days=91)
 ROLL_UP_LOCK_TIMEOUT_MS = 1000
-DOWN = CheckOutcome.DOWN.value
+UP = CheckOutcome.UP.value
 DEGRADED = CheckOutcome.DEGRADED.value
+DOWN = CheckOutcome.DOWN.value
 
 # One statement, so the sums never leave Postgres and are taken from one snapshot.
 # Run again over the same hours it replaces their rows with the same numbers.
 ROLL_UP = f"""
-    INSERT INTO check_hours (
-        monitor_id, hour, checks, failures, degraded,
-        maintenance_checks, maintenance_failures, maintenance_degraded, latency_buckets
-    )
-    SELECT monitor_id, hour, sum(n), sum(down), sum(degraded),
-           sum(maintenance), sum(maintenance_down), sum(maintenance_degraded),
-           jsonb_object_agg(bucket, n)
-    FROM (
+    WITH hour_checks AS MATERIALIZED (
         SELECT monitor_id,
                date_trunc('hour', checked_at, 'UTC') AS hour,
                {BUCKET_SQL} AS bucket,
+               outcome, during_maintenance, status_code, error_type
+        FROM checks
+        WHERE checked_at >= %s AND checked_at < %s
+    ),
+    per_bucket AS (
+        SELECT monitor_id, hour, bucket,
                count(*) AS n,
+               count(*) FILTER (WHERE outcome IN ('{UP}', '{DEGRADED}')) AS passing,
                count(*) FILTER (WHERE outcome = '{DOWN}') AS down,
                count(*) FILTER (WHERE outcome = '{DEGRADED}') AS degraded,
                count(*) FILTER (WHERE during_maintenance) AS maintenance,
@@ -52,11 +53,54 @@ ROLL_UP = f"""
                count(*) FILTER (
                    WHERE during_maintenance AND outcome = '{DEGRADED}'
                ) AS maintenance_degraded
-        FROM checks
-        WHERE checked_at >= %s AND checked_at < %s
+        FROM hour_checks
         GROUP BY 1, 2, 3
-    ) AS per_bucket
-    GROUP BY monitor_id, hour
+    ),
+    per_hour AS (
+        SELECT monitor_id, hour, sum(n) AS checks, sum(down) AS failures,
+               sum(degraded) AS degraded, sum(maintenance) AS maintenance_checks,
+               sum(maintenance_down) AS maintenance_failures,
+               sum(maintenance_degraded) AS maintenance_degraded,
+               jsonb_object_agg(bucket, n) AS latency_buckets,
+               jsonb_object_agg(bucket, passing) FILTER (WHERE passing > 0)
+                   AS passing_latency_buckets
+        FROM per_bucket
+        GROUP BY 1, 2
+    ),
+    per_code AS (
+        SELECT monitor_id, hour, jsonb_object_agg(status_code, n) AS status_counts
+        FROM (
+            SELECT monitor_id, hour, status_code, count(*) AS n
+            FROM hour_checks
+            WHERE status_code IS NOT NULL
+            GROUP BY 1, 2, 3
+        ) AS codes
+        GROUP BY 1, 2
+    ),
+    per_cause AS (
+        SELECT monitor_id, hour, jsonb_object_agg(error_type, n) AS error_counts
+        FROM (
+            SELECT monitor_id, hour, error_type, count(*) AS n
+            FROM hour_checks
+            WHERE error_type IS NOT NULL
+            GROUP BY 1, 2, 3
+        ) AS causes
+        GROUP BY 1, 2
+    )
+    INSERT INTO check_hours (
+        monitor_id, hour, checks, failures, degraded,
+        maintenance_checks, maintenance_failures, maintenance_degraded,
+        latency_buckets, passing_latency_buckets, status_counts, error_counts
+    )
+    SELECT monitor_id, hour, checks, failures, degraded,
+           maintenance_checks, maintenance_failures, maintenance_degraded,
+           latency_buckets,
+           coalesce(passing_latency_buckets, '{{}}'),
+           coalesce(status_counts, '{{}}'),
+           coalesce(error_counts, '{{}}')
+    FROM per_hour
+    LEFT JOIN per_code USING (monitor_id, hour)
+    LEFT JOIN per_cause USING (monitor_id, hour)
     ON CONFLICT (monitor_id, hour) DO UPDATE
     SET checks = EXCLUDED.checks,
         failures = EXCLUDED.failures,
@@ -64,7 +108,10 @@ ROLL_UP = f"""
         maintenance_checks = EXCLUDED.maintenance_checks,
         maintenance_failures = EXCLUDED.maintenance_failures,
         maintenance_degraded = EXCLUDED.maintenance_degraded,
-        latency_buckets = EXCLUDED.latency_buckets
+        latency_buckets = EXCLUDED.latency_buckets,
+        passing_latency_buckets = EXCLUDED.passing_latency_buckets,
+        status_counts = EXCLUDED.status_counts,
+        error_counts = EXCLUDED.error_counts
 """
 
 
