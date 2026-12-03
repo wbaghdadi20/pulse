@@ -134,12 +134,13 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
    ```bash
    curl -X POST localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" \
      -H 'Content-Type: application/json' \
-     -d '{"name": "shop", "url": "http://shop:8000/health", "timeout_s": 5, "interval_s": 10, "is_public": true}'
+     -d '{"name": "shop", "url": "http://shop:8000/health", "team_id": null, "timeout_s": 5, "interval_s": 10, "is_public": true}'
    ```
 
    `url` is the address as Pulse's containers see it, so the service name
-   `shop`, not `localhost`. The fields and the other endpoints are at
-   http://localhost:8100/docs (_API_).
+   `shop`, not `localhost`. `team_id` is required: `null` makes it the
+   organization's own monitor, in no team (_Teams_ below). The fields and the other
+   endpoints are at http://localhost:8100/docs (_API_).
 
 10. Open the status page, which needs no login:
 
@@ -435,6 +436,55 @@ page), the status API's `OPTIONS` preflight, `HEAD` and `OPTIONS` in general, an
 the two docs routes. The body of the alerts Pulse sends to receivers is described
 in _Alerts_ below, not in the schema.
 
+### Teams
+
+An organization's people can be grouped in teams (ERP, Payroll), and a monitor
+belongs to at most one. A monitor in no team is the organization's own, such as
+the company website. Teams live in each organization's schema, like its monitors,
+so another organization's teams are out of reach (_Database_).
+
+- **Creating a monitor needs `team_id`**: the id of one of the organization's
+  teams, or `null` for a monitor of the organization's own. A script then says
+  where each monitor goes, and keeps working when the organization has five teams
+  instead of one. Without it the answer is 400
+  `{"team_id": ["This field is required."]}`; with an id that is no team of this
+  organization, 400 `{"team_id": ["No team of this organization has this id."]}`.
+  The team is set when the monitor is created: a `PATCH` that sends `team_id`
+  changes nothing.
+- **Every monitor answer carries `team` and `contact`**: `team` is
+  `{"id": 3, "name": "ERP"}`, or `null` for the organization's own; `contact` is
+  `{"id": <membership id>, "email"}`, the person to ask about the monitor, the
+  member who created it, or `null`. Until roles arrive ("Roles and who may do
+  what"), a member still reads and changes only the monitors whose contact they
+  are.
+- **Filtering**: `GET /t/<slug>/monitors/?team=3` lists that team's monitors,
+  `?team=none` those in no team; the answer's `count` is how many there are. A
+  value that is neither a team's id nor `none`, or an id that is no team here, is
+  a 400 on `team`.
+- **Reading teams**: `GET /t/<slug>/teams/` lists every team by name with how
+  many people are in it and its leads, 20 a page by default (`?limit`, `?offset`);
+  `GET /t/<slug>/teams/<id>/` adds its roster, everyone in it with their role
+  (`lead` or `member`) and when they were added. Every member of the organization
+  reads every team, its people's emails included (SECURITY.md, attack 2).
+
+```bash
+curl -s localhost:8100/t/my-team/teams/ -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+curl -s "localhost:8100/t/my-team/monitors/?team=none" -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+The first answers `{"count": 0, "next": null, "previous": null, "results": []}`
+in a new organization: no call creates a team or adds someone to one yet ("Team
+leads and team members"), and sign-up, `make seed` and the migration create none,
+so every existing monitor is in no team. To try teams in development, create one in
+`my-team` from the shell; it prints the new team's id:
+
+```bash
+docker compose exec api python manage.py shell -c 'from orgs.lookup import routable; from teams.models import Team; routable("my-team").activate(); print(Team.objects.create(name="ERP").pk)'
+```
+
+`routable("my-team")` finds the organization by its slug, and `activate()` puts
+the shell's connection in its schema, where `teams` is.
+
 ### Incidents and flap protection
 
 Every check result feeds a small state machine (`monitors/incidents.py`):
@@ -549,10 +599,14 @@ Postgres, through the Django ORM, with one schema per organization
 which role). Each
 organization's schema, `org_` and the organization's integer id (for example
 `org_17`), holds
-its `monitors`, `checks` (one row per check result), `check_hours`, `incidents`
+its `teams` and `team_members` (who is in which team, as `lead` or `member`), its
+`monitors` (each in at most one team; `team_id` empty: the organization's own),
+`checks` (one row per check result), `check_hours`, `incidents`
 (one row per outage; `resolved_at` is empty while it's open) and `alerts`. A new
 organization's schema is a copy of `tenant_template`, which `migrate_all` keeps
-migrated.
+migrated. `monitors.contact_id` and `team_members.membership_id` hold ids of
+`public.memberships` without a foreign key, since none crosses schemas: the
+services check them ([ADR 0026](docs/adr/0026-schema-per-tenant.md)).
 
 The integer id stays inside the database: everything Pulse shows or sends names
 an organization by its public id (`organization_id`, a random UUID) and its slug
@@ -566,7 +620,7 @@ this finds the schema by the slug, prints it and puts it on the search path:
 | `python manage.py migrate_all`                  | apply all migrations: `public`, then the template, then every organization (on an empty database: creates every table and index). Never plain `migrate`: it skips the template, and it does not refuse a database from before organizations |
 | `python manage.py makemigrations`               | generate a migration after changing `models.py`                                                               |
 | `python manage.py sqlmigrate monitors 0002`     | show the SQL a migration will run                                                                             |
-| `python manage.py seed_checks`                  | insert 500,000 fake checks for 10 `seed-N` monitors, assigned to nobody, over the last 90 days, in `acme` (`--org`, `--count`, `--monitors` to change). The organization must exist: `make seed` first |
+| `python manage.py seed_checks`                  | insert 500,000 fake checks for 10 `seed-N` monitors, in no team and with no contact, over the last 90 days, in `acme` (`--org`, `--count`, `--monitors` to change). The organization must exist: `make seed` first |
 
 Change the schema only through migrations, never by hand in `psql`, so every
 database ends up identical.
@@ -617,13 +671,13 @@ server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
   takes to read: 0.7 s for 8 MB (500,000 checks) on a laptop, and `make
   restore-check` of that dump 2.3 s. Requests, checks and signups go on during it.
 - **Locks.** A dump holds a share lock on every table and sequence until it ends:
-  12 per organization (its 6 tables and their 6 sequences) and 186 more, 222
-  with three organizations. Postgres has `max_locks_per_transaction` times
-  `max_connections` lock slots for the whole server, 6,400 by default, about 500
+  16 per organization (its 8 tables and their 8 sequences) and 195 more, 227
+  with two organizations. Postgres has `max_locks_per_transaction` times
+  `max_connections` lock slots for the whole server, 6,400 by default, about 390
   organizations. `compose.yaml` runs `postgres` with
-  `max_locks_per_transaction=512`: 51,200 slots, about 4,200 organizations, for
+  `max_locks_per_transaction=512`: 51,200 slots, about 3,200 organizations, for
   20 MB of shared memory. Every session's locks share those slots, so raise it well
-  before a dump's count (12 per organization, plus 186) nears them; the new value
+  before a dump's count (16 per organization, plus 195) nears them; the new value
   takes effect when `postgres` restarts.
 - **What waits on a dump.** Only a migration that changes a table, and everything
   queued behind it on that table. So `migrate_all` gives up on a lock after 5 s
@@ -732,6 +786,10 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | One public id per organization | `uq_organization_public_id` (unique)                                                    | 500             |
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
+| Team names are unique in an organization, ignoring case | `uq_team_name` (unique index on `lower(name)`, in each organization's schema) | no endpoint creates a team yet |
+| A team name has no whitespace around it and is not empty | `ck_team_name_trimmed` (check)                                                | no endpoint creates a team yet |
+| One role per person per team, `lead` or `member` | `uq_team_member` (unique on `(team_id, membership_id)`), `ck_team_member_role` (check) | no endpoint adds people yet |
+| A monitor's team is one of its organization's, and a team with monitors is not deleted | the foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, checked at the INSERT when a monitor is created (`SET CONSTRAINTS ... IMMEDIATE`); Django's `PROTECT` | 400 on `team_id` |
 
 The code never asks "is the name free?" or "is an incident already open?" before
 inserting. Two requests at the same moment could both get "yes" and both insert.
@@ -1043,9 +1101,9 @@ again: no rows either, and one check where there had been six.
 ## Status page
 
 `GET /t/<slug>/status` is public: no login. For each of the organization's monitors
-with `is_public` set, whoever it is assigned to, it returns `state` (`down` while an incident is open, otherwise `up`),
+with `is_public` set, whatever its team or contact, it returns `state` (`down` while an incident is open, otherwise `up`),
 `uptime_percent` and `p95_latency_ms` over the last 90 days, and its three latest
-incidents. It never returns a monitor's URL or assignee, and a private monitor is
+incidents. It never returns a monitor's URL, team or contact, and a private monitor is
 not on it at all. Two more values of `state`, `degraded` while a monitor's latency
 incident is open and `maintenance` during a maintenance window, are planned and not
 built ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)): a page that
@@ -1325,7 +1383,7 @@ the request id, and not in the response: `/ready` is public.
 ```bash
 curl -X POST localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"name": "pulse-ready", "url": "http://api:8000/ready", "interval_s": 30, "timeout_s": 10}'
+  -d '{"name": "pulse-ready", "url": "http://api:8000/ready", "team_id": null, "interval_s": 30, "timeout_s": 10}'
 ```
 
 `/ready` can need a `timeout_s` of 10, so `interval_s` must be above it. The times
@@ -1501,10 +1559,10 @@ that matter and ignores the status code:
 
 ```bash
 curl -X POST localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @- <<'EOF'
-{"name": "shop shallow", "url": "http://shop:8000/health", "timeout_s": 5, "interval_s": 30}
+{"name": "shop shallow", "url": "http://shop:8000/health", "team_id": null, "timeout_s": 5, "interval_s": 30}
 EOF
 curl -X POST localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @- <<'EOF'
-{"name": "shop deep", "url": "http://shop:8000/ht/", "timeout_s": 5, "interval_s": 30,
+{"name": "shop deep", "url": "http://shop:8000/ht/", "team_id": null, "timeout_s": 5, "interval_s": 30,
  "assertions": {"Database(alias='default')": "OK", "Redis(db=0, host='shop-redis', port=6379)": "OK"}}
 EOF
 ```
@@ -1616,7 +1674,7 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   old value is only in that command's output, one line per monitor with its schema
   first (`org_17: monitor 7: interval_s 600000 -> 86400, above the maximum of
   86400`), under `migrate_all`'s line naming that schema's organization
-  (`org_17: acme (0b9c6f2e-...)`): save it. Nothing tells the monitor's assignee.
+  (`org_17: acme (0b9c6f2e-...)`): save it. Nothing tells the monitor's contact.
 - **After pulling organizations (the Tenancy task)**, a database from before
   cannot be migrated: its monitors are in `public`, and `migrate_all` refuses it
   with `This database is from before organizations`. Recreate it, which deletes its data:
@@ -1828,6 +1886,13 @@ docker compose -f compose.yaml -f compose.release.yaml images api   # which vers
 A database's first version with organizations, a new one included, takes other
 steps: _First install, or upgrading from v0.1.0_, below.
 
+Between `up -d --build --wait` and the end of `migrate_all`, the new code runs
+against schemas not migrated yet. A release that adds a column to `monitors`, as the one
+that brings teams does (`team_id`, and `assignee_id` renamed `contact_id`), makes
+an organization's monitor routes answer 500 and its scheduled checks fail,
+recording nothing, until its schema is migrated: run `migrate_all` straight after
+`up` ([ADR 0034](docs/adr/0034-teams.md), its amendment of 2026-12-02).
+
 If `up -d --build --wait` fails because `api`, `worker` or `beat` exited, a setting in
 `.env` is probably out of its bounds: read the message with
 `docker compose -f compose.yaml -f compose.release.yaml logs {api|worker|beat}`,
@@ -1872,6 +1937,30 @@ order, an organization signed up between the two keeps the constraint. Without t
 second, the older code answers 500 to an `interval_s` above 86,400, with the same
 "Failing row contains" log line. Without the first, every signup answers 503 on the
 older version: the template would hold a migration it does not have.
+
+Going back several versions at once: take each version's steps below, the newest
+first.
+
+Between versions with organizations: going back to one without teams
+(`teams.0001` and `monitors.0016`, which adds `team_id` and renames `assignee_id`
+to `contact_id`) needs two steps first, while the newer version still runs, in
+this order, for the same reasons:
+
+```bash
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas teams zero --schema=tenant_template
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0015
+```
+
+The first unapplies both from the template, which has no rows, and drops its
+`teams` and `team_members` tables: an organization the older version signs up
+must not get them, since it would not record their migration, and the next
+`migrate_all` would stop there, trying to create them again. The second renames
+`contact_id` back to `assignee_id` in every organization, the column the older
+code reads, and drops `team_id`: every monitor leaves its team, and nothing
+brings that back. Their `teams` and `team_members` tables stay, with their rows
+and their migration recorded; the older code never reads them, and the next
+`migrate_all` leaves them as they are. Without the second, the older code answers
+500 to every request that reads a monitor.
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
@@ -2037,7 +2126,8 @@ docker compose run --rm backup python3 -m pytest -q  # the backup service's, aga
 ```
 
 Tests live in a root-level `tests/` package, one sub-package per Django app
-(`tests/monitors/`, `tests/core/`, `tests/accounts/`, `tests/orgs/`), with the
+(`tests/monitors/`, `tests/core/`, `tests/accounts/`, `tests/orgs/`,
+`tests/teams/`), with the
 shared fixtures in `tests/conftest.py` so every app can use them: `api` (a client
 logged in as `user`, with the token of a session opened directly instead of through
 `/login`; `token_for(user)` gives one),

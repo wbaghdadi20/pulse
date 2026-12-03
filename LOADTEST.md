@@ -30,7 +30,7 @@ uptime endpoint went from about 185 ms to about 100 ms.
 
 **The data.** A separate database, `pulse_loadtest`, filled by `loadtest/seed.py`:
 one organization, `loadtest`, created the way signup creates one; 50 accounts that
-are its members, with 10 monitors assigned to each, a check every 5 minutes for 30
+are its members, each the contact of 10 monitors (in no team), a check every 5 minutes for 30
 days (90 days for the 20 public monitors), 3 past incidents per public monitor.
 Before organizations the same rows belonged to 50 accounts in one schema; all in
 one organization, every table is as big as it was then. 4,666,100
@@ -45,7 +45,7 @@ own account, then:
 | Share | Request | |
 | --- | --- | --- |
 | 70% | `GET /t/loadtest/status` | public, sent without a token |
-| 20% | `GET /t/loadtest/monitors/` | the 10 monitors assigned to the account |
+| 20% | `GET /t/loadtest/monitors/` | the 10 monitors whose contact is the account |
 | 10% | `GET /t/loadtest/monitors/<id>/uptime/?days=30` | one of those monitors, picked at random |
 
 A user refreshes its tokens a minute before its access token expires (15 minutes
