@@ -40,7 +40,7 @@ def judge(observation: Observation, monitor: Monitor) -> Verdict:
     if monitor.assertions:
         if not observation.assertions_held:
             return _down(Check.ErrorType.ASSERTION_FAILED)
-    elif observation.status_code != monitor.expected_status:
+    elif not _expected(observation.status_code, monitor):
         return _down(Check.ErrorType.WRONG_STATUS)
     return Verdict(CheckOutcome.UP, None)
 
@@ -61,6 +61,15 @@ def during_maintenance(
     counts in uptime, as the status page still shows it."""
     return monitor.in_maintenance(checked_at) and not opened_before_window(
         open_availability, monitor
+    )
+
+
+def _expected(status_code: int | None, monitor: Monitor) -> bool:
+    if status_code is None:
+        return False
+    return (
+        status_code in monitor.expected_status_codes
+        or f"{status_code // 100}xx" in monitor.expected_status_classes
     )
 
 

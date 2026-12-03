@@ -27,7 +27,7 @@ def test_create_returns_201_and_the_monitor(api):
     body = response.json()
     assert body["name"] == "backend"
     assert body["method"] == "GET"  # default filled in
-    assert body["expected_status"] == 200
+    assert body["expected_status"] == {"classes": ["2xx"], "codes": []}
     assert Monitor.objects.filter(pk=body["id"]).exists()
 
 

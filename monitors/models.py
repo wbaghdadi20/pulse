@@ -1,9 +1,11 @@
 from datetime import datetime
 
 from django.conf import settings
+from django.contrib.postgres.fields import ArrayField
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import F, Q
+from django.db.models import F, Func, Q
+from django.db.models.lookups import Exact
 from django.utils import timezone
 
 from .validators import validate_http_url
@@ -13,6 +15,29 @@ MAX_INTERVAL_S = 86_400  # a day
 # The foreign key of Monitor.team, by the name Django gave it. A new organization's
 # schema keeps it: the clone adds foreign keys under the template's names.
 TEAM_FOREIGN_KEY = "monitors_team_id_ae0fe8c0_fk_teams_id"
+EXPECTABLE_CODES = range(200, 600)
+MAX_EXPECTED_CODES = 20
+
+
+class StatusClass(models.TextChoices):
+    """No 1xx: a final answer is never informational (RFC 9110, section 15)."""
+
+    SUCCESS = "2xx"
+    REDIRECTION = "3xx"
+    CLIENT_ERROR = "4xx"
+    SERVER_ERROR = "5xx"
+
+
+def any_2xx() -> list[str]:
+    return [StatusClass.SUCCESS.value]
+
+
+def _one_dimension(field: str) -> Q:
+    """`contained_by` ignores dimensions and `len` counts the first one only: without
+    this, a writer that skips the API could store {{200, 201}}, which judge() and the
+    API cannot read."""
+    ndims = Func(F(field), function="array_ndims", output_field=models.IntegerField())
+    return Q(Exact(ndims, 1))
 
 
 class Monitor(models.Model):
@@ -48,8 +73,13 @@ class Monitor(models.Model):
     # incidents opened since, so none opened while it was private (docs/adr/0035).
     public_since = models.DateTimeField(null=True, blank=True)
     method = models.CharField(max_length=4, choices=Method.choices, default=Method.GET)
-    expected_status = models.PositiveSmallIntegerField(
-        default=200, validators=[MinValueValidator(100), MaxValueValidator(599)]
+    expected_status_classes = ArrayField(
+        models.CharField(max_length=3, choices=StatusClass.choices),
+        default=any_2xx,
+        db_default=any_2xx(),
+    )
+    expected_status_codes = ArrayField(
+        models.SmallIntegerField(), default=list, db_default=[]
     )
     timeout_s = models.PositiveSmallIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(MAX_TIMEOUT_S)]
@@ -90,6 +120,25 @@ class Monitor(models.Model):
             models.CheckConstraint(
                 condition=Q(interval_s__lte=MAX_INTERVAL_S),
                 name="ck_monitor_interval_at_most_day",
+            ),
+            # Also the serializer's rules, for writers that skip it (docs/adr/0003).
+            models.CheckConstraint(
+                condition=Q(expected_status_classes__contained_by=StatusClass.values)
+                & _one_dimension("expected_status_classes"),
+                name="ck_monitor_status_classes_valid",
+            ),
+            # Contained in the list of every allowed code: Django has no lookup for
+            # "every element between".
+            models.CheckConstraint(
+                condition=Q(expected_status_codes__contained_by=list(EXPECTABLE_CODES))
+                & Q(expected_status_codes__len__lte=MAX_EXPECTED_CODES)
+                & _one_dimension("expected_status_codes"),
+                name="ck_monitor_status_codes_valid",
+            ),
+            models.CheckConstraint(
+                condition=Q(expected_status_classes__len__gt=0)
+                | Q(expected_status_codes__len__gt=0),
+                name="ck_monitor_expects_a_status",
             ),
             # A writer that skips the services cannot make a public monitor whose
             # page lists no incident, or a private one with a date.

@@ -78,8 +78,11 @@ info:
     Every error answer is JSON:
 
     - `400`: one list of messages per field that was refused, all of them at once:
-      `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A JSON
-      body that does not parse is the one 400 in the other shape:
+      `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A field
+      that takes an object answers an object of the same shape, the messages of a list
+      by position:
+      `{"expected_status": {"codes": {"1": ["Ensure this value is less than or equal to 599."]}}}`.
+      A JSON body that does not parse is the one 400 in the other shape:
       `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
     - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
       password with `POST /reauth`), `invalid_password`, or `role_not_allowed` (your
@@ -2113,7 +2116,10 @@ paths:
                         id: 12
                         email: owner@acme.example
                       method: GET
-                      expected_status: 200
+                      expected_status:
+                        classes:
+                        - 2xx
+                        codes: []
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -2145,7 +2151,10 @@ paths:
                         id: 12
                         email: owner@acme.example
                       method: GET
-                      expected_status: 200
+                      expected_status:
+                        classes:
+                        - 2xx
+                        codes: []
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -2290,6 +2299,11 @@ paths:
                   name: erp-login
                   url: https://erp.acme.example/login
                   team_id: 3
+                  expected_status:
+                    classes:
+                    - 2xx
+                    codes:
+                    - 301
                   timeout_s: 10
                   interval_s: 60
                 summary: erp-login, in a team
@@ -2313,7 +2327,10 @@ paths:
                       id: 12
                       email: owner@acme.example
                     method: GET
-                    expected_status: 200
+                    expected_status:
+                      classes:
+                      - 2xx
+                      codes: []
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -2339,7 +2356,11 @@ paths:
                       id: 12
                       email: owner@acme.example
                     method: GET
-                    expected_status: 200
+                    expected_status:
+                      classes:
+                      - 2xx
+                      codes:
+                      - 301
                     timeout_s: 10
                     interval_s: 60
                     time_to_detect_s: 180
@@ -2402,6 +2423,22 @@ paths:
                     - 'A URL must not hold a user name or password: every member of
                       the organization can read it.'
                   summary: credentials in url
+                ExpectedStatusRefused:
+                  value:
+                    expected_status:
+                      classes:
+                        '0':
+                        - '"6xx" is not a valid choice.'
+                      codes:
+                        '1':
+                        - Ensure this value is less than or equal to 599.
+                  summary: expected status refused
+                ExpectedStatusEmpty:
+                  value:
+                    expected_status:
+                      non_field_errors:
+                      - Expect at least one class or code.
+                  summary: expected status empty
           description: A field is refused. Every field refused on its own is named
             at once; `timeout_s` is compared with `interval_s`, and `team_id` with
             the organization's teams, only once the others are valid.
@@ -2533,7 +2570,10 @@ paths:
                       id: 12
                       email: owner@acme.example
                     method: GET
-                    expected_status: 200
+                    expected_status:
+                      classes:
+                      - 2xx
+                      codes: []
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -2662,6 +2702,14 @@ paths:
                 value:
                   maintenance_until: '2026-11-25T10:30:00Z'
                 summary: maintenance for a deploy
+              Expect200Or301:
+                value:
+                  expected_status:
+                    classes: []
+                    codes:
+                    - 200
+                    - 301
+                summary: expect 200 or 301
       security:
       - bearerAuth: []
       responses:
@@ -2681,7 +2729,10 @@ paths:
                       id: 12
                       email: owner@acme.example
                     method: GET
-                    expected_status: 200
+                    expected_status:
+                      classes:
+                      - 2xx
+                      codes: []
                     timeout_s: 5
                     interval_s: 300
                     time_to_detect_s: 900
@@ -2740,6 +2791,22 @@ paths:
                     - 'A URL must not hold a user name or password: every member of
                       the organization can read it.'
                   summary: credentials in url
+                ExpectedStatusRefused:
+                  value:
+                    expected_status:
+                      classes:
+                        '0':
+                        - '"6xx" is not a valid choice.'
+                      codes:
+                        '1':
+                        - Ensure this value is less than or equal to 599.
+                  summary: expected status refused
+                ExpectedStatusEmpty:
+                  value:
+                    expected_status:
+                      non_field_errors:
+                      - Expect at least one class or code.
+                  summary: expected status empty
           description: A field is refused. Every field refused on its own is named
             at once; `timeout_s` is compared with `interval_s` only once both are
             valid.
@@ -3698,10 +3765,10 @@ components:
           - $ref: '#/components/schemas/ErrorTypeEnum'
           nullable: true
           description: 'Why it failed, null when it passed. `timeout`: no answer within
-            `timeout_s`, or one that came after it; `wrong_status`: not `expected_status`,
-            or a code from 600 to 999; `assertion_failed`: a key of `assertions` missing
-            or different; `blocked`: the host is on a private or internal address;
-            `error`: anything else, such as TLS.'
+            `timeout_s`, or one that came after it; `wrong_status`: a code `expected_status`
+            does not list, or one from 600 to 999; `assertion_failed`: a key of `assertions`
+            missing or different; `blocked`: the host is on a private or internal
+            address; `error`: anything else, such as TLS.'
       required:
       - error_type
       - latency_ms
@@ -3761,13 +3828,65 @@ components:
       - blocked
       - error
       type: string
+    ExpectedStatus:
+      type: object
+      description: The statuses a passing check answers.
+      properties:
+        classes:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusClassEnum'
+          maxItems: 4
+        codes:
+          type: array
+          items:
+            type: integer
+            maximum: 599
+            minimum: 200
+          maxItems: 20
+      required:
+      - classes
+      - codes
+    ExpectedStatusRequest:
+      type: object
+      description: The statuses a passing check answers.
+      properties:
+        classes:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusClassEnum'
+          maxItems: 4
+        codes:
+          type: array
+          items:
+            type: integer
+            maximum: 599
+            minimum: 200
+          maxItems: 20
+      required:
+      - classes
+      - codes
     FieldErrors:
       type: object
-      description: One list of messages per field that was refused.
+      description: One list of messages per field that was refused, or an object for
+        a field that takes one.
       additionalProperties:
-        type: array
-        items:
-          type: string
+        anyOf:
+        - type: array
+          items:
+            type: string
+        - type: object
+          description: The same, per key; a list's messages by position.
+          additionalProperties:
+            anyOf:
+            - type: array
+              items:
+                type: string
+            - type: object
+              additionalProperties:
+                type: array
+                items:
+                  type: string
     Health:
       type: object
       description: The process answers.
@@ -4069,11 +4188,14 @@ components:
         method:
           $ref: '#/components/schemas/MethodEnum'
         expected_status:
-          type: integer
-          maximum: 599
-          minimum: 100
-          description: The status a passing check answers. Ignored when `assertions`
-            is set.
+          allOf:
+          - $ref: '#/components/schemas/ExpectedStatus'
+          description: 'An answer passes when its code is in `codes` or its class
+            is in `classes`. Any code from 200 to 599, registered or not; 1xx is never
+            a final answer. Ignored when `assertions` is set; an answer from 600 to
+            999 never passes. Redirects are not followed. Both lists in every write,
+            which replaces them; repeats are removed and both are sorted. A new monitor
+            without it expects any 2xx: `{"classes": ["2xx"], "codes": []}`.'
         timeout_s:
           type: integer
           maximum: 30
@@ -4237,11 +4359,14 @@ components:
         method:
           $ref: '#/components/schemas/MethodEnum'
         expected_status:
-          type: integer
-          maximum: 599
-          minimum: 100
-          description: The status a passing check answers. Ignored when `assertions`
-            is set.
+          allOf:
+          - $ref: '#/components/schemas/ExpectedStatusRequest'
+          description: 'An answer passes when its code is in `codes` or its class
+            is in `classes`. Any code from 200 to 599, registered or not; 1xx is never
+            a final answer. Ignored when `assertions` is set; an answer from 600 to
+            999 never passes. Redirects are not followed. Both lists in every write,
+            which replaces them; repeats are removed and both are sorted. A new monitor
+            without it expects any 2xx: `{"classes": ["2xx"], "codes": []}`.'
         timeout_s:
           type: integer
           maximum: 30
@@ -4448,11 +4573,14 @@ components:
         method:
           $ref: '#/components/schemas/MethodEnum'
         expected_status:
-          type: integer
-          maximum: 599
-          minimum: 100
-          description: The status a passing check answers. Ignored when `assertions`
-            is set.
+          allOf:
+          - $ref: '#/components/schemas/ExpectedStatusRequest'
+          description: 'An answer passes when its code is in `codes` or its class
+            is in `classes`. Any code from 200 to 599, registered or not; 1xx is never
+            a final answer. Ignored when `assertions` is set; an answer from 600 to
+            999 never passes. Redirects are not followed. Both lists in every write,
+            which replaces them; repeats are removed and both are sorted. A new monitor
+            without it expects any 2xx: `{"classes": ["2xx"], "codes": []}`.'
         timeout_s:
           type: integer
           maximum: 30
@@ -4688,6 +4816,13 @@ components:
       enum:
       - up
       - down
+      type: string
+    StatusClassEnum:
+      enum:
+      - 2xx
+      - 3xx
+      - 4xx
+      - 5xx
       type: string
     StatusIncident:
       type: object
