@@ -299,6 +299,17 @@ def test_each_role_field_has_its_own_enum_by_name(schema):
     assert components["TeamRoleEnum"]["enum"] == ["lead", "member"]
 
 
+def test_both_outcome_fields_share_the_enum_of_its_decided_name(schema):
+    components = schema["components"]["schemas"]
+
+    assert components["CheckOutcomeEnum"]["enum"] == ["up", "degraded", "down"]
+    for component in ("LatestCheck", "CheckResult"):
+        outcome = components[component]["properties"]["outcome"]
+        assert outcome["allOf"] == [
+            {"$ref": "#/components/schemas/CheckOutcomeEnum"}
+        ], component
+
+
 def test_the_monitor_fields_show_the_models_limits(schema):
     for component in ("Monitor", "MonitorRequest", "PatchedMonitorRequest"):
         fields = schema["components"]["schemas"][component]["properties"]

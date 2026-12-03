@@ -56,6 +56,7 @@ NO_TEAM = "none"
 class CheckResult(TypedDict):
     """The answer of "check now"."""
 
+    outcome: str
     ok: bool
     status_code: int | None
     latency_ms: int
@@ -75,7 +76,7 @@ def _monitors(caller: Membership) -> QuerySet[Monitor]:
         .values(
             as_json=JSONObject(
                 checked_at="checked_at",
-                ok="ok",
+                outcome="outcome",
                 status_code="status_code",
                 latency_ms="latency_ms",
                 error_type="error_type",
@@ -205,16 +206,22 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     """Check once, judge and record the result, then let the state machine react."""
     observation = probe(monitor)
     found = verdict.judge(observation, monitor)
-    result: CheckResult = {
+    check = Check.objects.create(
+        monitor=monitor,
+        outcome=found.outcome,
+        status_code=observation.status_code,
+        latency_ms=observation.latency_ms,
+        error_type=found.error_type,
+    )
+    Monitor.objects.filter(pk=monitor.pk).update(last_checked_at=check.checked_at)
+    evaluate_incidents(monitor)
+    return {
+        "outcome": found.outcome,
         "ok": verdict.passed(found.outcome),
         "status_code": observation.status_code,
         "latency_ms": observation.latency_ms,
         "error_type": found.error_type,
     }
-    check = Check.objects.create(monitor=monitor, **result)
-    Monitor.objects.filter(pk=monitor.pk).update(last_checked_at=check.checked_at)
-    evaluate_incidents(monitor)
-    return result
 
 
 def evaluate_incidents(monitor: Monitor) -> incidents.Action:
@@ -231,10 +238,12 @@ def evaluate_incidents(monitor: Monitor) -> incidents.Action:
 
     # Only the last max(N, M) checks can matter; fetch exactly those (LIMIT).
     window = max(fail_threshold, ok_threshold)
-    latest = Check.objects.filter(monitor=monitor).order_by("-checked_at", "-id")[
-        :window
-    ]
-    results = [check.ok for check in reversed(latest)]  # oldest first
+    latest = (
+        Check.objects.filter(monitor=monitor)
+        .order_by("-checked_at", "-id")
+        .values_list("outcome", flat=True)[:window]
+    )
+    results = [verdict.passed(outcome) for outcome in reversed(latest)]  # oldest first
 
     kind = Incident.Kind.AVAILABILITY
     # At most one exists: enforced by the partial unique index uq_one_open_incident_per_kind.

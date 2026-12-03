@@ -11,13 +11,14 @@ from tests.conftest import MONITOR_PAYLOAD, create_monitor
 pytestmark = pytest.mark.django_db
 
 
-def add_check(monitor: Monitor, *, ok: bool = True, minutes_ago: int = 0) -> Check:
+def add_check(monitor: Monitor, *, outcome: str = "up", minutes_ago: int = 0) -> Check:
+    down = outcome == "down"
     return Check.objects.create(
         monitor=monitor,
-        ok=ok,
-        status_code=200 if ok else 503,
+        outcome=outcome,
+        status_code=503 if down else 200,
         latency_ms=12,
-        error_type=None if ok else "wrong_status",
+        error_type="wrong_status" if down else None,
         checked_at=timezone.now() - timedelta(minutes=minutes_ago),
     )
 
@@ -26,24 +27,36 @@ def make_monitors(count: int) -> list[Monitor]:
     monitors = [create_monitor(name=f"m{n}") for n in range(count)]
     for monitor in monitors:
         add_check(monitor, minutes_ago=5)
-        add_check(monitor, ok=False)
+        add_check(monitor, outcome="down")
     return monitors
 
 
 def test_the_list_shows_each_monitors_latest_check(api, monitor):
-    add_check(monitor, ok=True, minutes_ago=10)
-    newest = add_check(monitor, ok=False, minutes_ago=1)
-    add_check(monitor, ok=True, minutes_ago=5)  # inserted last, but older
+    add_check(monitor, minutes_ago=10)
+    newest = add_check(monitor, outcome="down", minutes_ago=1)
+    add_check(monitor, minutes_ago=5)  # inserted last, but older
 
     (row,) = api.get("/monitors/").json()["results"]
 
     assert row["latest_check"] == {
         "checked_at": newest.checked_at.isoformat().replace("+00:00", "Z"),
+        "outcome": "down",
         "ok": False,
         "status_code": 503,
         "latency_ms": 12,
         "error_type": "wrong_status",
     }
+
+
+@pytest.mark.parametrize(
+    ("outcome", "ok"), [("up", True), ("degraded", True), ("down", False)]
+)
+def test_ok_says_whether_the_latest_check_passed(api, monitor, outcome, ok):
+    add_check(monitor, outcome=outcome)
+
+    latest = api.get(f"/monitors/{monitor.pk}/").json()["latest_check"]
+
+    assert (latest["outcome"], latest["ok"]) == (outcome, ok)
 
 
 def test_a_monitor_never_checked_has_no_latest_check(api, monitor):
@@ -54,8 +67,8 @@ def test_a_monitor_never_checked_has_no_latest_check(api, monitor):
 
 def test_latest_checks_are_not_mixed_up_between_monitors(api, monitor):
     other = create_monitor(name="other")
-    add_check(monitor, ok=True)
-    add_check(other, ok=False)
+    add_check(monitor)
+    add_check(other, outcome="down")
 
     rows = {row["name"]: row for row in api.get("/monitors/").json()["results"]}
 
@@ -64,7 +77,7 @@ def test_latest_checks_are_not_mixed_up_between_monitors(api, monitor):
 
 
 def test_one_monitor_shows_its_latest_check_too(api, monitor):
-    add_check(monitor, ok=False)
+    add_check(monitor, outcome="down")
 
     assert api.get(f"/monitors/{monitor.pk}/").json()["latest_check"]["ok"] is False
 
@@ -77,7 +90,7 @@ def test_a_monitor_just_created_has_no_latest_check(api):
 
 
 def test_patch_answers_with_the_latest_check(api, monitor):
-    add_check(monitor, ok=True)
+    add_check(monitor)
 
     body = api.patch(f"/monitors/{monitor.pk}/", {"timeout_s": 9}, format="json").json()
 
@@ -90,7 +103,11 @@ def test_check_now_becomes_the_latest_check(api, monitor, fake_check):
 
     latest = api.get(f"/monitors/{monitor.pk}/").json()["latest_check"]
 
-    assert (latest["ok"], latest["error_type"]) == (False, "timeout")
+    assert (latest["outcome"], latest["ok"], latest["error_type"]) == (
+        "down",
+        False,
+        "timeout",
+    )
 
 
 @pytest.mark.parametrize("count", [1, 5])

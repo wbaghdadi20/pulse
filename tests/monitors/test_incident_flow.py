@@ -108,7 +108,7 @@ def test_checks_are_read_in_time_order_not_insertion_order(monitor, fake_check):
     Check.objects.create(  # older than the failures, but inserted after them
         monitor=monitor,
         checked_at=timezone.now() - timedelta(hours=1),
-        ok=True,
+        outcome="up",
         status_code=200,
         latency_ms=1,
     )

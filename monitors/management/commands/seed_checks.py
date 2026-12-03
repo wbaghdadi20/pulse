@@ -13,17 +13,19 @@ INSERT_FAKE_CHECKS = """
         SELECT
             (%(monitor_ids)s::bigint[])[1 + mod(n, %(monitor_count)s)] AS monitor_id,
             now() - random() * interval '90 days' AS checked_at,
-            random() < 0.98 AS ok
+            random() < 0.98 AS up
         FROM generate_series(1, %(count)s) AS n
     )
-    INSERT INTO checks (monitor_id, checked_at, ok, status_code, latency_ms, error_type)
+    INSERT INTO checks (
+        monitor_id, checked_at, outcome, status_code, latency_ms, error_type
+    )
     SELECT
         monitor_id,
         checked_at,
-        ok,
-        CASE WHEN ok THEN 200 ELSE 503 END,
+        CASE WHEN up THEN 'up' ELSE 'down' END,
+        CASE WHEN up THEN 200 ELSE 503 END,
         (20 + random() * 300)::int,
-        CASE WHEN ok THEN NULL ELSE 'wrong_status' END
+        CASE WHEN up THEN NULL ELSE 'wrong_status' END
     FROM fake
 """
 

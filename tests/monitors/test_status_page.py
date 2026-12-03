@@ -24,13 +24,21 @@ def monitor(db) -> Monitor:
     return create_monitor(is_public=True)
 
 
-def add_check(monitor: Monitor, *, ok: bool, latency_ms: int, age: timedelta) -> None:
+def add_check(
+    monitor: Monitor,
+    *,
+    outcome: str,
+    latency_ms: int,
+    age: timedelta,
+    during_maintenance: bool = False,
+) -> None:
     Check.objects.create(
         monitor=monitor,
-        ok=ok,
-        status_code=200 if ok else 500,
+        outcome=outcome,
+        status_code=500 if outcome == "down" else 200,
         latency_ms=latency_ms,
         checked_at=timezone.now() - age,
+        during_maintenance=during_maintenance,
     )
 
 
@@ -59,29 +67,49 @@ def test_a_resolved_incident_does_not_keep_a_monitor_down(api, monitor):
 
 
 def test_uptime_and_p95_cover_the_last_90_days(api, monitor):
-    add_check(monitor, ok=True, latency_ms=100, age=timedelta(days=1))
-    add_check(monitor, ok=True, latency_ms=200, age=timedelta(days=89))
-    add_check(monitor, ok=False, latency_ms=300, age=timedelta(days=30))
-    add_check(monitor, ok=False, latency_ms=9000, age=timedelta(days=91))  # too old
+    add_check(monitor, outcome="up", latency_ms=100, age=timedelta(days=1))
+    add_check(monitor, outcome="up", latency_ms=200, age=timedelta(days=89))
+    add_check(monitor, outcome="down", latency_ms=300, age=timedelta(days=30))
+    add_check(
+        monitor, outcome="down", latency_ms=9000, age=timedelta(days=91)
+    )  # too old
 
     entry = page_entry(api, monitor.name)
 
     assert entry["uptime_percent"] == 66.67
+    assert entry["maintenance_percent"] == 0.0
     assert entry["p95_latency_ms"] == 290
+
+
+def test_checks_run_during_maintenance_are_left_out_of_uptime_and_shown(api, monitor):
+    for outcome in ("up", "up", "up", "down"):
+        add_check(monitor, outcome=outcome, latency_ms=10, age=timedelta(days=2))
+    add_check(
+        monitor,
+        outcome="down",
+        latency_ms=10,
+        age=timedelta(days=1),
+        during_maintenance=True,
+    )
+
+    entry = page_entry(api, monitor.name)
+
+    assert (entry["uptime_percent"], entry["maintenance_percent"]) == (75.0, 20.0)
 
 
 def test_a_monitor_never_checked_has_no_numbers(api, monitor):
     entry = page_entry(api, monitor.name)
 
     assert entry["uptime_percent"] is None
+    assert entry["maintenance_percent"] is None
     assert entry["p95_latency_ms"] is None
     assert entry["incidents"] == []
 
 
 def test_numbers_belong_to_their_own_monitor(api, monitor):
     other = make_monitor("other")
-    add_check(monitor, ok=True, latency_ms=10, age=timedelta(hours=1))
-    add_check(other, ok=False, latency_ms=999, age=timedelta(hours=1))
+    add_check(monitor, outcome="up", latency_ms=10, age=timedelta(hours=1))
+    add_check(other, outcome="down", latency_ms=999, age=timedelta(hours=1))
     Incident.objects.create(monitor=other, cause="theirs")
 
     mine, theirs = page_entry(api, monitor.name), page_entry(api, "other")
@@ -127,6 +155,7 @@ def test_the_page_does_not_leak_where_a_monitor_points(api, monitor):
         "name",
         "state",
         "uptime_percent",
+        "maintenance_percent",
         "p95_latency_ms",
         "incidents",
     }
@@ -144,7 +173,7 @@ def test_building_the_page_takes_five_queries_whatever_the_number_of_monitors(
 ):
     for n in range(monitors):
         m = make_monitor(f"m{n}")
-        add_check(m, ok=True, latency_ms=10, age=timedelta(hours=1))
+        add_check(m, outcome="up", latency_ms=10, age=timedelta(hours=1))
         Incident.objects.create(monitor=m, cause="x")
 
     # how far the roll-up got, the checks, the open incidents, the latest
@@ -260,7 +289,7 @@ def names_on_page(client) -> list[str]:
 
 def test_a_private_monitor_is_not_on_the_page(anon, monitor):
     private = create_monitor(name="internal-billing")
-    add_check(private, ok=False, latency_ms=10, age=timedelta(hours=1))
+    add_check(private, outcome="down", latency_ms=10, age=timedelta(hours=1))
     Incident.objects.create(monitor=private, cause="secret outage")
 
     assert names_on_page(anon) == [monitor.name]

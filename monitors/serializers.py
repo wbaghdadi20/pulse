@@ -11,8 +11,17 @@ from orgs.serializers import MemberSerializer
 from teams.serializers import TeamSummarySerializer
 
 from . import ssrf
-from .models import Check, Incident, Monitor
+from .models import Check, CheckOutcome, Incident, Monitor
 from .services import NO_TEAM
+from .verdict import passed
+
+OUTCOME_HELP = (
+    "`up`: answered as expected; `degraded`: answered as expected, but slower than "
+    "a slow-response threshold, which no monitor has yet; `down`: anything else, "
+    "the reason in `error_type`. What Pulse's own request got, not the traffic of "
+    "the service's users."
+)
+OK_HELP = "Whether the check passed: `outcome` is `up` or `degraded`."
 
 
 # The JSON object services._monitors() builds in SQL.
@@ -20,7 +29,10 @@ class LatestCheckSerializer(serializers.Serializer[dict[str, Any]]):
     """The monitor's newest check. null before its first one."""
 
     checked_at = serializers.DateTimeField()
-    ok = serializers.BooleanField()
+    outcome = serializers.ChoiceField(
+        choices=CheckOutcome.choices, help_text=OUTCOME_HELP
+    )
+    ok = serializers.BooleanField(help_text=OK_HELP)
     status_code = serializers.IntegerField(allow_null=True)
     latency_ms = serializers.IntegerField()
     error_type = serializers.ChoiceField(
@@ -31,7 +43,9 @@ class LatestCheckSerializer(serializers.Serializer[dict[str, Any]]):
         # JSON has no timestamp type, so Postgres sends checked_at as text. Parsed
         # here, it is rendered like every other timestamp in the API.
         checked_at = parse_datetime(instance["checked_at"])
-        return super().to_representation({**instance, "checked_at": checked_at})
+        return super().to_representation(
+            {**instance, "checked_at": checked_at, "ok": passed(instance["outcome"])}
+        )
 
 
 @extend_schema_field(
@@ -267,10 +281,13 @@ class UptimeQuerySerializer(serializers.Serializer[Any]):
 class CheckResultSerializer(serializers.Serializer[Any]):
     """One check of the monitor's URL."""
 
-    ok = serializers.BooleanField(help_text="Whether the check passed.")
+    outcome = serializers.ChoiceField(
+        choices=CheckOutcome.choices, help_text=OUTCOME_HELP
+    )
+    ok = serializers.BooleanField(help_text=OK_HELP)
     status_code = serializers.IntegerField(
         allow_null=True,
-        help_text="As it came, from 100 to 999; from 600 on, always failed. null "
+        help_text="As it came, from 100 to 999; from 600 on, always `down`. null "
         "when no answer came.",
     )
     latency_ms = serializers.IntegerField()
@@ -287,18 +304,29 @@ class CheckResultSerializer(serializers.Serializer[Any]):
     )
 
 
+UPTIME_HELP = (
+    "The share of checks that passed, `up` or `degraded`, of those run outside "
+    "maintenance. Two decimals. null when there was none."
+)
+MAINTENANCE_HELP = (
+    "The share of checks run during maintenance, left out of `uptime_percent`. Two "
+    "decimals. null when there was no check."
+)
+
+
 # services.get_uptime().
 class UptimeSerializer(serializers.Serializer[Any]):
     """The monitor's checks over the last `days` days."""
 
     days = serializers.ChoiceField(choices=UPTIME_WINDOWS_DAYS)
-    uptime_percent = serializers.FloatField(
-        allow_null=True, help_text="Two decimals. null when there was no check."
+    uptime_percent = serializers.FloatField(allow_null=True, help_text=UPTIME_HELP)
+    maintenance_percent = serializers.FloatField(
+        allow_null=True, help_text=MAINTENANCE_HELP
     )
     p95_latency_ms = serializers.IntegerField(
         allow_null=True, help_text="null when there was no check."
     )
-    checks = serializers.IntegerField()
+    checks = serializers.IntegerField(help_text="Every check, maintenance included.")
 
 
 class StatusIncidentSerializer(serializers.Serializer[Any]):
@@ -322,7 +350,10 @@ class StatusMonitorSerializer(serializers.Serializer[Any]):
         choices=["up", "down"], help_text="`down` while an incident is open."
     )
     uptime_percent = serializers.FloatField(
-        allow_null=True, help_text="Over `window_days`. null when there was no check."
+        allow_null=True, help_text=f"Over `window_days`. {UPTIME_HELP}"
+    )
+    maintenance_percent = serializers.FloatField(
+        allow_null=True, help_text=f"Over `window_days`. {MAINTENANCE_HELP}"
     )
     p95_latency_ms = serializers.IntegerField(allow_null=True)
     incidents = StatusIncidentSerializer(

@@ -181,10 +181,15 @@ def test_check_now_records_a_check_and_returns_it(api, monitor, fake_check):
     response = api.post(reverse("monitor-check", args=[monitor.pk]))
 
     assert response.status_code == 200
-    assert response.json()["error_type"] == "connection_refused"
+    assert response.json() == {
+        "outcome": "down",
+        "ok": False,
+        "status_code": None,
+        "latency_ms": 12,
+        "error_type": "connection_refused",
+    }
     check = Check.objects.get(monitor=monitor)
-    assert check.ok is False
-    assert check.error_type == "connection_refused"
+    assert (check.outcome, check.error_type) == ("down", "connection_refused")
 
 
 def test_check_now_on_unknown_monitor_is_404(api, fake_check):
@@ -206,25 +211,26 @@ def test_check_now_checks_that_monitor_and_no_other(api, monitor, fake_check):
 
 def test_uptime_counts_only_the_requested_window(api, monitor, settings):
     now = timezone.now()
-    for days_ago, ok, latency in [
-        (1, True, 100),
-        (2, True, 200),
-        (3, False, 300),  # inside 7 days
-        (10, False, 999),  # outside 7 days, inside 30
+    for days_ago, outcome, latency in [
+        (1, "up", 100),
+        (2, "degraded", 200),
+        (3, "down", 300),  # inside 7 days
+        (10, "down", 999),  # outside 7 days, inside 30
     ]:
         Check.objects.create(
             monitor=monitor,
             checked_at=now - timedelta(days=days_ago),
-            ok=ok,
-            status_code=200 if ok else 503,
+            outcome=outcome,
+            status_code=503 if outcome == "down" else 200,
             latency_ms=latency,
-            error_type=None if ok else "wrong_status",
+            error_type="wrong_status" if outcome == "down" else None,
         )
 
     week = api.get(reverse("monitor-uptime", args=[monitor.pk]), {"days": 7}).json()
     assert week == {
         "days": 7,
-        "uptime_percent": 66.67,  # 2 of 3
+        "uptime_percent": 66.67,  # 2 of 3: degraded is up
+        "maintenance_percent": 0.0,
         "p95_latency_ms": 290,  # percentile_cont over 100, 200, 300
         "checks": 3,
     }
@@ -237,9 +243,13 @@ def test_uptime_counts_only_the_requested_window(api, monitor, settings):
 def test_uptime_counts_only_this_monitors_checks(api, monitor):
     other = create_monitor(name="other")
     now = timezone.now()
-    for owner, ok in [(monitor, True), (other, False), (other, False)]:
+    for owner, outcome in [(monitor, "up"), (other, "down"), (other, "down")]:
         Check.objects.create(
-            monitor=owner, checked_at=now, ok=ok, status_code=200, latency_ms=1
+            monitor=owner,
+            checked_at=now,
+            outcome=outcome,
+            status_code=200,
+            latency_ms=1,
         )
 
     body = api.get(reverse("monitor-uptime", args=[monitor.pk])).json()
@@ -252,6 +262,7 @@ def test_uptime_with_no_checks_returns_nulls(api, monitor):
     assert body == {
         "days": 7,
         "uptime_percent": None,
+        "maintenance_percent": None,
         "p95_latency_ms": None,
         "checks": 0,
     }

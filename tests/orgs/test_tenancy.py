@@ -480,7 +480,7 @@ def test_the_roll_up_sums_and_prunes_in_every_organization(acme, globex, setting
                 Check.objects.create(
                     monitor=monitor,
                     checked_at=checked_at,
-                    ok=True,
+                    outcome="up",
                     status_code=200,
                     latency_ms=10,
                 )
@@ -557,7 +557,7 @@ def test_a_locked_organization_is_skipped_by_the_roll_up_and_caught_up_next_time
             Check.objects.create(
                 monitor=create_monitor(None),
                 checked_at=two_hours_ago,
-                ok=True,
+                outcome="up",
                 status_code=200,
                 latency_ms=10,
             )

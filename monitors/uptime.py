@@ -14,26 +14,34 @@ from django.utils import timezone
 from core.db import PercentileCont
 
 from . import latency, retention
-from .models import Check, CheckHour
+from .models import Check, CheckHour, CheckOutcome
 
 P95 = 0.95
+DOWN = Q(outcome=CheckOutcome.DOWN)
+IN_MAINTENANCE = Q(during_maintenance=True)
 
 
 @dataclass(frozen=True)
 class Totals:
-    """What a monitor's checks over some stretch of time add up to. At least one check."""
+    """What a monitor's checks over some stretch of time add up to. At least one
+    check. `failures` are the down ones; the maintenance counts are among them."""
 
     checks: int
     failures: int
+    maintenance_checks: int
+    maintenance_failures: int
     p95_latency_ms: float
 
 
 def aggregates() -> dict[str, Aggregate]:
-    """Over raw checks. Only ok and latency_ms are read: both are in the index the
-    query runs on, so Postgres never visits the table (count(*), not count(id))."""
+    """Over raw checks. Only outcome, during_maintenance and latency_ms are read: the
+    index the query runs on carries them, so Postgres never visits the table
+    (count(*), not count(id); a filtered count names a column, never null)."""
     return {
         "total": Count("*"),
-        "failed": Count("ok", filter=Q(ok=False)),
+        "failed": Count("outcome", filter=DOWN),
+        "maintenance": Count("outcome", filter=IN_MAINTENANCE),
+        "maintenance_failed": Count("outcome", filter=IN_MAINTENANCE & DOWN),
         "p95": PercentileCont("latency_ms", P95),
     }
 
@@ -63,12 +71,23 @@ def totals(of: Q, days: int, now: datetime | None = None) -> dict[int, Totals]:
 
 
 def summarise(totals: Totals | None) -> dict[str, Any]:
-    """Rounded for display. No checks: nulls, not zeros."""
+    """Rounded for display. No checks: nulls, not zeros. Uptime leaves out the checks
+    run during maintenance, whose share is given next to it: null when every check
+    was."""
     if totals is None:
-        return {"uptime_percent": None, "p95_latency_ms": None, "checks": 0}
-    up = totals.checks - totals.failures
+        return {
+            "uptime_percent": None,
+            "maintenance_percent": None,
+            "p95_latency_ms": None,
+            "checks": 0,
+        }
+    judged = totals.checks - totals.maintenance_checks
+    up = judged - (totals.failures - totals.maintenance_failures)
     return {
-        "uptime_percent": round(up / totals.checks * 100, 2),
+        "uptime_percent": round(up / judged * 100, 2) if judged else None,
+        "maintenance_percent": round(
+            totals.maintenance_checks / totals.checks * 100, 2
+        ),
         "p95_latency_ms": round(totals.p95_latency_ms),
         "checks": totals.checks,
     }
@@ -77,43 +96,71 @@ def summarise(totals: Totals | None) -> dict[str, Any]:
 def _exact(checks: QuerySet[Check]) -> dict[int, Totals]:
     over = aggregates()
     rows = checks.values("monitor_id").annotate(
-        total=over["total"], failed=over["failed"], p95=over["p95"]
+        total=over["total"],
+        failed=over["failed"],
+        maintenance=over["maintenance"],
+        maintenance_failed=over["maintenance_failed"],
+        p95=over["p95"],
     )
     return {
-        row["monitor_id"]: Totals(row["total"], row["failed"], row["p95"])
+        row["monitor_id"]: Totals(
+            row["total"],
+            row["failed"],
+            row["maintenance"],
+            row["maintenance_failed"],
+            row["p95"],
+        )
         for row in rows
     }
 
 
 def _summed(hours: QuerySet[CheckHour], recent: QuerySet[Check]) -> dict[int, Totals]:
     """Hours already summed up and the checks since, added together: three queries."""
-    checks: Counter[int] = Counter()
-    failures: Counter[int] = Counter()
+    counts: defaultdict[int, Counter[str]] = defaultdict(Counter)
     buckets: defaultdict[int, Counter[int]] = defaultdict(Counter)
 
     for row in hours.values("monitor_id").annotate(
-        total=Sum("checks"), failed=Sum("failures")
+        total=Sum("checks"),
+        failed=Sum("failures"),
+        maintenance=Sum("maintenance_checks"),
+        maintenance_failed=Sum("maintenance_failures"),
     ):
-        checks[row["monitor_id"]] += row["total"]
-        failures[row["monitor_id"]] += row["failed"]
+        counts[row["monitor_id"]].update(
+            total=row["total"],
+            failed=row["failed"],
+            maintenance=row["maintenance"],
+            maintenance_failed=row["maintenance_failed"],
+        )
     for monitor_id, bucket, count in _bucket_sums(hours):
         buckets[monitor_id][bucket] += count
+    over = aggregates()
     for row in (
         recent.annotate(bucket=RawSQL(latency.BUCKET_SQL, []))
         .values("monitor_id", "bucket")
-        .annotate(total=Count("*"), failed=Count("ok", filter=Q(ok=False)))
+        .annotate(
+            total=over["total"],
+            failed=over["failed"],
+            maintenance=over["maintenance"],
+            maintenance_failed=over["maintenance_failed"],
+        )
     ):
-        checks[row["monitor_id"]] += row["total"]
-        failures[row["monitor_id"]] += row["failed"]
+        counts[row["monitor_id"]].update(
+            total=row["total"],
+            failed=row["failed"],
+            maintenance=row["maintenance"],
+            maintenance_failed=row["maintenance_failed"],
+        )
         buckets[row["monitor_id"]][row["bucket"]] += row["total"]
 
     return {
         monitor_id: Totals(
-            checks[monitor_id],
-            failures[monitor_id],
+            total["total"],
+            total["failed"],
+            total["maintenance"],
+            total["maintenance_failed"],
             latency.percentile(buckets[monitor_id], P95),
         )
-        for monitor_id in checks
+        for monitor_id, total in counts.items()
     }
 
 

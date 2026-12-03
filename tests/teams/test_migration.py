@@ -77,6 +77,10 @@ def fill_as_before(org: Organization, assignee: int) -> None:
             old.get_model("monitors", "Alert").objects.create(
                 incident=incident, kind="opened"
             )
+        # The foreign keys are checked at the commit, which never comes in a test:
+        # until checked, Postgres refuses to ALTER the tables that hold them.
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 @pytest.fixture

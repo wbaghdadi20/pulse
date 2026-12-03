@@ -15,7 +15,7 @@ from django.utils import timezone
 from core.db import lock_not_granted, time_out_lock_waits
 
 from .latency import BUCKET_SQL
-from .models import Check, CheckHour
+from .models import Check, CheckHour, CheckOutcome
 
 HOUR = timedelta(hours=1)
 # A check's row is written when its probe has finished. An hour is summed up only
@@ -25,18 +25,33 @@ SETTLE = timedelta(minutes=5)
 # and the uptime endpoint. A test holds the two together.
 HOURS_KEPT = timedelta(days=91)
 ROLL_UP_LOCK_TIMEOUT_MS = 1000
+DOWN = CheckOutcome.DOWN.value
+DEGRADED = CheckOutcome.DEGRADED.value
 
 # One statement, so the sums never leave Postgres and are taken from one snapshot.
 # Run again over the same hours it replaces their rows with the same numbers.
 ROLL_UP = f"""
-    INSERT INTO check_hours (monitor_id, hour, checks, failures, latency_buckets)
-    SELECT monitor_id, hour, sum(n), sum(failed), jsonb_object_agg(bucket, n)
+    INSERT INTO check_hours (
+        monitor_id, hour, checks, failures, degraded,
+        maintenance_checks, maintenance_failures, maintenance_degraded, latency_buckets
+    )
+    SELECT monitor_id, hour, sum(n), sum(down), sum(degraded),
+           sum(maintenance), sum(maintenance_down), sum(maintenance_degraded),
+           jsonb_object_agg(bucket, n)
     FROM (
         SELECT monitor_id,
                date_trunc('hour', checked_at, 'UTC') AS hour,
                {BUCKET_SQL} AS bucket,
                count(*) AS n,
-               count(*) FILTER (WHERE NOT ok) AS failed
+               count(*) FILTER (WHERE outcome = '{DOWN}') AS down,
+               count(*) FILTER (WHERE outcome = '{DEGRADED}') AS degraded,
+               count(*) FILTER (WHERE during_maintenance) AS maintenance,
+               count(*) FILTER (
+                   WHERE during_maintenance AND outcome = '{DOWN}'
+               ) AS maintenance_down,
+               count(*) FILTER (
+                   WHERE during_maintenance AND outcome = '{DEGRADED}'
+               ) AS maintenance_degraded
         FROM checks
         WHERE checked_at >= %s AND checked_at < %s
         GROUP BY 1, 2, 3
@@ -45,6 +60,10 @@ ROLL_UP = f"""
     ON CONFLICT (monitor_id, hour) DO UPDATE
     SET checks = EXCLUDED.checks,
         failures = EXCLUDED.failures,
+        degraded = EXCLUDED.degraded,
+        maintenance_checks = EXCLUDED.maintenance_checks,
+        maintenance_failures = EXCLUDED.maintenance_failures,
+        maintenance_degraded = EXCLUDED.maintenance_degraded,
         latency_buckets = EXCLUDED.latency_buckets
 """
 

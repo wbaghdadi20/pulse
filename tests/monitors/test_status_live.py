@@ -92,7 +92,7 @@ def test_a_new_check_that_moves_the_numbers_changes_the_etag(anon, monitor, sett
     first = anon.get("/status")
     Check.objects.create(
         monitor=monitor,
-        ok=False,
+        outcome="down",
         status_code=500,
         latency_ms=40,
         checked_at=timezone.now() - timedelta(minutes=1),

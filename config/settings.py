@@ -291,6 +291,7 @@ SPECTACULAR_SETTINGS = {
     # One name for a choice set that two fields use (each of /ready's checks), and a
     # name each for two choice sets of fields with the same name (`role`).
     "ENUM_NAME_OVERRIDES": {
+        "CheckOutcomeEnum": "monitors.models.CheckOutcome",
         "ReadyCheckEnum": ["ok", "failed"],
         "RoleEnum": "orgs.models.Membership.Role",
         "TeamRoleEnum": "teams.models.TeamRole",

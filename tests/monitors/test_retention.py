@@ -24,15 +24,22 @@ ELEVEN = datetime(2026, 11, 10, 11, 0, tzinfo=UTC)
 
 
 def add_check(
-    monitor: Monitor, at: datetime, *, ok: bool = True, latency_ms: int = 100
+    monitor: Monitor,
+    at: datetime,
+    *,
+    outcome: str = "up",
+    latency_ms: int = 100,
+    during_maintenance: bool = False,
 ) -> Check:
+    down = outcome == "down"
     return Check.objects.create(
         monitor=monitor,
         checked_at=at,
-        ok=ok,
-        status_code=200 if ok else 500,
+        outcome=outcome,
+        status_code=500 if down else 200,
         latency_ms=latency_ms,
-        error_type=None if ok else "wrong_status",
+        error_type="wrong_status" if down else None,
+        during_maintenance=during_maintenance,
     )
 
 
@@ -55,11 +62,54 @@ def test_an_hour_becomes_one_row_with_its_count_failures_and_latencies(monitor):
     add_check(monitor, ELEVEN + timedelta(minutes=5), latency_ms=100)
     add_check(monitor, ELEVEN + timedelta(minutes=25), latency_ms=101)
     add_check(monitor, ELEVEN + timedelta(minutes=35), latency_ms=200)
-    add_check(monitor, ELEVEN + timedelta(minutes=45), ok=False, latency_ms=300)
+    add_check(monitor, ELEVEN + timedelta(minutes=45), outcome="down", latency_ms=300)
 
     assert retention.roll_up(NOW) == 1
 
     assert hours_of(monitor) == [(ELEVEN, 4, 1, {B100: 2, "55": 1, "59": 1})]
+
+
+def outcome_counts(monitor: Monitor) -> list[tuple[int, ...]]:
+    return list(
+        CheckHour.objects.filter(monitor=monitor)
+        .order_by("hour")
+        .values_list(
+            "checks",
+            "failures",
+            "degraded",
+            "maintenance_checks",
+            "maintenance_failures",
+            "maintenance_degraded",
+        )
+    )
+
+
+def test_an_hour_counts_its_outcomes_and_its_checks_in_maintenance(monitor):
+    marks = [False, False, False, True, True, True, True]
+    outcomes = ["up", "degraded", "down", "up", "degraded", "down", "down"]
+    for minute, (outcome, marked) in enumerate(zip(outcomes, marks, strict=True)):
+        add_check(
+            monitor,
+            ELEVEN + timedelta(minutes=minute),
+            outcome=outcome,
+            during_maintenance=marked,
+        )
+
+    retention.roll_up(NOW)
+
+    # checks, down, degraded; in maintenance: checks, down, degraded
+    assert outcome_counts(monitor) == [(7, 3, 2, 4, 2, 1)]
+
+
+def test_rolling_the_same_hour_up_twice_gives_the_same_counts(monitor, monkeypatch):
+    add_check(monitor, ELEVEN, outcome="degraded", during_maintenance=True)
+    add_check(monitor, ELEVEN + timedelta(minutes=1), outcome="down")
+    retention.roll_up(NOW)
+    monkeypatch.setattr(retention, "rolled_up_until", lambda: None)
+
+    retention.roll_up(NOW)
+
+    assert outcome_counts(monitor) == [(2, 1, 1, 1, 0, 1)]
 
 
 def test_each_monitor_and_each_hour_gets_its_own_row(monitor):
@@ -68,7 +118,7 @@ def test_each_monitor_and_each_hour_gets_its_own_row(monitor):
     add_check(monitor, ten)
     add_check(monitor, ELEVEN)
     add_check(monitor, ELEVEN + timedelta(minutes=59, seconds=59))
-    add_check(other, ELEVEN, ok=False)
+    add_check(other, ELEVEN, outcome="down")
 
     assert retention.roll_up(NOW) == 3
 
@@ -109,7 +159,7 @@ def test_the_next_run_carries_on_after_the_last_hour_summed_up(monitor):
     add_check(monitor, ELEVEN)
     retention.roll_up(NOW)
     twelve = ELEVEN + timedelta(hours=1)
-    add_check(monitor, twelve + timedelta(minutes=40), ok=False)
+    add_check(monitor, twelve + timedelta(minutes=40), outcome="down")
 
     assert retention.rolled_up_until() == twelve
     assert retention.roll_up(NOW + timedelta(hours=1)) == 1
@@ -122,7 +172,7 @@ def test_two_runs_over_the_same_hours_leave_one_row_each(monitor, monkeypatch):
     """Two workers that both start from the same place: the second one's rows
     replace the first one's instead of failing or doubling the counts."""
     add_check(monitor, ELEVEN)
-    add_check(monitor, ELEVEN + timedelta(minutes=1), ok=False)
+    add_check(monitor, ELEVEN + timedelta(minutes=1), outcome="down")
     retention.roll_up(NOW)
     monkeypatch.setattr(retention, "rolled_up_until", lambda: None)
 
@@ -238,10 +288,10 @@ def month(monitor: Monitor, now: datetime = NOW) -> uptime.Totals | None:
 
 
 def test_a_long_window_adds_up_the_same_after_the_raw_checks_are_gone(monitor):
-    add_check(monitor, NOW - timedelta(days=20), ok=False)
+    add_check(monitor, NOW - timedelta(days=20), outcome="down")
     add_check(monitor, NOW - timedelta(days=20, minutes=1))
     add_check(monitor, NOW - timedelta(days=9))
-    add_check(monitor, NOW - timedelta(days=2), ok=False)
+    add_check(monitor, NOW - timedelta(days=2), outcome="down")
     add_check(monitor, NOW - timedelta(minutes=10))  # its hour is still running
     before = month(monitor)
 
@@ -267,7 +317,7 @@ def test_a_check_is_counted_once_whether_summed_up_or_not(monitor):
 
 
 def test_checks_older_than_the_window_are_left_out_of_the_sums(monitor):
-    add_check(monitor, NOW - timedelta(days=31), ok=False)
+    add_check(monitor, NOW - timedelta(days=31), outcome="down")
     add_check(monitor, NOW - timedelta(days=29))
     retention.roll_up(NOW)
 
@@ -281,7 +331,7 @@ def test_a_long_window_starts_at_the_top_of_its_first_hour(monitor):
     """Thirty days before 12:30 is 12:30. Its hour is one row from 12:00, so the
     check at 12:10 counts although it is twenty minutes too old."""
     add_check(monitor, NOW - timedelta(days=30, minutes=20))
-    add_check(monitor, NOW - timedelta(days=30, minutes=31), ok=False)  # 11:59
+    add_check(monitor, NOW - timedelta(days=30, minutes=31), outcome="down")  # 11:59
     assert month(monitor) is None
 
     retention.roll_up(NOW)
@@ -294,8 +344,8 @@ def test_a_long_window_starts_at_the_top_of_its_first_hour(monitor):
 def test_monitors_are_kept_apart(monitor):
     other = create_monitor(name="other")
     add_check(monitor, ELEVEN)
-    add_check(other, ELEVEN, ok=False)
-    add_check(other, NOW - timedelta(minutes=1), ok=False)
+    add_check(other, ELEVEN, outcome="down")
+    add_check(other, NOW - timedelta(minutes=1), outcome="down")
     retention.roll_up(NOW)
 
     both = uptime.totals(Q(monitor__in=[monitor, other]), 30, NOW)
@@ -327,7 +377,7 @@ def test_one_timeout_in_an_hour_does_not_move_the_p95_of_a_month(monitor):
     average would say 220 ms, but of the 40 checks all but one took 100 ms."""
     for minute in range(19):
         add_check(monitor, ELEVEN - timedelta(minutes=minute + 1), latency_ms=100)
-    add_check(monitor, ELEVEN - timedelta(minutes=30), ok=False, latency_ms=5000)
+    add_check(monitor, ELEVEN - timedelta(minutes=30), outcome="down", latency_ms=5000)
     for minute in range(20):
         add_check(monitor, ELEVEN + timedelta(minutes=minute), latency_ms=100)
     retention.roll_up(NOW)
@@ -363,19 +413,26 @@ def test_a_window_no_longer_than_the_keep_never_reads_the_sums(monitor, settings
 
 
 ages = st.integers(min_value=0, max_value=29 * 24 * 60)  # minutes: inside 30 days
+outcomes = st.sampled_from(["up", "degraded", "down"])
 
 
 @hypothesis_settings(max_examples=40, deadline=None)
-@given(checks=st.lists(st.tuples(ages, st.booleans()), max_size=25))
+@given(checks=st.lists(st.tuples(ages, outcomes, st.booleans()), max_size=25))
 def test_counts_over_a_month_do_not_change_when_checks_are_rolled_up_and_deleted(
     checks,
 ):
-    """Whatever the checks and wherever they fall: rolling up and deleting moves
-    them from one table to the other and loses or doubles none."""
+    """Whatever the checks, their outcomes and marks, and wherever they fall:
+    rolling up and deleting moves them from one table to the other and loses or
+    doubles none."""
     Monitor.objects.all().delete()  # one database transaction holds every example
     monitor = create_monitor()
-    for minutes, ok in checks:
-        add_check(monitor, NOW - timedelta(minutes=minutes), ok=ok)
+    for minutes, outcome, marked in checks:
+        add_check(
+            monitor,
+            NOW - timedelta(minutes=minutes),
+            outcome=outcome,
+            during_maintenance=marked,
+        )
     before = month(monitor)
 
     retention.roll_up(NOW)
@@ -386,7 +443,16 @@ def test_counts_over_a_month_do_not_change_when_checks_are_rolled_up_and_deleted
         assert after is None
     else:
         assert after is not None
-        assert (after.checks, after.failures) == (before.checks, before.failures)
+        assert counts_of(after) == counts_of(before)
+
+
+def counts_of(totals: uptime.Totals) -> tuple[int, int, int, int]:
+    return (
+        totals.checks,
+        totals.failures,
+        totals.maintenance_checks,
+        totals.maintenance_failures,
+    )
 
 
 # --- through the API and the task ---------------------------------------------------
@@ -411,7 +477,7 @@ def test_the_task_sums_up_then_deletes(acme):
 
 def test_uptime_over_30_days_outlives_the_raw_checks(api, monitor):
     now = timezone.now()
-    add_check(monitor, now - timedelta(days=20), ok=False, latency_ms=400)
+    add_check(monitor, now - timedelta(days=20), outcome="down", latency_ms=400)
     add_check(monitor, now - timedelta(days=10), latency_ms=200)
     tasks.roll_up_checks()
     assert not Check.objects.exists()
@@ -422,6 +488,7 @@ def test_uptime_over_30_days_outlives_the_raw_checks(api, monitor):
     assert body | {"p95_latency_ms": None} == {
         "days": 30,
         "uptime_percent": 50.0,
+        "maintenance_percent": 0.0,
         "p95_latency_ms": None,
         "checks": 2,
     }
@@ -429,7 +496,7 @@ def test_uptime_over_30_days_outlives_the_raw_checks(api, monitor):
 
 def test_the_status_page_outlives_the_raw_checks(anon):
     monitor = create_monitor(is_public=True)
-    add_check(monitor, timezone.now() - timedelta(days=60), ok=False)
+    add_check(monitor, timezone.now() - timedelta(days=60), outcome="down")
     add_check(monitor, timezone.now() - timedelta(days=30))
     tasks.roll_up_checks()
     assert not Check.objects.exists()

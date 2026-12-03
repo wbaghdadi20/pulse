@@ -65,6 +65,7 @@ SHOP = {
     "maintenance_until": None,
     "latest_check": {
         "checked_at": "2026-11-25T09:41:00Z",
+        "outcome": "up",
         "ok": True,
         "status_code": 200,
         "latency_ms": 84,
@@ -324,8 +325,8 @@ monitors_check = extend_schema(
     description=(
         "Calls the monitor's URL once, records the result like a scheduled check "
         "and answers it. Always 200 once the monitor is found: a target that is "
-        "down is a result, with `ok` false and the reason in `error_type`. Takes up "
-        "to `timeout_s` seconds. No request body."
+        "down is a result, with `outcome` `down`, `ok` false and the reason in "
+        "`error_type`. Takes up to `timeout_s` seconds. No request body."
     ),
     tags=["monitors"],
     parameters=MONITOR_PARAMETERS,
@@ -337,6 +338,7 @@ monitors_check = extend_schema(
             response_only=True,
             status_codes=[200],
             value={
+                "outcome": "up",
                 "ok": True,
                 "status_code": 200,
                 "latency_ms": 84,
@@ -348,6 +350,7 @@ monitors_check = extend_schema(
             response_only=True,
             status_codes=[200],
             value={
+                "outcome": "down",
                 "ok": False,
                 "status_code": None,
                 "latency_ms": 5003,
@@ -362,7 +365,11 @@ monitors_uptime = extend_schema(
     summary="A monitor's uptime",
     description=(
         "The share of checks that passed and the 95th percentile of their latency, "
-        "over the last 7, 30 or 90 days. With no check in that time, both are null."
+        "over the last 7, 30 or 90 days. Checks run during maintenance are left out "
+        "of the share, and their own share is given next to it. With no check in "
+        "that time, all three are null; with every check in maintenance, the "
+        "uptime is null. These are Pulse's own probes, one every `interval_s`, not "
+        "the traffic of the service's users."
     ),
     tags=["monitors"],
     parameters=[
@@ -391,6 +398,7 @@ monitors_uptime = extend_schema(
             value={
                 "days": 30,
                 "uptime_percent": 99.95,
+                "maintenance_percent": 0.42,
                 "p95_latency_ms": 212,
                 "checks": 43200,
             },
@@ -451,10 +459,11 @@ status_retrieve = extend_schema(
     operation_id="status_retrieve",
     summary="The public status page",
     description=(
-        "Each public monitor's state, uptime and p95 latency over 90 days, and its "
-        "latest incidents. Needs no token, and anyone may read it: a token sent "
-        "along is not read. Not rate limited. Kept for up to 15 s, unless the server "
-        "is set otherwise; an incident opened or resolved shows at once.\n\n"
+        "Each public monitor's state, uptime, share of checks run during "
+        "maintenance and p95 latency over 90 days, and its latest incidents. Needs "
+        "no token, and anyone may read it: a token sent along is not read. Not rate "
+        "limited. Kept for up to 15 s, unless the server is set otherwise; an "
+        "incident opened or resolved shows at once.\n\n"
         "Send the `ETag` of your copy back in `If-None-Match`: while nothing has "
         "changed the answer is a `304` with no body.\n\n"
         "A page on any website may read it from a browser: every answer carries "
@@ -512,6 +521,7 @@ status_retrieve = extend_schema(
                         "name": "shop",
                         "state": "up",
                         "uptime_percent": 99.95,
+                        "maintenance_percent": 0.42,
                         "p95_latency_ms": 212,
                         "incidents": [
                             {

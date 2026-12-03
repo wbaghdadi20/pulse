@@ -76,7 +76,10 @@ def _check(monitor_id: int) -> None:
         return
     result = services.check_monitor(monitor)
     log.info(
-        "monitor %d ok=%s error=%s", monitor_id, result["ok"], result["error_type"]
+        "monitor %d outcome=%s error=%s",
+        monitor_id,
+        result["outcome"],
+        result["error_type"],
     )
 
 
