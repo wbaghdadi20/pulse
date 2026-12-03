@@ -53,12 +53,20 @@ EXPECTED: dict[Action, set[str]] = {
     Action.DELETE_MONITOR: LEADS_AND_ABOVE,
     Action.SET_CONTACT: LEADS_AND_ABOVE,
     Action.LONG_MAINTENANCE: LEADS_AND_ABOVE,
+    Action.SEE_MEMBERS: OWNER_AND_ADMIN,
+    Action.INVITE_MEMBER: OWNER_AND_ADMIN,
+    Action.INVITE_ADMIN: {OWNER},
+    Action.SET_ADMIN: {OWNER},
 }
 ORGANIZATION_ACTIONS = {
     Action.CREATE_TEAM,
     Action.DELETE_TEAM,
     Action.SET_TEAM_LEAD,
     Action.MOVE_MONITOR,
+    Action.SEE_MEMBERS,
+    Action.INVITE_MEMBER,
+    Action.INVITE_ADMIN,
+    Action.SET_ADMIN,
 }
 
 # The caller's roles in TEAM, the team acted on. Not in it: a lead of another team.
@@ -199,8 +207,9 @@ def test_an_owner_or_an_admin_never_reads_team_roles(
     team = create_team("ERP")
 
     with django_assert_num_queries(0):
-        assert all(policy.allows(caller, action, team.pk) for action in Action)
-        assert all(policy.allows(caller, action) for action in Action)
+        for action in Action:
+            assert policy.allows(caller, action, team.pk) is (role in EXPECTED[action])
+            assert policy.allows(caller, action) is (role in EXPECTED[action])
 
 
 def test_an_actor_reads_the_team_roles_of_the_organization_it_is_in(acme, globex):

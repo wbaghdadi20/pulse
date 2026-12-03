@@ -34,6 +34,10 @@ class Action(StrEnum):
     DELETE_MONITOR = "delete_monitor"
     SET_CONTACT = "set_contact"
     LONG_MAINTENANCE = "long_maintenance"
+    SEE_MEMBERS = "see_members"
+    INVITE_MEMBER = "invite_member"
+    INVITE_ADMIN = "invite_admin"
+    SET_ADMIN = "set_admin"
 
 
 # A team member's maintenance window ends at most this long after it began; a
@@ -58,6 +62,10 @@ SCOPE: dict[Action, Scope] = {
     Action.DELETE_MONITOR: Scope.TEAM,
     Action.SET_CONTACT: Scope.TEAM,
     Action.LONG_MAINTENANCE: Scope.TEAM,
+    Action.SEE_MEMBERS: Scope.ORGANIZATION,
+    Action.INVITE_MEMBER: Scope.ORGANIZATION,
+    Action.INVITE_ADMIN: Scope.ORGANIZATION,
+    Action.SET_ADMIN: Scope.ORGANIZATION,
 }
 
 _TEAM_MEMBER = frozenset(
@@ -78,9 +86,11 @@ _TEAM_LEAD = _TEAM_MEMBER | {
     Action.LONG_MAINTENANCE,
 }
 
+_OWNER_ONLY = frozenset({Action.INVITE_ADMIN, Action.SET_ADMIN})
+
 ORGANIZATION_TABLE: dict[str, frozenset[Action]] = {
     MembershipRole.OWNER: frozenset(Action),
-    MembershipRole.ADMIN: frozenset(Action),
+    MembershipRole.ADMIN: frozenset(Action) - _OWNER_ONLY,
     MembershipRole.MEMBER: frozenset(),
 }
 TEAM_TABLE: dict[str, frozenset[Action]] = {
