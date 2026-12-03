@@ -186,5 +186,6 @@ def test_the_preflight_alone_says_what_it_found_and_migrates_nothing(
 def test_every_check_of_migrate_all_guards_a_migration_of_this_code():
     on_disk = MigrationLoader(None, ignore_no_migrations=True).graph.nodes
 
+    assert migrate_all.PREFLIGHT_CHECKS
     for check in migrate_all.PREFLIGHT_CHECKS:
         assert check.migration in on_disk, check
