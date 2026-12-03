@@ -90,7 +90,7 @@ flowchart TB
     member["<b>Team member</b><br/>[Person]<br/>Creates and changes the team's monitors,<br/>checks now, maintenance up to<br/>24 hours from the window's start"]
     reader["<b>Member in no team</b><br/>[Person]<br/>Reads every monitor<br/>of the organization, changes none"]
     visitor["<b>Visitor</b><br/>[Person]<br/>Reads the public status page"]
-    pulse["<b>Pulse</b><br/>[Software system]<br/>Teams own monitors. Each check judged<br/>and stored up or down, maintenance left<br/>out of uptime. Planned: degraded, and a run<br/>of slow answers opens a latency incident;<br/>status codes and causes counted per hour"]
+    pulse["<b>Pulse</b><br/>[Software system]<br/>Teams own monitors. Each check judged<br/>and stored up or down, maintenance left<br/>out of uptime; status codes and causes<br/>counted per hour. Planned: degraded, and<br/>a run of slow answers opens a latency incident"]
     targets["<b>Monitored services</b><br/>[External systems]"]
     receiver["<b>Alert receiver</b><br/>[External system]"]
 
@@ -189,13 +189,13 @@ flowchart TB
 
     subgraph pulse ["Pulse: the planned changes only"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: creating teams and adding people,<br/>moving a monitor to another team,<br/>a monitor's breakdown of outcomes and codes;<br/>every change checked against the<br/>caller's role in the monitor's team.<br/>API keys counted per key and per<br/>organization, limits read from limits_of"]
-        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Planned: judges a slow answer degraded;<br/>opens availability and latency incidents;<br/>the hourly roll-up also counts status<br/>codes and causes"]
+        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Planned: judges a slow answer degraded;<br/>opens availability and latency incidents"]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>Planned: public: memberships with the roles<br/>owner, admin and member, an organization's<br/>limits. Each organization's schema:<br/>api_keys")]
     end
 
     people -- "REST calls with a bearer token<br/>[JSON over HTTP, host port 8100]" --> api
     api -- "the caller's membership, then their<br/>team roles when a change needs them<br/>[SQL, psycopg]" --> postgres
-    worker -- "hourly rows with their codes<br/>and causes [SQL, psycopg]" --> postgres
+    worker -- "latency incidents and<br/>their alerts [SQL, psycopg]" --> postgres
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
     classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
@@ -533,14 +533,14 @@ flowchart TB
         verdict["<b>monitors/verdict.py</b><br/>[Pure function]<br/>judge. Planned: degraded against<br/>the threshold"]
         thresholds["<b>monitors/thresholds.py</b><br/>Planned: the slow-response threshold,<br/>the monitor's or else its team's"]
         incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide, unchanged, called once per kind"]
-        retention["<b>monitors/retention.py</b><br/>The hourly roll-up. Planned: also counts<br/>codes and causes"]
+        retention["<b>monitors/retention.py</b><br/>The hourly roll-up: outcomes, codes,<br/>causes and latency buckets per hour"]
         breakdown["<b>The breakdown read</b><br/>Planned: outcomes, classes, codes and<br/>causes over 7, 30 or 90 days, read<br/>like the uptime aggregates"]
         statuspage["<b>monitors/status_page.py</b><br/>Planned: a degraded state while<br/>a latency incident is open"]
     end
 
     subgraph infra ["Infrastructure"]
         teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team, TeamMember, in each<br/>organization's schema. Planned:<br/>a team's latency default"]
-        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Planned: the code and cause counts<br/>of CheckHour, Incident kind latency"]
+        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Planned: Incident kind latency"]
     end
 
     teamviews --> policy
@@ -713,6 +713,9 @@ erDiagram
         int maintenance_failures "down checks in maintenance"
         int maintenance_degraded "degraded checks in maintenance"
         jsonb latency_buckets "bucket to count"
+        jsonb passing_latency_buckets "the same, up and degraded checks only"
+        jsonb status_counts "status code to count"
+        jsonb error_counts "error_type to count"
     }
     INCIDENT {
         bigint id PK
@@ -781,7 +784,6 @@ included, which are built.
 ```mermaid
 erDiagram
     TEAM |o--o{ MONITOR : "owns, or none"
-    MONITOR ||--o{ CHECK_HOUR : "is summed up in"
     MONITOR ||--o{ INCIDENT : "has"
 
     TEAM {
@@ -793,12 +795,6 @@ erDiagram
         varchar expected_status_classes "array of 2xx to 5xx; replaces expected_status"
         smallint expected_status_codes "array of 200 to 599, at most 20"
         int degraded_latency_ms "nullable: the team's"
-    }
-    CHECK_HOUR {
-        bigint id PK
-        jsonb status_counts "status code to count"
-        jsonb error_counts "error_type to count"
-        jsonb passing_latency_buckets "up and degraded checks only"
     }
     INCIDENT {
         bigint id PK
@@ -823,8 +819,9 @@ backstop). The preflight and its URL check are built (ADR 0036, amended
 2026-12-02): `checks.ok` became `outcome` (`up` or `down`) for the raw checks
 kept, `during_maintenance` is false for them (past windows were never
 recorded), and the hourly counts of `degraded` and maintenance are 0 for hours
-rolled up before. Hours rolled up before the planned columns will have `{}` for
-their codes and causes. The steps, and how each splits into two releases on
+rolled up before. Built (ADR 0038, amended 2026-12-03): hours rolled up before
+the counts per code and cause existed have `{}` for them and for the latencies of
+correct answers. The steps, and how each splits into two releases on
 production data, are in the design, 3.7.
 
 ## Flows
@@ -1534,7 +1531,7 @@ table after them lists every record.
 | [0021](docs/adr/0021-early-ack-and-grace-period.md) | Tasks are acknowledged when taken; stopping waits for them instead |
 | [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index; amended: the index carries the outcome and the maintenance mark, swapped concurrently (ADR 0037) |
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code |
-| [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; amended: an hour counts outcomes and checks run during maintenance (ADR 0037); a change accepted, planned, ADR 0038; amended: each deletion is one statement |
+| [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; amended: an hour counts outcomes and checks run during maintenance (ADR 0037); amended: each deletion is one statement; amended: an hour keeps status codes, causes and the latencies of correct answers (ADR 0038) |
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed; a change accepted, planned, ADR 0038 |
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034) |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
@@ -1547,7 +1544,7 @@ table after them lists every record.
 | [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; the routes that manage teams check their actions as they are built): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight; then every member reading every monitor, and every change held to its action): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
 | [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built in part (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime |
-| [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, not built: a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance`; status codes, causes and outcomes kept per hour for 91 days, read with `other` and names from `http.HTTPStatus` |
+| [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built in part: status codes, causes and outcomes kept per hour for 91 days (built, measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance`; the counts read with `other` and names from `http.HTTPStatus` (planned) |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
@@ -1577,7 +1574,7 @@ not on this branch.
 | Checks do not follow redirects | a URL that redirects records the 3xx | not scheduled: judge every hop, ADR 0015 |
 | A monitor expects exactly one status code | 204 or 301 fail unless set; nothing says "any 2xx" | planned: classes and codes (ADR 0037) |
 | A slow but correct answer is `up` | nothing marks an endpoint getting slower until it times out | planned: a slow-response threshold that makes it `degraded`, and a `latency` incident (ADR 0038) |
-| Status codes and error causes are kept a week | the hourly rows keep counts of checks and failures and the latencies, so "how many 503s last month" has no answer | planned: counts per code and per cause in each hourly row, 91 days (ADR 0038) |
+| Status codes and causes per hour have no reader | the hourly rows keep them 91 days (ADR 0038), but no endpoint answers "how many 503s last month" yet | planned: the breakdown endpoint (ADR 0038) |
 | Checks run before outcomes were stored count their maintenance windows | figures over hours from before the release still count failures during past windows; nothing recorded which | accepted: ADR 0037 |
 | After a maintenance window, an outage is found N checks later | a deploy that ends broken opens its incident after N failures made after the window, not at the first | accepted: ADR 0037, the cost of not joining failures across a window |
 | The release that brings outcomes holds each organization's `checks` while it fills `outcome` | about 0.6 s per million raw checks in one organization, and 6 s on the way back: its checks wait to be saved and its uptime reads wait, and each waiting check holds a worker process | accepted while there is no production data; two releases otherwise (design, 3.7; ADR 0037's amendment) |

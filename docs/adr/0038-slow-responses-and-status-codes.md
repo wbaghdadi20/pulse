@@ -1,10 +1,10 @@
 # 38. Slow responses open their own incident, and status codes are kept per hour
 
 - Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
-  comments in this pull request. Not built: the pull requests that build it
-  ("Status codes and causes kept per hour", "Slow responses: a degraded state and
-  its own incident", "Status codes and outcomes through the API") record what
-  was built and the sizes measured there. The project owner decided on
+  comments in this pull request. Built in part: "Status codes and causes kept
+  per hour" (amendment of 2026-12-03, below, with the sizes measured). Not built:
+  "Slow responses: a degraded state and its own incident" and "Status codes and
+  outcomes through the API", which record what they build there. The project owner decided on
   2026-12-02 that the public status page shows `degraded` and publishes a
   latency incident's cause (question Q7 of the design), and that codes from 600
   to 999 count under a class of their own, `other` (question Q4). A review of
@@ -261,3 +261,96 @@ Why, in plain words:
 - **Production data exists before "Status codes and causes kept per hour"
   ships**: a field saying from which hour the counts are complete, and a one-off
   roll-up again of the hours still covered by raw checks.
+
+## Amended 2026-12-03: what "Status codes and causes kept per hour" built and measured
+
+**Built.**
+
+- Three columns on `check_hours`, `jsonb`, not null, default `{}`:
+  `status_counts` (`{"200": 57, "503": 3}`, every code received whatever the
+  outcome, an answer that came after `timeout_s` included, 600 to 999 as they
+  came), `error_counts` (`{"timeout": 2, "wrong_status": 3}`, per `error_type`)
+  and `passing_latency_buckets` (the buckets of `monitors/latency.py`, `up` and
+  `degraded` checks only). Migration `monitors.0022` writes no row: hours rolled
+  up before keep `{}`.
+- The roll-up (`monitors/retention.py`, `ROLL_UP`) writes them in its one
+  `INSERT ... SELECT ... ON CONFLICT DO UPDATE`; a second run over the same hours
+  replaces every count with the same numbers. The hours' checks are read once,
+  into a `MATERIALIZED` common table expression, then grouped by latency bucket,
+  by status code and by cause.
+- Classes and `other` are not stored: "Status codes and outcomes through the API"
+  sums them from the codes when it reads them. Nothing reads the new columns yet.
+- Deleting is unchanged: no check goes before its hour is summed up. A property
+  test holds that no code, cause or correct answer is lost or counted twice,
+  whatever the checks and however long the roll-up has not run.
+
+**Measured** in one organization of 500 monitors: a week of raw checks rolled up,
+then the week's rows copied back to 91 days, 1,092,000 hourly rows. A row is its
+`pg_column_size`, as [ADR 0024](0024-check-retention.md)'s amendment of
+2026-12-02 measured it; the table is compared, indexes included and built fresh
+on both, with a copy of the same rows without the three columns. The checks were
+generated in an isolated stack, in two shapes: the load-test copy's, made as
+`loadtest/seed.py` makes it (a check every 5 minutes, 99% answered 200 in 20 to
+200 ms, 1% timeouts with no answer), and a richer one (a
+check a minute, each monitor its own latency with jitter and spikes; 200, 301,
+404, 500, 502, 503 and 999; timeouts, DNS failures and refused connections; 2%
+`degraded`).
+
+| | Load-test shape | Richer shape |
+| --- | --- | --- |
+| A row (`pg_column_size`), before and after | 244 B, 449 B (+205 B) | 254 B, 528 B (+273 B) |
+| A row with its indexes (`pg_total_relation_size` over the rows), before and after | 317 B, 530 B | 327 B, 611 B |
+| Of which `passing_latency_buckets`, `status_counts`, `error_counts` | 170, 25 and 8 B | 173, 60 and 38 B |
+| 91 days of 500 monitors, indexes included | 330 MB, 552 MB (+222 MB, +67%) | 341 MB, 637 MB (+296 MB, +87%) |
+| The roll-up of a week, its first run | 1,008,000 checks: 1.7 to 2.1 s, now 2.6 to 3.2 s | 5,040,000 checks: 3.5 to 4.1 s, now 7.7 to 7.9 s |
+| The roll-up of one hour, every later run | 500 rows: 35 to 55 ms, before and after | 500 rows: 170 to 188 ms, now 181 to 192 ms |
+
+Migration `0022` on the 1,092,000 rows took 0.4 s forward and 0.4 s back, Django's
+start included. Against the estimate (150 to 250 B more a row, 165 to 275 MB more
+at 500 monitors, of which 16 B are the four integers C1 already added, so about
+134 to 234 B for these three columns): the load-test shape is inside it; the
+richer shape is about a sixth above it, because its rows hold about three codes
+and one cause where the estimate assumed one or two codes and usually no cause.
+
+The gate under "When to revisit" reads "more than about 600 bytes, twice today's,
+from `pg_column_size` on the load-test copy", where "today's" (300 B, ADR 0024) was
+a row with its indexes. Read either way, the load-test shape is under it: 449 B
+without indexes, 530 B with. The richer shape is under it without indexes (528 B)
+but at it with them (611 B, 1.9 times its 327 B before), and `passing_latency_buckets`
+is most of the growth. Decided on 2026-12-03 to keep the columns as designed,
+option A below: the gate holds on the data it names, no production data exists,
+and option B can be made later with nothing lost.
+
+| Where the latencies of correct answers live | Gives | Costs |
+| --- | --- | --- |
+| **A. `passing_latency_buckets`, the buckets of `up` and `degraded` checks** (chosen) | what the design names (3.6, 5.9, 6.3); the breakdown reads the p95 of correct answers directly | about 170 B a row, the size of `latency_buckets`, though in most hours every check is correct and the two are equal |
+| B. `failing_latency_buckets`, the buckets of `down` checks, and correct answers read as all minus failing | about 160 B less a row: usually `{}`, since most hours have no failure | a subtraction in every reader; a column the design and the breakdown's description do not name. Convertible from A in one `UPDATE`, since both come from stored buckets, so nothing is lost by waiting |
+
+A run of one hour is mostly the scan of the raw table, which has no index on
+`checked_at` alone (ADR 0024); the new grouping adds about 10 ms to it.
+
+**Choices made while building, with what each gives and costs.**
+
+| Choice | Options | Chosen, and why |
+| --- | --- | --- |
+| How the statement reads the hours' checks | (a) one common table expression of the hours' checks, `MATERIALIZED`, grouped three ways; (b) three subqueries, each reading `checks`; (c) one `GROUP BY GROUPING SETS` over bucket, code and cause, split again with `GROUPING()` | (a): `checks` is scanned once, as before, and the statement reads like the design's sketch (5.9). Cost: the hours' checks are copied once into memory or a temporary file, the extra second or four above for a week. (b) scans the raw table three times, since nothing indexes `checked_at` alone. (c) needs no copy but is slower: on the richer shape's week, 9.6 to 11.3 s against 6.5 to 7.2 s for (a) in the same run, the same rows; and a check with no code is told from the grouping's own null only by `GROUPING()` |
+| Which checks are correct answers | `outcome IN ('up', 'degraded')`, or `outcome <> 'down'` | The list: the same today, and the deferred `invalid` outcome (design 5.2) stays out without a change here. Cost: a new outcome that is a correct answer must be added to it |
+| Empty counts | `{}`, or null | `{}`: not null, so every reader adds dictionaries without a null branch, and the model's `db_default` keeps it for any writer. An hour rolled up before is still recognisable: every check Pulse saves has a code or a cause (no answer read means a transport error, `monitors/verdict.py`), so an hour with checks whose `status_counts` and `error_counts` are both `{}` was rolled up before this change. Cost: nothing in the row itself says so; a reader has to know this rule |
+| How existing hours get the columns | (a) `db_default` `{}`, which Postgres keeps aside instead of writing into each row; (b) nullable, filled, then not null | (a): 0.4 s on 1,092,000 rows, no row written. (b) writes every row and holds the table while it does. Cost of (a): none found; a later default change would apply to new rows only |
+
+**When to revisit.**
+
+- A row with its indexes above about 600 B in an organization with at least
+  10,000 hourly rows, in production: keep the top codes only, move the counts to a
+  table of their own, or take option B above first. Measured in the
+  organization's schema (`SET search_path TO org_<id>`, as `make psql` then
+  shows):
+  `SELECT count(*), avg(pg_column_size(h.*))::int, pg_total_relation_size('check_hours') / count(*) FROM check_hours h;`
+  the last column is the figure with indexes, 530 B on the load-test shape.
+- The first run after a long stop takes more than about 30 s in one
+  organization (the worker's `succeeded in` for `roll_up_checks`): roll up one
+  day per statement.
+- A reader must tell an hour rolled up before this change from one whose checks
+  had no code and no cause: that cannot happen while every saved check has one
+  or the other; if a check without either is ever saved, store a "complete from"
+  hour as the main text says for production data.
