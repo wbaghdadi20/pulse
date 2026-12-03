@@ -23,9 +23,15 @@ info:
     4. A valid token of someone who is not a member of the organization: `404`.
 
     The 404s of rows 1 and 4 are the same answer, status, body and headers: an
-    organization you are not in cannot be told from one that does not exist. Inside an
-    organization, a monitor whose contact is another member answers the same `404` as
-    an id that was never used.
+    organization you are not in cannot be told from one that does not exist.
+
+    Inside an organization every member reads everything: every monitor and every
+    team. What you may change depends on your role in the organization (`owner`,
+    `admin` or `member`, in `GET /t/<slug>/`) and on your role in the monitor's team
+    (`lead` or `member`, in the team's roster). A change your roles do not allow
+    answers `403` `{"detail": "Your role does not allow this.", "code":
+    "role_not_allowed"}`, after the `404` of a monitor that is not there and the `400`
+    of an invalid body.
 
     ## Logging in
 
@@ -71,7 +77,8 @@ info:
       body that does not parse is the one 400 in the other shape:
       `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
     - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
-      password with `POST /reauth`) or `invalid_password`.
+      password with `POST /reauth`), `invalid_password`, or `role_not_allowed` (your
+      roles do not allow this change).
     - Every other error: `{"detail": "<message>"}`.
 
     Each operation lists the errors it can answer. Three can come from any of them and
@@ -1199,12 +1206,12 @@ paths:
   /t/{slug}/monitors/:
     get:
       operationId: monitors_list
-      description: 'The monitors whose contact you are in this organization, by id,
-        each with its team and latest check; with `team`, those of one team, or those
-        in none. Two kinds of page: without `after` (`limit` and `offset`, or nothing)
-        the answer has `count`, `next`, `previous` and `results`; with `after`, only
-        `next` and `results`. Follow `next` until it is null.'
-      summary: List your monitors
+      description: 'Every monitor of the organization, by id, each with its team and
+        latest check, whatever your role: every member reads them all. With `team`,
+        those of one team, or those in none. Two kinds of page: without `after` (`limit`
+        and `offset`, or nothing) the answer has `count`, `next`, `previous` and `results`;
+        with `after`, only `next` and `results`. Follow `next` until it is null.'
+      summary: List the monitors
       parameters:
       - in: path
         name: slug
@@ -1412,9 +1419,11 @@ paths:
       description: 'Pulse checks it within about 10 seconds, then every `interval_s`.
         You are its contact. `team_id` is required: the id of one of the organization''s
         teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the organization''s
-        own, in no team. Its URL holds no user name or password, since every member
-        of the organization can read it, and its host must not be on a private or
-        internal address; a host that does not resolve yet is accepted.'
+        own, in no team. In a team, its lead and members may create it, and admins
+        and the owner; in no team, admins and the owner only; created public, a lead
+        of its team, an admin or the owner. Its URL holds no user name or password,
+        since every member of the organization can read it, and its host must not
+        be on a private or internal address; a host that does not resolve yet is accepted.'
       summary: Create a monitor
       parameters:
       - in: path
@@ -1584,6 +1593,19 @@ paths:
                   summary: bad token
           description: No token, an invalid or expired one, or one whose session has
             ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: 'Your role may not create a monitor there, or not a public
+            one. The body is checked first: an invalid one is a 400.'
         '404':
           content:
             application/json:
@@ -1628,7 +1650,8 @@ paths:
   /t/{slug}/monitors/{id}/:
     get:
       operationId: monitors_retrieve
-      description: One of your monitors, with its latest check.
+      description: One monitor of the organization, with its latest check. Every member
+        reads every monitor.
       summary: Get a monitor
       parameters:
       - in: path
@@ -1733,8 +1756,8 @@ paths:
                     detail: Monitor 5 not found.
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
-            both answer the same status, body and headers. Or no such monitor, or
-            its contact is another member: both answer the same.'
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
         '429':
           headers:
             Retry-After:
@@ -1756,6 +1779,8 @@ paths:
       operationId: monitors_partial_update
       description: |-
         Changes the fields sent, the others stay. `timeout_s` must stay below `interval_s`, compared with the stored one when only one is sent.
+
+        Who may: a lead or a member of the monitor's team, an admin or the owner; for a monitor in no team, an admin or the owner. Making it public or private, or renaming it while it is public, writes on the public status page: the lead of its team, an admin or the owner.
 
         Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded as run during maintenance, which uptime leaves out, and no incident opens until then. An incident open since before the window still resolves when checks pass, and its checks still count in uptime: an outage that began before the window is still an outage. One opened by hand during the window stays open until it ends. After the window, an incident opens once checks made after it fail, as many in a row as always. After the deploy, send `null` to end it sooner.
       summary: Change a monitor
@@ -1897,6 +1922,19 @@ paths:
                   summary: bad token
           description: No token, an invalid or expired one, or one whose session has
             ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: 'Your role may not change this monitor, or not this way. The
+            body is checked first: an invalid one is a 400.'
         '404':
           content:
             application/json:
@@ -1912,8 +1950,8 @@ paths:
                     detail: Monitor 5 not found.
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
-            both answer the same status, body and headers. Or no such monitor, or
-            its contact is another member: both answer the same.'
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
         '409':
           content:
             application/json:
@@ -1945,7 +1983,9 @@ paths:
             to try again.
     delete:
       operationId: monitors_destroy
-      description: The monitor, its checks, incidents and alerts. It cannot be undone.
+      description: 'The monitor, its checks, incidents and alerts. It cannot be undone.
+        Who may: the lead of the monitor''s team, an admin or the owner; for a monitor
+        in no team, an admin or the owner.'
       summary: Delete a monitor
       parameters:
       - in: path
@@ -2001,6 +2041,18 @@ paths:
                   summary: bad token
           description: No token, an invalid or expired one, or one whose session has
             ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: Your role may not delete this monitor.
         '404':
           content:
             application/json:
@@ -2016,8 +2068,8 @@ paths:
                     detail: Monitor 5 not found.
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
-            both answer the same status, body and headers. Or no such monitor, or
-            its contact is another member: both answer the same.'
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
         '429':
           headers:
             Retry-After:
@@ -2039,9 +2091,11 @@ paths:
     post:
       operationId: monitors_check
       description: 'Calls the monitor''s URL once, records the result like a scheduled
-        check and answers it. Always 200 once the monitor is found: a target that
-        is down is a result, with `outcome` `down`, `ok` false and the reason in `error_type`.
-        Takes up to `timeout_s` seconds. No request body.'
+        check and answers it. Always 200 once the monitor is found and your role allows
+        it: a target that is down is a result, with `outcome` `down`, `ok` false and
+        the reason in `error_type`. Takes up to `timeout_s` seconds. No request body.
+        Who may: a lead or a member of the monitor''s team, an admin or the owner;
+        for a monitor in no team, an admin or the owner.'
       summary: Check a monitor now
       parameters:
       - in: path
@@ -2118,6 +2172,18 @@ paths:
                   summary: bad token
           description: No token, an invalid or expired one, or one whose session has
             ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: Your role may not check this monitor now.
         '404':
           content:
             application/json:
@@ -2133,8 +2199,8 @@ paths:
                     detail: Monitor 5 not found.
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
-            both answer the same status, body and headers. Or no such monitor, or
-            its contact is another member: both answer the same.'
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
         '429':
           headers:
             Retry-After:
@@ -2266,8 +2332,8 @@ paths:
                     detail: Monitor 5 not found.
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
-            both answer the same status, body and headers. Or no such monitor, or
-            its contact is another member: both answer the same.'
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
         '429':
           headers:
             Retry-After:
@@ -2288,12 +2354,10 @@ paths:
   /t/{slug}/monitors/{id}/incidents/:
     post:
       operationId: monitors_incidents_create
-      description: For an outage Pulse cannot see, such as a planned one; the body
-        may be empty. It is resolved like any other, once checks pass again (two in
-        a row unless the server is set otherwise), and its alerts go out the same
-        way. No call resolves it by hand. During maintenance it is opened all the
-        same, and stays open, the monitor `down` on the status page, until maintenance
-        has ended and checks pass.
+      description: |-
+        For an outage Pulse cannot see, such as a planned one; the body may be empty. It is resolved like any other, once checks pass again (two in a row unless the server is set otherwise), and its alerts go out the same way. No call resolves it by hand. During maintenance it is opened all the same, and stays open, the monitor `down` on the status page, until maintenance has ended and checks pass.
+
+        Who may: a lead or a member of the monitor's team, an admin or the owner; for a monitor in no team, an admin or the owner. On a public monitor its cause is text on the status page: the lead of its team, an admin or the owner. The page lists only incidents opened since the monitor was last made public.
       summary: Open an incident by hand
       parameters:
       - in: path
@@ -2385,6 +2449,19 @@ paths:
                   summary: bad token
           description: No token, an invalid or expired one, or one whose session has
             ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: 'Your role may not open an incident on this monitor, or on
+            a public one. The body is checked first: an invalid one is a 400.'
         '404':
           content:
             application/json:
@@ -2400,8 +2477,8 @@ paths:
                     detail: Monitor 5 not found.
                   summary: no monitor
           description: 'No such organization, or the caller is not a member of it:
-            both answer the same status, body and headers. Or no such monitor, or
-            its contact is another member: both answer the same.'
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
         '409':
           content:
             application/json:
@@ -2971,6 +3048,9 @@ components:
           allOf:
           - $ref: '#/components/schemas/RoleEnum'
           readOnly: true
+          description: 'Yours there. `owner`, one per organization, and `admin`: every
+            monitor and team. `member`: reads everything, and changes the monitors
+            of the teams they are in, by their role in each (`GET /t/<slug>/teams/<id>/`).'
       required:
       - name
       - organization_id
@@ -3242,6 +3322,9 @@ components:
           allOf:
           - $ref: '#/components/schemas/RoleEnum'
           readOnly: true
+          description: 'Yours there. `owner`, one per organization, and `admin`: every
+            monitor and team. `member`: reads everything, and changes the monitors
+            of the teams they are in, by their role in each (`GET /t/<slug>/teams/<id>/`).'
         created_at:
           type: string
           format: date-time

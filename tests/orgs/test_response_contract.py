@@ -4,7 +4,9 @@ description, config/api_description.py):
 1. an unknown slug: 404 for everyone, token or not;
 2. the status API of an existing organization: 200 without a token;
 3. anything else with no token or an invalid one: 401;
-4. a valid token that is not an active member there: 404.
+4. a valid token that is not an active member there: 404;
+5. inside, a member whose roles do not allow a change: 403 role_not_allowed, after
+   the 404 of what is not there and the 400 of an invalid body.
 
 Every route against these rows: tests/orgs/test_every_route.py."""
 
@@ -13,7 +15,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from orgs.models import Membership
-from tests.conftest import membership_of, token_for
+from tests.conftest import create_monitor, membership_of, token_for
 
 pytestmark = pytest.mark.django_db
 
@@ -124,6 +126,44 @@ def test_a_valid_token_that_is_not_a_member_is_a_404(outsider_token):
 
 def test_a_member_gets_in(member_token):
     assert caller(member_token).get("/t/acme/monitors/").status_code == 200
+
+
+# Row 5: a role that does not allow a change
+
+
+@pytest.fixture
+def reader_token(membership) -> str:
+    """A member in no team: acme's owner is the default account."""
+    reader = User.objects.create_user("reader@example.com")
+    membership_of(reader, role=Membership.Role.MEMBER)
+    return token_for(reader)
+
+
+def test_a_change_the_role_does_not_allow_is_a_403_that_names_why(reader_token):
+    monitor = create_monitor()
+
+    response = caller(reader_token).patch(
+        f"/t/acme/monitors/{monitor.pk}/", {"interval_s": 60}, format="json"
+    )
+
+    assert (response.status_code, response.json()) == (
+        403,
+        {"detail": "Your role does not allow this.", "code": "role_not_allowed"},
+    )
+
+
+def test_what_is_not_there_and_an_invalid_body_come_before_the_role(reader_token):
+    monitor = create_monitor()
+    client = caller(reader_token)
+
+    missing = client.patch(
+        "/t/acme/monitors/999999/", {"interval_s": 60}, format="json"
+    )
+    invalid = client.patch(
+        f"/t/acme/monitors/{monitor.pk}/", {"interval_s": 0}, format="json"
+    )
+
+    assert (missing.status_code, invalid.status_code) == (404, 400)
 
 
 # The order

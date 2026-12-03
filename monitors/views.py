@@ -1,8 +1,9 @@
 """HTTP layer only: parse and validate input, call a service, shape the response.
 
-Domain errors raised by services (MonitorNotFound, MonitorNameTaken,
-TimeoutNotBelowInterval) become 404 / 409 / 400 in core/exception_handler.py, so
-there is no try/except here.
+Domain errors raised by services (MonitorNotFound, RoleNotAllowed, MonitorNameTaken,
+TimeoutNotBelowInterval) become 404 / 403 / 409 / 400 in core/exception_handler.py,
+so there is no try/except here. The services check the caller's role; a view only
+hands them the caller (orgs.permissions.current_actor).
 """
 
 import secrets
@@ -19,10 +20,9 @@ from rest_framework.views import APIView
 
 from core.pagination import AfterIdPagination, DefaultPagination
 from core.views import PublicAPIView, get_only
-from orgs.permissions import current_membership
+from orgs.permissions import current_actor
 
 from . import openapi, services, status_page
-from .models import Monitor
 from .serializers import (
     IncidentSerializer,
     MonitorCreateSerializer,
@@ -48,14 +48,8 @@ CORS_PREFLIGHT = {
 }
 
 
-def own_monitor(request: Request, pk: int) -> Monitor:
-    """The caller's monitor with this id. 404 if there is none, or its contact is
-    someone else."""
-    return services.get_monitor(pk, current_membership(request))
-
-
 class MonitorListView(APIView):
-    """/monitors/ : the monitors whose contact is the caller."""
+    """/monitors/ : every monitor of the organization."""
 
     @openapi.monitors_list
     def get(self, request: Request) -> Response:
@@ -67,7 +61,7 @@ class MonitorListView(APIView):
             else DefaultPagination()
         )
         monitors = services.list_monitors(
-            current_membership(request), query.validated_data.get("team")
+            current_actor(request), query.validated_data.get("team")
         )
         page = paginator.paginate_queryset(monitors, request, view=self)
         return paginator.get_paginated_response(MonitorSerializer(page, many=True).data)
@@ -77,7 +71,7 @@ class MonitorListView(APIView):
         serializer = MonitorCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         monitor = services.create_monitor(
-            current_membership(request), serializer.validated_data
+            current_actor(request), serializer.validated_data
         )
         return Response(MonitorSerializer(monitor).data, status=status.HTTP_201_CREATED)
 
@@ -87,19 +81,22 @@ class MonitorDetailView(APIView):
 
     @openapi.monitors_retrieve
     def get(self, request: Request, pk: int) -> Response:
-        return Response(MonitorSerializer(own_monitor(request, pk)).data)
+        monitor = services.get_monitor(pk, current_actor(request))
+        return Response(MonitorSerializer(monitor).data)
 
     @openapi.monitors_partial_update
     def patch(self, request: Request, pk: int) -> Response:
-        monitor = own_monitor(request, pk)  # 404 before validating the body
+        actor = current_actor(request)
+        monitor = services.get_monitor(pk, actor)  # 404 before validating the body
         serializer = MonitorSerializer(data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        monitor = services.update_monitor(monitor, serializer.validated_data)
+        serializer.is_valid(raise_exception=True)  # 400 before the role's 403
+        monitor = services.update_monitor(actor, monitor, serializer.validated_data)
         return Response(MonitorSerializer(monitor).data)
 
     @openapi.monitors_destroy
     def delete(self, request: Request, pk: int) -> Response:
-        services.delete_monitor(own_monitor(request, pk))
+        actor = current_actor(request)
+        services.delete_monitor(actor, services.get_monitor(pk, actor))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -108,8 +105,10 @@ class MonitorCheckView(APIView):
 
     @openapi.monitors_check
     def post(self, request: Request, pk: int) -> Response:
-        # Always 200: a down target is a result, not an error in Pulse.
-        return Response(services.check_monitor(own_monitor(request, pk)))
+        actor = current_actor(request)
+        monitor = services.get_monitor(pk, actor)
+        # 200 for any result: a down target is a result, not an error in Pulse.
+        return Response(services.check_monitor_now(actor, monitor))
 
 
 class MonitorUptimeView(APIView):
@@ -117,7 +116,7 @@ class MonitorUptimeView(APIView):
 
     @openapi.monitors_uptime
     def get(self, request: Request, pk: int) -> Response:
-        monitor = own_monitor(request, pk)
+        monitor = services.get_monitor(pk, current_actor(request))
         query = UptimeQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         return Response(services.get_uptime(monitor, query.validated_data["days"]))
@@ -128,10 +127,13 @@ class MonitorIncidentListView(APIView):
 
     @openapi.monitors_incidents_create
     def post(self, request: Request, pk: int) -> Response:
-        monitor = own_monitor(request, pk)
+        actor = current_actor(request)
+        monitor = services.get_monitor(pk, actor)
         serializer = IncidentSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        incident = services.open_incident_for(monitor, **serializer.validated_data)
+        incident = services.open_incident_by_hand(
+            actor, monitor, **serializer.validated_data
+        )
         return Response(
             IncidentSerializer(incident).data, status=status.HTTP_201_CREATED
         )

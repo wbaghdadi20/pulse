@@ -19,7 +19,13 @@ from core.openapi import PulseSchemaGenerator
 from monitors.models import Incident
 from orgs.openapi import SAME_404
 from teams.models import TeamRole
-from tests.conftest import MONITOR_PAYLOAD, create_monitor, create_team, membership_of
+from tests.conftest import (
+    MONITOR_PAYLOAD,
+    client_for,
+    create_monitor,
+    create_team,
+    membership_of,
+)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 COMMITTED = ROOT / "docs" / "openapi.yaml"
@@ -67,13 +73,13 @@ ERRORS = {
     "me_organizations_list": {"401", "429"},
     "organization_retrieve": {"401", "404", "429"},
     "monitors_list": {"400", "401", "404", "429"},
-    "monitors_create": {"400", "401", "404", "409", "429"},
+    "monitors_create": {"400", "401", "403", "404", "409", "429"},
     "monitors_retrieve": {"401", "404", "429"},
-    "monitors_partial_update": {"400", "401", "404", "409", "429"},
-    "monitors_destroy": {"401", "404", "429"},
-    "monitors_check": {"401", "404", "429"},
+    "monitors_partial_update": {"400", "401", "403", "404", "409", "429"},
+    "monitors_destroy": {"401", "403", "404", "429"},
+    "monitors_check": {"401", "403", "404", "429"},
     "monitors_uptime": {"400", "401", "404", "429"},
-    "monitors_incidents_create": {"400", "401", "404", "409", "429"},
+    "monitors_incidents_create": {"400", "401", "403", "404", "409", "429"},
     "status_retrieve": {"404"},
     "teams_list": {"401", "404", "429"},
     "teams_retrieve": {"401", "404", "429"},
@@ -500,6 +506,8 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         monitor=monitor, cause="planned", resolved_at=timezone.now()
     )
     one = "/t/{slug}/monitors/{id}/"
+    reader = User.objects.create_user("reader@acme.example")
+    membership_of(reader)  # in no team
     calls = [
         (
             anon.post("/login", {"email": "owner@acme.example", "password": "x"}),
@@ -570,6 +578,7 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
             "patch",
             one,
         ),
+        (client_for(reader).delete(f"/monitors/{monitor.pk}/"), "delete", one),
         (api.post(f"/monitors/{monitor.pk}/check/"), "post", one + "check/"),
         (api.get(f"/monitors/{monitor.pk}/uptime/?days=30"), "get", one + "uptime/"),
         (
@@ -601,4 +610,12 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         ]
 
     assert problems == []
-    assert {r.status_code for r, _, _ in calls} == {200, 201, 400, 401, 404, 409}
+    assert {r.status_code for r, _, _ in calls} == {
+        200,
+        201,
+        400,
+        401,
+        403,
+        404,
+        409,
+    }

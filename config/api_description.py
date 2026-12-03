@@ -21,9 +21,15 @@ Every `/t/<slug>/` URL answers in this order:
 4. A valid token of someone who is not a member of the organization: `404`.
 
 The 404s of rows 1 and 4 are the same answer, status, body and headers: an
-organization you are not in cannot be told from one that does not exist. Inside an
-organization, a monitor whose contact is another member answers the same `404` as
-an id that was never used.
+organization you are not in cannot be told from one that does not exist.
+
+Inside an organization every member reads everything: every monitor and every
+team. What you may change depends on your role in the organization (`owner`,
+`admin` or `member`, in `GET /t/<slug>/`) and on your role in the monitor's team
+(`lead` or `member`, in the team's roster). A change your roles do not allow
+answers `403` `{"detail": "Your role does not allow this.", "code":
+"role_not_allowed"}`, after the `404` of a monitor that is not there and the `400`
+of an invalid body.
 
 ## Logging in
 
@@ -69,7 +75,8 @@ Every error answer is JSON:
   body that does not parse is the one 400 in the other shape:
   `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
 - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
-  password with `POST /reauth`) or `invalid_password`.
+  password with `POST /reauth`), `invalid_password`, or `role_not_allowed` (your
+  roles do not allow this change).
 - Every other error: `{"detail": "<message>"}`.
 
 Each operation lists the errors it can answer. Three can come from any of them and
