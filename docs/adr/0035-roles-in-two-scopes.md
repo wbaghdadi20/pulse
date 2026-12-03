@@ -1,10 +1,11 @@
 # 35. Roles in two scopes: the organization and the team
 
 - Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
-  comments in this pull request. Built in part, amended 2026-12-02: the
+  comments in this pull request. Built in part, amended 2026-12-02 twice: the
   organization roles, one owner per organization, and the role table with its
-  `Actor` (below); applying it to every monitor write comes next, with the rest
-  of "Roles and who may do what". The shape, two
+  `Actor`; then the table applied to every monitor write, publishing and the
+  public page, and the seed (below). The maintenance limits come last, on the
+  window's start that "A check's outcome" stores. The shape, two
   scopes (option A below), was decided by the project owner on 2026-12-01
   (question Q1 of the design); what a member in no team, a team member and a
   lead may do on 2026-12-02 (question Q6). A review of the open choices the
@@ -409,3 +410,83 @@ before roles cannot be migrated (50 owners in one organization) and is seeded
 again (LOADTEST.md); a deployed database with two owners in one organization,
 which no code path creates, would stop `migrate_all` the same way, and then
 needs a start-up check that names them before the index (design 3.7, step 2).
+
+## Amended 2026-12-02: who changes a monitor, and the public page, built
+
+The second part of "Roles and who may do what". How every change is held to its
+action, and what that answers: [ADR 0036](0036-visibility-inside-an-organization.md),
+its amendment of the same day.
+
+**Built.**
+
+- **On a team's monitor** a team member creates, changes (every field but
+  `is_public`, and the name while it is public), checks now, and opens an
+  incident by hand on one that is not public; the team's lead also deletes,
+  publishes, unpublishes, renames a public one and opens an incident by hand on a
+  public one; the owner and admins do all of it on every monitor. **A monitor in
+  no team** is checked with no team, so only the owner and admins change it. **A
+  member in no team** reads and changes nothing.
+- **Publishing** is `PUBLISH_MONITOR`: making a monitor public or private,
+  renaming a public one, creating one public, and opening an incident by hand on a
+  public one.
+- **`monitors.public_since`**, set to the time of the write that makes a monitor
+  public and cleared by the one that makes it private
+  (`monitors.0021_monitor_public_since`; a public monitor's is its `created_at`,
+  or its oldest incident's `opened_at` if that is older, so the page lists the
+  same incidents as before), the two kept together by `ck_monitor_public_since`
+  for every writer. The status page lists a monitor's incidents opened since; one
+  opened before and still open still makes it `down`. Opening an incident by hand
+  locks the monitor's row first, so a lead publishing it at that moment waits, and
+  the incident is older than `public_since`; a monitor published first refuses a
+  team member's incident.
+- **`make seed`** (design, Q9): in `acme`, besides `owner@acme.test`,
+  `admin@acme.test` (admin), `lead@acme.test` (lead of ERP), `dev@acme.test`
+  (member of ERP) and `member@acme.test` (in no team), each with the password
+  `acme <name> demo passphrase`; `shop` and `shop deep` public and in no team;
+  `flaky` (`http://flaky:8000/`) private, in ERP, created by `dev@acme.test`, its
+  contact. `globex` keeps its owner only.
+- Tests: `tests/monitors/test_monitors_of_another_team.py` (reads for everyone,
+  403 outside the team, 404 and 400 first), `tests/orgs/test_route_actions.py`
+  (every use of every changing route, per caller), `tests/monitors/test_public_since.py`
+  (the page, the migration, and the two races on two connections),
+  `tests/orgs/test_seed.py` (the accounts, ERP, `flaky`, and what each account
+  gets).
+
+**Not built yet: the maintenance limits.** A team member's `maintenance_until` at
+most 24 hours after the window's start (`MEMBER_MAINTENANCE_LIMIT`), further for
+`LONG_MAINTENANCE`, and 92 days at most for everyone (`MAX_MAINTENANCE`). The
+first two count from `monitors.maintenance_started_at`, which "A check's outcome"
+added with the rule that sets it; the next pull request builds them on it, so that
+two pull requests never both added the column. The 92-day cap needs no column,
+and comes with them all the same, so that the maintenance rules, their tests and
+their API text arrive in one change. Until then any team member may set
+`maintenance_until` as far ahead as before.
+
+**Choices made while building it.**
+
+The time `public_since` takes:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| The database's `now()` in the `UPDATE` | one clock for every process | `now()` is the transaction's start, before the lock was waited for: an incident committed while the publish waited could look newer than `public_since` |
+| The process's clock, read after the row lock is granted | no query | an incident's `opened_at` is its own process's clock: on several API hosts, the order holds only while their clocks differ by less than the time between the incident's commit and the lock's grant, a few milliseconds |
+| **The database's `clock_timestamp()`, read after the row lock is granted, for `public_since` and for an incident opened by hand** (chosen) | one clock for both, whatever host each request runs on: an incident opened while the member held the lock is older than `public_since` | one query more when a monitor is made public and when an incident is opened by hand; incidents the checks open keep the worker's clock, but their cause is Pulse's own text |
+
+Where the seed's team comes from: written through the ORM, since no service
+creates a team or adds a person to one yet ("Team leads and team members"); the
+seed's monitors go through `create_monitor` with their creator's `Actor`, as a
+request's would.
+
+What a lead publishes is the monitor as it stands when the publish commits: a
+team member who renamed it a moment before the lead's request had it renamed while
+it was private, which a member may do, and the publish's answer shows the name.
+A precondition on the publish (the name the lead expects, or an `If-Match`) was
+set aside: one more thing for every client to send, for a name the lead sees in
+the answer and can change at once.
+
+**Deviations from the design.** The maintenance limits, which the design puts in
+the same pull request, follow it (above).
+
+**When to revisit**, besides the signals above: a lead says a monitor went public
+under a name they had not seen (from the audit log, once it exists): a
+precondition on publishing.
