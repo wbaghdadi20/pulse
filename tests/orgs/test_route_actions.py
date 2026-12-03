@@ -7,12 +7,14 @@ is the design's (docs/design/teams-roles-and-signals.md, 4.4)."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.conf import settings as django_settings
 from django.db import transaction
 from django.urls import URLResolver, get_resolver, reverse
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -48,10 +50,19 @@ class Use:
         default=lambda monitor: None
     )
     public: bool = False
+    # A body every caller gets this answer to, before any role is asked.
+    everyone_gets: int | None = None
 
 
 def sends(body: dict[str, Any]) -> Callable[[Monitor], dict[str, Any]]:
     return lambda monitor: body
+
+
+def maintenance(**ahead: float) -> Callable[[Monitor], dict[str, Any]]:
+    """A window from now, ending `ahead`; the monitor has none open."""
+    return lambda monitor: {
+        "maintenance_until": (timezone.now() + timedelta(**ahead)).isoformat()
+    }
 
 
 def new_monitor(**fields: Any) -> Callable[[Monitor], dict[str, Any]]:
@@ -126,6 +137,35 @@ USES = [
         200,
         sends({"name": "renamed"}),
         public=True,
+    ),
+    Use(
+        "monitor-detail",
+        "patch",
+        frozenset({C.CHANGE_MONITOR}),
+        200,
+        maintenance(hours=2),
+    ),
+    Use(
+        "monitor-detail",
+        "patch",
+        frozenset({C.CHANGE_MONITOR, C.LONG_MAINTENANCE}),
+        200,
+        maintenance(days=3),
+    ),
+    Use(
+        "monitor-detail",
+        "patch",
+        frozenset(),
+        400,
+        maintenance(days=100),
+        everyone_gets=400,
+    ),
+    Use(
+        "monitor-list",
+        "post",
+        frozenset({C.CREATE_MONITOR, C.LONG_MAINTENANCE}),
+        201,
+        lambda monitor: {**new_monitor()(monitor), **maintenance(days=3)(monitor)},
     ),
     Use("monitor-detail", "delete", frozenset({C.DELETE_MONITOR}), 204),
     Use("monitor-check", "post", frozenset({C.CHECK_MONITOR}), 200),
@@ -222,7 +262,9 @@ def test_each_use_of_each_route_answers_by_the_role_table(rows):
             monitor = rows.monitors[in_erp, use.public]
             for caller, client in rows.clients.items():
                 response = call(client, use, monitor)
-                expected = use.allowed if allowed(caller, in_erp, use.actions) else 403
+                expected = use.everyone_gets or (
+                    use.allowed if allowed(caller, in_erp, use.actions) else 403
+                )
                 if response.status_code != expected:
                     where = "an ERP monitor" if in_erp else "a monitor in no team"
                     public = "public " if use.public else ""

@@ -62,6 +62,7 @@ SHOP = {
     "last_checked_at": "2026-11-25T09:41:00Z",
     "next_check_at": "2026-11-25T09:42:00Z",
     "maintenance_until": None,
+    "maintenance_started_at": None,
     "latest_check": {
         "checked_at": "2026-11-25T09:41:00Z",
         "outcome": "up",
@@ -98,6 +99,9 @@ FIELD_ERROR_EXAMPLES = {
         "maintenance_until": [
             "Must be in the future. Send null to end maintenance now."
         ]
+    },
+    "maintenance_too_far": {
+        "maintenance_until": ["Maintenance can end at most 92 days from now."]
     },
     "private_address": {
         "url": [
@@ -230,7 +234,8 @@ monitors_create = extend_schema(
         "teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the "
         "organization's own, in no team. In a team, its lead and members may "
         "create it, and admins and the owner; in no team, admins and the owner "
-        "only; created public, a lead of its team, an admin or the owner. Its URL holds no user name or password, "
+        "only; created public, or in maintenance more than 24 hours ahead, a lead "
+        "of its team, an admin or the owner. Its URL holds no user name or password, "
         "since every member of the organization can read it, and its host must "
         "not be on a private or internal address; a host that does not resolve yet "
         "is accepted."
@@ -308,7 +313,12 @@ monitors_partial_update = extend_schema(
         "uptime: an outage that began before the window is still an outage. One "
         "opened by hand during the window stays open until it ends. After the "
         "window, an incident opens once checks made after it fail, as many in a "
-        "row as always. After the deploy, send `null` to end it sooner."
+        "row as always. After the deploy, send `null` to end it sooner.\n\n"
+        "A member of the monitor's team may set an end at most 24 hours after the "
+        "window's start, `maintenance_started_at`, which moving the end keeps: "
+        "renewing a window does not go past it. A later end needs the lead of the "
+        "team, an admin or the owner. Anyone who may change the monitor may "
+        "shorten or end any window. Nobody sets an end more than 92 days from now."
     ),
     tags=["monitors"],
     parameters=MONITOR_PARAMETERS,
