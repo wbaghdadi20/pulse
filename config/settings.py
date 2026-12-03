@@ -254,6 +254,10 @@ SPECTACULAR_SETTINGS = {
         },
         {"name": "organizations", "description": "Your organizations."},
         {"name": "monitors", "description": "What Pulse checks, and the results."},
+        {
+            "name": "teams",
+            "description": "The teams of an organization, and who is in them.",
+        },
         {"name": "status", "description": "The public status API."},
         {"name": "health", "description": "Whether Pulse itself is up."},
     ],
@@ -284,8 +288,13 @@ SPECTACULAR_SETTINGS = {
     # the order given (slug before id).
     "SORT_OPERATIONS": False,
     "SORT_OPERATION_PARAMETERS": False,
-    # One name for a choice set that two fields use (each of /ready's checks).
-    "ENUM_NAME_OVERRIDES": {"ReadyCheckEnum": ["ok", "failed"]},
+    # One name for a choice set that two fields use (each of /ready's checks), and a
+    # name each for two choice sets of fields with the same name (`role`).
+    "ENUM_NAME_OVERRIDES": {
+        "ReadyCheckEnum": ["ok", "failed"],
+        "RoleEnum": "orgs.models.Membership.Role",
+        "TeamRoleEnum": "teams.models.TeamRole",
+    },
     # A reload forgets the token pasted into Authorize.
     "SWAGGER_UI_SETTINGS": {"deepLinking": True, "persistAuthorization": False},
 }

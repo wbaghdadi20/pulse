@@ -31,9 +31,11 @@ from monitors.models import Incident, Monitor
 from orgs import middleware
 from orgs.models import Membership, Organization
 from orgs.tenancy import current_schema, request_schema
+from teams.models import Team, TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
     create_monitor,
+    create_team,
     membership_of,
     postgres_schema,
     schema_of,
@@ -85,6 +87,12 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("monitor-uptime", "options"): Case(200),
     ("monitor-incidents", "options"): Case(200),
     ("monitor-incidents", "post"): Case(201, {"cause": "planned"}),
+    ("team-list", "get"): Case(200),
+    ("team-list", "head"): Case(200),
+    ("team-list", "options"): Case(200),
+    ("team-detail", "get"): Case(200),
+    ("team-detail", "head"): Case(200),
+    ("team-detail", "options"): Case(200),
     ("status-page", "get"): Case(200, public=True),
     ("status-page", "head"): Case(200, public=True),
     ("status-page", "options"): Case(204, public=True),
@@ -146,17 +154,24 @@ class Rows:
 
     monitor: Monitor
     incident: Incident
+    team: Team
     # The member's session: someone else's to the other callers, so theirs is a 404.
     member_session: uuid.UUID
     # Per organization: strings only its own members may see.
     secrets: dict[str, set[str]]
 
 
-# Path parameters, by name: a route taking one not listed here fails the test.
+# Path parameters, by name, or by route and name where routes give one name
+# different meanings: a route taking one not listed here fails the test.
 FILLERS: dict[str, Callable[[Rows], Any]] = {
     "pk": lambda rows: rows.monitor.pk,
+    "team-detail pk": lambda rows: rows.team.pk,
     "session_id": lambda rows: rows.member_session,
 }
+
+
+def filler(route: str, parameter: str) -> Callable[[Rows], Any] | None:
+    return FILLERS.get(f"{route} {parameter}", FILLERS.get(parameter))
 
 
 @dataclass(frozen=True)
@@ -189,20 +204,36 @@ def callers(acme, globex) -> list[Caller]:
 @pytest.fixture
 def rows(callers, acme, globex, fake_check) -> Rows:
     member = Membership.objects.get(organization=acme, user__email="member@example.com")
-    monitor = create_monitor(member, name="acme-web", is_public=True)
+    team = create_team("acme-erp", {member: TeamRole.LEAD})
+    monitor = create_monitor(member, name="acme-web", is_public=True, team=team)
     incident = Incident.objects.create(
         monitor=monitor, cause="acme-outage", resolved_at=timezone.now()
     )
     with globex:
         theirs = Membership.objects.get(organization=globex)
+        create_team("globex-payroll", {theirs: TeamRole.LEAD})
         create_monitor(theirs, name="globex-api", is_public=True)
     return Rows(
         monitor,
         incident,
+        team,
         Session.objects.get(user__email="member@example.com").pk,
         secrets={
-            "acme": {"acme", "Acme", "member@example.com", "acme-web", "acme-outage"},
-            "globex": {"globex", "Globex", "other@example.com", "globex-api"},
+            "acme": {
+                "acme",
+                "Acme",
+                "member@example.com",
+                "acme-web",
+                "acme-outage",
+                "acme-erp",
+            },
+            "globex": {
+                "globex",
+                "Globex",
+                "other@example.com",
+                "globex-api",
+                "globex-payroll",
+            },
         },
     )
 
@@ -283,11 +314,12 @@ def routes(
             if entry.name in found:
                 problems.append(f"two routes are named {entry.name}")
                 continue
-            missing = set(entry.pattern.converters) - set(FILLERS)
+            fillers = {p: filler(entry.name, p) for p in entry.pattern.converters}
+            missing = {p for p, fill in fillers.items() if fill is None}
             if missing:
                 problems.append(f"{entry.name} takes {missing}, nothing fills it")
                 continue
-            kwargs = {name: FILLERS[name](rows) for name in entry.pattern.converters}
+            kwargs = {p: fill(rows) for p, fill in fillers.items() if fill is not None}
             try:
                 path = reverse(entry.name, urlconf=urlconf, kwargs=kwargs)
             except NoReverseMatch:
