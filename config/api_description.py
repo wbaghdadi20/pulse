@@ -76,8 +76,11 @@ missing its slash answers a redirect, which loses the body of a `POST`.
 Every error answer is JSON:
 
 - `400`: one list of messages per field that was refused, all of them at once:
-  `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A JSON
-  body that does not parse is the one 400 in the other shape:
+  `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A field
+  that takes an object answers an object of the same shape, the messages of a list
+  by position:
+  `{"expected_status": {"codes": {"1": ["Ensure this value is less than or equal to 599."]}}}`.
+  A JSON body that does not parse is the one 400 in the other shape:
   `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
 - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
   password with `POST /reauth`), `invalid_password`, or `role_not_allowed` (your

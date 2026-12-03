@@ -250,7 +250,8 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
             content = answer["content"]["application/json"]
             body = resolve(schema, content["schema"])
             if status == "400":
-                assert body["additionalProperties"]["type"] == "array", where
+                per_field = body["additionalProperties"]["anyOf"]
+                assert [s["type"] for s in per_field] == ["array", "object"], where
             elif status == "403":
                 assert set(body["properties"]) == {"detail", "code"}, where
             elif operation["operationId"] != "ready":
@@ -603,6 +604,15 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         (api.get("/monitors/999999/"), "get", one),
         (
             api.patch(f"/monitors/{monitor.pk}/", {"interval_s": 60}, format="json"),
+            "patch",
+            one,
+        ),
+        (
+            api.patch(
+                f"/monitors/{monitor.pk}/",
+                {"expected_status": {"classes": ["6xx"], "codes": [301, 102]}},
+                format="json",
+            ),
             "patch",
             one,
         ),

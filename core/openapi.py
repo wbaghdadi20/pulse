@@ -46,7 +46,8 @@ class CodedErrorSerializer(serializers.Serializer[Any]):
 
 
 class FieldErrorsSerializer(serializers.Serializer[Any]):
-    """A 400: {"<field>": ["<message>", ...]}, one list per field refused."""
+    """A 400: {"<field>": ["<message>", ...]}, one list per field refused; an object
+    of the same shape for a field that takes one."""
 
 
 class FieldErrorsExtension(OpenApiSerializerExtension):
@@ -55,10 +56,23 @@ class FieldErrorsExtension(OpenApiSerializerExtension):
     target_class = FieldErrorsSerializer
 
     def map_serializer(self, auto_schema: AutoSchema, direction: Any) -> Any:
+        messages = {"type": "array", "items": {"type": "string"}}
+        by_position = {"type": "object", "additionalProperties": messages}
         return {
             "type": "object",
-            "description": "One list of messages per field that was refused.",
-            "additionalProperties": {"type": "array", "items": {"type": "string"}},
+            "description": "One list of messages per field that was refused, or an "
+            "object for a field that takes one.",
+            "additionalProperties": {
+                "anyOf": [
+                    messages,
+                    {
+                        "type": "object",
+                        "description": "The same, per key; a list's messages by "
+                        "position.",
+                        "additionalProperties": {"anyOf": [messages, by_position]},
+                    },
+                ]
+            },
         }
 
     def get_name(self, auto_schema: AutoSchema, direction: Any) -> str:
@@ -73,7 +87,7 @@ def examples(**values: Any) -> list[OpenApiExample]:
     ]
 
 
-def field_errors(description: str, **values: dict[str, list[str]]) -> OpenApiResponse:
+def field_errors(description: str, **values: dict[str, Any]) -> OpenApiResponse:
     """A 400, with a named example for each value."""
     return OpenApiResponse(FieldErrorsSerializer, description, examples(**values))
 

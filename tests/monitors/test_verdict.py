@@ -16,7 +16,6 @@ def make_monitor(**overrides) -> Monitor:
     fields = {
         "name": "t",
         "url": "http://target:8000/",
-        "expected_status": 200,
         "timeout_s": 5,
         "interval_s": 10,
     }
@@ -29,29 +28,6 @@ def down(error_type: str) -> Verdict:
 
 def answer(status_code: int, latency_ms: int = 80, **fields) -> Observation:
     return Observation(status_code=status_code, latency_ms=latency_ms, **fields)
-
-
-# --- the expected status: today the one code, exactly -------------------------------
-
-
-@pytest.mark.parametrize(
-    ("expected", "status_code", "verdict"),
-    [
-        (200, 200, UP),
-        (200, 204, down("wrong_status")),
-        (200, 301, down("wrong_status")),
-        (200, 503, down("wrong_status")),
-        (204, 204, UP),
-        (204, 200, down("wrong_status")),
-        (301, 301, UP),
-        (503, 503, UP),
-        (599, 599, UP),
-    ],
-)
-def test_the_code_passes_only_when_it_is_the_expected_one(
-    expected, status_code, verdict
-):
-    assert judge(answer(status_code), make_monitor(expected_status=expected)) == verdict
 
 
 # --- assertions --------------------------------------------------------------------

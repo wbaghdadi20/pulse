@@ -1,5 +1,7 @@
 """The OpenAPI description of /t/<slug>/monitors/... and the status API."""
 
+from typing import Any
+
 from drf_spectacular.utils import (
     OpenApiExample,
     OpenApiParameter,
@@ -50,7 +52,7 @@ SHOP = {
     "team": None,
     "contact": {"id": 12, "email": "owner@acme.example"},
     "method": "GET",
-    "expected_status": 200,
+    "expected_status": {"classes": ["2xx"], "codes": []},
     "timeout_s": 5,
     "interval_s": 60,
     # With the default thresholds, 3 and 2.
@@ -84,11 +86,12 @@ ERP_LOGIN = {
     "name": "erp-login",
     "url": "https://erp.acme.example/login",
     "team_id": 3,
+    "expected_status": {"classes": ["2xx"], "codes": [301]},
     "timeout_s": 10,
     "interval_s": 60,
 }
 
-FIELD_ERROR_EXAMPLES = {
+FIELD_ERROR_EXAMPLES: dict[str, dict[str, Any]] = {
     "interval_above_a_day": {
         "interval_s": ["Ensure this value is less than or equal to 86400."]
     },
@@ -109,6 +112,15 @@ FIELD_ERROR_EXAMPLES = {
         ]
     },
     "credentials_in_url": {"url": [CREDENTIALS_REFUSED]},
+    "expected_status_refused": {
+        "expected_status": {
+            "classes": {"0": ['"6xx" is not a valid choice.']},
+            "codes": {"1": ["Ensure this value is less than or equal to 599."]},
+        }
+    },
+    "expected_status_empty": {
+        "expected_status": {"non_field_errors": ["Expect at least one class or code."]}
+    },
 }
 FIELD_ERRORS = openapi.field_errors(
     "A field is refused. Every field refused on its own is named at once; "
@@ -337,6 +349,11 @@ monitors_partial_update = extend_schema(
             "maintenance for a deploy",
             request_only=True,
             value={"maintenance_until": "2026-11-25T10:30:00Z"},
+        ),
+        OpenApiExample(
+            "expect 200 or 301",
+            request_only=True,
+            value={"expected_status": {"classes": [], "codes": [200, 301]}},
         ),
         OpenApiExample(
             "shop",

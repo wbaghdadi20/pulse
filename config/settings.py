@@ -44,6 +44,8 @@ SHARED_APPS = [
     "django_tenants",
     "django.contrib.auth",
     "django.contrib.contenttypes",
+    # ArrayField and its lookups: a monitor's expected statuses.
+    "django.contrib.postgres",
     "django.contrib.staticfiles",
     "rest_framework",
     # The OpenAPI schema, and the Swagger UI files Pulse serves itself.
@@ -294,6 +296,7 @@ SPECTACULAR_SETTINGS = {
         "CheckOutcomeEnum": "monitors.models.CheckOutcome",
         "ReadyCheckEnum": ["ok", "failed"],
         "RoleEnum": "orgs.models.MembershipRole",
+        "StatusClassEnum": "monitors.models.StatusClass",
         "AdminOrMemberEnum": "orgs.models.INVITE_ROLES",
         "TeamRoleEnum": "teams.models.TeamRole",
     },

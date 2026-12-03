@@ -22,7 +22,6 @@ def make_monitor(**overrides) -> Monitor:
         "name": "t",
         "url": "http://target:8000/",
         "method": "GET",
-        "expected_status": 200,
         "timeout_s": 5,
         "interval_s": 10,
     }

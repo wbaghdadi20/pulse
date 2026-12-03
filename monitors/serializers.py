@@ -6,13 +6,22 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
+from rest_framework.fields import empty
 
 from orgs.policy import MAX_MAINTENANCE
 from orgs.serializers import MemberSerializer
 from teams.serializers import TeamSummarySerializer
 
 from . import ssrf
-from .models import Check, CheckOutcome, Incident, Monitor
+from .models import (
+    EXPECTABLE_CODES,
+    MAX_EXPECTED_CODES,
+    Check,
+    CheckOutcome,
+    Incident,
+    Monitor,
+    StatusClass,
+)
 from .services import NO_TEAM
 from .verdict import passed
 
@@ -62,6 +71,39 @@ class AssertionsField(serializers.JSONField):
     """Any JSON here; validate_assertions refuses all but a flat object of strings."""
 
 
+class ListInEveryWrite(serializers.ListField):
+    """Required in a PATCH too, where DRF would skip it: a write replaces the pair."""
+
+    def validate_empty_values(self, data: Any) -> tuple[bool, Any]:
+        if data is empty:
+            self.fail("required")
+        return super().validate_empty_values(data)
+
+
+class ExpectedStatusSerializer(serializers.Serializer[Monitor]):
+    """The statuses a passing check answers."""
+
+    classes = ListInEveryWrite(
+        child=serializers.ChoiceField(choices=StatusClass.choices),
+        max_length=len(StatusClass),
+        source="expected_status_classes",
+    )
+    codes = ListInEveryWrite(
+        child=serializers.IntegerField(
+            min_value=EXPECTABLE_CODES.start, max_value=EXPECTABLE_CODES.stop - 1
+        ),
+        max_length=MAX_EXPECTED_CODES,
+        source="expected_status_codes",
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        classes = sorted(set(attrs["expected_status_classes"]))
+        codes = sorted(set(attrs["expected_status_codes"]))
+        if not classes and not codes:
+            raise serializers.ValidationError("Expect at least one class or code.")
+        return {"expected_status_classes": classes, "expected_status_codes": codes}
+
+
 # Fields, limits and the URL validator all come from the Monitor model.
 class MonitorSerializer(serializers.ModelSerializer[Monitor]):
     """A URL Pulse checks every `interval_s` seconds."""
@@ -90,6 +132,20 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "JSON keys and the string each must equal. When set, a check asks for "
             "JSON, ignores the status code and passes only if every key has its "
             "value. null: judge by `expected_status`."
+        ),
+    )
+
+    expected_status = ExpectedStatusSerializer(
+        source="*",
+        required=False,
+        help_text=(
+            "An answer passes when its code is in `codes` or its class is in "
+            "`classes`. Any code from 200 to 599, registered or not; 1xx is never "
+            "a final answer. Ignored when `assertions` is set; an answer from 600 "
+            "to 999 never passes. Redirects are not followed. Both lists in every "
+            "write, which replaces them; repeats are removed and both are sorted. "
+            'A new monitor without it expects any 2xx: `{"classes": ["2xx"], '
+            '"codes": []}`.'
         ),
     )
 
@@ -154,10 +210,6 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
                 "password before the host (`user:password@`) is refused. Its host "
                 "must not be on a private or internal address. Redirects are not "
                 "followed: a check sees the 3xx."
-            },
-            "expected_status": {
-                "help_text": "The status a passing check answers. Ignored when "
-                "`assertions` is set."
             },
             "timeout_s": {
                 "help_text": "Seconds a check may take in all. Less than `interval_s`."
@@ -322,8 +374,9 @@ class CheckResultSerializer(serializers.Serializer[Any]):
         allow_null=True,
         help_text=(
             "Why it failed, null when it passed. `timeout`: no answer within "
-            "`timeout_s`, or one that came after it; `wrong_status`: not "
-            "`expected_status`, or a code from 600 to 999; `assertion_failed`: a key "
+            "`timeout_s`, or one that came after it; `wrong_status`: a code "
+            "`expected_status` does not list, or one from 600 to 999; "
+            "`assertion_failed`: a key "
             "of `assertions` missing or different; `blocked`: the host is on a "
             "private or internal address; `error`: anything else, such as TLS."
         ),
