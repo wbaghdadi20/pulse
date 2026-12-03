@@ -54,7 +54,9 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
    ```
 
    `migrate_all` migrates the shared schema (`public`), then the template schema
-   new organizations are copied from, then every organization (_Database_).
+   new organizations are copied from, then every organization (_Database_). It
+   first checks every organization for what a migration would refuse
+   (`make preflight`), and migrates nothing while one does.
 
    **A database from before organizations** (v0.1.0, or `main` before the Tenancy
    task) is recreated, not migrated: its monitors are in `public`, and
@@ -220,7 +222,7 @@ the commands it runs, and they are the ones in the table above and in
 `NAME=value` after the target.
 
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
-(_Running one_), `make up`, `down`, `migrate`, `logs`, `end-sessions` and the
+(_Running one_), `make up`, `down`, `migrate`, `preflight`, `logs`, `end-sessions` and the
 backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
 the released images, and leave `shop` alone.
 
@@ -228,7 +230,8 @@ the released images, and leave `shop` alone.
 | --- | --- |
 | `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`. Needs `.env` (Quick start, steps 2 and 3) |
 | `make down` | Stops Pulse and `shop`. Database data is kept |
-| `make migrate` | `manage.py migrate_all` in the running `api` container: the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
+| `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
+| `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none. Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
 | `make migrate-orgs-back TO=0005` | With every process stopped (`make down` first), `manage.py migrate orgs <TO>` in a one-off `api` container: undoes the migrations of `orgs` after `TO`. Only for going back to before schemas were named after ids (_Troubleshooting_). Undo: `make up` |
 | `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`; it prints their passwords), and the `shop` and `shop deep` monitors, public, in `acme`. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
@@ -351,6 +354,14 @@ curl -s localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" | p
 
 It answers `{"count": 1, "next": null, "previous": null, "results": [...]}`, the
 organization's monitors.
+
+**A monitor's URL is not a secret.** Every member of the organization can read
+it, once roles arrive ("Roles and who may do what"; until then, the monitor's
+contact). A user name or password before the host (`https://user:password@host/`)
+answers 400 on `url`, on create and on a change; a token in the query string,
+which cannot be told from an ordinary parameter, must not be put there either. A
+target that can only be checked with credentials cannot be monitored yet
+([SECURITY.md](SECURITY.md), _Secrets_).
 
 **Scripts.** A script that keeps a slug should keep the organization's public id
 with it, the `organization_id` of `GET /me/organizations` or `GET /t/<slug>/`, and
@@ -617,7 +628,7 @@ this finds the schema by the slug, prints it and puts it on the search path:
 
 | Command (prefix with `docker compose exec api`) | What it does                                                                                                  |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `python manage.py migrate_all`                  | apply all migrations: `public`, then the template, then every organization (on an empty database: creates every table and index). Never plain `migrate`: it skips the template, and it does not refuse a database from before organizations |
+| `python manage.py migrate_all`                  | apply all migrations: `public`, then the template, then every organization (on an empty database: creates every table and index), once no organization holds what a migration would refuse (`--preflight` runs only that check). Never plain `migrate`: it skips the template, and it does not refuse a database from before organizations |
 | `python manage.py makemigrations`               | generate a migration after changing `models.py`                                                               |
 | `python manage.py sqlmigrate monitors 0002`     | show the SQL a migration will run                                                                             |
 | `python manage.py seed_checks`                  | insert 500,000 fake checks for 10 `seed-N` monitors, in no team and with no contact, over the last 90 days, in `acme` (`--org`, `--count`, `--monitors` to change). The organization must exist: `make seed` first |
@@ -1744,6 +1755,37 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   runtime image they come from `/static`, filled when the image is built:
   `docker build --tag pulse:runtime .`, then `docker run --rm pulse:runtime ls /static`
   should list `drf_spectacular_sidecar` (`--rm` removes the container afterwards).
+- **`migrate_all` stops with `migrate_all changed nothing: this version refuses
+  <n> monitors`**, or the preflight with `migrate_all would migrate nothing`
+  (`make up` stops the same way, since it runs `migrate_all` first): each line
+  below it names one monitor,
+  `<slug>, monitor <id>: <what is refused>`, and no schema was migrated. For
+  `a user name or password in its URL`: every member of the organization can read
+  a monitor's URL, so it may no longer carry them (SECURITY.md, _Secrets_, _In a
+  monitor's URL_). Tell the organization: with the version that is running, the
+  monitor's contact sends `PATCH /t/<slug>/monitors/<id>/` with a `url` without
+  them, or deletes the monitor. Its target may then answer 401 and the monitor
+  go down, until it can be checked without them. A monitor nobody reaches
+  through the API (it has no contact) has them removed by the operator, without
+  reading them: `make psql`, then, with the slug and the id from the line,
+
+  ```sql
+  SELECT set_config('search_path', schema_name, false) FROM organizations WHERE slug = '<slug>';
+  UPDATE monitors SET url = regexp_replace(url, '^([a-z]+://)[^/?#]*@', '\1', 'i') WHERE id = <id>;
+  ```
+
+  The first line puts the session in that organization's schema (`false`: for
+  the rest of the session, not only this transaction); the second
+  keeps the URL's scheme (`([a-z]+://)`, given back as `\1`) and drops what
+  follows it up to the last `@` before the first `/`, `?` or `#` (`[^/?#]*@`;
+  `'i'`: a scheme in any case). `\q` leaves. Undo: none; the old URL is gone, as intended. Then `make preflight`
+  (for a release, the preflight line of _Running one_) until it prints
+  `Nothing to refuse`, and carry on.
+- **`make preflight` fails with `The preflight failed in <slug>` and `a lock was
+  not granted within 5000 ms`**: another `migrate_all`, or
+  `make restore-tenant-undo` dropping that organization's schema, holds one of its
+  tables. Nothing was migrated. Run it again once that is over; `make migrate`
+  and `make up` stop the same way, with the same line.
 - **`make migrate` fails with `a lock was not granted within 5000 ms`**: a backup
   is running (`make logs SERVICE=backup` shows when it is done), or a long
   transaction holds the table of the schema it names. The migration of that schema
@@ -1878,10 +1920,23 @@ run Pulse and restore it see it too, from any shell, and use these same files
 ```bash
 export PULSE_VERSION=v0.2.0   # the version to run
 docker compose -f compose.yaml -f compose.release.yaml pull api worker beat
+docker compose -f compose.yaml -f compose.release.yaml run --rm api python manage.py migrate_all --preflight
 docker compose -f compose.yaml -f compose.release.yaml up -d --build --wait
 docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_all
 docker compose -f compose.yaml -f compose.release.yaml images api   # which version is running
 ```
+
+The third line is the preflight (`make preflight` does the same with
+`PULSE_VERSION` set): `run --rm` starts a one-off container of the new image, while the
+running version stays up, and removes it afterwards. It migrates nothing. It
+lists every monitor of every organization that a migration of the new version
+would refuse, one line each, and ends with an error; or it prints
+`Nothing to refuse in <n> organizations.` With a list, stop there: the running
+version is untouched, and _Troubleshooting_ says what to do with each monitor.
+`migrate_all`, two lines later, runs the same checks first and migrates nothing
+while one fails, so a skipped preflight leaves the new code running against
+schemas it cannot migrate yet, the template included: until they are fixed and
+`migrate_all` runs again, signups answer 503 (the template is behind the code).
 
 A database's first version with organizations, a new one included, takes other
 steps: _First install, or upgrading from v0.1.0_, below.

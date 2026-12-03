@@ -1,9 +1,9 @@
 # 36. Who reads what inside an organization, and how every change is held to its action
 
-- Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
-  comments in this pull request. Not built: the pull requests that build it ("No
-  credentials in monitor URLs", "Roles and who may do what") record what was
-  built there. Who reads what is question Q2 of the design, decided on
+- Status: accepted, 2026-12-02. Decided by the owner. Built in part, amended
+  2026-12-02 ("No credentials in monitor URLs": the URL rule and `migrate_all`'s
+  preflight); "Roles and who may do what" builds the rest and records it there.
+  Who reads what is question Q2 of the design, decided on
   2026-12-02: everyone in the organization reads everything in it. How a change
   is held to its action is an engineering choice.
 - Supersedes, once built: the rule of [ADR 0014](0014-ownership.md) (amended
@@ -212,3 +212,126 @@ With V1:
   nobody, then refusing such parameters.
 - **A new write route is added**: its line in the map of routes to actions, or
   the per-role test fails it.
+
+## Amended 2026-12-02: what "No credentials in monitor URLs" built
+
+**Built.**
+
+- `validate_http_url` (`monitors/validators.py`) refuses a URL with an `@` in
+  its authority: a user name, a password or both before the host, empty or
+  percent-encoded included. A `POST` or a `PATCH` that sends one answers 400
+  `{"url": ["A URL must not hold a user name or password: every member of the
+  organization can read it."]}`. An `@` in the path, the query or the fragment is
+  accepted. The `url` description in `/docs` says every member of the
+  organization can read it and that no token or other secret belongs in it;
+  creating a monitor says the same, and both 400s show the refusal as an example.
+- **A preflight in `migrate_all`** (`orgs/preflight.py`). Before it migrates any
+  schema, `public` included, `migrate_all` asks every organization for what a
+  migration of this code would refuse, and migrates nothing while one answers.
+  Each refusal is one line, the organization's slug and the monitor's id, never
+  its URL: `globex, monitor 7: a user name or password in its URL`.
+  `migrate_all --preflight` does the same and stops there (`migrate_all would
+  migrate nothing: ...` when it finds one), printing
+  `Nothing to refuse in 200 organizations.` when nothing is found; the README's
+  _Running one_ runs it with the new image before the new code starts, and
+  `make preflight` runs it too. It waits for a lock at most as long as the
+  migrations do (5 s), and a schema it cannot read, behind a lock or through a
+  fault of a check, stops it with the organization's slug, nothing migrated.
+- **The backstop**, `monitors.0017_no_credentials_in_urls`: no schema change; in
+  a schema holding such a monitor it raises, naming each, for a migration run
+  without `migrate_all` (`migrate_schemas`, a test). Undone, it does nothing.
+
+Where the refusal runs (design 3.7, engineering):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| The refusal inside each migration only | nothing to build | `migrate_all` stops at the first schema that refuses, with the organizations before it migrated under the new code; one organization's monitors named per attempt, so an operator may run it once per organization |
+| **A preflight in `migrate_all`, the refusal kept in the migration as a backstop** (chosen) | every organization checked before any schema is migrated; every refused monitor named at once; nothing migrated while one is found; `migrate_all --preflight` runs the checks alone, with the new image, before the new code starts | a list of checks next to `migrate_all`, each rule written twice (the check and the migration); the preflight reads every organization's schema at every `migrate_all` (measured below) |
+| A separate command | the same checks | one more command for the operator to remember before every release; `migrate_all` itself would still stop halfway |
+
+**How a check plugs in.** A check is `Check(migration, problem, find)`: the
+migration it guards, the words of each refusal, and a function that gets a cursor
+in one organization's schema and answers the ids of the monitors it refuses.
+`migrate_all.PREFLIGHT_CHECKS` lists them. The runner reads `public.organizations`
+in plain SQL, oldest first as `migrate_all` migrates them, and asks a check only
+in a schema whose `django_migrations` lacks its migration and holds one of its
+app's: a schema that is missing is left to `migrate_all`, which names it when it
+fails there, and one before its app's first migration has no table to read. A
+check reads in plain SQL, never through the models, which describe the columns as
+they are after every migration of the code. "Expected status classes and codes"
+adds its check to `monitors/preflight.py` and to `PREFLIGHT_CHECKS`, and keeps the
+same refusal in its migration; a test fails for a check whose migration is not in
+the code.
+
+Where the checks are listed:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **By hand, in `migrate_all`** (chosen) | one place that says what a release refuses, in order; a check is a line there and a function next to its app | every pull request with a refusing migration edits a file of `orgs` |
+| Each tenant app declares its own (an attribute of its `AppConfig`, or a `preflight` module found by name, as Django's admin finds `admin.py`) | `orgs` names no app | a check that is not found does not run, and nothing says so; no one place to read |
+| A setting | no code to change | a setting for what must ship with its migration and never differ between deployments |
+
+How a check tells credentials from an ordinary `@`:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **SQL keeps the URLs holding an `@`; the migration's rule, copied next to the check, decides** (chosen) | the preflight refuses exactly what the migration it stands in for refuses, a test holding the two together; the database sends only the candidates | URLs with an `@` elsewhere, in a query string, travel to Python too; the rule is written three times (the validator, the check, the migration) |
+| A Postgres regular expression for "an `@` before the first `/`, `?` or `#`" | no row leaves the database | a second URL parser, which can disagree with `urlsplit` on a case nobody tested ([ADR 0015](0015-ssrf-guard.md) reads the host with the parser the request uses for that reason) |
+| The `Monitor` model and the validator | the usual Django way | the model describes the columns after every migration: the expected-status check reads a column its own migration drops |
+
+The migration keeps its own copy of the rule, as earlier data migrations keep
+their constants, so a later change to the validator does not change what an
+applied migration did; the check keeps the same copy, not the validator's, since
+it must refuse what that migration refuses, or the backstop would stop
+`migrate_all` halfway after a preflight that passed. Both judge stored rows, which
+may have been written without the API: one with an `@` that `urlsplit` cannot read
+at all (`https://u:p@host]/`) is refused too, since httpx may still read
+credentials in it. `urlsplit` and httpx, which sends the request, end the
+authority at the same characters (`/`, `?`, `#`) and take the userinfo up to its
+last `@`, so a URL the validator accepts sends no credentials.
+
+**Measured** on one machine, 200 organizations with 3 monitors each, each URL with
+an `@` in its query string. The preflight alone: 0.09 s when every schema has the
+migration (2 queries per organization), 0.22 s when the check runs in each (5
+queries per organization: the two reads, the search path, the check). `migrate_all`
+with nothing to apply takes 6.8 s on them, so the preflight adds 1 to 3%.
+`migrate_all --preflight` in a one-off container: 1.9 s, mostly starting Django.
+
+**Where it differs from the decision above, or the design, and why.**
+
+- `http://@host/`, an empty user name, is refused too: the rule is "no `@` in the
+  authority", the one test that also covers what clients send as credentials but
+  people do not read as such. Nothing is lost: the URL means the same without it.
+- The refusal and the help text say every member of the organization can read the
+  URL before that is so: until "Roles and who may do what" is built, a member
+  reads the monitors whose contact they are (and the operator, the dumps and a
+  restore read all). The text is the decided one (design, TR-7), shipped first so
+  that no credential is in a URL when reading opens.
+- The template is not asked: it is cloned without rows, and its migration keeps
+  the refusal anyway. Until a refused `migrate_all` runs again, the template is
+  behind the code too, so the new code refuses signups (503) while it runs.
+- A refusal counts monitors, not refusals: one monitor two checks refuse is one of
+  "N monitors", on two lines.
+- `make up` runs `migrate_all` before it replaces the running version, so a URL
+  with credentials that version stores after the preflight is refused only by the
+  backstop, at its schema, with the organizations before it migrated. _Running
+  one_ starts the new code first, whose validator refuses such a URL, and its
+  `migrate_all` checks again.
+- What an operator does about a refusal is in the README's _Troubleshooting_: the
+  monitor's contact changes its URL or deletes it with the version still running;
+  for a monitor nobody reaches through the API, the operator removes the user
+  name and password in SQL, without reading them.
+
+**When to revisit.**
+
+- `time make preflight` shows more than a minute over every organization (0.22 s
+  per 200 above, plus about 2 s to start): one query per check across every
+  schema (`UNION ALL`), or the schemas read on several connections.
+- Every deployed database has applied `monitors.0017` (no deployment runs a
+  version older than the one that brings it): its check can leave
+  `PREFLIGHT_CHECKS`, so the preflight's cost follows the refusals still possible;
+  the migration stays.
+- A refusing migration comes to an app other than `monitors`: `Refusal` names a
+  row of that app instead of a monitor; and if the list in `orgs` is edited more
+  often than read, each app declares its own checks (the second option above).
+- Tokens found in query strings: as decided above.

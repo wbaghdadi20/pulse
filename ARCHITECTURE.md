@@ -815,7 +815,8 @@ class, so the same answers pass; new monitors expect `2xx`. `migrate_all`
 refuses to migrate any schema while a monitor of any organization expects a
 code from 100 to 199 or has a user name or password in its URL, and names every
 one (a preflight over every organization; each migration keeps the refusal as a
-backstop). `checks.ok` becomes `outcome` (`up`
+backstop). The preflight and its URL check are built (ADR 0036, amended
+2026-12-02); the expected-status check is planned. `checks.ok` becomes `outcome` (`up`
 or `down`) for the raw checks kept, and `during_maintenance` is false for them:
 past windows were never recorded. Hours rolled up before the new columns have
 `{}` for their counts. The steps, and how each splits into two releases on
@@ -1527,7 +1528,7 @@ table after them lists every record.
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
 | [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
 | [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, not built: roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
-| [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, not built: every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
+| [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built in part (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
 | [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, not built: a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime |
 | [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, not built: a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance`; status codes, causes and outcomes kept per hour for 91 days, read with `other` and names from `http.HTTPStatus` |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
