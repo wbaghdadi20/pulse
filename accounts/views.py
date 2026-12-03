@@ -18,6 +18,7 @@ from .permissions import sensitive
 from .serializers import (
     AccountEventSerializer,
     CredentialsSerializer,
+    InviteSignupSerializer,
     PasswordSerializer,
     RefreshSerializer,
     SessionSerializer,
@@ -31,9 +32,14 @@ class SignupView(PublicAPIView):
 
     @openapi.signup
     def post(self, request: Request) -> Response:
-        serializer = SignupSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        membership = services.signup(**serializer.validated_data)
+        if isinstance(request.data, dict) and "invite_token" in request.data:
+            by_invite = InviteSignupSerializer(data=request.data)
+            by_invite.is_valid(raise_exception=True)
+            membership = services.signup_by_invite(**by_invite.validated_data)
+        else:
+            serializer = SignupSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            membership = services.signup(**serializer.validated_data)
         return Response(
             SignedUpSerializer(membership).data, status=status.HTTP_201_CREATED
         )

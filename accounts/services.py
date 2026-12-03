@@ -19,7 +19,7 @@ from django.utils.crypto import salted_hmac
 from core import logs, ratelimit
 from core.db import delete_at_once, violated_constraint
 from core.errors import TooManyAttemptsError
-from orgs import members
+from orgs import invites, members
 from orgs import services as orgs
 from orgs.models import Membership
 
@@ -70,6 +70,25 @@ def signup(email: str, password: str, organization_name: str, slug: str) -> Memb
         if violated_constraint(exc) == "uq_user_email":
             raise EmailTaken from exc
         raise
+
+
+def signup_by_invite(email: str, password: str, invite_token: str) -> Membership:
+    """The account, and its membership in the invite's organization with the
+    invite's role: no organization is made. The invite is used, once; all of it, or
+    none."""
+    now = timezone.now()
+    try:
+        # As signup: a wait on another signup with the same email is bounded.
+        with transaction.atomic(), orgs.bounded_lock_waits():
+            invite = invites.claim(invite_token, email, "invite_token", now)
+            user = User.objects.create_user(email, password)
+            membership = invites.join(invite, user, now)
+    except IntegrityError as exc:
+        if violated_constraint(exc) == "uq_user_email":
+            raise EmailTaken from exc
+        raise
+    invites.log_joined(invite, membership)
+    return membership
 
 
 @dataclass(frozen=True)

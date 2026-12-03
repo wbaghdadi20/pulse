@@ -82,6 +82,14 @@ class NoSuchOrganization(Exception):
     from one that is gone. The task runs nowhere."""
 
 
+class InvalidInvite(InvalidInputError):
+    """Unknown, used, revoked or expired, or for another email: one answer, so a
+    token says nothing about why it does not work."""
+
+    def __init__(self, field: str) -> None:
+        super().__init__("This invite is not valid.", field=field)
+
+
 class AlreadyAMember(ConflictError):
     def __init__(self) -> None:
         super().__init__("Already an active member of this organization.")

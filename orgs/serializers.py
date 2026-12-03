@@ -5,6 +5,9 @@ from rest_framework import serializers
 from .models import INVITE_ROLES, Invite, Membership
 from .tenancy import current_schema
 
+# An invite's token is 43 characters; anything far longer is not one.
+MAX_TOKEN_LENGTH = 128
+
 
 def shown_email(membership: Membership) -> str | None:
     """The member's email; None once their account is gone, and for a membership of
@@ -135,3 +138,13 @@ class InvitePageSerializer(serializers.Serializer[Any]):
     next = serializers.URLField(allow_null=True)
     previous = serializers.URLField(allow_null=True)
     results = InviteSerializer(many=True)
+
+
+class InviteTokenSerializer(serializers.Serializer[Any]):
+    """An invite's token, as its inviter handed it over."""
+
+    token = serializers.CharField(
+        max_length=MAX_TOKEN_LENGTH,
+        trim_whitespace=False,
+        help_text="From the answer to `POST /t/<slug>/invites/`.",
+    )

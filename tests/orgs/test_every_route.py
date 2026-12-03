@@ -33,6 +33,7 @@ from accounts.models import Session, User
 from monitors.models import Incident, Monitor
 from orgs import invites, middleware
 from orgs.models import Invite, Membership, Organization
+from orgs.services import create_organization
 from orgs.tenancy import current_schema, request_schema
 from teams.models import Team, TeamRole
 from tests.conftest import (
@@ -70,8 +71,8 @@ CORS_ROUTES = {"status-page"}
 @dataclass(frozen=True)
 class Case:
     """What an active member of acme gets; `public`: everyone gets it. In `body`,
-    "{caller}" becomes the caller's name, for bodies that must differ per caller, and
-    "{refresh}" their refresh token.
+    "{caller}" becomes the caller's name, for bodies that must differ per caller,
+    "{refresh}" their refresh token and "{invite}" the token of an invite for them.
     `docs`: the API's documentation, whose examples are in acme's names; it holds
     no data, so instead of no other organization's secrets every caller gets the
     same bytes."""
@@ -160,6 +161,9 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("my-organizations", "get"): Case(200, public=True),
     ("my-organizations", "head"): Case(200, public=True),
     ("my-organizations", "options"): Case(200, public=True),
+    # Each caller's own invite, into initech: no caller is a member there.
+    ("invite-accept", "post"): Case(201, {"token": "{invite}"}, public=True),
+    ("invite-accept", "options"): Case(200, public=True),
     ("schema", "get"): Case(200, public=True, docs=True),
     ("schema", "head"): Case(200, public=True, docs=True),
     ("schema", "options"): Case(200, public=True, docs=True),
@@ -179,6 +183,8 @@ class Rows:
     invite: Invite
     # The member's session: someone else's to the other callers, so theirs is a 404.
     member_session: uuid.UUID
+    # Per caller: the token of an invite into a third organization.
+    invite_tokens: dict[str, str]
     # Per organization: strings only its own members may see.
     secrets: dict[str, set[str]]
 
@@ -247,12 +253,27 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         theirs = Membership.objects.get(organization=globex)
         create_team("globex-payroll", {theirs: TeamRole.LEAD})
         create_monitor(theirs, name="globex-api", is_public=True)
+    initech_owner = membership_of(
+        User.objects.create_user("initech-owner@example.com"),
+        create_organization("Initech", "initech"),
+        Membership.Role.OWNER,
+    )
+    tokens = {
+        caller.name: invites.create_invite(
+            initech_owner,
+            f"{caller.name}@example.com",
+            Membership.Role.MEMBER,
+            recent_password=True,
+        ).token
+        for caller in callers
+    }
     return Rows(
         monitor,
         incident,
         team,
         invite,
         Session.objects.get(user__email="member@example.com").pk,
+        tokens,
         secrets={
             "acme": {
                 "acme",
@@ -378,10 +399,16 @@ def call(client: APIClient, method: str, path: str, body: Any = None) -> Any:
     return response
 
 
-def filled(body: dict[str, Any] | None, caller: Caller) -> dict[str, Any] | None:
+def filled(
+    body: dict[str, Any] | None, caller: Caller, rows: Rows
+) -> dict[str, Any] | None:
     if body is None:
         return None
-    values = {"caller": caller.name, "refresh": caller.refresh_token}
+    values = {
+        "caller": caller.name,
+        "refresh": caller.refresh_token,
+        "invite": rows.invite_tokens[caller.name],
+    }
     return {k: v.format(**values) if isinstance(v, str) else v for k, v in body.items()}
 
 
@@ -453,7 +480,7 @@ def problems_with(
         first_body: bytes | None = None
         for caller in callers:
             response = call(
-                caller.client, method, paths[name], filled(case.body, caller)
+                caller.client, method, paths[name], filled(case.body, caller, rows)
             )
             gets = f"{name} {method.upper()} as {caller.name}"
             expected = expected_by(caller, case, name, method, slug)
@@ -468,7 +495,7 @@ def problems_with(
             elif expected == 404 and slug:
                 nowhere = paths[name].replace(f"/t/{slug}/", "/t/nosuch/", 1)
                 unknown = call(
-                    caller.client, method, nowhere, filled(case.body, caller)
+                    caller.client, method, nowhere, filled(case.body, caller, rows)
                 )
                 if comparable(response) != comparable(unknown):
                     problems.append(f"{gets}: not the same answer as for {nowhere}")

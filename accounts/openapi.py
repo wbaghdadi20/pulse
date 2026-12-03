@@ -11,6 +11,7 @@ from drf_spectacular.utils import (
     OpenApiExample,
     OpenApiParameter,
     OpenApiResponse,
+    PolymorphicProxySerializer,
     extend_schema,
 )
 
@@ -21,6 +22,7 @@ from .serializers import (
     AccessTokenSerializer,
     AccountEventPageSerializer,
     CredentialsSerializer,
+    InviteSignupSerializer,
     PasswordSerializer,
     RefreshSerializer,
     SessionSerializer,
@@ -69,24 +71,41 @@ REAUTH_REQUIRED = openapi.coded_error(
     openapi.REAUTH_REQUIRED_TEXT, reauth_required=openapi.REAUTH_REQUIRED
 )
 
+# Either body: a new organization, or an invite's.
+SIGNUP_REQUEST = PolymorphicProxySerializer(
+    component_name="SignupOrInvite",
+    serializers=[SignupSerializer, InviteSignupSerializer],
+    resource_type_field_name=None,
+)
+
 signup = extend_schema(
     operation_id="signup",
-    summary="Sign up: an account and its organization",
+    summary="Sign up: an account and its organization, or an invite's",
     description=(
         "Creates your account and an organization with you as its owner, together: "
         "both, or neither. The slug is in every URL of the organization and never "
-        "changes. Then `POST /login` with the same email and password."
+        "changes. Then `POST /login` with the same email and password.\n\n"
+        "With `invite_token` instead of `organization_name` and `slug`, it creates "
+        "your account and makes you a member of the invite's organization with the "
+        "invite's role, in no team; no organization is created. The email must be "
+        "the invite's. A token that is unknown, used, revoked or expired, or for "
+        "another email, answers the same `400`: it never says which. Someone with "
+        "an account accepts the invite instead (`POST /invites/accept`)."
     ),
     tags=["accounts"],
     auth=[],
-    request=SignupSerializer,
+    request=SIGNUP_REQUEST,
     parameters=[openapi.RETRY_AFTER],
     responses={
         201: SignedUpSerializer,
         400: openapi.field_errors(
-            "A field is missing or refused, the password too weak among them.",
+            "A field is missing or refused, the password too weak among them; the "
+            "invite does not work; or `organization_name` or `slug` was sent with "
+            "`invite_token`.",
             reserved_slug={"slug": ["This slug is reserved."]},
             weak_password={"password": ["This password is too common."]},
+            invite_not_valid={"invite_token": ["This invite is not valid."]},
+            organization_with_invite={"slug": ["Not allowed with invite_token."]},
         ),
         409: openapi.error(
             "The email has an account, or the slug is taken.",
@@ -113,6 +132,15 @@ signup = extend_schema(
             },
         ),
         OpenApiExample(
+            "Invited to Acme",
+            request_only=True,
+            value={
+                "email": "new.dev@acme.example",
+                "password": "a long passphrase only the new developer knows",
+                "invite_token": "k9Vb...",
+            },
+        ),
+        OpenApiExample(
             "Acme",
             response_only=True,
             status_codes=[201],
@@ -125,6 +153,22 @@ signup = extend_schema(
                     "slug": "acme",
                     "name": "Acme",
                     "role": "owner",
+                },
+            },
+        ),
+        OpenApiExample(
+            "Invited to Acme",
+            response_only=True,
+            status_codes=[201],
+            value={
+                "id": 4,
+                "email": "new.dev@acme.example",
+                "created_at": "2026-12-03T10:00:00Z",
+                "organization": {
+                    "organization_id": ACME_ID,
+                    "slug": "acme",
+                    "name": "Acme",
+                    "role": "member",
                 },
             },
         ),
