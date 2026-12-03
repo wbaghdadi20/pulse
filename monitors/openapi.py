@@ -25,6 +25,7 @@ from .serializers import (
     UptimeSerializer,
 )
 from .services import NO_TEAM
+from .validators import CREDENTIALS_REFUSED
 
 MONITOR_NOT_FOUND = openapi.error(
     f"{SAME_404} Or no such monitor, or its contact is another member: both "
@@ -103,6 +104,7 @@ FIELD_ERROR_EXAMPLES = {
             "This host is on a private or internal address, which Pulse does not check."
         ]
     },
+    "credentials_in_url": {"url": [CREDENTIALS_REFUSED]},
 }
 FIELD_ERRORS = openapi.field_errors(
     "A field is refused. Every field refused on its own is named at once; "
@@ -207,8 +209,10 @@ monitors_create = extend_schema(
         "Pulse checks it within about 10 seconds, then every `interval_s`. You are "
         "its contact. `team_id` is required: the id of one of the organization's "
         "teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the "
-        "organization's own, in no team. Its URL's host must not be on a private or "
-        "internal address; a host that does not resolve yet is accepted."
+        "organization's own, in no team. Its URL holds no user name or password, "
+        "since every member of the organization can read it, and its host must "
+        "not be on a private or internal address; a host that does not resolve yet "
+        "is accepted."
     ),
     tags=["monitors"],
     parameters=TENANT_PARAMETERS,
