@@ -2,10 +2,10 @@
 
 - Status: accepted, 2026-12-02. Decided by the owner. Built in part, amended 2026-12-02 ("Teams and
   the monitors they own": the tables, a monitor's team and contact, reading
-  teams) and 2026-12-03 ("Team leads and team members", its first part:
-  creating, renaming and deleting teams, moving monitors); its second part, the
-  people of a team, records itself there. Question Q3 of the design (must a monitor
-  belong to a team?) was first answered on 2026-12-02 with "exactly one, and
+  teams) and twice on 2026-12-03 ("Team leads and team members": creating,
+  renaming and deleting teams, moving monitors; then a team's people, adding by
+  email, the lock order and the caller's teams). Question Q3 of the design (must
+  a monitor belong to a team?) was first answered on 2026-12-02 with "exactly one, and
   'General' first"; a review of the open choices the same day changed it to an
   optional team, which is the decision below, with the first answer kept as an
   option and the reasons it was set aside. The `assignee` renamed `contact`
@@ -463,3 +463,150 @@ which may find nothing if that team is renamed meanwhile.
   `en_US.utf8`: no character from U+0001 to U+30FF, or from U+FE00 to U+FF0F,
   that Postgres's `\s` matches is left by `str.strip`. Then map that constraint
   to a 400 on `name`.
+
+## Amended 2026-12-03: a team's people, built
+
+The second part of "Team leads and team members" (slice P6 of the design, section
+9.1); with the first part, above, the ticket is built.
+
+**Built.**
+
+- `POST /t/<slug>/teams/<id>/members/` `{"email", "role"}`: an active member of
+  the organization, found by email in any case, joins the team. The team's lead
+  adds a `member` (`ADD_TEAM_MEMBER` on that team); the owner and admins add
+  either role (`SET_TEAM_LEAD` for a `lead`). 201 with the roster entry
+  `{"id", "email", "role", "added_at"}`, `id` being the membership's. 400
+  `{"email": ["No active member of this organization has this email."]}` alike
+  for an email with no account, another organization's member's, and one whose
+  account is removed while the request waits; 409 `{"detail": "dan@acme.test is already in this
+  team."}` from `uq_team_member`, in either role.
+- `PATCH /t/<slug>/teams/<id>/members/<membership id>/` `{"role"}`, by the owner
+  or an admin (`SET_TEAM_LEAD`), a lead's own role included: 200 with the entry;
+  the same role again writes nothing and logs nothing; 404 `Membership 14 is not
+  in team 3.` for anyone not in that team, and for a place whose account is gone
+  (deleted from the shell; no API deletes one yet), which `DELETE` still clears.
+- `DELETE` on the same path: 204. Leaving (the caller's own place) needs no
+  action; someone else's place needs the action of the role they hold there,
+  `REMOVE_TEAM_MEMBER` on that team for a `member` (the lead, the owner, admins)
+  and `SET_TEAM_LEAD` for a `lead` (the owner, admins). Their membership of the
+  organization and their other teams stay.
+- A team may be left with no lead, by leaving or by an admin's `PATCH`: nothing
+  refuses it, and the owner and admins hold every lead power in every team.
+- `GET /t/<slug>/` gains `teams`, the caller's `[{"id", "name", "role"}]`, by
+  name ignoring case (`teams.services.teams_of`): one query more, the same for
+  any number of teams.
+- The three services, in `teams/services.py`, in this order: the action checked
+  on the request's membership (403 without taking any lock); then, in one
+  transaction, the organization's row locked (`members.lock_organization`), the
+  caller's membership read again (`members.read_again`, split out of
+  `require_again`), the team's row locked `FOR NO KEY UPDATE` (404 if a delete
+  committed meanwhile), and for a change or a removal the person's place locked
+  (`FOR UPDATE OF team_members`, 404 if it is gone); the action is then checked
+  again on what was read under the locks, the person to add looked up among the
+  active members (`members.active_member_with_email`), and the row written. A
+  role changed, a person removed or a place changed while the request waited is
+  judged as it is once the locks are held.
+- One log line per change, `team_member_added`, `team_member_role_changed`,
+  `team_member_removed` or `team_left`, with who did it, the organization, and
+  `team_id` and `membership_id` as fields of their own (`members.log_change`
+  takes them as keywords; the lines it wrote before are unchanged).
+- Tests: `tests/teams/test_team_members.py` (each route, who may, the order of
+  answers, Dan in two teams with a role in each, the last lead leaving or
+  demoted, the log lines, queries), `tests/teams/test_team_member_races.py` (two
+  connections), `tests/orgs/test_organization_details.py` (`teams`), each route
+  per role in `tests/orgs/test_route_actions.py`, and the tenancy test.
+  `team_member_problems()` and `owner_problems()` are empty after every test of
+  the two new files.
+
+**Measured.** Queries per request, counted in the tests with savepoints: adding
+14 by a lead (whose team roles are read twice, before and under the locks),
+changing a role 11 by an admin (whose team roles are never read), removing 13
+by a lead, each the same for 1 and 20 people in the team; `GET /t/<slug>/` 3 for
+0, 1 and 20 teams (2 before). On two connections: the same person added twice,
+one 201 and one 409; a lead made a member while their add waits, 403 and nobody
+added; a person whose account is removed while their add waits, 400; someone
+added to a team being deleted, 404, and a team deleted while someone is being
+added, 204 with their place gone; a member made lead while a lead's removal of
+them waits, 403; a caller who may not add, change a role or take someone out,
+403 without waiting for the organization's lock someone else holds. Each of these mutations fails at least
+one test: no check before the locks, no check again under them (each on adding,
+changing and removing), a lead's add or removal checked as a member's, leaving
+checked like a removal, a role change checked as `CHANGE_TEAM` on the team, the
+organization's lock replaced by a plain read, the 409 not mapped, the same role
+written again.
+
+**Choices made while building it.**
+
+Which answer comes first on adding, the role's 403 or the 400 of an email no
+active member has (agreed with the coordinator on 2026-12-03):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Every 400 before the 403, as on every other change to a team or a monitor | one order for all of them | any member, even one in no team, learns whether an email is a member's (400 if not, 403 if so), people in no team included, whom no roster shows: the member list, the owner's and admins', read one email at a time |
+| **404 for the team, 400 for the body's form (the email's syntax, the role), then the 403, then the 400 of an email no active member has, then the 409** (chosen) | only a caller who may add learns whether an email is a member's, as the design (4.5) accepts for leads; the body is still checked before the role, as elsewhere | one more exception to describe: `config/api_description.py`, README and the operation's description say it |
+
+Where the role is judged under the locks:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Right after the caller is read again, before the team's row (`members.require_again`, as the ticket names it) | the shape of `delete_team` and the invites | a team deleted meanwhile answers 403 to its lead (whose place went with it) and 404 to an admin; a removal's action depends on the person's role, which is read only after the team's row, so removals would need a second shape |
+| **After the team's row, and the person's place when there is one** (chosen) | one shape for the three services; a team gone meanwhile is a 404 for everyone; a member made lead meanwhile is judged as a lead | the role is judged a few statements after the caller is read; nothing can change between, since every writer of team places, deleting a team included, holds the organization's row first |
+
+How the team's row is locked:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| `FOR SHARE` (the design, 3.8) | the weakest lock that keeps the row from being deleted | Django's ORM cannot write it: raw SQL in a service that is otherwise ORM |
+| **`FOR NO KEY UPDATE`, `select_for_update(no_key=True)`** (chosen) | the ORM's own; blocks a delete of the team, and not the `FOR KEY SHARE` a new monitor's foreign key check takes | two of them cannot share the row, where `FOR SHARE` could; they never do, since changes to a team's people already take turns on the organization's row. A rename waits for either |
+
+Today the team's row adds no protection a test can show: `delete_team` takes the
+organization's row first, so it already waits. The lock is the ticket's lock
+order, and it keeps `team_members.team_id`, checked only at the commit, safe from
+any later code that deletes a team without the organization's lock.
+
+How a second add of the same person is refused: by `uq_team_member` alone, the
+`INSERT` in a savepoint, as team names are by `uq_team_name`. A read before it
+would be a second path to the same 409 that no test needs while the
+organization's lock serializes the writers; the savepoint lets the transaction
+go on, which "Audit recording" will need to write its entry in it.
+
+Which action a removal needs: that of the role the person holds in the team,
+as the design's route map says; the two maps (`ADD_ACTION`, `REMOVE_ACTION`) sit
+in `teams/services.py` next to the services, as `INVITE_ACTION` sits in
+`orgs/invites.py`. Leaving is decided by who acts (`Actor.membership_id`), not by
+a role.
+
+**Where it differs from the ticket and the design, and why.**
+
+- The ticket has the caller's role read again with `members.require_again` right
+  after the organization's lock, then the team's row; the caller is read again
+  there (`members.read_again`), and the role judged after the team's row (above).
+- The design (3.8) locks the team's row `FOR SHARE`; it is `FOR NO KEY UPDATE`
+  (above).
+- The design (7.3) gives the email's 400 to `NotAnActiveMember`; it is its own
+  error, `NoActiveMemberWithEmail`, with its message and field, and
+  `NotAnActiveMember` stays for `contact`.
+
+**Left for later, with where it starts.**
+
+- Ending a person's places in teams when they leave or are removed from the
+  organization: "Remove, leave, rejoin, deactivate", which takes the
+  organization's row first, as these services do, and deletes the person's
+  `team_members` rows in each organization's schema in the same transaction.
+- An entry per change in the audit log ("Audit recording"): the log lines until
+  then.
+- Inviting someone straight into a team, and a warning for a team with no lead:
+  not scheduled (the ticket's "Out of scope").
+- `make seed` still writes `ERP`'s people through the ORM.
+
+**When to revisit.**
+
+- Admins doing lead-only work in a team with no lead, more than once a week in
+  one organization (from the audit log, once it exists): count teams with no
+  lead in the organization summary (design, 4.5).
+- Changes to people waiting on the organization's row: the 95th percentile of
+  their lock waits above about 100 ms, from Postgres's `log_lock_waits` or the
+  requests' durations: lock the team's row alone for its places, with removal
+  from the organization then taking each of the person's team rows.
+- An organization onboarding many people at once, more than about 20 adds to one
+  team in an hour (from the log lines): a call that adds several emails.

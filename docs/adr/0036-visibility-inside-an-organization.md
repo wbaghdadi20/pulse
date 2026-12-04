@@ -3,8 +3,10 @@
 - Status: accepted, 2026-12-02. Decided by the owner. Built, amended
   2026-12-02 ("No credentials in monitor URLs": the URL rule and `migrate_all`'s
   preflight) and 2026-12-02 ("Roles and who may do what": every member reads
-  every monitor, and every change is held to its action). Amended 2026-12-03:
-  the changes to teams and moving monitors follow the same order of answers.
+  every monitor, and every change is held to its action). Amended twice on
+  2026-12-03: the changes to teams and moving monitors follow the same order of
+  answers; putting someone in a team answers the role's 403 before the 400 of an
+  email that is no member's.
   Who reads what is question Q2 of the design, decided on
   2026-12-02: everyone in the organization reads everything in it. How a change
   is held to its action is an engineering choice.
@@ -447,3 +449,33 @@ holds.
 per-team "members only" switch above): its changes then answer 404 before
 anything else for those members, as unseen monitors did before this ADR, and the
 order is decided again for that case.
+
+## Amended 2026-12-03: a team's people, and probing for members by email
+
+"Team leads and team members", its second part ([ADR 0034](0034-teams.md), its
+second amendment of this date), adds three changing routes:
+`POST /teams/<id>/members/`, and `PATCH` and `DELETE
+/teams/<id>/members/<membership id>/`. Each is held to its action in its
+service. `PATCH` and `DELETE` answer in the order above: 404 for a team that is
+not here or a membership that is not in it (the roster that shows those ids is
+every member's to read), 400 for an invalid body, then the role's 403.
+
+`POST` names the person by email, and whether an email belongs to a member of the
+organization is the member list's knowledge, the owner's and admins'. Answered
+before the role, an unknown email's 400 would let any member, one in no team
+included, test emails one at a time: a 400 for a stranger, a 403 for a member.
+So on this route the order is 404 for the team, 400 for the body's form (the
+email's syntax, the role), the role's 403, then the 400 `No active member of this
+organization has this email.`, then the 409 of someone already in the team. Only
+a caller who may add learns it, as the design (4.5) accepts for a team's lead.
+Agreed with the coordinator on 2026-12-03; the options and their costs are in
+ADR 0034's amendment, and `config/api_description.py` says it.
+
+The rule that decides it, written once: the 403 comes first wherever the answer
+before it would tell a member something about the organization's people they
+cannot read; elsewhere a 404 and a 400 come first.
+
+**When to revisit**: the member list opened to every member: the email's 400 can
+then come before the 403, as on every other change. A per-team "members only" switch (above) makes rosters
+unreadable to some, and the 404 for a membership not in the team is then decided
+again for them.

@@ -341,6 +341,9 @@ Accepted 2026-12-02 as planned, built by "Teams and the monitors they own"
   to teams ("Team leads and team members") will check it with
   `require_active_member` after the organization's row lock, and removing a
   person from the organization will delete their rows in the same transaction.
+  (2026-12-03: built as `teams.services.add_team_member`, which names the person
+  by email and finds them among the organization's active members after that
+  lock, `members.active_member_with_email`; [ADR 0034](0034-teams.md).)
   `tests/conftest.py::team_member_problems` checks every organization, next to
   `contact_problems` (formerly `assignee_problems`).
 - **A foreign key inside a schema, made immediate by name.** `monitors.team_id`
