@@ -3,9 +3,10 @@ from typing import Any
 from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 
+from core.serializers import WholeOnPatch
 from orgs.serializers import MemberSerializer, shown_email
 
-from .models import NAME_MAX_LENGTH, Team, TeamMember
+from .models import NAME_MAX_LENGTH, Team, TeamMember, TeamRole
 
 
 class TeamSummarySerializer(serializers.ModelSerializer[Team]):
@@ -93,6 +94,31 @@ class TeamWriteSerializer(serializers.Serializer[Any]):
         help_text="Unique in the organization, ignoring case. Spaces before and "
         "after it are dropped.",
     )
+
+
+TEAM_ROLE_HELP = (
+    "`member`: creates and changes the team's monitors. `lead`: also publishes and "
+    "deletes them, renames the team, and adds and removes its members. Only an "
+    "admin or the owner makes or unmakes a lead."
+)
+
+
+@extend_schema_serializer(component_name="NewTeamMember")
+class TeamMemberAddSerializer(serializers.Serializer[Any]):
+    """Who to put in the team, and as what."""
+
+    email = serializers.EmailField(
+        max_length=254,
+        help_text="An active member of this organization's email, in any case.",
+    )
+    role = serializers.ChoiceField(choices=TeamRole.choices, help_text=TEAM_ROLE_HELP)
+
+
+@extend_schema_serializer(component_name="TeamRoleChange")
+class TeamRoleChangeSerializer(WholeOnPatch, serializers.Serializer[Any]):
+    """Their new role in the team."""
+
+    role = serializers.ChoiceField(choices=TeamRole.choices, help_text=TEAM_ROLE_HELP)
 
 
 # DRF's LimitOffsetPagination.

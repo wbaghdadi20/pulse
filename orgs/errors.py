@@ -52,6 +52,16 @@ class NotAnActiveMember(InvalidInputError):
         self.membership_id = membership_id
 
 
+class NoActiveMemberWithEmail(InvalidInputError):
+    """The same answer for an email with no account, one of another organization,
+    and one whose membership here has ended."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "No active member of this organization has this email.", field="email"
+        )
+
+
 class OrganizationsBusy(UnavailableError):
     """A signup waited too long for a lock: for its turn to clone (organizations are
     created one at a time), or on another signup with the same email."""

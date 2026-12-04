@@ -27,3 +27,16 @@ class TeamHasMonitors(ConflictError):
             "organization level first."
         )
         self.count = count
+
+
+class TeamMemberNotFound(NotFoundError):
+    def __init__(self, team_pk: int, membership_pk: int) -> None:
+        super().__init__(f"Membership {membership_pk} is not in team {team_pk}.")
+        self.team_pk = team_pk
+        self.membership_pk = membership_pk
+
+
+class AlreadyInTeam(ConflictError):
+    def __init__(self, email: str) -> None:
+        super().__init__(f"{email} is already in this team.")
+        self.email = email

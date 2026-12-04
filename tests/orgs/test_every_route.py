@@ -49,9 +49,10 @@ pytestmark = pytest.mark.django_db
 
 METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 UNSAFE = {"post", "put", "patch", "delete"}
-# Unsafe tenant routes a member in no team may call: leaving a team, stepping down
-# as a monitor's contact, personal destinations. Each added by the work that builds
-# it, with its route.
+# Unsafe tenant routes a member in no team may call: stepping down as a monitor's
+# contact, personal destinations. Each added by the work that builds it, with its
+# route. Leaving a team needs being in one: the reader in no team gets 403 for
+# someone else's place (tests/teams/test_team_members.py).
 READER_MAY_CHANGE: set[tuple[str, str]] = set()
 # Safe tenant routes a member in no team may not call: the organization's people,
 # the owner's and admins' to see.
@@ -131,6 +132,14 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("team-detail", "patch"): Case(200, {"name": "renamed"}),
     # acme-web is in the team: the member gets as far as the rule that keeps it.
     ("team-detail", "delete"): Case(409),
+    ("team-member-list", "options"): Case(200),
+    (
+        "team-member-list",
+        "post",
+    ): Case(201, {"email": "acme-colleague@example.com", "role": "member"}),
+    ("team-member-detail", "options"): Case(200),
+    ("team-member-detail", "patch"): Case(200, {"role": "lead"}),
+    ("team-member-detail", "delete"): Case(204),
     ("status-page", "get"): Case(200, public=True),
     ("status-page", "head"): Case(200, public=True),
     ("status-page", "options"): Case(204, public=True),
@@ -198,6 +207,8 @@ class Rows:
     team: Team
     invite: Invite
     colleague: Membership
+    # In the team, as a member.
+    teammate: Membership
     # The member's session: someone else's to the other callers, so theirs is a 404.
     member_session: uuid.UUID
     # Per caller: the token of an invite into a third organization.
@@ -211,6 +222,9 @@ class Rows:
 FILLERS: dict[str, Callable[[Rows], Any]] = {
     "pk": lambda rows: rows.monitor.pk,
     "team-detail pk": lambda rows: rows.team.pk,
+    "team-member-list pk": lambda rows: rows.team.pk,
+    "team-member-detail pk": lambda rows: rows.team.pk,
+    "membership_id": lambda rows: rows.teammate.pk,
     "invite-detail pk": lambda rows: rows.invite.pk,
     "member-detail pk": lambda rows: rows.colleague.pk,
     "session_id": lambda rows: rows.member_session,
@@ -259,7 +273,12 @@ def callers(acme, globex) -> list[Caller]:
 @pytest.fixture
 def rows(callers, acme, globex, fake_check) -> Rows:
     member = Membership.objects.get(organization=acme, user__email="member@example.com")
-    team = create_team("acme-erp", {member: TeamRole.LEAD})
+    teammate = membership_of(
+        User.objects.create_user("acme-teammate@example.com"),
+        acme,
+        Membership.Role.MEMBER,
+    )
+    team = create_team("acme-erp", {member: TeamRole.LEAD, teammate: TeamRole.MEMBER})
     monitor = create_monitor(member, name="acme-web", is_public=True, team=team)
     incident = Incident.objects.create(
         monitor=monitor, cause="acme-outage", resolved_at=timezone.now()
@@ -296,6 +315,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         team,
         invite,
         colleague,
+        teammate,
         Session.objects.get(user__email="member@example.com").pk,
         tokens,
         secrets={
@@ -308,6 +328,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
                 "acme-erp",
                 "acme-invitee@example.com",
                 "acme-colleague@example.com",
+                "acme-teammate@example.com",
             },
             "globex": {
                 "globex",

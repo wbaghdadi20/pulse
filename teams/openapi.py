@@ -10,7 +10,14 @@ from drf_spectacular.utils import (
 from core import openapi
 from orgs.openapi import SAME_404, TENANT_ERRORS, TENANT_PARAMETERS
 
-from .serializers import TeamDetailSerializer, TeamPageSerializer, TeamWriteSerializer
+from .serializers import (
+    RosterEntrySerializer,
+    TeamDetailSerializer,
+    TeamMemberAddSerializer,
+    TeamPageSerializer,
+    TeamRoleChangeSerializer,
+    TeamWriteSerializer,
+)
 
 TEAM_ID = OpenApiParameter(
     "id",
@@ -190,5 +197,128 @@ teams_destroy = extend_schema(
             ),
         ),
         **TEAM_ERRORS,
+    },
+)
+
+
+MEMBERSHIP_ID = OpenApiParameter(
+    "membership_id",
+    int,
+    OpenApiParameter.PATH,
+    description="Their membership's id: `id` in the team's roster, "
+    "`GET /t/<slug>/teams/<id>/`.",
+    examples=[OpenApiExample("14", value=14)],
+)
+TEAM_MEMBER_NOT_FOUND = openapi.error(
+    f"{SAME_404} Or no such team, or that membership is not in it.",
+    no_organization="Not found.",
+    no_team="Team 3 not found.",
+    not_in_team="Membership 14 is not in team 3.",
+)
+ROLE_ERRORS = {
+    "missing": {"role": ["This field is required."]},
+    "not_a_team_role": {"role": ['"admin" is not a valid choice.']},
+}
+DEV = {
+    "id": 14,
+    "email": "dev@acme.example",
+    "role": "member",
+    "added_at": "2026-12-01T09:05:00Z",
+}
+
+team_members_create = extend_schema(
+    operation_id="team_members_create",
+    summary="Put someone in a team",
+    description=(
+        "An active member of this organization, named by their email, joins the "
+        "team as `member` or `lead`. Who may: the team's lead, as `member`; an "
+        "admin or the owner, in either role. A person may be in several teams, "
+        "with a role in each. In this order: a team that is not there is a 404, an "
+        "invalid body a 400, a role that may not add a 403, and only then an email "
+        "that is no active member's a 400: whether an email is a member's is for "
+        "those who may add to learn."
+    ),
+    tags=["teams"],
+    parameters=[*TENANT_PARAMETERS, TEAM_ID],
+    request=TeamMemberAddSerializer,
+    responses={
+        201: RosterEntrySerializer,
+        400: openapi.field_errors(
+            "`email` or `role` is missing or invalid, or no active member of this "
+            "organization has this email: the same answer for an email with no "
+            "account and for another organization's member's.",
+            not_a_member={
+                "email": ["No active member of this organization has this email."]
+            },
+            invalid_email={"email": ["Enter a valid email address."]},
+            **ROLE_ERRORS,
+        ),
+        403: openapi.role_refused(
+            "The team's lead, an admin or the owner puts someone in it as `member`; "
+            "only an admin or the owner as `lead`."
+        ),
+        409: openapi.error(
+            "They are in the team already, in either role: `PATCH` changes a role.",
+            already_in_team="dev@acme.example is already in this team.",
+        ),
+        **TEAM_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "a member",
+            request_only=True,
+            value={"email": "dev@acme.example", "role": "member"},
+        ),
+        OpenApiExample("a member", response_only=True, value=DEV),
+    ],
+)
+
+team_members_partial_update = extend_schema(
+    operation_id="team_members_partial_update",
+    summary="Change someone's role in a team",
+    description=(
+        "Makes a member of the team its lead, or a lead a member; the same role "
+        "again changes nothing. A team may have several leads, or none: the owner "
+        "and admins do a lead's work for it. Who may: an admin or the owner."
+    ),
+    tags=["teams"],
+    parameters=[*TENANT_PARAMETERS, TEAM_ID, MEMBERSHIP_ID],
+    request=TeamRoleChangeSerializer,
+    responses={
+        200: RosterEntrySerializer,
+        400: openapi.field_errors("`role` is missing or invalid.", **ROLE_ERRORS),
+        403: openapi.role_refused(
+            "Only an admin or the owner makes or unmakes a lead. The body is "
+            "checked first: an invalid one is a 400."
+        ),
+        **openapi.TOKEN_ERRORS,
+        404: TEAM_MEMBER_NOT_FOUND,
+    },
+    examples=[
+        OpenApiExample("lead", request_only=True, value={"role": "lead"}),
+        OpenApiExample("lead", response_only=True, value={**DEV, "role": "lead"}),
+    ],
+)
+
+team_members_destroy = extend_schema(
+    operation_id="team_members_destroy",
+    summary="Take someone out of a team, or leave it",
+    description=(
+        "Their place in the team ends; their membership of the organization, and "
+        "their other teams, stay. Who may: anyone, for themselves (leaving); the "
+        "team's lead, for a `member`; an admin or the owner, for anyone. The last "
+        "lead may leave or be taken out: the owner and admins do a lead's work for "
+        "a team with none."
+    ),
+    tags=["teams"],
+    parameters=[*TENANT_PARAMETERS, TEAM_ID, MEMBERSHIP_ID],
+    responses={
+        204: OpenApiResponse(description="Done. No body."),
+        403: openapi.role_refused(
+            "Someone else, and the caller's roles do not allow it: only an admin or "
+            "the owner takes a lead out, and only they or the team's lead a member."
+        ),
+        **openapi.TOKEN_ERRORS,
+        404: TEAM_MEMBER_NOT_FOUND,
     },
 )

@@ -282,7 +282,61 @@ ORGANIZATION_USES = [
         204,
         path=lambda rows: {"pk": rows.teams["Payroll"]},
     ),
+    OrganizationUse(
+        "team-member-list",
+        "post",
+        frozenset({C.ADD_TEAM_MEMBER}),
+        201,
+        {"email": "target-member@example.com", "role": "member"},
+        path=lambda rows: {"pk": rows.teams["ERP"]},
+        on_erp=True,
+    ),
+    OrganizationUse(
+        "team-member-list",
+        "post",
+        frozenset({C.SET_TEAM_LEAD}),
+        201,
+        {"email": "target-member@example.com", "role": "lead"},
+        path=lambda rows: {"pk": rows.teams["ERP"]},
+    ),
+    OrganizationUse(
+        "team-member-detail",
+        "patch",
+        frozenset({C.SET_TEAM_LEAD}),
+        200,
+        {"role": "lead"},
+        path=lambda rows: in_erp(rows, TeamRole.MEMBER),
+    ),
+    OrganizationUse(
+        "team-member-detail",
+        "patch",
+        frozenset({C.SET_TEAM_LEAD}),
+        200,
+        {"role": "member"},
+        path=lambda rows: in_erp(rows, TeamRole.LEAD),
+    ),
+    OrganizationUse(
+        "team-member-detail",
+        "delete",
+        frozenset({C.REMOVE_TEAM_MEMBER}),
+        204,
+        path=lambda rows: in_erp(rows, TeamRole.MEMBER),
+        on_erp=True,
+    ),
+    OrganizationUse(
+        "team-member-detail",
+        "delete",
+        frozenset({C.SET_TEAM_LEAD}),
+        204,
+        path=lambda rows: in_erp(rows, TeamRole.LEAD),
+    ),
 ]
+
+
+def in_erp(rows: "Rows", role: str) -> dict[str, Any]:
+    """The place in ERP of someone who is no caller, in this role."""
+    return {"pk": rows.teams["ERP"], "membership_id": rows.in_erp[role]}
+
 
 # Each caller's organization role, and their place in ERP, the team acted on.
 CALLERS: dict[str, tuple[str, str | None]] = {
@@ -315,6 +369,7 @@ class Rows:
     invites: dict[str, int]  # a pending invite's id, by the role it gives
     targets: dict[str, int]  # a membership no caller holds, by its role
     teams: dict[str, int]  # ERP's and Payroll's ids
+    in_erp: dict[str, int]  # the membership in ERP of someone who is no caller, by role
 
 
 @pytest.fixture
@@ -324,11 +379,16 @@ def rows(acme, fake_check) -> Rows:
         user = User.objects.create_user(f"caller-{number}@example.com")
         people[name] = membership_of(user, role=Membership.Role(role))
         clients[name] = client_for(user)
+    in_erp = {
+        str(role): membership_of(User.objects.create_user(f"erp-{role}@example.com"))
+        for role in (TeamRole.LEAD, TeamRole.MEMBER)
+    }
     erp = create_team(
         "ERP",
         {
             people["lead of ERP"]: TeamRole.LEAD,
             people["member of ERP"]: TeamRole.MEMBER,
+            **{membership: TeamRole(role) for role, membership in in_erp.items()},
         },
     )
     payroll = create_team("Payroll", {people["lead of Payroll"]: TeamRole.LEAD})
@@ -355,7 +415,12 @@ def rows(acme, fake_check) -> Rows:
         for role in (Membership.Role.MEMBER, Membership.Role.ADMIN)
     }
     return Rows(
-        clients, monitors, pending, targets, {"ERP": erp.pk, "Payroll": payroll.pk}
+        clients,
+        monitors,
+        pending,
+        targets,
+        {"ERP": erp.pk, "Payroll": payroll.pk},
+        {role: membership.pk for role, membership in in_erp.items()},
     )
 
 
