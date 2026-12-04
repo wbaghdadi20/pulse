@@ -2996,6 +2996,194 @@ paths:
                   summary: throttled
           description: Over the rate limit. `Retry-After` says in how many seconds
             to try again.
+  /t/{slug}/monitors/{id}/team/:
+    put:
+      operationId: monitors_team_update
+      description: 'Into one of the organization''s teams, by its id, or to organization
+        level with `null`. Only its team changes: its checks, uptime, incidents, alerts
+        and contact stay with it, and an open incident stays open. Its team''s people
+        may then change it, where before its old team''s did. The same team again
+        changes nothing. Who may: an admin or the owner.'
+      summary: Move a monitor to a team
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MonitorTeamRequest'
+            examples:
+              IntoERP:
+                value:
+                  team_id: 3
+                summary: into ERP
+              ToOrganizationLevel:
+                value:
+                  team_id: null
+                summary: to organization level
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Monitor'
+              examples:
+                Shop,InERP:
+                  value:
+                    id: 5
+                    name: shop
+                    url: https://shop.acme.example/health
+                    team:
+                      id: 3
+                      name: ERP
+                    contact:
+                      id: 12
+                      email: owner@acme.example
+                    method: GET
+                    expected_status:
+                      classes:
+                      - 2xx
+                      codes: []
+                    timeout_s: 5
+                    interval_s: 60
+                    time_to_detect_s: 180
+                    time_to_resolve_s: 120
+                    assertions: null
+                    is_public: true
+                    created_at: '2026-11-25T09:00:00Z'
+                    last_checked_at: '2026-11-25T09:41:00Z'
+                    next_check_at: '2026-11-25T09:42:00Z'
+                    maintenance_until: null
+                    maintenance_started_at: null
+                    latest_check:
+                      checked_at: '2026-11-25T09:41:00Z'
+                      outcome: up
+                      ok: true
+                      status_code: 200
+                      latency_ms: 84
+                      error_type: null
+                  summary: shop, in ERP
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                NoTeamId:
+                  value:
+                    team_id:
+                    - This field is required.
+                  summary: no team id
+                NotANumber:
+                  value:
+                    team_id:
+                    - A valid integer is required.
+                  summary: not a number
+                UnknownTeam:
+                  value:
+                    team_id:
+                    - No team of this organization has this id.
+                  summary: unknown team
+          description: '`team_id` is missing, not a number, or no team of this organization
+            has it.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: 'Only an admin or the owner moves monitors. The body is checked
+            first: an invalid one is a 400.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
   /t/{slug}/monitors/{id}/check/:
     post:
       operationId: monitors_check
@@ -4846,14 +5034,25 @@ components:
           writeOnly: true
           nullable: true
           description: 'The id of the team it belongs to, from `GET /t/<slug>/teams/`;
-            null for the organization''s own monitor, in no team. Set at creation
-            only: a PATCH that sends it changes nothing.'
+            null for the organization''s own monitor, in no team. A PATCH that sends
+            it changes nothing: `PUT /t/<slug>/monitors/<id>/team/` moves a monitor.'
       required:
       - interval_s
       - name
       - team_id
       - timeout_s
       - url
+    MonitorTeamRequest:
+      type: object
+      description: Where the monitor goes.
+      properties:
+        team_id:
+          type: integer
+          nullable: true
+          description: The id of one of the organization's teams, from `GET /t/<slug>/teams/`;
+            null for organization level, in no team.
+      required:
+      - team_id
     NewInvite:
       type: object
       description: 'The invite just made, and its token: shown in this answer only.'

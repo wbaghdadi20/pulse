@@ -216,6 +216,19 @@ def delete_monitor(actor: Actor, monitor: Monitor) -> None:
         status_page.invalidate()
 
 
+def move_monitor(actor: Actor, monitor: Monitor, team_id: int | None) -> Monitor:
+    """Into the team with this id, or to organization level with None."""
+    with transaction.atomic():
+        check_at_each_statement(TEAM_FOREIGN_KEY)
+        _read_again_locked(monitor)
+        team = None if team_id is None else given_team(team_id, "team_id")
+        policy.require(actor, Action.MOVE_MONITOR)
+        if team_id != monitor.team_id:
+            monitor.team = team
+            _save(monitor, update_fields=["team"])
+    return monitor
+
+
 def check_monitor_now(actor: Actor, monitor: Monitor) -> CheckResult:
     policy.require(actor, Action.CHECK_MONITOR, monitor.team_id)
     return check_monitor(monitor)
