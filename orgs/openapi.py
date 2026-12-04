@@ -59,6 +59,10 @@ ACME = {
     "name": "Acme",
     "role": "owner",
     "created_at": "2026-11-25T09:00:00Z",
+    "teams": [
+        {"id": 3, "name": "ERP", "role": "lead"},
+        {"id": 4, "name": "Payroll", "role": "member"},
+    ],
 }
 
 me_organizations_list = extend_schema(
@@ -91,10 +95,11 @@ organization_retrieve = extend_schema(
     operation_id="organization_retrieve",
     summary="Get the organization",
     description=(
-        "The organization as you see it: its id, slug and name, your role, and when "
-        "it was created. A script that keeps a slug can compare `organization_id` "
-        "with the one it stored before acting: a slug may be given to another "
-        "organization once its organization is gone."
+        "The organization as you see it: its id, slug and name, your role, when it "
+        "was created, and the teams you are in with your role in each. A script "
+        "that keeps a slug can compare `organization_id` with the one it stored "
+        "before acting: a slug may be given to another organization once its "
+        "organization is gone."
     ),
     tags=["organizations"],
     parameters=TENANT_PARAMETERS,

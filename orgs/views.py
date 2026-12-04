@@ -11,6 +11,7 @@ from accounts import services as accounts
 from accounts.authentication import current_access, current_user
 from accounts.permissions import sensitive
 from core.pagination import DefaultPagination
+from teams import services as team_services
 
 from . import invites, members, openapi
 from .permissions import Allows, current_membership
@@ -56,7 +57,11 @@ class OrganizationView(APIView):
 
     @openapi.organization_retrieve
     def get(self, request: Request) -> Response:
-        return Response(OrganizationSerializer(current_membership(request)).data)
+        membership = current_membership(request)
+        teams = team_services.teams_of(membership)
+        return Response(
+            OrganizationSerializer(membership, context={"teams": teams}).data
+        )
 
 
 class ActionsByMethod(APIView):

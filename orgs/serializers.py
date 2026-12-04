@@ -1,8 +1,10 @@
 from typing import Any
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from core.serializers import WholeOnPatch
+from teams.models import TeamMember
 
 from .models import INVITE_ROLES, Invite, Membership
 from .tenancy import current_schema
@@ -65,17 +67,45 @@ class MembershipSerializer(serializers.ModelSerializer[Membership]):
         }
 
 
+class YourTeamSerializer(serializers.ModelSerializer[TeamMember]):
+    """A team you are in, and your role in it."""
+
+    id = serializers.IntegerField(
+        source="team_id",
+        read_only=True,
+        help_text="The team's id: `GET /t/<slug>/teams/<id>/`.",
+    )
+    name = serializers.CharField(source="team.name", read_only=True)
+
+    class Meta:
+        model = TeamMember
+        fields = ["id", "name", "role"]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            "role": {"help_text": "`lead` or `member`: yours in this team."}
+        }
+
+
+# Its context holds `teams`: teams.services.teams_of() the membership.
 class OrganizationSerializer(MembershipSerializer):
-    """The organization as you see it: its public id, slug and name, your role, and
-    when it was created."""
+    """The organization as you see it: its public id, slug and name, your role and
+    your teams, and when it was created."""
 
     created_at = serializers.DateTimeField(
         source="organization.created_at", read_only=True
     )
+    teams = serializers.SerializerMethodField(
+        help_text="The teams you are in, by name, with your role in each. `[]` for "
+        "none."
+    )
 
     class Meta(MembershipSerializer.Meta):
-        fields = [*MembershipSerializer.Meta.fields, "created_at"]
+        fields = [*MembershipSerializer.Meta.fields, "created_at", "teams"]
         read_only_fields: list[Any] = fields
+
+    @extend_schema_field(YourTeamSerializer(many=True))
+    def get_teams(self, membership: Membership) -> Any:
+        return YourTeamSerializer(self.context["teams"], many=True).data
 
 
 INVITE_ROLE_HELP = (
