@@ -3,7 +3,8 @@
 - Status: accepted, 2026-12-02. Decided by the owner. Built, amended
   2026-12-02 ("No credentials in monitor URLs": the URL rule and `migrate_all`'s
   preflight) and 2026-12-02 ("Roles and who may do what": every member reads
-  every monitor, and every change is held to its action).
+  every monitor, and every change is held to its action). Amended 2026-12-03:
+  the changes to teams and moving monitors follow the same order of answers.
   Who reads what is question Q2 of the design, decided on
   2026-12-02: everyone in the organization reads everything in it. How a change
   is held to its action is an engineering choice.
@@ -413,3 +414,36 @@ monitor's answer shows its contact without another query.
 moment while it holds the monitor's row (a write that calls out, say) would delay
 that monitor's check by one tick each time; then lock later, or re-read without a
 lock and compare before the `UPDATE`.
+
+## Amended 2026-12-03: changes to teams, and moving a monitor
+
+"Team leads and team members", its first part ([ADR 0034](0034-teams.md)), adds
+four changing routes: `POST /teams/`, `PATCH` and `DELETE /teams/<id>/`, and `PUT
+/monitors/<id>/team/`. Each is held to its action in its service, as the Decision
+above says of team services, and each answers in the order a change to a monitor
+does: 404 for a team or monitor that is not in this organization, 400 for an
+invalid body (an unknown `team_id` included), then the role's 403. The published
+contract, `config/api_description.py`, now says so of teams too.
+
+Where the role is checked, for organization actions on things every member reads:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| In the view's permission class, `Allows(action)`, before anything else (the design, 4.4: "creating a team, inviting, moving a monitor") | the pattern of invites and the member list; a refused caller costs no query | `PUT /monitors/<id>/team/` would break the contract already published for changes on a monitor (a member in no team would get 403 for a monitor id that does not exist); two orders inside one organization, by a rule no client can see |
+| **In each service, after the lookup and the body** (chosen, agreed on 2026-12-03) | one order for every change on a monitor or a team; the check is bound to the write, so a view cannot skip it | a member who may not act learns first that the body is invalid or the id unknown; both are things they can read anyway |
+
+The 403 comes first only where the thing itself is not every member's to read:
+the organization's people (the member list, invites, promoting and demoting),
+whose ids and bodies a member must not be able to probe. Deleting a team also
+reads the caller's role again under the organization's lock, as the changes to
+people do.
+
+**Deviation from the design.** Section 4.4 says organization actions use the
+view's `Allows(action)`; for these four routes the service checks instead, for the
+reason above. The design's rule that every write service checks its own action
+holds.
+
+**When to revisit**: a team or a monitor becomes unreadable to some members (the
+per-team "members only" switch above): its changes then answer 404 before
+anything else for those members, as unseen monitors did before this ADR, and the
+order is decided again for that case.

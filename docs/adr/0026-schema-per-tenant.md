@@ -348,7 +348,9 @@ Accepted 2026-12-02 as planned, built by "Teams and the monitors they own"
   the commit. `create_monitor` sets that one constraint `IMMEDIATE` by its name,
   `monitors.models.TEAM_FOREIGN_KEY`, so a team deleted after it was read fails the
   INSERT, which the service names (a 400 on `team_id`) instead of a 500 at the
-  commit. The clone adds each foreign key under the template's name (no rename is
+  commit. Since 2026-12-03 `move_monitor` does the same for its UPDATE, and
+  `delete_team` for its DELETE, which a monitor written into the team meanwhile
+  fails as a 409 ([ADR 0034](0034-teams.md), its amendment of that date). The clone adds each foreign key under the template's name (no rename is
   needed, unlike UNIQUE constraints), and a test checks the name in the template and
   in a new organization.
 
