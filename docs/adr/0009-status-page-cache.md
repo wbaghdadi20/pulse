@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas")
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-12-03 (the `maintenance` state, ADR 0038)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -85,3 +85,22 @@ gone can never be served as another's, even once its slug belongs to someone els
 No code changed: the key follows the schema.
 
 When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) or [ADR 0033](0033-organization-identity-and-slug-lifecycle.md) is reopened; this amendment makes no choice of its own.
+
+## Amended 2026-12-03: the `maintenance` state ([ADR 0038](0038-slow-responses-and-status-codes.md))
+
+A public monitor's `state` now also depends on time: it is `maintenance` while
+its `maintenance_until` is ahead. A window opened, moved or ended by a `PATCH`
+drops the key, as every change to a public monitor already did. A window that
+ends by itself drops nothing, so the page can show `maintenance` for up to one
+TTL after its end (15 s by default). `degraded` changes only when a latency
+incident opens or resolves, which drops the key like any incident.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Nothing more: a window that ends by itself shows for up to one TTL longer** (chosen) | no code; the same staleness uptime and p95 already have | `maintenance` a few seconds after the window, with the default TTL |
+| Cache the page no longer than until the earliest window end among its monitors | the state changes on time | a computed TTL, and a page rebuilt early whenever a window ends |
+| A task that drops the key at each window's end | on time | a scheduled task per window, cancelled when the window moves |
+
+**When to revisit.** `PULSE_STATUS_CACHE_SECONDS` raised above about a minute,
+or a visitor reports `maintenance` shown after a window: cache the page no
+longer than until the earliest window end.

@@ -1,6 +1,6 @@
 # 25. The status page updates by polling, and `/status` answers 304 when nothing changed
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-25 (Tenancy, "Status API and CORS"); a change accepted 2026-12-02, planned (two more states, `degraded` and `maintenance`, ADR 0038)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-25 (Tenancy, "Status API and CORS"); a change accepted 2026-12-02 and built 2026-12-03 (two more states, `degraded` and `maintenance`, ADR 0038)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -99,3 +99,27 @@ it is a hash of the page's monitors. A page on another site that handles only
 `up` and `down` must learn the new values; the release notes name them.
 
 When to revisit: when ADR 0038 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
+
+## Amended 2026-12-03: `degraded` and `maintenance` built ([ADR 0038](0038-slow-responses-and-status-codes.md))
+
+Built as accepted above: `monitors.status_page.State` holds the four values, and
+`_state` picks one in the order of the note above. The live page draws `up` green, `degraded`
+amber (`#9a6700`), `maintenance` blue (`#0969da`) and `down` red, the same
+palette's text colours as the two before. The `ETag` changes with a state, as a
+test holds.
+
+Its first line, which counted the monitors `down` only:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The count of each state that is not `up`, the worst first, coloured as the worst** (chosen): "Of 4: 1 down, 1 degraded" | a page of slow monitors no longer says "All systems up"; a state the page does not know yet is counted under its own name, uncoloured, after the known ones | a longer line with several states |
+| The count of `down` only, as before | unchanged | slow or maintained monitors under "All systems up" |
+| One line per state | each state on its own | more lines than monitors on a small page |
+
+The first line's logic has no automated test: the suite has no JavaScript
+runner. It was run under Node against pages of every mix of states, an unknown
+one included, before this was merged.
+
+**When to revisit.** A fifth state (the planned `unknown`): it is counted and
+drawn uncoloured until its colour is added here. Someone reads the colours only:
+each monitor's state is also printed as a word; a legend if asked.

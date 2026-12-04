@@ -2,7 +2,7 @@
 
 - Status: accepted, amended 2026-11-25 (thresholds that fit the kept checks, and
   each monitor's time to detect); the refusal's trade-off edited 2026-11-25
-  (ADR 0032); amended 2026-12-02 (incidents around maintenance, ADR 0037); a change accepted 2026-12-02, planned (a second kind, `latency`, ADR 0038)
+  (ADR 0032); amended 2026-12-02 (incidents around maintenance, ADR 0037); a change accepted 2026-12-02 and built 2026-12-03 (a second kind, `latency`, ADR 0038)
 - Date: 2026-11-05 (D4), recorded 2026-11-10
 
 ## Context
@@ -265,3 +265,34 @@ check. The tripwire in `tests/monitors/test_incident_kinds.py` is changed with
 it. Maintenance acts on the latency rule as on availability above.
 
 When to revisit: when ADR 0038 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
+
+## Amended 2026-12-03: the second kind, `latency`, built ([ADR 0038](0038-slow-responses-and-status-codes.md))
+
+Built by "Slow responses: a degraded state and its own incident", as accepted
+above. `decide()` did not change; `services.evaluate_incidents` calls it once per
+kind:
+
+| Kind | `decide()` is given | Opens | Resolves |
+| --- | --- | --- | --- |
+| `availability` | every check: passing (`up` or `degraded`) or not | N failing in a row | M passing in a row |
+| `latency` | the checks that are not `down`: `up` or not | N `degraded` in a row, only while a threshold is set | M `up` in a row |
+
+How the two rules share one evaluation:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **One read of the last max(N, M) checks for both rules, and the open incidents of both kinds in the query that reads the window again** (chosen) | queries per check unchanged: 4 in `check_monitor`; the latency rule never reads further back than availability | slow answers on both sides of a short outage can join when M is above N (ADR 0038's options) |
+| Each rule reads its own window (the latency rule the last N answers, skipping `down` checks) | a latency incident needs N slow answers whatever happened between | one more query per check, and a scan back through an outage of any length |
+| A table of rules per kind | adding a kind is one entry | an abstraction for two kinds; two branches read more plainly |
+
+Maintenance acts on each kind on its own, as the amendment of 2026-12-02 says
+for availability: a rule with no incident of its kind open judges only the
+checks after the newest one marked as in maintenance. Which checks are marked
+still depends on the availability incident only (ADR 0038's amendment of
+2026-12-03). The tripwire in `tests/monitors/test_incident_kinds.py` lists both
+kinds, and `ck_incident_kind` refuses any other.
+
+**When to revisit.** A third kind: the tripwire fails, and the two branches in
+`monitors/services.py` (`_results`, `_cause`) become a table. A check slower than
+before: its queries are tested (`tests/monitors/test_latency_incidents.py`), so a
+third query to judge incidents fails a test first.
