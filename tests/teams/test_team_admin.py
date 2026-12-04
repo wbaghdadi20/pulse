@@ -60,6 +60,7 @@ def test_an_admin_creates_a_team_that_every_member_then_reads(admin, reader):
     assert response.json() == {
         "id": team.pk,
         "name": "ERP",
+        "degraded_latency_ms": None,
         "members": 0,
         "leads": [],
         "created_at": team.created_at.isoformat().replace("+00:00", "Z"),

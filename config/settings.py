@@ -297,6 +297,8 @@ SPECTACULAR_SETTINGS = {
         "ReadyCheckEnum": ["ok", "failed"],
         "RoleEnum": "orgs.models.MembershipRole",
         "StatusClassEnum": "monitors.models.StatusClass",
+        "StateEnum": "monitors.status_page.State",
+        "ThresholdSourceEnum": "monitors.thresholds.ThresholdSource",
         "AdminOrMemberEnum": "orgs.models.INVITE_ROLES",
         "TeamRoleEnum": "teams.models.TeamRole",
     },

@@ -11,6 +11,11 @@ from monitors.incidents import Action
 from monitors.models import Check, Incident, Monitor
 from tests.conftest import create_monitor
 
+
+def availability(monitor: Monitor) -> Action:
+    return services.evaluate_incidents(monitor)[Incident.Kind.AVAILABILITY]
+
+
 pytestmark = pytest.mark.django_db
 
 DAY = timedelta(days=1)
@@ -67,7 +72,7 @@ def test_a_threshold_equal_to_the_days_kept_opens_even_with_a_late_check(
     hourly_job(last_run_before(newest))
 
     assert Check.objects.filter(monitor=daily).count() == 7
-    assert services.evaluate_incidents(daily) is Action.OPEN
+    assert availability(daily) is Action.OPEN
 
 
 def test_one_more_than_the_days_kept_opens_only_when_the_newest_check_is_on_time(
@@ -79,7 +84,7 @@ def test_one_more_than_the_days_kept_opens_only_when_the_newest_check_is_on_time
     on_time = checks(daily, 8, outcome="down")
     hourly_job(last_run_before(on_time))  # 09:10: keeps everything from 09:00
 
-    assert services.evaluate_incidents(daily) is Action.OPEN
+    assert availability(daily) is Action.OPEN
 
 
 def test_one_more_than_the_days_kept_misses_when_the_newest_check_is_late(
@@ -90,7 +95,7 @@ def test_one_more_than_the_days_kept_misses_when_the_newest_check_is_late(
     hourly_job(last_run_before(late))  # 10:10: the first check, at 09:30, goes
 
     assert Check.objects.filter(monitor=daily).count() == 7
-    assert services.evaluate_incidents(daily) is Action.NOTHING
+    assert availability(daily) is Action.NOTHING
     assert not Incident.objects.exists()
 
 
@@ -102,7 +107,7 @@ def test_an_ok_threshold_above_the_days_kept_can_leave_the_incident_open(
     late = checks(daily, 8, outcome="up", newest_late=timedelta(minutes=45))
     hourly_job(last_run_before(late))
 
-    assert services.evaluate_incidents(daily) is Action.NOTHING
+    assert availability(daily) is Action.NOTHING
     assert Incident.objects.get().resolved_at is None
 
 
@@ -112,4 +117,4 @@ def test_an_ok_threshold_equal_to_the_days_kept_resolves_it(settings, daily):
     late = checks(daily, 7, outcome="up", newest_late=timedelta(hours=23))
     hourly_job(last_run_before(late))
 
-    assert services.evaluate_incidents(daily) is Action.RESOLVE
+    assert availability(daily) is Action.RESOLVE

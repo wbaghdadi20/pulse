@@ -75,7 +75,7 @@ def test_an_empty_answer_after_timeout_s_is_judged_a_timeout():
     observed = probe(monitor, fake_client(late))
 
     assert (observed.status_code, observed.transport_error) == (200, None)
-    assert judge(observed, monitor) == Verdict(CheckOutcome.DOWN, "timeout")
+    assert judge(observed, monitor, None) == Verdict(CheckOutcome.DOWN, "timeout")
 
 
 def test_connection_refused():

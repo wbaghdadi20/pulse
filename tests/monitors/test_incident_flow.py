@@ -29,6 +29,10 @@ def open_incidents(monitor):
     return Incident.objects.filter(monitor=monitor, resolved_at__isnull=True)
 
 
+def availability(monitor) -> Action:
+    return services.evaluate_incidents(monitor)[Incident.Kind.AVAILABILITY]
+
+
 def test_three_failed_checks_open_one_incident(monitor, fake_check):
     fake_check(ok=False)
 
@@ -72,12 +76,12 @@ def test_evaluate_reports_the_action_it_took(monitor, fake_check):
     for _ in range(3):
         services.check_monitor(monitor)
     # The third check_monitor already opened it; evaluating again must not re-open.
-    assert services.evaluate_incidents(monitor) is Action.NOTHING
+    assert availability(monitor) is Action.NOTHING
 
     fake_check(ok=True)
     services.check_monitor(monitor)
     services.check_monitor(monitor)
-    assert services.evaluate_incidents(monitor) is Action.NOTHING  # already resolved
+    assert availability(monitor) is Action.NOTHING  # already resolved
 
 
 def test_an_opened_incident_says_why(monitor, fake_check):
@@ -127,7 +131,7 @@ def test_losing_the_race_to_open_an_incident_is_not_an_error(
         services.check_monitor(monitor)
     monkeypatch.setattr(incidents, "decide", lambda *args, **kwargs: Action.OPEN)
 
-    assert services.evaluate_incidents(monitor) is Action.NOTHING
+    assert availability(monitor) is Action.NOTHING
     assert open_incidents(monitor).count() == 1
 
 
@@ -381,7 +385,7 @@ def test_evaluate_reports_nothing_during_maintenance(monitor, fake_check):
     in_maintenance(monitor)
     check(monitor, fake_check, 3, ok=False)
 
-    assert services.evaluate_incidents(monitor) is Action.NOTHING
+    assert set(services.evaluate_incidents(monitor).values()) == {Action.NOTHING}
 
 
 def test_a_check_in_a_window_reads_the_open_incident_and_nothing_more(

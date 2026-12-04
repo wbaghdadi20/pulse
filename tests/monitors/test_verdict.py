@@ -37,13 +37,13 @@ def answer(status_code: int, latency_ms: int = 80, **fields) -> Observation:
 def test_with_assertions_that_hold_the_status_code_is_ignored(status_code):
     monitor = make_monitor(assertions=DEEP)
 
-    assert judge(answer(status_code, assertions_held=True), monitor) == UP
+    assert judge(answer(status_code, assertions_held=True), monitor, None) == UP
 
 
 def test_assertions_that_do_not_hold_are_down():
     monitor = make_monitor(assertions=DEEP)
 
-    assert judge(answer(200, assertions_held=False), monitor) == down(
+    assert judge(answer(200, assertions_held=False), monitor, None) == down(
         "assertion_failed"
     )
 
@@ -53,14 +53,14 @@ def test_assertions_that_do_not_hold_are_down():
 
 @pytest.mark.parametrize("status_code", [600, 750, 999])
 def test_a_code_from_600_to_999_is_down_whatever_is_expected(status_code):
-    assert judge(answer(status_code), make_monitor()) == down("wrong_status")
+    assert judge(answer(status_code), make_monitor(), None) == down("wrong_status")
 
 
 @pytest.mark.parametrize("status_code", [600, 999])
 def test_a_code_from_600_to_999_is_down_even_when_the_assertions_hold(status_code):
     monitor = make_monitor(assertions=DEEP)
 
-    assert judge(answer(status_code, assertions_held=True), monitor) == down(
+    assert judge(answer(status_code, assertions_held=True), monitor, None) == down(
         "wrong_status"
     )
 
@@ -69,13 +69,13 @@ def test_a_code_from_600_to_999_is_down_even_when_the_assertions_hold(status_cod
 
 
 def test_an_answer_after_timeout_s_is_a_timeout():
-    verdict = judge(answer(200, latency_ms=5001), make_monitor(timeout_s=5))
+    verdict = judge(answer(200, latency_ms=5001), make_monitor(timeout_s=5), None)
 
     assert verdict == down("timeout")
 
 
 def test_an_answer_at_exactly_timeout_s_is_judged_as_any_other():
-    assert judge(answer(200, latency_ms=5000), make_monitor(timeout_s=5)) == UP
+    assert judge(answer(200, latency_ms=5000), make_monitor(timeout_s=5), None) == UP
 
 
 @pytest.mark.parametrize(
@@ -87,7 +87,7 @@ def test_an_answer_at_exactly_timeout_s_is_judged_as_any_other():
     ],
 )
 def test_lateness_is_judged_before_the_code_and_the_assertions(observation):
-    assert judge(observation, make_monitor(assertions=DEEP)) == down("timeout")
+    assert judge(observation, make_monitor(assertions=DEEP), None) == down("timeout")
 
 
 # --- no answer read ----------------------------------------------------------------
@@ -99,13 +99,13 @@ def test_lateness_is_judged_before_the_code_and_the_assertions(observation):
 def test_no_answer_is_down_with_its_cause(error):
     observation = Observation(status_code=None, latency_ms=12, transport_error=error)
 
-    assert judge(observation, make_monitor()) == down(error)
+    assert judge(observation, make_monitor(), None) == down(error)
 
 
 def test_blocked_is_down_even_for_a_monitor_with_assertions():
     observation = Observation(status_code=None, latency_ms=1, transport_error="blocked")
 
-    assert judge(observation, make_monitor(assertions=DEEP)) == down("blocked")
+    assert judge(observation, make_monitor(assertions=DEEP), None) == down("blocked")
 
 
 # --- what passes -------------------------------------------------------------------

@@ -12,7 +12,7 @@ from orgs.policy import MAX_MAINTENANCE
 from orgs.serializers import MemberSerializer
 from teams.serializers import TeamSummarySerializer
 
-from . import breakdown, ssrf
+from . import breakdown, ssrf, thresholds
 from .models import (
     EXPECTABLE_CODES,
     MAX_EXPECTED_CODES,
@@ -23,13 +23,15 @@ from .models import (
     StatusClass,
 )
 from .services import NO_TEAM
+from .status_page import State
+from .thresholds import ThresholdSource
 from .verdict import passed
 
 OUTCOME_HELP = (
     "`up`: answered as expected; `degraded`: answered as expected, but slower than "
-    "a slow-response threshold, which no monitor has yet; `down`: anything else, "
-    "the reason in `error_type`. What Pulse's own request got, not the traffic of "
-    "the service's users."
+    "the monitor's slow-response threshold (`latency_threshold`); `down`: anything "
+    "else, the reason in `error_type`. What Pulse's own request got, not the "
+    "traffic of the service's users."
 )
 OK_HELP = "Whether the check passed: `outcome` is `up` or `degraded`."
 
@@ -104,6 +106,19 @@ class ExpectedStatusSerializer(serializers.Serializer[Monitor]):
         return {"expected_status_classes": classes, "expected_status_codes": codes}
 
 
+class LatencyThresholdSerializer(serializers.Serializer[thresholds.Threshold]):
+    """The slow-response threshold that applies: a correct answer slower than `ms`
+    is `degraded`."""
+
+    ms = serializers.IntegerField()
+    # The metaclass takes declared fields off the class: this is not Field.source.
+    source = serializers.ChoiceField(  # type: ignore[assignment]
+        choices=ThresholdSource.choices,
+        help_text="`monitor`: its own `degraded_latency_ms`; `team`: its team's "
+        "default.",
+    )
+
+
 # Fields, limits and the URL validator all come from the Monitor model.
 class MonitorSerializer(serializers.ModelSerializer[Monitor]):
     """A URL Pulse checks every `interval_s` seconds."""
@@ -149,21 +164,31 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         ),
     )
 
+    latency_threshold = serializers.SerializerMethodField(
+        help_text="The slow-response threshold that applies, and where it comes "
+        "from: `degraded_latency_ms`, else its team's default. null: neither is "
+        "set, and no check is `degraded`. A team default at or above `timeout_s` "
+        "× 1000 is shown, and no answer is ever slower than it without being a "
+        "timeout."
+    )
+
     # Model properties: the server's thresholds times interval_s, never written.
     time_to_detect_s = serializers.IntegerField(
         read_only=True,
         help_text=(
-            "About the longest an outage goes unnoticed: an incident opens after "
-            "`PULSE_FAIL_THRESHOLD` failed checks in a row (3 unless the operator "
-            "changed it), one every `interval_s`."
+            "About the longest an outage, or a run of slow answers, goes "
+            "unnoticed: an incident of either kind opens after "
+            "`PULSE_FAIL_THRESHOLD` failed or slow checks in a row (3 unless the "
+            "operator changed it), one every `interval_s`."
         ),
     )
     time_to_resolve_s = serializers.IntegerField(
         read_only=True,
         help_text=(
-            "About how long the incident stays open once the URL is back: it "
-            "resolves after `PULSE_OK_THRESHOLD` passing checks in a row (2 unless "
-            "the operator changed it), one every `interval_s`."
+            "About how long an incident of either kind stays open once the URL is "
+            "back, or fast again: it resolves after `PULSE_OK_THRESHOLD` passing, "
+            "or fast, checks in a row (2 unless the operator changed it), one "
+            "every `interval_s`."
         ),
     )
 
@@ -177,6 +202,8 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "contact",
             "method",
             "expected_status",
+            "degraded_latency_ms",
+            "latency_threshold",
             "timeout_s",
             "interval_s",
             "time_to_detect_s",
@@ -214,6 +241,12 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "timeout_s": {
                 "help_text": "Seconds a check may take in all. Less than `interval_s`."
             },
+            "degraded_latency_ms": {
+                "help_text": "Its slow-response threshold: a correct answer slower "
+                "than this many milliseconds is `degraded`, and a run of them opens "
+                "a `latency` incident, alerted where its availability incidents "
+                "are. Below `timeout_s` × 1000. null: its team's default, if any."
+            },
             "interval_s": {"help_text": "Seconds between checks, up to a day."},
             "is_public": {
                 "help_text": "Shown on the organization's public status page, with "
@@ -240,6 +273,11 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
                 "never in maintenance since it was recorded."
             },
         }
+
+    @extend_schema_field(LatencyThresholdSerializer(allow_null=True))
+    def get_latency_threshold(self, monitor: Monitor) -> dict[str, Any] | None:
+        threshold = thresholds.degraded_latency(monitor)
+        return None if threshold is None else LatencyThresholdSerializer(threshold).data
 
     def validate_url(self, value: str) -> str:
         """Refuse a URL whose host is on an address checks may not call.
@@ -339,7 +377,7 @@ class MonitorListQuerySerializer(serializers.Serializer[Any]):
 
 
 class IncidentSerializer(serializers.ModelSerializer[Incident]):
-    """An incident: a time the monitor was down."""
+    """An incident: a time the monitor was down or slow, by `kind`."""
 
     class Meta:
         model = Incident
@@ -348,7 +386,15 @@ class IncidentSerializer(serializers.ModelSerializer[Incident]):
         # The "one open incident per kind" rule is enforced by the database, not by DRF.
         validators: list[Any] = []
         extra_kwargs = {
-            "cause": {"help_text": "Why, in a few words. Empty unless given."},
+            "kind": {
+                "help_text": "`availability`: failed checks in a row; `latency`: "
+                "correct answers slower than the monitor's threshold in a row. Each "
+                "kind opens and resolves on its own."
+            },
+            "cause": {
+                "help_text": "Why, in a few words: written by Pulse for one it "
+                "opened, given or empty for one opened by hand."
+            },
             "resolved_at": {"help_text": "null while it is open."},
         }
 
@@ -568,7 +614,10 @@ class StatusMonitorSerializer(serializers.Serializer[Any]):
     id = serializers.IntegerField()
     name = serializers.CharField()
     state = serializers.ChoiceField(
-        choices=["up", "down"], help_text="`down` while an incident is open."
+        choices=State.choices,
+        help_text="`down` while an `availability` incident is open; else `degraded` "
+        "while a `latency` one is; else `maintenance` while a maintenance window "
+        "is; else `up`. Values may be added: show one you do not know as unknown.",
     )
     uptime_percent = serializers.FloatField(
         allow_null=True, help_text=f"Over `window_days`. {UPTIME_HELP}"

@@ -70,7 +70,7 @@ def lock_key(monitor_id: int) -> str:
 
 def _check(monitor_id: int) -> None:
     try:
-        monitor = Monitor.objects.get(pk=monitor_id)
+        monitor = Monitor.objects.select_related("team").get(pk=monitor_id)
     except Monitor.DoesNotExist:
         log.info("monitor %d was deleted before its check ran", monitor_id)
         return

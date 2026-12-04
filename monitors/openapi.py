@@ -58,6 +58,8 @@ SHOP = {
     "contact": {"id": 12, "email": "owner@acme.example"},
     "method": "GET",
     "expected_status": {"classes": ["2xx"], "codes": []},
+    "degraded_latency_ms": None,
+    "latency_threshold": None,
     "timeout_s": 5,
     "interval_s": 60,
     # With the default thresholds, 3 and 2.
@@ -92,6 +94,7 @@ ERP_LOGIN = {
     "url": "https://erp.acme.example/login",
     "team_id": 3,
     "expected_status": {"classes": ["2xx"], "codes": [301]},
+    "degraded_latency_ms": None,
     "timeout_s": 10,
     "interval_s": 60,
 }
@@ -111,6 +114,9 @@ FIELD_ERROR_EXAMPLES: dict[str, dict[str, Any]] = {
     "maintenance_too_far": {
         "maintenance_until": ["Maintenance can end at most 92 days from now."]
     },
+    "threshold_not_below_timeout": {
+        "degraded_latency_ms": ["Must be below timeout_s × 1000 (5000)."]
+    },
     "private_address": {
         "url": [
             "This host is on a private or internal address, which Pulse does not check."
@@ -129,14 +135,17 @@ FIELD_ERROR_EXAMPLES: dict[str, dict[str, Any]] = {
 }
 FIELD_ERRORS = openapi.field_errors(
     "A field is refused. Every field refused on its own is named at once; "
-    "`timeout_s` is compared with `interval_s` only once both are valid.",
+    "`timeout_s` is compared with `interval_s`, and `degraded_latency_ms` with "
+    "`timeout_s`, only once the fields are valid: the refusal is on "
+    "`degraded_latency_ms`, also when it is `timeout_s` that was lowered.",
     **FIELD_ERROR_EXAMPLES,
 )
 UNKNOWN_TEAM = "No team of this organization has this id."
 CREATE_ERRORS = openapi.field_errors(
     "A field is refused. Every field refused on its own is named at once; "
-    "`timeout_s` is compared with `interval_s`, and `team_id` with the "
-    "organization's teams, only once the others are valid.",
+    "`timeout_s` is compared with `interval_s`, `degraded_latency_ms` with "
+    "`timeout_s`, and `team_id` with the organization's teams, only once the "
+    "others are valid.",
     no_team_id={"team_id": ["This field is required."]},
     unknown_team={"team_id": [UNKNOWN_TEAM]},
     **FIELD_ERROR_EXAMPLES,
@@ -257,7 +266,9 @@ monitors_create = extend_schema(
         400: CREATE_ERRORS,
         403: openapi.role_refused(
             "Your role may not create a monitor there, or not a public one. The "
-            "body is checked first: an invalid one is a 400."
+            "body is checked first: an invalid one is a 400, except `timeout_s` "
+            "against `interval_s` and `degraded_latency_ms` against `timeout_s`, "
+            "compared as the monitor is saved, after the role."
         ),
         409: NAME_TAKEN,
         **TENANT_ERRORS,
@@ -280,6 +291,7 @@ monitors_create = extend_schema(
                 **{k: v for k, v in ERP_LOGIN.items() if k != "team_id"},
                 "id": 41,
                 "team": {"id": 3, "name": "ERP"},
+                "latency_threshold": {"ms": 800, "source": "team"},
                 "is_public": False,
                 "time_to_detect_s": 180,
                 "time_to_resolve_s": 120,
@@ -314,6 +326,12 @@ monitors_partial_update = extend_schema(
         f"Who may: {TEAM_OR_ABOVE} Making it public or private, or renaming it "
         "while it is public, writes on the public status page: the lead of its "
         "team, an admin or the owner.\n\n"
+        "Slow answers: `degraded_latency_ms` sets its own slow-response threshold, "
+        "below `timeout_s` × 1000; `null` goes back to its team's default. From the "
+        "next check on, a correct answer slower than it is `degraded`: `degraded` "
+        "checks in a row open a `latency` incident as failed ones open an "
+        "availability incident, and fast ones resolve it the same way. Checks "
+        "already made are not judged again.\n\n"
         "Around a deploy: before it, send `maintenance_until`, a time in the "
         "future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks "
         "go on and are recorded as run during maintenance, which uptime leaves "
@@ -337,7 +355,9 @@ monitors_partial_update = extend_schema(
         400: FIELD_ERRORS,
         403: openapi.role_refused(
             "Your role may not change this monitor, or not this way. The body is "
-            "checked first: an invalid one is a 400."
+            "checked first: an invalid one is a 400, except `timeout_s` against "
+            "`interval_s` and `degraded_latency_ms` against `timeout_s`, compared "
+            "as the monitor is saved, after the role."
         ),
         409: NAME_TAKEN,
         **MONITOR_ERRORS,
@@ -355,6 +375,9 @@ monitors_partial_update = extend_schema(
             "expect 200 or 301",
             request_only=True,
             value={"expected_status": {"classes": [], "codes": [200, 301]}},
+        ),
+        OpenApiExample(
+            "slow above 1.5 s", request_only=True, value={"degraded_latency_ms": 1500}
         ),
         OpenApiExample(
             "shop",
@@ -457,6 +480,18 @@ monitors_check = extend_schema(
                 "ok": True,
                 "status_code": 200,
                 "latency_ms": 84,
+                "error_type": None,
+            },
+        ),
+        OpenApiExample(
+            "slow",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "outcome": "degraded",
+                "ok": True,
+                "status_code": 200,
+                "latency_ms": 1240,
                 "error_type": None,
             },
         ),
@@ -662,11 +697,15 @@ monitors_incidents_create = extend_schema(
     summary="Open an incident by hand",
     description=(
         "For an outage Pulse cannot see, such as a planned one; the body may be "
-        "empty. It is resolved like any other, once checks pass again (two in a "
-        "row unless the server is set otherwise), and its alerts go out the same "
-        "way. No call resolves it by hand. During maintenance it is opened all the "
-        "same, and stays open, the monitor `down` on the status page, until "
-        "maintenance has ended and checks pass.\n\n"
+        "empty. `kind` is `availability` unless given; a `latency` one announces "
+        "slowness. It is resolved like any other of its kind, at a check once the "
+        "last checks pass, or for `latency` the last correct answers are fast "
+        "(two in a row unless the server is set otherwise), those made before it "
+        "included: on a monitor that passes and is not slow, at its next check. "
+        "Its alerts go out the same way. No call resolves it by "
+        "hand. During maintenance it is opened all the same, and stays open, the "
+        "monitor `down` (or `degraded`) on the status page, until maintenance has "
+        "ended and checks pass.\n\n"
         f"Who may: {TEAM_OR_ABOVE} On a public monitor its cause is text on the "
         "status page: the lead of its team, an admin or the owner. The page lists "
         "only incidents opened since the monitor was last made public."
@@ -677,10 +716,12 @@ monitors_incidents_create = extend_schema(
     responses={
         201: IncidentSerializer,
         400: openapi.field_errors(
-            "`cause` is longer than 255 characters, or `kind` is not `availability`.",
+            "`cause` is longer than 255 characters, or `kind` is neither "
+            "`availability` nor `latency`.",
             cause_too_long={
                 "cause": ["Ensure this field has no more than 255 characters."]
             },
+            unknown_kind={"kind": ['"saturation" is not a valid choice.']},
         ),
         403: openapi.role_refused(
             "Your role may not open an incident on this monitor, or on a public "
@@ -695,6 +736,11 @@ monitors_incidents_create = extend_schema(
     examples=[
         OpenApiExample(
             "planned", request_only=True, value={"cause": "database upgrade"}
+        ),
+        OpenApiExample(
+            "slow on purpose",
+            request_only=True,
+            value={"kind": "latency", "cause": "search slow while the index rebuilds"},
         ),
         OpenApiExample(
             "planned",
@@ -719,7 +765,13 @@ status_retrieve = extend_schema(
     description=(
         "Each public monitor's state, uptime, share of checks run during "
         "maintenance and p95 latency over 90 days, and its latest incidents "
-        "opened since it was last made public. Needs no token, and anyone may "
+        "opened since it was last made public, with their causes: a `latency` "
+        "incident's names the threshold crossed.\n\n"
+        "`state` is `down` while an availability incident is open, else "
+        "`degraded` (answering, but slowly) while a latency incident is, else "
+        "`maintenance` during a maintenance window, else `up`. More values may "
+        "come: show one you do not know as unknown.\n\n"
+        "Needs no token, and anyone may "
         "read it: a token sent along is not read. Not rate limited. Kept for up "
         "to 15 s, unless the server is set otherwise; an incident opened or "
         "resolved shows at once.\n\n"
@@ -776,6 +828,24 @@ status_retrieve = extend_schema(
                 "window_days": 90,
                 "monitors": [
                     {
+                        "id": 41,
+                        "name": "erp-login",
+                        "state": "degraded",
+                        "uptime_percent": 99.99,
+                        "maintenance_percent": 0.0,
+                        "p95_latency_ms": 1180,
+                        "incidents": [
+                            {
+                                "id": 31,
+                                "kind": "latency",
+                                "cause": "3 checks in a row slower than 800 ms "
+                                "(team default)",
+                                "opened_at": "2026-11-25T09:38:00Z",
+                                "resolved_at": None,
+                            }
+                        ],
+                    },
+                    {
                         "id": 5,
                         "name": "shop",
                         "state": "up",
@@ -791,7 +861,7 @@ status_retrieve = extend_schema(
                                 "resolved_at": "2026-11-20T22:14:00Z",
                             }
                         ],
-                    }
+                    },
                 ],
             },
         ),

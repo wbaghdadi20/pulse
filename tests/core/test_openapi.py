@@ -367,6 +367,14 @@ def test_both_outcome_fields_share_the_enum_of_its_decided_name(schema):
         ], component
 
 
+def test_the_status_state_and_the_threshold_source_have_their_enums(schema):
+    components = schema["components"]["schemas"]
+
+    assert components["StateEnum"]["enum"] == ["up", "degraded", "maintenance", "down"]
+    assert components["ThresholdSourceEnum"]["enum"] == ["monitor", "team"]
+    assert components["KindEnum"]["enum"] == ["availability", "latency"]
+
+
 def test_the_monitor_fields_show_the_models_limits(schema):
     for component in ("Monitor", "MonitorRequest", "PatchedMonitorRequest"):
         fields = schema["components"]["schemas"][component]["properties"]
@@ -379,6 +387,9 @@ def test_the_monitor_fields_show_the_models_limits(schema):
             30,
         ), component
         assert fields["name"]["maxLength"] == 100, component
+        threshold = fields["degraded_latency_ms"]
+        assert (threshold["minimum"], threshold["maximum"]) == (1, 29_999), component
+        assert threshold["nullable"] is True, component
     assert "id" not in schema["components"]["schemas"]["MonitorRequest"]["properties"]
 
 
@@ -640,6 +651,24 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
             "patch",
             one,
         ),
+        (
+            api.patch(f"/teams/{team.pk}/", {"degraded_latency_ms": 800}, "json"),
+            "patch",
+            "/t/{slug}/teams/{id}/",
+        ),
+        (
+            api.patch(f"/teams/{team.pk}/", {"degraded_latency_ms": 0}, "json"),
+            "patch",
+            "/t/{slug}/teams/{id}/",
+        ),
+        (api.get(f"/monitors/{monitor.pk}/"), "get", one),
+        (
+            api.patch(
+                f"/monitors/{monitor.pk}/", {"degraded_latency_ms": 9000}, "json"
+            ),
+            "patch",
+            one,
+        ),
         (client_for(reader).delete(f"/monitors/{monitor.pk}/"), "delete", one),
         (api.post(f"/monitors/{monitor.pk}/check/"), "post", one + "check/"),
         (api.get(f"/monitors/{monitor.pk}/uptime/?days=30"), "get", one + "uptime/"),
@@ -660,6 +689,11 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         ),
         (
             api.post(f"/monitors/{monitor.pk}/incidents/", {}, format="json"),
+            "post",
+            one + "incidents/",
+        ),
+        (
+            api.post(f"/monitors/{monitor.pk}/incidents/", {"kind": "latency"}, "json"),
             "post",
             one + "incidents/",
         ),

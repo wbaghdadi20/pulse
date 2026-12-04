@@ -33,6 +33,7 @@ def test_the_list_is_every_team_by_name_with_its_size_and_leads(api):
     assert shown == {
         "id": erp.pk,
         "name": "ERP",
+        "degraded_latency_ms": None,
         "members": 3,
         "leads": [
             {"id": alice.pk, "email": "alice@example.com"},

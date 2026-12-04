@@ -1,7 +1,8 @@
 """HTTP layer only: parse and validate input, call a service, shape the response.
 
 Domain errors raised by services (MonitorNotFound, RoleNotAllowed, MonitorNameTaken,
-TimeoutNotBelowInterval) become 404 / 403 / 409 / 400 in core/exception_handler.py,
+TimeoutNotBelowInterval, DegradedNotBelowTimeout) become 404 / 403 / 409 / 400 in
+core/exception_handler.py,
 so there is no try/except here. The services check the caller's role; a view only
 hands them the caller (orgs.permissions.current_actor).
 """
@@ -56,6 +57,7 @@ class MonitorListView(APIView):
 
     @openapi.monitors_list
     def get(self, request: Request) -> Response:
+        # From a QueryDict, DRF reads an empty value as none: `?team=` would list all.
         query = MonitorListQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         paginator: AfterIdPagination | DefaultPagination = (

@@ -1,4 +1,5 @@
-"""A monitor's timeout_s is less than its interval_s, whichever of them is sent."""
+"""A monitor's timeout_s is less than its interval_s, and its slow-response threshold
+less than its timeout, whichever of them is sent."""
 
 import threading
 import time
@@ -174,6 +175,48 @@ def test_the_second_of_two_patches_is_judged_by_what_the_first_stored(
         assert answer.status_code == 400
         assert answer.json() == refusal(15)
         assert stored_pair(monitor) == after
+    finally:
+        Membership.objects.filter(user=user).delete()
+        user.delete()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"timeout_s": 3}, {"degraded_latency_ms": 4000}),
+        ({"degraded_latency_ms": 4000}, {"timeout_s": 3}),
+    ],
+)
+def test_two_patches_cannot_leave_a_threshold_at_or_above_the_timeout(
+    committed, first, second
+):
+    """Each is fine next to the stored timeout of 5 s; together they are 3 s and
+    4000 ms."""
+    user = default_owner()  # and its membership in acme, both removed below
+    try:
+        monitor = create_monitor()
+        one, other = client_for(user), client_for(user)
+        url = reverse("monitor-detail", args=[monitor.pk])
+        answers = []
+
+        def patch_on_another_connection() -> None:
+            try:
+                answers.append(other.patch(url, second, format="json"))
+            finally:
+                connection.close()
+
+        thread = threading.Thread(target=patch_on_another_connection)
+        with transaction.atomic():
+            assert one.patch(url, first, format="json").status_code == 200
+            thread.start()
+            wait_until_someone_waits_for_us()
+        thread.join(timeout=5)
+
+        (answer,) = answers
+        assert answer.status_code == 400
+        assert answer.json() == {
+            "degraded_latency_ms": ["Must be below timeout_s × 1000 (3000)."]
+        }
     finally:
         Membership.objects.filter(user=user).delete()
         user.delete()

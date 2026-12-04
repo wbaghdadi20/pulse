@@ -12,6 +12,8 @@ from .validators import validate_http_url
 
 MAX_TIMEOUT_S = 30
 MAX_INTERVAL_S = 86_400  # a day
+# A slow-response threshold is below the longest timeout: a slower answer is a timeout.
+MAX_DEGRADED_LATENCY_MS = MAX_TIMEOUT_S * 1000 - 1
 # The foreign key of Monitor.team, by the name Django gave it. A new organization's
 # schema keeps it: the clone adds foreign keys under the template's names.
 TEAM_FOREIGN_KEY = "monitors_team_id_ae0fe8c0_fk_teams_id"
@@ -87,6 +89,12 @@ class Monitor(models.Model):
     interval_s = models.PositiveIntegerField(
         validators=[MinValueValidator(10), MaxValueValidator(MAX_INTERVAL_S)]
     )
+    # A correct answer slower than this is degraded. null: the team's default.
+    degraded_latency_ms = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(MAX_DEGRADED_LATENCY_MS)],
+    )
     # Optional: {"<json key>": "<expected value>", ...}. When set, the check asks for
     # JSON, ignores the status code and judges the body by these keys only, so a
     # deep health check can be "up" while components we don't care about fail.
@@ -120,6 +128,17 @@ class Monitor(models.Model):
             models.CheckConstraint(
                 condition=Q(interval_s__lte=MAX_INTERVAL_S),
                 name="ck_monitor_interval_at_most_day",
+            ),
+            # Slower than timeout_s is a timeout, so a threshold at or above it
+            # could never be crossed. Here and not in the serializer, as
+            # ck_monitor_timeout_below_interval: two PATCHes may each send one.
+            models.CheckConstraint(
+                condition=Q(degraded_latency_ms__isnull=True)
+                | Q(
+                    degraded_latency_ms__gte=1,
+                    degraded_latency_ms__lt=F("timeout_s") * 1000,
+                ),
+                name="ck_monitor_degraded_below_timeout",
             ),
             # Also the serializer's rules, for writers that skip it (docs/adr/0003).
             models.CheckConstraint(
@@ -277,9 +296,14 @@ class CheckHour(models.Model):
         return f"{self.monitor_id} @ {self.hour:%Y-%m-%d %H}h: {self.checks} checks"
 
 
+class IncidentKind(models.TextChoices):
+    AVAILABILITY = "availability"  # down checks in a row
+    LATENCY = "latency"  # degraded checks in a row
+
+
 class Incident(models.Model):
-    class Kind(models.TextChoices):
-        AVAILABILITY = "availability"
+    # At module level too: ck_incident_kind, in Meta, cannot see a nested class.
+    Kind = IncidentKind
 
     monitor = models.ForeignKey(
         Monitor, on_delete=models.CASCADE, related_name="incidents"
@@ -301,6 +325,9 @@ class Incident(models.Model):
                 fields=["monitor", "kind"],
                 condition=Q(resolved_at__isnull=True),
                 name="uq_one_open_incident_per_kind",
+            ),
+            models.CheckConstraint(
+                condition=Q(kind__in=IncidentKind.values), name="ck_incident_kind"
             ),
         ]
 
