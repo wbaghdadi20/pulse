@@ -109,6 +109,8 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("monitor-detail", "options"): Case(200),
     ("monitor-detail", "patch"): Case(200, {"name": "renamed"}),
     ("monitor-detail", "delete"): Case(204),
+    ("monitor-team", "put"): Case(200, {"team_id": None}),
+    ("monitor-team", "options"): Case(200),
     ("monitor-check", "options"): Case(200),
     ("monitor-check", "post"): Case(200),
     ("monitor-uptime", "get"): Case(200),

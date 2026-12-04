@@ -28,6 +28,7 @@ from .serializers import (
     MonitorCreateSerializer,
     MonitorListQuerySerializer,
     MonitorSerializer,
+    MonitorTeamSerializer,
     UptimeQuerySerializer,
 )
 
@@ -98,6 +99,21 @@ class MonitorDetailView(APIView):
         actor = current_actor(request)
         services.delete_monitor(actor, services.get_monitor(pk, actor))
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class MonitorTeamView(APIView):
+    """/monitors/<pk>/team/ : moving a monitor to a team, or to organization level."""
+
+    @openapi.monitors_team_update
+    def put(self, request: Request, pk: int) -> Response:
+        actor = current_actor(request)
+        monitor = services.get_monitor(pk, actor)  # 404 before validating the body
+        serializer = MonitorTeamSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)  # 400 before the role's 403
+        monitor = services.move_monitor(
+            actor, monitor, serializer.validated_data["team_id"]
+        )
+        return Response(MonitorSerializer(monitor).data)
 
 
 class MonitorCheckView(APIView):

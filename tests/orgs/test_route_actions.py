@@ -23,7 +23,7 @@ from monitors.models import Monitor
 from orgs import invites
 from orgs.models import Membership
 from orgs.policy import Action
-from teams.models import TeamRole
+from teams.models import Team, TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
     client_for,
@@ -75,6 +75,12 @@ def new_monitor(**fields: Any) -> Callable[[Monitor], dict[str, Any]]:
         "team_id": monitor.team_id,
         **fields,
     }
+
+
+def moved_elsewhere(monitor: Monitor) -> dict[str, Any]:
+    """An ERP monitor to organization level; one in no team into ERP."""
+    erp = Team.objects.get(name="ERP").pk
+    return {"team_id": None if monitor.team_id else erp}
 
 
 USES = [
@@ -170,6 +176,14 @@ USES = [
         lambda monitor: {**new_monitor()(monitor), **maintenance(days=3)(monitor)},
     ),
     Use("monitor-detail", "delete", frozenset({C.DELETE_MONITOR}), 204),
+    Use("monitor-team", "put", frozenset({C.MOVE_MONITOR}), 200, moved_elsewhere),
+    Use(
+        "monitor-team",
+        "put",
+        frozenset({C.MOVE_MONITOR}),
+        200,
+        lambda monitor: {"team_id": monitor.team_id},
+    ),
     Use("monitor-check", "post", frozenset({C.CHECK_MONITOR}), 200),
     Use(
         "monitor-incidents",

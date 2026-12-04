@@ -1,9 +1,9 @@
-"""A team deleted while a monitor is created in it on another connection: one of
-the two is refused, the delete with a 409 or the monitor with a 400 on `team_id`,
-never with a 500, and no monitor is ever left in a team that is gone. Then the
-other things a delete can meet on another connection. The rows are committed for
-the other connection to see them, so there is no test transaction: the fixtures
-clean up."""
+"""A team deleted while a monitor is created in it or moved into it on another
+connection: one of the two is refused, the delete with a 409 or the monitor with a
+400 on `team_id`, never with a 500, and no monitor is ever left in a team that is
+gone. Then the other things a delete can meet on another connection. The rows are
+committed for the other connection to see them, so there is no test transaction:
+the fixtures clean up."""
 
 import threading
 from collections.abc import Callable, Iterator
@@ -22,6 +22,7 @@ from teams.models import Team
 from tests.conftest import (
     MONITOR_PAYLOAD,
     client_for,
+    create_monitor,
     create_team,
     membership_of,
 )
@@ -132,6 +133,41 @@ def test_a_team_deleted_while_a_monitor_is_created_in_it_is_a_409(at_once):
     assert Monitor.objects.get().team == at_once.team
 
 
+def move_into(client: APIClient, monitor: Monitor, team: Team) -> Any:
+    return client.put(
+        f"/monitors/{monitor.pk}/team/", {"team_id": team.pk}, format="json"
+    )
+
+
+def test_a_monitor_moved_into_a_team_being_deleted_is_a_400(at_once):
+    monitor = create_monitor(None)
+
+    def delete() -> None:
+        assert at_once.one.delete(f"/teams/{at_once.team.pk}/").status_code == 204
+
+    answer = while_the_first_holds(
+        delete, lambda: move_into(at_once.other, monitor, at_once.team)
+    )
+
+    assert (answer.status_code, answer.json()) == (400, UNKNOWN_TEAM)
+    assert not Team.objects.exists()
+    assert Monitor.objects.get(pk=monitor.pk).team is None
+
+
+def test_a_team_deleted_while_a_monitor_is_moved_into_it_is_a_409(at_once):
+    monitor = create_monitor(None)
+
+    def move() -> None:
+        assert move_into(at_once.one, monitor, at_once.team).status_code == 200
+
+    answer = while_the_first_holds(
+        move, lambda: at_once.other.delete(f"/teams/{at_once.team.pk}/")
+    )
+
+    assert (answer.status_code, answer.json()) == (409, HAS_ONE)
+    assert Monitor.objects.get(pk=monitor.pk).team == at_once.team
+
+
 def delete(client: APIClient, team: Team) -> Any:
     return client.delete(f"/teams/{team.pk}/")
 
@@ -146,6 +182,26 @@ def test_two_deletes_of_one_team_take_turns_and_the_second_is_a_404(at_once):
         404,
         {"detail": f"Team {at_once.team.pk} not found."},
     )
+
+
+def test_a_monitor_moved_out_meanwhile_still_counts_until_its_move_commits(at_once):
+    """The delete does not wait for the move: its foreign key check reads the row
+    the move has not committed yet. A 409, and the same delete afterwards: 204."""
+    monitor = create_monitor(None, team=at_once.team)
+
+    def move_out() -> None:
+        response = at_once.one.put(
+            f"/monitors/{monitor.pk}/team/", {"team_id": None}, format="json"
+        )
+        assert response.status_code == 200
+
+    answer = while_the_first_holds(
+        move_out, lambda: delete(at_once.other, at_once.team), second_waits=False
+    )
+
+    assert (answer.status_code, answer.json()) == (409, HAS_ONE)
+    assert delete(at_once.other, at_once.team).status_code == 204
+    assert Monitor.objects.get(pk=monitor.pk).team is None
 
 
 def test_a_caller_who_may_not_delete_never_waits_for_the_organizations_lock(at_once):

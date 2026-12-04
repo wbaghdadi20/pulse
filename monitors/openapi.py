@@ -23,6 +23,7 @@ from .serializers import (
     MonitorCreateSerializer,
     MonitorPageSerializer,
     MonitorSerializer,
+    MonitorTeamSerializer,
     StatusPageSerializer,
     UptimeSerializer,
 )
@@ -379,6 +380,48 @@ monitors_destroy = extend_schema(
         403: openapi.role_refused("Your role may not delete this monitor."),
         **MONITOR_ERRORS,
     },
+)
+
+monitors_team_update = extend_schema(
+    operation_id="monitors_team_update",
+    summary="Move a monitor to a team",
+    description=(
+        "Into one of the organization's teams, by its id, or to organization level "
+        "with `null`. Only its team changes: its checks, uptime, incidents, alerts "
+        "and contact stay with it, and an open incident stays open. Its team's "
+        "people may then change it, where before its old team's did. The same team "
+        "again changes nothing. Who may: an admin or the owner."
+    ),
+    tags=["monitors"],
+    parameters=MONITOR_PARAMETERS,
+    request=MonitorTeamSerializer,
+    responses={
+        200: MonitorSerializer,
+        400: openapi.field_errors(
+            "`team_id` is missing, not a number, or no team of this organization "
+            "has it.",
+            no_team_id={"team_id": ["This field is required."]},
+            not_a_number={"team_id": ["A valid integer is required."]},
+            unknown_team={"team_id": [UNKNOWN_TEAM]},
+        ),
+        403: openapi.role_refused(
+            "Only an admin or the owner moves monitors. The body is checked first: "
+            "an invalid one is a 400."
+        ),
+        **MONITOR_ERRORS,
+    },
+    examples=[
+        OpenApiExample("into ERP", request_only=True, value={"team_id": 3}),
+        OpenApiExample(
+            "to organization level", request_only=True, value={"team_id": None}
+        ),
+        OpenApiExample(
+            "shop, in ERP",
+            response_only=True,
+            status_codes=[200],
+            value={**SHOP, "team": {"id": 3, "name": "ERP"}},
+        ),
+    ],
 )
 
 monitors_check = extend_schema(

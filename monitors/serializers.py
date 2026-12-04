@@ -297,11 +297,22 @@ class MonitorCreateSerializer(MonitorSerializer):
         allow_null=True,
         help_text="The id of the team it belongs to, from `GET "
         "/t/<slug>/teams/`; null for the organization's own monitor, in no team. "
-        "Set at creation only: a PATCH that sends it changes nothing.",
+        "A PATCH that sends it changes nothing: `PUT "
+        "/t/<slug>/monitors/<id>/team/` moves a monitor.",
     )
 
     class Meta(MonitorSerializer.Meta):
         fields = [*MonitorSerializer.Meta.fields, "team_id"]
+
+
+class MonitorTeamSerializer(serializers.Serializer[Any]):
+    """Where the monitor goes."""
+
+    team_id = serializers.IntegerField(
+        allow_null=True,
+        help_text="The id of one of the organization's teams, from `GET "
+        "/t/<slug>/teams/`; null for organization level, in no team.",
+    )
 
 
 # At most 19 digits: a bigint's, and int() refuses more than 4,300.

@@ -30,12 +30,15 @@ BY_ID = [
     ("get", "monitor-detail", None),
     ("patch", "monitor-detail", {"name": "taken-over"}),
     ("delete", "monitor-detail", None),
+    ("put", "monitor-team", {"team_id": None}),
     ("post", "monitor-check", None),
     ("get", "monitor-uptime", None),
     ("post", "monitor-incidents", {"cause": "planted"}),
 ]
 READS = [(m, r, b) for m, r, b in BY_ID if m == "get"]
 CHANGES = [(m, r, b) for m, r, b in BY_ID if m != "get"]
+# Beyond a member of the monitor's team: deleting is its lead's, moving an admin's.
+NOT_A_TEAM_MEMBERS = {("delete", "monitor-detail"), ("put", "monitor-team")}
 
 
 def person(email: str, role: Membership.Role = Membership.Role.MEMBER) -> Membership:
@@ -171,7 +174,7 @@ def test_the_monitors_own_team_changes_it(dan, erp, fake_check):
     erps = create_monitor(name="erp-login", team=erp)
 
     for method, route, body in CHANGES:
-        if method != "delete":
+        if (method, route) not in NOT_A_TEAM_MEMBERS:
             assert call(as_(dan), method, route, body, erps.pk).status_code < 300
 
 
