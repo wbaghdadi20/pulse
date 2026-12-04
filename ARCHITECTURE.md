@@ -94,7 +94,7 @@ flowchart TB
     member["<b>Team member</b><br/>[Person]<br/>Creates and changes the team's monitors,<br/>checks now, maintenance up to<br/>24 hours from the window's start"]
     reader["<b>Member in no team</b><br/>[Person]<br/>Reads every monitor<br/>of the organization, changes none"]
     visitor["<b>Visitor</b><br/>[Person]<br/>Reads the public status page"]
-    pulse["<b>Pulse</b><br/>[Software system]<br/>Teams own monitors. Each check judged<br/>and stored up or down, maintenance left<br/>out of uptime; status codes and causes<br/>counted per hour. Planned: degraded, and<br/>a run of slow answers opens a latency incident"]
+    pulse["<b>Pulse</b><br/>[Software system]<br/>Teams own monitors. Each check judged<br/>and stored up or down, maintenance left<br/>out of uptime; status codes and causes<br/>counted per hour and read back by outcome,<br/>class, code and cause. Planned: degraded, and<br/>a run of slow answers opens a latency incident"]
     targets["<b>Monitored services</b><br/>[External systems]"]
     receiver["<b>Alert receiver</b><br/>[External system]"]
 
@@ -192,7 +192,7 @@ flowchart TB
     people["<b>Owner, admins, leads, members</b><br/>[Person]"]
 
     subgraph pulse ["Pulse: the planned changes only"]
-        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: adding people to teams,<br/>a monitor's breakdown of outcomes and codes.<br/>API keys counted per key and per<br/>organization, limits read from limits_of"]
+        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: adding people to teams.<br/>API keys counted per key and per<br/>organization, limits read from limits_of"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Planned: judges a slow answer degraded;<br/>opens availability and latency incidents"]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>Planned: public: memberships with the roles<br/>owner, admin and member, an organization's<br/>limits. Each organization's schema:<br/>api_keys")]
     end
@@ -381,11 +381,12 @@ flowchart TB
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
-        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor, evaluate_incidents (around<br/>maintenance windows too), uptime,<br/>open and resolve"]
+        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor, evaluate_incidents (around<br/>maintenance windows too), uptime,<br/>the breakdown, open and resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; create_team, change_team,<br/>delete_team (under the organization's lock)"]
         ssrf["<b>monitors/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address, return the one to call"]
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most seven<br/>queries from public monitors, cache it, invalidate it"]
-        uptime["<b>monitors/uptime.py</b><br/>The uptime, maintenance share<br/>and p95 aggregates"]
+        uptime["<b>monitors/uptime.py</b><br/>The uptime, maintenance share<br/>and p95 aggregates; Window: where<br/>the last 7, 30 or 90 days are read from"]
+        breakdown["<b>monitors/breakdown.py</b><br/>A monitor's checks by outcome, status<br/>class and code, and cause, over the<br/>window uptime reads; per UTC day"]
         verdict["<b>monitors/verdict.py</b><br/>[Pure function]<br/>judge: up or down, and the cause;<br/>during_maintenance: the check's mark"]
         incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide: open, resolve or nothing"]
         alerting["<b>monitors/alerting.py</b><br/>Record an alert, sign it, deliver it,<br/>retry policy"]
@@ -479,6 +480,10 @@ flowchart TB
     models -- "team" --> teammodels
     services --> db
     services --> uptime
+    services --> breakdown
+    breakdown -- "Window, the uptime figures" --> uptime
+    breakdown --> models
+    breakdown --> db
     services -. "invalidate after commit" .-> statuspage
     statuspage --> uptime
     statuspage --> models
@@ -536,7 +541,6 @@ add people.
 flowchart TB
     subgraph entry ["Entry points: no business rules"]
         teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>Teams and rosters. Planned:<br/>their people"]
-        views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Planned: the breakdown"]
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
@@ -548,7 +552,6 @@ flowchart TB
         thresholds["<b>monitors/thresholds.py</b><br/>Planned: the slow-response threshold,<br/>the monitor's or else its team's"]
         incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide, unchanged, called once per kind"]
         retention["<b>monitors/retention.py</b><br/>The hourly roll-up: outcomes, codes,<br/>causes and latency buckets per hour"]
-        breakdown["<b>The breakdown read</b><br/>Planned: outcomes, classes, codes and<br/>causes over 7, 30 or 90 days, read<br/>like the uptime aggregates"]
         statuspage["<b>monitors/status_page.py</b><br/>Planned: a degraded state while<br/>a latency incident is open"]
     end
 
@@ -559,9 +562,6 @@ flowchart TB
 
     teamviews --> policy
     teamviews --> teamservices
-    views --> policy
-    views --> services
-    views --> breakdown
     teamservices --> policy
     teamservices -- "an active member,<br/>under the organization's lock" --> members
     teamservices --> teammodels
@@ -573,11 +573,10 @@ flowchart TB
     services -. "invalidate after commit" .-> statuspage
     thresholds --> models
     retention --> models
-    breakdown --> models
     models -- "a monitor's team" --> teammodels
 
     classDef planned stroke:#d97706,stroke-width:3px,stroke-dasharray: 6 4
-    class thresholds,breakdown planned
+    class thresholds planned
 ```
 
 | Rule (planned, except where it says built)                   | Kept by                                              |
@@ -1620,7 +1619,7 @@ table after them lists every record.
 | [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; amended 2026-12-03: the owner's own actions on people, inviting an admin, promoting and demoting; then the team actions of creating, renaming and deleting teams and moving monitors, checked in their services; the routes of a team's people check theirs as they are built): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight; then every member reading every monitor, and every change held to its action; amended 2026-12-03: changes to teams and moving a monitor answer 404 and 400 before the 403): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
 | [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window; amended 2026-12-03: the expected status as classes and codes): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime; what makes a check `degraded` is ADR 0038's, planned |
-| [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built in part: status codes, causes and outcomes kept per hour for 91 days (built, measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance`; the counts read with `other` and names from `http.HTTPStatus` (planned) |
+| [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built in part: status codes, causes and outcomes kept per hour for 91 days (built, measured); the breakdown endpoint, which reads them with `other` and names from `http.HTTPStatus` (built, measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance` (planned) |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
 | [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner |
 
@@ -1652,7 +1651,7 @@ not on this branch.
 | A mistyped expected code inside 200 to 599 is accepted | 209 for 200 is stored, and the monitor fails every answer until it is corrected | accepted: codes are never checked against the registry, which changes and leaves out codes in use (ADR 0037) |
 | No code fails inside an expected class | with `4xx` expected, a 429 passes like a 404 | later: a list of codes that fail anyway (ADR 0037) |
 | A slow but correct answer is `up` | nothing marks an endpoint getting slower until it times out | planned: a slow-response threshold that makes it `degraded`, and a `latency` incident (ADR 0038) |
-| Status codes and causes per hour have no reader | the hourly rows keep them 91 days (ADR 0038), but no endpoint answers "how many 503s last month" yet | planned: the breakdown endpoint (ADR 0038) |
+| The breakdown over 7 days reads every raw check's row | the covering index carries the outcome, the latency and the maintenance mark, not the status code or the cause: 10,079 checks of one monitor among 100, written as checks arrive, were 8,467 table pages, 6.7 ms from memory, more from disk | accepted: ADR 0038, its second amendment of 2026-12-03 (the signal to add both to the index) |
 | Checks run before outcomes were stored count their maintenance windows | figures over hours from before the release still count failures during past windows; nothing recorded which | accepted: ADR 0037 |
 | After a maintenance window, an outage is found N checks later | a deploy that ends broken opens its incident after N failures made after the window, not at the first | accepted: ADR 0037, the cost of not joining failures across a window |
 | The release that brings outcomes holds each organization's `checks` while it fills `outcome` | about 0.6 s per million raw checks in one organization, and 6 s on the way back: its checks wait to be saved and its uptime reads wait, and each waiting check holds a worker process | accepted while there is no production data; two releases otherwise (design, 3.7; ADR 0037's amendment) |
