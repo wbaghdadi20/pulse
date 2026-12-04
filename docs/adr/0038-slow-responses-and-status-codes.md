@@ -2,9 +2,10 @@
 
 - Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
   comments in this pull request. Built in part: "Status codes and causes kept
-  per hour" (amendment of 2026-12-03, below, with the sizes measured). Not built:
-  "Slow responses: a degraded state and its own incident" and "Status codes and
-  outcomes through the API", which record what they build there. The project owner decided on
+  per hour" (amendment of 2026-12-03, below, with the sizes measured) and "Status
+  codes and outcomes through the API" (the second amendment of 2026-12-03, below,
+  with its cost measured). Not built: "Slow responses: a degraded state and its
+  own incident", which records what it builds there. The project owner decided on
   2026-12-02 that the public status page shows `degraded` and publishes a
   latency incident's cause (question Q7 of the design), and that codes from 600
   to 999 count under a class of their own, `other` (question Q4). A review of
@@ -354,3 +355,95 @@ A run of one hour is mostly the scan of the raw table, which has no index on
   had no code and no cause: that cannot happen while every saved check has one
   or the other; if a check without either is ever saved, store a "complete from"
   hour as the main text says for production data.
+
+## Amended 2026-12-03: what "Status codes and outcomes through the API" built and measured
+
+**Built.**
+
+- `GET /t/<slug>/monitors/<id>/breakdown/?days=7|30|90` (7 unless given), with
+  `&per=day`; any other `days` or `per` answers 400 naming it. The monitor is
+  found through `services.get_monitor`, the one read of monitors
+  ([ADR 0036](0036-visibility-inside-an-organization.md)), so every member reads
+  it and another organization's member gets 404. The answer is the design's
+  (6.3): `days`, `from`, `to`, `checks`, `outcomes`, `uptime_percent`,
+  `maintenance_percent`, `slow_percent`, `status_classes` (`1xx` to `5xx` and
+  `other`, summed from the codes), `status_codes` (`{"code", "name",
+  "checks"}`, by code, the name `http.HTTPStatus(code).phrase` or `null`),
+  `no_response`, `errors` and `p95_latency_ms` (`all`, `passing`), and
+  `per_day`. Its description says the numbers are Pulse's own requests, not the
+  service's users'.
+- `monitors/breakdown.py` reads the window uptime reads: where the last N days
+  come from (the raw checks, or the hourly rows and the checks not summed up
+  yet) moved out of `uptime.totals` into `uptime.Window`, which both use. Its
+  `uptime_percent`, `maintenance_percent` and `p95_latency_ms.all` are made by
+  `uptime.summarise` from the same counts, so they equal the uptime endpoint's
+  for the same window; a test holds that for 7, 30 and 90 days.
+- A fixed number of queries, whatever the number of checks (tested with 10 and
+  100,000): after the three of every request (the schema, the token's user with
+  their membership, the monitor), 2 over 7 days (the counts, the two p95s), 3
+  with `per=day` (each day's p95); over 30 or 90 days, 4 once the hourly rows
+  reach into the window (how far the roll-up got, the hours' sums per day, the
+  hours' four `jsonb` counts per day, the checks not summed up yet), else how far
+  the roll-up got and then what 7 days take.
+- `core.db.PercentileCont` keeps a `filter`: its template had no place for
+  Django's `FILTER (WHERE ...)`, so a filter was dropped and its values still
+  sent. Nothing filtered a percentile before.
+
+**Choices made while building, with what each gives and costs.**
+
+| Choice | Options | Chosen, and why |
+| --- | --- | --- |
+| The keys of `errors` | (a) every `error_type`, 0 included, as fixed properties of the schema; (b) only the causes seen, as the design's example (6.3) shows | (a): one shape in every answer, as `outcomes` and `status_classes`, so a client reads `errors.timeout` without a default, and the schema lists the keys, which OpenAPI 3.0 cannot do for a free map. Cost: seven keys, mostly 0; a cause added later adds a key |
+| The days of `per_day` | (a) every UTC day of the window, those with no check included; (b) only the days with checks | (a): a day Pulse did not check (the worker stopped, the monitor not created yet) shows as 0 checks instead of vanishing, and a chart gets one point a day. Cost: up to 91 entries, mostly 0 for a new monitor |
+| `per_day` without `per=day` | (a) `null`; (b) left out of the answer; (c) two shapes of answer in the schema, as the monitor list's two kinds of page | (a): every field of an answer is always sent, `null` when it has no value, which the schema states for every answer (`core.openapi.answer_fields_required`), so a client generated from it has one type. Cost: a key that is `null` in most answers. (b) breaks that rule; (c) gives a client a union of two types for one endpoint |
+| Hours summed up before codes and causes were kept, in `no_response` | (a) left out: an hour whose `status_counts` and `error_counts` are both `{}` adds to `checks` and `outcomes` only; (b) counted as checks with no answer | (a): those checks were answered or failed for a reason nobody recorded; counting them as `no_response` would say something false. It uses the rule of the first amendment of 2026-12-03 (every check saved since has a code or a cause) and costs one `FILTER`. Cost: on such data the classes and `no_response` do not add up to `checks`. Only development and load-test databases have such hours |
+| The p95s within the raw checks' 7 days | (a) exact, `percentile_cont`, as uptime's; (b) from latency buckets, the same code as beyond 7 days | (a): `all` equals the uptime endpoint's 7-day figure, which is exact. Cost: one more query, two with `per=day`, and two ways of reading |
+| How the raw checks are counted | (a) one `GROUP BY` over day, outcome, maintenance mark, code and cause (and the latency bucket when added to hours), summed in Python; (b) one aggregate per figure | (a): as many rows as combinations, 76 for a week of one monitor checked every minute in the measurement below, whatever the number of checks; codes are not known before reading, so (b) cannot name them. Cost: the sums are made in Python, and with latency buckets (the checks not summed up yet, usually an hour's) the combinations are a few hundred |
+| How the hours' four `jsonb` columns are read | (a) one statement unpacking all four with `jsonb_each_text` over a `VALUES` list, added up per day and key; (b) one statement per column, as uptime's buckets; (c) every hour's row added up in Python | (a): one query. (b) is four; (c) sends 2,160 rows for 90 days instead of their sums. Cost: SQL written by hand around the ORM's query of the hours, as uptime's buckets already are |
+| Where the window is decided | (a) `uptime.Window`, used by uptime and the breakdown; (b) a copy of uptime's rule | (a): the two read the same rows, so they cannot disagree on where hours end and checks begin. Cost: uptime's code changed, with its tests unchanged. Like uptime's, the queries are not one snapshot: a check saved between two of them is in one and not the other, and a roll-up more than 7 days behind that catches up between them can delete checks the next one would have read. Both are rare and change a figure by a few checks; one transaction at `REPEATABLE READ` would close them for one more statement |
+| The six class keys in the schema | (a) a component of their own, `StatusClassCounts`, as `outcomes` and `errors`; (b) properties written into `Breakdown`, as the design's 6.1 says | (a): `per_day` uses the same keys, and one component describes them once. Cost: a component name to keep stable |
+| A code's name | (a) `http.HTTPStatus(code).phrase` of the Python Pulse runs on; (b) a table of names kept in Pulse | (a), as decided (Q4): nothing to maintain. Cost: a Python upgrade can rename a code: 3.13 renamed 413 ("Content Too Large") and 422 ("Unprocessable Content") after RFC 9110, so the same code's name in the API changed. A test names those two, so a rename fails CI before it ships |
+
+**Measured**, in an isolated stack (Postgres 16 in Docker, on a laptop), from
+memory after a first run, the medians of 20 calls of `services.get_breakdown`
+and `services.get_uptime` for one monitor. The data: one organization with 100
+monitors checked every minute for 7 days, written in the order checks arrive
+(1,008,000 raw checks, about 97% `up` with 200 or 301, 1% `degraded`, the rest
+502, 503, 404, 999, timeouts, DNS failures and refused connections, 1% in
+maintenance), summed up, and the week's hours copied back to 91 days (218,300
+hourly rows).
+
+| Window | Breakdown | With `per=day` | Uptime | The slowest query of the breakdown |
+| --- | --- | --- | --- | --- |
+| 7 days (10,079 checks) | 11.7 ms | 17.2 ms | 4.8 ms | the counts, 5 to 6 ms |
+| 30 days (720 hours and the checks since) | 22.3 ms | 22.6 ms | 5.4 ms | the hours' `jsonb` counts, 18 to 19 ms |
+| 90 days (2,160 hours and the checks since) | 29.1 ms | 29.0 ms | 14.9 ms | the hours' `jsonb` counts, 22 ms |
+
+Over 7 days the counts read each check's row: the covering index of ADR 0022
+carries the outcome, the latency and the maintenance mark, not the status code
+or the cause. For the 10,079 checks above, written among the other 99 monitors'
+as they arrive, Postgres visited 8,467 table pages (`EXPLAIN (ANALYZE,
+BUFFERS)`: a bitmap heap scan, 6.7 ms with every page in memory), where the
+uptime query reads 111 index pages. From disk each page is one more read.
+
+**When to revisit.**
+
+- The breakdown over 7 days slower than about 200 ms at its 95th percentile
+  (the api's `request finished` lines for `/breakdown/`, `duration_ms`), or its
+  plan reading thousands of pages from disk (`read=` in `EXPLAIN (ANALYZE,
+  BUFFERS)`, in the organization's schema): add `status_code` and `error_type`
+  to the covering index's `INCLUDE`, built concurrently as ADR 0037's swap was,
+  so the counts come from the index alone. Cost: a larger index on the busiest
+  table, written on every check.
+- The breakdown over 90 days above about 200 ms: the hours' `jsonb` counts grow
+  with the hours read (22 ms for 2,160 here); keep a row per day next to the
+  hourly ones.
+- Someone asks for other periods than a day (per hour over 7 days, per week over
+  90): another value of `per`, read from the same counts.
+- A Python upgrade renames a code and a client depends on the old name (the
+  test of names fails on the upgrade): freeze the names in a table of Pulse's,
+  starting from the current Python's.
+- A new cause: `errors` follows `Check.ErrorType`, so the schema and the answer
+  gain a key, which the release notes name. A new outcome (the deferred
+  `invalid`, design 5.2) needs a count of its own in the hourly rows and in
+  `breakdown.Counts` first.

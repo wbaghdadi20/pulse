@@ -724,6 +724,105 @@ curl -X PATCH localhost:8100/t/my-team/monitors/<id>/ -H "Authorization: Bearer 
 `id`. It answers the monitor, with
 `"expected_status": {"classes": ["2xx"], "codes": [301]}`.
 
+### A monitor's breakdown
+
+`GET /t/<slug>/monitors/<id>/breakdown/` counts a monitor's checks over the last
+7, 30 or 90 days: by outcome, by status class and code, and by cause of failure,
+with the uptime, the share run during maintenance, the share of correct answers
+that were slow, and the p95 latency of every check and of correct answers only.
+Every member of the organization may read it, as every monitor
+([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)); what it counts
+and why: [ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md).
+
+```bash
+curl -s "localhost:8100/t/my-team/monitors/<id>/breakdown/?days=30" -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+`<id>` is the monitor's `id`; `days` is `7`, `30` or `90`, 7 when left out, and
+anything else answers 400. The URL is in double quotes because the shell reads
+`?` and `&` itself. `python3 -m json.tool` prints the answer indented. For a
+monitor checked every minute, it answers (each object on one line here):
+
+```json
+{
+    "days": 30,
+    "from": "2026-11-04T00:00:00Z",
+    "to": "2026-12-04T00:26:44.294463Z",
+    "checks": 43125,
+    "outcomes": {"up": 42199, "degraded": 0, "down": 926},
+    "uptime_percent": 97.85,
+    "maintenance_percent": 1.08,
+    "slow_percent": 0.0,
+    "status_classes": {"1xx": 0, "2xx": 40777, "3xx": 1422, "4xx": 74, "5xx": 425, "other": 73},
+    "status_codes": [
+        {"code": 200, "name": "OK", "checks": 40777},
+        {"code": 301, "name": "Moved Permanently", "checks": 1422},
+        {"code": 404, "name": "Not Found", "checks": 74},
+        {"code": 502, "name": "Bad Gateway", "checks": 132},
+        {"code": 503, "name": "Service Unavailable", "checks": 293},
+        {"code": 999, "name": null, "checks": 73}
+    ],
+    "no_response": 354,
+    "errors": {"timeout": 250, "connection_refused": 17, "dns": 87, "wrong_status": 572, "assertion_failed": 0, "blocked": 0, "error": 0},
+    "p95_latency_ms": {"all": 319, "passing": 319},
+    "per_day": null
+}
+```
+
+- **These are Pulse's own requests**, one every `interval_s`, from Pulse's host:
+  not the error rate or the latency the service's users see. A 503 here means
+  Pulse's request got a 503. At one check a minute an hour holds 60 checks, so
+  the numbers show an endpoint failing more often or getting slower, and its
+  trend; real traffic is in the service's own logs.
+- `outcomes` add up to `checks`. `uptime_percent` and `maintenance_percent` are
+  the uptime endpoint's over the same window. `slow_percent` is the share of
+  correct answers (`up` and `degraded`) that were `degraded`. No monitor can be
+  `degraded` until slow-response thresholds are built (ADR 0038), so it is 0
+  until then.
+- `status_classes` always has its six keys, summed from `status_codes`. `other`
+  counts the codes from 600 to 999, which the standard does not define and which
+  are always `down`. `status_codes` lists the codes received, whatever the
+  outcome (a 503 that came after `timeout_s` is a `timeout` and still a 503),
+  each with Python's name for it (`http.HTTPStatus`), or `null` for a code it
+  does not name, such as 520 or 999. The text a server sends after its code
+  (`503 Back Soon`) is never stored or shown.
+- `no_response` counts the checks that got no code: no answer in time, DNS,
+  refused, blocked, TLS. The six classes and `no_response` add up to `checks`.
+  `errors` has every cause, 0 included.
+- `p95_latency_ms.passing` leaves the failures out: during an outage `all` is
+  about the timeout, while `passing` still says how fast the service answers
+  when it does.
+- Over 7 days the checks themselves are counted, and the p95s are exact. Over 30
+  and 90 days, once the hourly roll-up has reached into the window, its rows are
+  read with the checks not summed up yet (_Data retention_): the counts are the
+  same, the window starts at the top of an hour (`from`), and the p95s are within
+  5%. Hours summed up before codes and causes were kept, which only development
+  and load-test databases have, count in `checks`, `outcomes`, the percentages
+  and `p95_latency_ms.all`, but have no codes, causes or `passing` latencies: there
+  the classes and `no_response` add up to less than `checks`.
+
+With `per=day`, `per_day` lists every UTC day of the window, oldest first, each
+with its checks, outcomes, classes and the p95 of its correct answers. The first
+and the last are parts of days: the first starts at `from`, the last ends now. A
+whole day with 0 checks is one Pulse did not check (the worker was stopped, or the
+monitor did not exist yet). Without `per=day`, `per_day` is `null`.
+
+```bash
+curl -s "localhost:8100/t/my-team/monitors/<id>/breakdown/?days=7&per=day" -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+Its last entry, today's so far:
+
+```json
+{
+    "date": "2026-12-04",
+    "checks": 25,
+    "outcomes": {"up": 25, "degraded": 0, "down": 0},
+    "status_classes": {"1xx": 0, "2xx": 24, "3xx": 1, "4xx": 0, "5xx": 0, "other": 0},
+    "p95_latency_ms": {"passing": 322}
+}
+```
+
 ### Incidents and flap protection
 
 Every check result feeds a small state machine (`monitors/incidents.py`):
@@ -1508,7 +1607,8 @@ their latencies counted in buckets. The row also counts each status code receive
 (`status_counts`, `{"200": 57, "503": 3}`) and each cause of failure
 (`error_counts`, `{"timeout": 2}`), and keeps the latencies of correct answers apart
 (`passing_latency_buckets`, `up` and `degraded` checks), so an outage's timeouts do
-not hide how fast the endpoint answers. No endpoint reads these three yet. Hours
+not hide how fast the endpoint answers. A monitor's breakdown reads them (_A
+monitor's breakdown_). Hours
 rolled up before they existed have `{}` in them; only development and load-test
 databases have such hours. The hourly rows are kept for 91 days, one
 more than the longest window the status page and the uptime endpoint read, so neither
@@ -1553,6 +1653,8 @@ What a reader of the API sees:
   their own p95 because percentiles of separate hours cannot be combined: the
   average of hourly p95 was tried first and said 460 ms where the rows said 193.
 - A 30- or 90-day window starts at the top of an hour.
+- The breakdown reads the same windows: its counts are exact for every window,
+  and its p95s are like uptime's.
 
 `PULSE_RAW_CHECK_DAYS` (default 7) is how long raw checks are kept; a window up
 to that long is always computed from them. It must be at least both thresholds,
