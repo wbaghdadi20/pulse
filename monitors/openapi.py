@@ -178,6 +178,14 @@ TEAM = OpenApiParameter(
         OpenApiExample("in no team", value=NO_TEAM),
     ],
 )
+IN_MAINTENANCE = OpenApiParameter(
+    "in_maintenance",
+    bool,
+    description=(
+        "`true`: the monitors in a maintenance window now, whose "
+        "`maintenance_until` is ahead. `false`: the others."
+    ),
+)
 LIMIT = openapi.limit_parameter("Monitors")
 OFFSET = openapi.offset_parameter("by id")
 AFTER = OpenApiParameter(
@@ -202,19 +210,23 @@ monitors_list = extend_schema(
     description=(
         "Every monitor of the organization, by id, each with its team and latest "
         "check, whatever your role: every member reads them all. With `team`, "
-        "those of one team, or those in none. Two kinds of page: without `after` (`limit` and `offset`, or "
+        "those of one team, or those in none; with `in_maintenance`, those in a "
+        "maintenance window, or the others. Two kinds of page: without `after` "
+        "(`limit` and `offset`, or "
         "nothing) the answer has `count`, `next`, `previous` and `results`; with "
         "`after`, only `next` and `results`. Follow `next` until it is null."
     ),
     tags=["monitors"],
-    parameters=[*TENANT_PARAMETERS, TEAM, LIMIT, OFFSET, AFTER],
+    parameters=[*TENANT_PARAMETERS, TEAM, IN_MAINTENANCE, LIMIT, OFFSET, AFTER],
     responses={
         200: MONITOR_PAGE,
         400: openapi.field_errors(
             "`team` is neither a team's id nor `none`, or no team of this "
-            "organization has that id; or `after` is not a number of 0 or more.",
+            "organization has that id; `in_maintenance` is neither true nor false; "
+            "or `after` is not a number of 0 or more.",
             bad_team={"team": [NOT_A_TEAM_FILTER]},
             unknown_team={"team": [UNKNOWN_TEAM]},
+            bad_in_maintenance={"in_maintenance": ['"yes" is not a valid choice.']},
             bad_after={
                 "after": ["Must be the id of the last row seen, or 0 to start."]
             },
