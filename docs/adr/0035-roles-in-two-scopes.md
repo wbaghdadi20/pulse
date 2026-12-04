@@ -7,8 +7,8 @@
   public page, and the seed; then the maintenance limits (below). Amended
   2026-12-03: the owner's own actions on people, with invites; then the team
   actions of creating, renaming and deleting teams and moving monitors, each
-  checked in its service (below). The routes that manage a team's people check
-  their actions as they are built. The shape, two
+  checked in its service (below); then the routes that manage a team's people
+  (below). The shape, two
   scopes (option A below), was decided by the project owner on 2026-12-01
   (question Q1 of the design); what a member in no team, a team member and a
   lead may do on 2026-12-02 (question Q6). A review of the open choices the
@@ -602,3 +602,28 @@ routes, as on every change to a monitor; why, and the options:
 
 **When to revisit**: as in ADR 0036's amendment of this date, where the choice of
 where the action is checked is made with its options.
+
+## Amended 2026-12-03: a team's people
+
+"Team leads and team members", its second part ([ADR 0034](0034-teams.md), its
+second amendment of this date), uses three actions the table already held,
+adding none: `ADD_TEAM_MEMBER` and `REMOVE_TEAM_MEMBER` (team: the owner, admins
+and the team's lead) and `SET_TEAM_LEAD` (organization: the owner and admins).
+
+| Route | Action |
+| --- | --- |
+| `POST /teams/<id>/members/`, `"role": "member"` | `ADD_TEAM_MEMBER` on that team |
+| `POST /teams/<id>/members/`, `"role": "lead"` | `SET_TEAM_LEAD` |
+| `PATCH /teams/<id>/members/<membership id>/` | `SET_TEAM_LEAD`, in either direction, a lead's own role included |
+| `DELETE /teams/<id>/members/<membership id>/` | none for the caller's own place (leaving); `REMOVE_TEAM_MEMBER` on that team for a member's; `SET_TEAM_LEAD` for a lead's |
+
+Leaving is decided by who acts (`Actor.membership_id`), which the `Actor` holds
+for "what concerns oneself", as the Decision above says; nothing compares roles
+outside `orgs/policy.py`. Each service checks its action with the request's
+membership before any lock, then again on the caller read under the
+organization's row lock (`members.read_again`), after the team's row and the
+person's place are locked, as the Decision says of services that change people.
+A team may be left with no lead, as decided above: no check refuses it.
+
+**When to revisit**: as above for co-leads (an admin needed for every second
+lead) and for a team with no lead; and as ADR 0034's amendment for the lock.

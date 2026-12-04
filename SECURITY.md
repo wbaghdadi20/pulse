@@ -260,12 +260,14 @@ Who may change what (the whole table, one row per action, is `orgs/policy.py`):
 
 | Who | May change |
 | --- | ---------- |
-| The owner, an admin | every monitor, in every team and in none; the teams: creating, renaming and deleting them, moving a monitor into one or to organization level; the organization's people: the member list, inviting members and revoking their invites. The owner alone invites an admin, revokes an admin's invite, promotes and demotes, each but revoking with a password typed in the last 5 minutes; transferring ownership and deleting the organization join these when built |
-| A team's lead | the team's monitors: as its members, and also deleting one, making one public or private, renaming a public one, opening an incident by hand on a public one; renaming the team |
+| The owner, an admin | every monitor, in every team and in none; the teams: creating, renaming and deleting them, moving a monitor into one or to organization level, making and unmaking leads, putting anyone in a team or taking them out; the organization's people: the member list, inviting members and revoking their invites. The owner alone invites an admin, revokes an admin's invite, promotes and demotes, each but revoking with a password typed in the last 5 minutes; transferring ownership and deleting the organization join these when built |
+| A team's lead | the team's monitors: as its members, and also deleting one, making one public or private, renaming a public one, opening an incident by hand on a public one; renaming the team, putting members in it by email and taking members out |
 | A team's member | the team's monitors: create, change (every field but `is_public`, and the name while public), check now, open an incident by hand on one that is not public |
 | A member in no team | nothing: in effect a viewer |
 
 A monitor in no team is the organization's: only the owner and admins change it.
+Anyone in a team may leave it; nobody else's place changes without the role
+above.
 
 **What I tried.** In acme, an owner, an admin, a lead and a member of ERP, a lead
 of Payroll and a member in no team, against a monitor of ERP and one in no team,
@@ -278,9 +280,10 @@ member reached only the monitors whose contact they were.
 and checks its own action against the caller's roles on the monitor's team
 before writing: `create_monitor`, `update_monitor`, `delete_monitor`,
 `check_monitor_now`, `open_incident_by_hand`, `move_monitor`; so do the team
-services, `create_team` and `change_team`, and `delete_team`, which takes the
-caller's membership and reads it again under the organization's row lock, as the
-changes to people do. The action is bound to the operation inside the service, so a view can neither skip the check nor name the
+services, `create_team` and `change_team`, and `delete_team`,
+`add_team_member`, `change_team_member` and `remove_team_member`, which take the
+caller's membership, check the action before any lock, and check it again on the
+membership read under the organization's row lock, as the changes to people do. The action is bound to the operation inside the service, so a view can neither skip the check nor name the
 wrong action. A refused change on a monitor the caller can read is 403
 `{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`, after
 the 404 of a monitor or a team that is not there and the 400 of an invalid body.
@@ -300,9 +303,9 @@ and has no use there fails it, and so does a delete checked as a change. The
 tenancy test, `tests/orgs/test_every_route.py`, gains a fourth caller, a member
 of the organization in no team, who gets 403 `role_not_allowed` on every `POST`,
 `PUT`, `PATCH` and `DELETE` of every route under `/t/<slug>/`, except a written
-list (empty today; leaving a team, stepping down as a monitor's contact and
-personal destinations join it with their routes): a route added without any
-check fails it. With the check of check-now removed, 8 tests of the suite fail,
+list (empty today; stepping down as a monitor's contact and personal
+destinations join it with their routes; a member in no team has no place in a
+team to leave): a route added without any check fails it. With the check of check-now removed, 8 tests of the suite fail,
 in four files; with `DELETE` checked as a change, 2.
 
 Text on the public page. Only a lead or above makes a monitor public, renames a
@@ -372,8 +375,13 @@ accepts it.
 Given away, on purpose: every member reads every monitor's URL and assertions and
 every roster; a refused change confirms, inside the organization only, that a
 monitor exists; a monitor's `contact` (the assignee, renamed) is the person to
-ask and grants nothing. Later: a lead adds people by email and so learns whether
-an email belongs to a member.
+ask and grants nothing. A team's lead adds people by email and so learns whether
+an email belongs to a member of the organization, as the owner and admins can
+from the member list. Nobody else can: on `POST /t/<slug>/teams/<id>/members/` a
+caller who may not add gets the role's 403 before the email is looked up, so the
+400 for an email no active member has, the same for an email with no account and
+another organization's member's, reaches only those allowed to add
+(`tests/teams/test_team_members.py`, ADR 0036).
 
 ## 3. Making Pulse call internal addresses (SSRF)
 

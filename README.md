@@ -495,6 +495,33 @@ so another organization's teams are out of reach (_Database_).
   `GET /t/<slug>/teams/<id>/` adds its roster, everyone in it with their role
   (`lead` or `member`) and when they were added. Every member of the organization
   reads every team, its people's emails included (SECURITY.md, attack 2).
+- **Putting someone in a team**: `POST /t/<slug>/teams/<id>/members/` with
+  `{"email", "role"}`, `role` being `member` or `lead`. The team's lead puts members
+  in it; the owner and admins put anyone, in either role. The email is that of an
+  active member of the organization, in any case; one that no active member has
+  is a 400 `{"email": ["No active member of this organization has this email."]}`,
+  the same whether it has no account or belongs to another organization's member,
+  and someone already in the team is a 409 `{"detail": "colleague@example.com is
+  already in this team."}`. The answer (201) is their place in the team as the
+  roster shows it: `id` (their membership's id), `email`, `role`, `added_at`. A
+  person may be in several teams, with a role in each.
+- **Changing a role in a team**: `PATCH /t/<slug>/teams/<id>/members/<membership id>/`
+  with `{"role"}`, by the owner or an admin: they alone make or unmake leads. The
+  membership id is the `id` in the team's roster. The same role again changes
+  nothing.
+- **Taking someone out, and leaving**: `DELETE
+  /t/<slug>/teams/<id>/members/<membership id>/` answers 204. The owner and admins
+  take anyone out, the team's lead a member; anyone leaves a team they are in.
+  Their membership of the organization and their other teams stay.
+- **A team with no lead** is allowed: a new team has none until an admin names
+  one, and its last lead may leave or be made a member. `"leads": []` in
+  `GET /t/<slug>/teams/` shows it; the owner and admins do a lead's work there
+  meanwhile.
+- **Your teams**: `GET /t/<slug>/` lists, under `teams`, each team you are in by
+  name, with your role in it: `[{"id": 3, "name": "ERP", "role": "lead"}]`.
+- Each change to a team's people writes one log line (`team_member_added`,
+  `team_member_role_changed`, `team_member_removed`, `team_left`) with who did it,
+  the team and the membership.
 
 As the owner of `my-team` (_Quick start_, step 8), create a team and keep its id:
 
@@ -526,8 +553,38 @@ curl -s "localhost:8100/t/my-team/monitors/?team=none" -H "Authorization: Bearer
 
 `SHOP` takes the id of the monitor named `shop` among those in no team. The
 `PUT`'s body is in double quotes so that the shell puts in `$TEAM`; its answer is
-the monitor, with `"team": {"id": <the team's id>, "name": "ERP systems"}`. To undo:
-move it back with `{"team_id": null}`, then delete the team:
+the monitor, with `"team": {"id": <the team's id>, "name": "ERP systems"}`.
+
+Put yourself in the team as its lead, then read the organization, which now lists
+the team among yours:
+
+```bash
+curl -s -X POST localhost:8100/t/my-team/teams/$TEAM/members/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"email": "you@example.com", "role": "lead"}' | python3 -m json.tool
+curl -s localhost:8100/t/my-team/ -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+The first answers your place in the team: `id`, your membership's id, then your
+email, `"role": "lead"` and `added_at`. The second ends with
+`"teams": [{"id": <the team's id>, "name": "ERP systems", "role": "lead"}]`. A
+colleague who has joined (_People_, below) is put in the team the same way, with
+their email and `"role": "member"`. Then take your membership id from the team's
+roster, make yourself a member of the team, and leave it:
+
+```bash
+ME=$(curl -s localhost:8100/t/my-team/teams/$TEAM/ -H "Authorization: Bearer $TOKEN" | python3 -c 'import sys, json; print([p["id"] for p in json.load(sys.stdin)["roster"] if p["email"] == "you@example.com"][0])')
+curl -s -X PATCH localhost:8100/t/my-team/teams/$TEAM/members/$ME/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"role": "member"}' | python3 -m json.tool
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE localhost:8100/t/my-team/teams/$TEAM/members/$ME/ -H "Authorization: Bearer $TOKEN"
+```
+
+`ME` takes the `id` of the roster's entry with your email. The `PATCH` answers your
+place with `"role": "member"`: the team has no lead now, which is allowed, and as
+the owner you still do a lead's work in it. The `DELETE` prints `204`: you have
+left the team and are still the organization's owner. Leaving also undoes the
+`POST`.
+
+To undo the move: move `shop` back with `{"team_id": null}`, then delete the team:
 
 ```bash
 curl -s -X PUT localhost:8100/t/my-team/monitors/$SHOP/team/ -H "Authorization: Bearer $TOKEN" \
@@ -535,10 +592,9 @@ curl -s -X PUT localhost:8100/t/my-team/monitors/$SHOP/team/ -H "Authorization: 
 curl -s -o /dev/null -w '%{http_code}\n' -X DELETE localhost:8100/t/my-team/teams/$TEAM/ -H "Authorization: Bearer $TOKEN"
 ```
 
-The last prints `204`; before the move back it would print `409`. No call adds
-someone to a team yet ("Team leads and team members", its second part); `make
-seed` creates `ERP` in `acme`, with its lead and a member, and sign-up and the
-migration create no team, so every monitor that existed before teams is in none.
+The last prints `204`; before the move back it would print `409`. `make seed`
+creates `ERP` in `acme`, with its lead and a member, and sign-up and the migration
+create no team, so every monitor that existed before teams is in none.
 
 ### Roles
 
@@ -553,31 +609,35 @@ depends on two roles ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md),
   are theirs too (the member list, invites), and making or unmaking an admin is
   the owner's alone (_People_, below).
 - **In each team a member is in** (`role` in `GET /t/<slug>/teams/<id>/`'s
-  roster): `lead` or `member`. A member's powers come from their teams only, and
-  add up: a lead of Payroll who is a member of ERP has a lead's powers on Payroll's
-  monitors and a member's on ERP's.
+  roster, and in `teams` of `GET /t/<slug>/`): `lead` or `member`. A member's
+  powers come from their teams only, and add up: a lead of Payroll who is a member
+  of ERP has a lead's powers on Payroll's monitors and a member's on ERP's.
 
 On a monitor of a team:
 
 | Who | May |
 | --- | --- |
-| A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public, set maintenance ending at most 24 hours after the window's start, shorten or end any window |
-| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance; rename the team |
-| The owner, an admin | all of it, on every team's monitors; create and delete teams, move a monitor to another team or to organization level |
+| A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public, set maintenance ending at most 24 hours after the window's start, shorten or end any window; leave the team |
+| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance; rename the team, put members in it and take members out |
+| The owner, an admin | all of it, on every team's monitors; create and delete teams, make and unmake leads, put anyone in a team or take them out, move a monitor to another team or to organization level |
 | Anyone else in the organization | read them, nothing more |
 
 A monitor in no team (`"team": null`) is the organization's: only the owner and
 admins create, change, check now, delete or open an incident on it. A member in no
-team, as every new member is until added to one, reads everything and changes
-nothing. No call adds people to teams yet ("Team leads and team members"); `make
-seed` gives `acme` one account of each kind to try (_Shortcuts_).
+team, as every new member is until a lead or an admin puts them in one (_Teams_),
+reads everything and changes nothing. `make seed` gives `acme` one account of each
+kind to try (_Shortcuts_).
 
 A change the caller's roles do not allow answers 403
 `{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`, after
 the 404 of a monitor or a team that is not there and the 400 of an invalid body.
-Only a lead or above changes the text the status page shows (a public monitor's
-name, a cause typed by hand), and the page lists a monitor's incidents opened
-since it was last made public (_Status page_).
+Putting someone in a team is the one exception among changes to monitors and
+teams: an email that no active member has is a 400 only for a caller who may put
+people in that team, after the 403, so nobody else learns from it who is a member
+of the organization. Only a lead or
+above changes the text the status page shows (a public monitor's name, a cause
+typed by hand), and the page lists a monitor's incidents opened since it was last
+made public (_Status page_).
 
 Maintenance: a member of the monitor's team sets `maintenance_until` at most 24
 hours after the window's start, a lead or above further; anyone who may change
@@ -921,20 +981,23 @@ Idempotent means calling it twice leaves the system in the same state as calling
 
 Monitor, team, invite and member paths are under `/t/<slug>/`.
 
-| Endpoint                     | Idempotent? | Why                                                                                                                                                                        |
-| ---------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET` (all)                  | yes         | reads only, changes nothing                                                                                                                                                |
-| `PATCH /monitors/<id>/`      | yes         | it sets fields to values; setting `timeout_s` to 10 twice still leaves 10                                                                                                  |
-| `DELETE /monitors/<id>/`     | yes         | after the first call the monitor is gone, and a second call changes nothing. The _response_ differs (204, then 404), but idempotency is about the effect, not the response |
-| `POST /monitors/`            | no          | each call tries to create a new monitor (the second one gets 409 only because names are unique)                                                                            |
-| `POST /monitors/<id>/check/` | no          | each call makes a new request to the target and records a new result                                                                                                       |
-| `POST /invites/`             | no          | each call makes a new invite with a token of its own, and each works until used, revoked or expired: after a lost answer, revoke the extra one                            |
-| `DELETE /invites/<id>/`      | yes         | after the first call the invite is revoked; a second answers 404 and changes nothing                                                                                     |
-| `PATCH /members/<id>/`       | yes         | it sets the role; the same role again changes nothing                                                                                                                      |
-| `POST /teams/`               | no          | each call tries to create a new team (the second one gets 409 only because names are unique, ignoring case)                                                               |
-| `PATCH /teams/<id>/`         | yes         | it sets the name; the same name again leaves it                                                                                                                            |
-| `DELETE /teams/<id>/`        | yes         | after the first call the team is gone; a second answers 404 and changes nothing                                                                                            |
-| `PUT /monitors/<id>/team/`   | yes         | it sets the monitor's team; the same team again writes nothing                                                                                                             |
+| Endpoint                                      | Idempotent?    | Why                                                                                                                                                                        |
+| --------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET` (all)                                   | yes            | reads only, changes nothing                                                                                                                                                |
+| `PATCH /monitors/<id>/`                       | yes            | it sets fields to values; setting `timeout_s` to 10 twice still leaves 10                                                                                                  |
+| `DELETE /monitors/<id>/`                      | yes            | after the first call the monitor is gone, and a second call changes nothing. The _response_ differs (204, then 404), but idempotency is about the effect, not the response |
+| `POST /monitors/`                             | no             | each call tries to create a new monitor (the second one gets 409 only because names are unique)                                                                            |
+| `POST /monitors/<id>/check/`                  | no             | each call makes a new request to the target and records a new result                                                                                                       |
+| `POST /invites/`                              | no             | each call makes a new invite with a token of its own, and each works until used, revoked or expired: after a lost answer, revoke the extra one                             |
+| `DELETE /invites/<id>/`                       | yes            | after the first call the invite is revoked; a second answers 404 and changes nothing                                                                                       |
+| `PATCH /members/<id>/`                        | yes            | it sets the role; the same role again changes nothing                                                                                                                      |
+| `POST /teams/`                                | no             | each call tries to create a new team (the second one gets 409 only because names are unique, ignoring case)                                                                |
+| `PATCH /teams/<id>/`                          | yes            | it sets the name; the same name again leaves it                                                                                                                            |
+| `DELETE /teams/<id>/`                         | yes            | after the first call the team is gone; a second answers 404 and changes nothing                                                                                            |
+| `PUT /monitors/<id>/team/`                    | yes            | it sets the monitor's team; the same team again writes nothing                                                                                                             |
+| `POST /teams/<id>/members/`                   | yes, in effect | the person is in the team after the first call; a second answers 409 and changes nothing, even with another role (`PATCH` changes a role)                                  |
+| `PATCH /teams/<id>/members/<membership id>/`  | yes            | it sets the role; the same role again changes nothing                                                                                                                      |
+| `DELETE /teams/<id>/members/<membership id>/` | yes            | after the first call they are out of the team; a second answers 404 and changes nothing                                                                                    |
 
 ## Database
 
@@ -1142,7 +1205,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
 | Team names are unique in an organization, ignoring case | `uq_team_name` (unique index on `lower(name)`, in each organization's schema) | 409             |
 | A team name has no whitespace around it and is not empty | `ck_team_name_trimmed` (check); the API trims the name and answers 400 for an empty one before Postgres sees it | 500, a bug      |
-| One role per person per team, `lead` or `member` | `uq_team_member` (unique on `(team_id, membership_id)`), `ck_team_member_role` (check) | no endpoint adds people yet |
+| One role per person per team, `lead` or `member` | `uq_team_member` (unique on `(team_id, membership_id)`), `ck_team_member_role` (check) | 409 for the first; 500, a bug, for the second: the API checks the role first |
 | A monitor's team is one of its organization's, and a team with monitors is not deleted | the foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, checked at the statement (`SET CONSTRAINTS ... IMMEDIATE`) when a monitor is created or moved and when a team is deleted; Django's `PROTECT` for any other `Team.delete()` | 400 on `team_id`; 409 on deleting the team |
 
 The code never asks "is the name free?" or "is an incident already open?" before
@@ -2281,11 +2344,12 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
   longer ago.
   `POST /reauth` with the password, then send it again with the new token.
 - **403 `role_not_allowed`** on a monitor you can read: your roles do not allow
-  this change on it. `GET /t/<slug>/` gives your organization role, the monitor's
-  `team` its team, and `GET /t/<slug>/teams/<id>/` your role there; a monitor
-  with `"team": null` is changed by the owner and admins only (_Roles_). Creating
-  and deleting teams and moving monitors are the owner's and admins', renaming a
-  team its lead's too (_Teams_). On the
+  this change on it. `GET /t/<slug>/` gives your organization role and, under
+  `teams`, your role in each team you are in; the monitor's `team` is its team; a
+  monitor with `"team": null` is changed by the owner and admins only (_Roles_).
+  Creating and deleting teams, moving monitors and making leads are the owner's
+  and admins'; renaming a team and putting members in it or taking them out, its
+  lead's too; leaving a team, anyone's (_Teams_). On the
   member list, invites, promoting or demoting: those are the owner's and admins',
   inviting an admin and promoting or demoting the owner's alone (_People_).
 - **`password authentication failed for user`**: Postgres only applies `POSTGRES_PASSWORD`
