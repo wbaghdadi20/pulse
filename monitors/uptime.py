@@ -46,28 +46,45 @@ def aggregates() -> dict[str, Aggregate]:
     }
 
 
-def totals(of: Q, days: int, now: datetime | None = None) -> dict[int, Totals]:
-    """Per monitor id, over the last `days` days. `of` picks the monitors: it
-    filters checks and check hours alike, e.g. Q(monitor=monitor).
+@dataclass(frozen=True)
+class Window:
+    """The last `days` days, read from where their checks are. Without `rolled`:
+    every raw check after `start`, exact. With it: the hourly sums from `start`, the
+    top of the window's first hour, until `rolled`, and the raw checks from `rolled`
+    on, the ones not summed up yet. `of` picks the monitors: it filters checks and
+    check hours alike, e.g. Q(monitor=monitor)."""
 
-    A window the raw checks still cover is computed from them and is exact. A
-    longer one is the hourly sums from the top of its first hour, plus the raw
-    checks newer than the last hour summed up; its p95 comes from latency buckets
-    and is within 5% of the real one.
-    """
-    now = now or timezone.now()
-    since = now - timedelta(days=days)
-    rolled = None
-    if days > settings.PULSE_RAW_CHECK_DAYS:
-        rolled = retention.rolled_up_until()
-    if rolled is None or rolled <= since:
-        return _exact(Check.objects.filter(of, checked_at__gt=since))
-    return _summed(
-        CheckHour.objects.filter(
-            of, hour__gte=retention.start_of_hour(since), hour__lt=rolled
-        ),
-        Check.objects.filter(of, checked_at__gte=rolled),
-    )
+    start: datetime
+    rolled: datetime | None = None
+
+    @classmethod
+    def last(cls, days: int, now: datetime) -> "Window":
+        since = now - timedelta(days=days)
+        rolled = None
+        if days > settings.PULSE_RAW_CHECK_DAYS:
+            rolled = retention.rolled_up_until()
+        if rolled is None or rolled <= since:
+            return cls(since)
+        return cls(retention.start_of_hour(since), rolled)
+
+    def checks(self, of: Q) -> QuerySet[Check]:
+        if self.rolled is None:
+            return Check.objects.filter(of, checked_at__gt=self.start)
+        return Check.objects.filter(of, checked_at__gte=self.rolled)
+
+    def hours(self, of: Q) -> QuerySet[CheckHour]:
+        if self.rolled is None:
+            return CheckHour.objects.none()
+        return CheckHour.objects.filter(of, hour__gte=self.start, hour__lt=self.rolled)
+
+
+def totals(of: Q, days: int, now: datetime | None = None) -> dict[int, Totals]:
+    """Per monitor id, over the last `days` days (Window). From hourly sums, the p95
+    comes from latency buckets and is within 5% of the real one."""
+    window = Window.last(days, now or timezone.now())
+    if window.rolled is None:
+        return _exact(window.checks(of))
+    return _summed(window.hours(of), window.checks(of))
 
 
 def summarise(totals: Totals | None) -> dict[str, Any]:
