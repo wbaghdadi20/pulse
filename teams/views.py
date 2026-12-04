@@ -9,7 +9,14 @@ from core.pagination import DefaultPagination
 from orgs.permissions import current_actor, current_membership
 
 from . import openapi, services
-from .serializers import TeamDetailSerializer, TeamSerializer, TeamWriteSerializer
+from .serializers import (
+    RosterEntrySerializer,
+    TeamDetailSerializer,
+    TeamMemberAddSerializer,
+    TeamRoleChangeSerializer,
+    TeamSerializer,
+    TeamWriteSerializer,
+)
 
 
 class TeamListView(APIView):
@@ -52,4 +59,46 @@ class TeamDetailView(APIView):
     @openapi.teams_destroy
     def delete(self, request: Request, pk: int) -> Response:
         services.delete_team(current_membership(request), pk)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class TeamMemberListView(APIView):
+    """/teams/<pk>/members/ : putting someone in the team."""
+
+    @openapi.team_members_create
+    def post(self, request: Request, pk: int) -> Response:
+        team = services.team_by_id(pk)  # 404 before validating the body
+        serializer = TeamMemberAddSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        entry = services.add_team_member(
+            current_membership(request),
+            team,
+            serializer.validated_data["email"],
+            serializer.validated_data["role"],
+        )
+        return Response(
+            RosterEntrySerializer(entry).data, status=status.HTTP_201_CREATED
+        )
+
+
+class TeamMemberDetailView(APIView):
+    """/teams/<pk>/members/<membership_id>/ : someone's role in the team, and
+    taking them out of it, or leaving."""
+
+    @openapi.team_members_partial_update
+    def patch(self, request: Request, pk: int, membership_id: int) -> Response:
+        team = services.team_by_id(pk)
+        # 404 before validating the body
+        entry = services.team_member(team, membership_id, active=True)
+        serializer = TeamRoleChangeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        entry = services.change_team_member(
+            current_membership(request), entry, serializer.validated_data["role"]
+        )
+        return Response(RosterEntrySerializer(entry).data)
+
+    @openapi.team_members_destroy
+    def delete(self, request: Request, pk: int, membership_id: int) -> Response:
+        entry = services.team_member(services.team_by_id(pk), membership_id)
+        services.remove_team_member(current_membership(request), entry)
         return Response(status=status.HTTP_204_NO_CONTENT)

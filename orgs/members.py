@@ -2,8 +2,9 @@
 HTTP in here.
 
 Every service that changes people takes the organization's row lock first, then
-invite rows, then membership rows by ascending id, and checks the caller's role
-again after the lock (docs/adr/0040)."""
+invite rows, then membership rows by ascending id, then, in the organization's
+schema, the team's row and the team membership rows, and checks the caller's role
+again after the organization's lock (docs/adr/0040, docs/adr/0034)."""
 
 import logging
 import uuid
@@ -16,7 +17,13 @@ from django.utils import timezone
 from accounts.models import User, session_is_open
 
 from . import policy
-from .errors import MemberNotFound, NotAnActiveMember, OwnerRoleFixed, RoleNotAllowed
+from .errors import (
+    MemberNotFound,
+    NoActiveMemberWithEmail,
+    NotAnActiveMember,
+    OwnerRoleFixed,
+    RoleNotAllowed,
+)
 from .models import INVITE_ROLES, Invite, Membership, Organization
 from .tenancy import current_schema, in_organization
 
@@ -96,22 +103,47 @@ def lock_organization(org_id: int) -> Organization:
     return Organization.objects.select_for_update().get(pk=org_id)
 
 
-def require_again(caller: Membership, action: policy.Action) -> Membership:
-    """The caller's membership read again, after the organization's lock, and
-    `action` checked on it: a role changed since the request's own check is caught.
-    One gone meanwhile may do nothing."""
+def read_again(caller: Membership) -> Membership:
+    """The caller's membership read again, after the organization's lock: the
+    roles of an Actor made from it are the ones that hold. One gone meanwhile may
+    do nothing."""
     fresh = Membership.objects.active().filter(pk=caller.pk).first()
     if fresh is None:
         raise RoleNotAllowed
+    return fresh
+
+
+def require_again(caller: Membership, action: policy.Action) -> Membership:
+    """`action` checked on the caller read again: a role changed since the
+    request's own check is caught."""
+    fresh = read_again(caller)
     policy.require(policy.Actor.of(fresh), action)
     return fresh
 
 
+def active_member_with_email(org: Organization, email: str) -> Membership:
+    """The organization's active member with this email, with their account and
+    the organization; NoActiveMemberWithEmail otherwise."""
+    membership = (
+        Membership.objects.active()
+        .select_related("user", "organization")
+        .filter(organization=org, user__email=User.objects.normalize_email(email))
+        .first()
+    )
+    if membership is None:
+        raise NoActiveMemberWithEmail
+    return membership
+
+
 def log_change(
-    action: str, actor_id: int | None, target: str, org: Organization
+    action: str,
+    actor_id: int | None,
+    target: str,
+    org: Organization,
+    **ids: int,
 ) -> None:
-    """Until "Audit recording": one line per change, who did what to what, where.
-    Never a token."""
+    """Until "Audit recording": one line per change, who did what to what, where,
+    with the ids of what it changed. Never a token."""
     log.info(
         "%s: %s",
         action,
@@ -120,6 +152,7 @@ def log_change(
             "actor_id": actor_id,
             "action": action,
             "target": target,
+            **ids,
             "organization_id": str(org.public_id),
             "organization": org.slug,
         },

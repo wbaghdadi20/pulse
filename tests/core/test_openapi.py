@@ -66,6 +66,12 @@ OPERATIONS = {
     ("get", "/t/{slug}/teams/{id}/"): "teams_retrieve",
     ("patch", "/t/{slug}/teams/{id}/"): "teams_partial_update",
     ("delete", "/t/{slug}/teams/{id}/"): "teams_destroy",
+    ("post", "/t/{slug}/teams/{id}/members/"): "team_members_create",
+    (
+        "patch",
+        "/t/{slug}/teams/{id}/members/{membership_id}/",
+    ): "team_members_partial_update",
+    ("delete", "/t/{slug}/teams/{id}/members/{membership_id}/"): "team_members_destroy",
 }
 # The errors each operation can answer, and nothing else: 405, 415 and 500 are in
 # the schema's description, once.
@@ -105,6 +111,9 @@ ERRORS = {
     "teams_retrieve": {"401", "404", "429"},
     "teams_partial_update": {"400", "401", "403", "404", "409", "429"},
     "teams_destroy": {"401", "403", "404", "409", "429"},
+    "team_members_create": {"400", "401", "403", "404", "409", "429"},
+    "team_members_partial_update": {"400", "401", "403", "404", "429"},
+    "team_members_destroy": {"401", "403", "404", "429"},
 }
 PUBLIC = {"health", "ready", "signup", "login", "token_refresh", "status_retrieve"}
 TAGS = {"accounts", "organizations", "monitors", "teams", "status", "health"}
@@ -322,7 +331,10 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
                 assert pk["schema"] == {"type": "integer"}, where
                 examples = operation["responses"]["404"]["content"]["application/json"]
                 details = {e["value"]["detail"] for e in examples["examples"].values()}
-                assert details == {"Not found.", f"{example} not found."}, where
+                expected = {"Not found.", f"{example} not found."}
+                if "{membership_id}" in path:
+                    expected.add("Membership 14 is not in team 3.")
+                assert details == expected, where
 
 
 def test_a_role_change_requires_its_role_though_it_is_a_patch(schema):
