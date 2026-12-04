@@ -455,14 +455,32 @@ belongs to at most one. A monitor in no team is the organization's own, such as
 the company website. Teams live in each organization's schema, like its monitors,
 so another organization's teams are out of reach (_Database_).
 
+- **Creating a team**: `POST /t/<slug>/teams/` with `{"name"}`, by the owner or an
+  admin. It starts with nobody in it and no monitor. The name loses the spaces
+  around it, is 1 to 100 characters, and is unique in the organization ignoring
+  case: "erp" next to "ERP" is a 409 `{"detail": "A team named \"erp\" exists."}`.
+  The answer (201) is the team as `GET /t/<slug>/teams/<id>/` shows it.
+- **Renaming a team**: `PATCH /t/<slug>/teams/<id>/` with `{"name"}`, by the
+  team's lead, an admin or the owner. Its monitors and people stay.
+- **Deleting a team**: `DELETE /t/<slug>/teams/<id>/`, by the owner or an admin,
+  answers 204. Everyone's place in the team goes with it; their memberships of the
+  organization stay. A team that still has monitors is not deleted: 409
+  `{"detail": "This team has 4 monitors. Move them to another team or to
+  organization level first."}`, so no monitor ends up in no team without someone
+  deciding it. Each deletion writes a log line, `team_deleted`, with who did it.
+- **Moving a monitor**: `PUT /t/<slug>/monitors/<id>/team/` with
+  `{"team_id": <a team's id>}`, or `{"team_id": null}` for organization level, by
+  the owner or an admin. Only its team changes: its checks, uptime, incidents,
+  alerts and contact stay, and an open incident stays open. From then on the new
+  team's lead and members may change it, and the old team's may not. The same team
+  again changes nothing.
 - **Creating a monitor needs `team_id`**: the id of one of the organization's
   teams, or `null` for a monitor of the organization's own. A script then says
   where each monitor goes, and keeps working when the organization has five teams
   instead of one. Without it the answer is 400
   `{"team_id": ["This field is required."]}`; with an id that is no team of this
   organization, 400 `{"team_id": ["No team of this organization has this id."]}`.
-  The team is set when the monitor is created: a `PATCH` that sends `team_id`
-  changes nothing.
+  A `PATCH` that sends `team_id` changes nothing: moving is the call above.
 - **Every monitor answer carries `team` and `contact`**: `team` is
   `{"id": 3, "name": "ERP"}`, or `null` for the organization's own; `contact` is
   `{"id": <membership id>, "email"}`, the person to ask about the monitor, the
@@ -478,24 +496,49 @@ so another organization's teams are out of reach (_Database_).
   (`lead` or `member`) and when they were added. Every member of the organization
   reads every team, its people's emails included (SECURITY.md, attack 2).
 
+As the owner of `my-team` (_Quick start_, step 8), create a team and keep its id:
+
+```bash
+TEAM=$(curl -s -X POST localhost:8100/t/my-team/teams/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name": "ERP"}' | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])')
+echo "$TEAM"
+```
+
+The first line creates the team and passes the answer to `python3`, which takes
+its `id` into `TEAM`; the second prints it. Rename it, as its lead could too; the
+answer is the team with its new name:
+
+```bash
+curl -s -X PATCH localhost:8100/t/my-team/teams/$TEAM/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name": "ERP systems"}' | python3 -m json.tool
+```
+
+Then list the teams, move the `shop` monitor of step 9 into the team, and list the
+monitors in no team, which no longer holds `shop`:
+
 ```bash
 curl -s localhost:8100/t/my-team/teams/ -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+SHOP=$(curl -s "localhost:8100/t/my-team/monitors/?team=none" -H "Authorization: Bearer $TOKEN" | python3 -c 'import sys, json; print([m["id"] for m in json.load(sys.stdin)["results"] if m["name"] == "shop"][0])')
+curl -s -X PUT localhost:8100/t/my-team/monitors/$SHOP/team/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"team_id\": $TEAM}" | python3 -m json.tool
 curl -s "localhost:8100/t/my-team/monitors/?team=none" -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
 ```
 
-The first answers `{"count": 0, "next": null, "previous": null, "results": []}`
-in a new organization: no call creates a team or adds someone to one yet ("Team
-leads and team members"), and sign-up and the migration create none, so every
-existing monitor is in no team. `make seed` creates `ERP` in `acme`, with its lead
-and a member. To try teams in another organization, create one in `my-team` from
-the shell; it prints the new team's id:
+`SHOP` takes the id of the monitor named `shop` among those in no team. The
+`PUT`'s body is in double quotes so that the shell puts in `$TEAM`; its answer is
+the monitor, with `"team": {"id": <the team's id>, "name": "ERP systems"}`. To undo:
+move it back with `{"team_id": null}`, then delete the team:
 
 ```bash
-docker compose exec api python manage.py shell -c 'from orgs.lookup import routable; from teams.models import Team; routable("my-team").activate(); print(Team.objects.create(name="ERP").pk)'
+curl -s -X PUT localhost:8100/t/my-team/monitors/$SHOP/team/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"team_id": null}' | python3 -m json.tool
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE localhost:8100/t/my-team/teams/$TEAM/ -H "Authorization: Bearer $TOKEN"
 ```
 
-`routable("my-team")` finds the organization by its slug, and `activate()` puts
-the shell's connection in its schema, where `teams` is.
+The last prints `204`; before the move back it would print `409`. No call adds
+someone to a team yet ("Team leads and team members", its second part); `make
+seed` creates `ERP` in `acme`, with its lead and a member, and sign-up and the
+migration create no team, so every monitor that existed before teams is in none.
 
 ### Roles
 
@@ -519,8 +562,8 @@ On a monitor of a team:
 | Who | May |
 | --- | --- |
 | A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public, set maintenance ending at most 24 hours after the window's start, shorten or end any window |
-| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance |
-| The owner, an admin | all of it, on every team's monitors |
+| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance; rename the team |
+| The owner, an admin | all of it, on every team's monitors; create and delete teams, move a monitor to another team or to organization level |
 | Anyone else in the organization | read them, nothing more |
 
 A monitor in no team (`"team": null`) is the organization's: only the owner and
@@ -531,10 +574,10 @@ seed` gives `acme` one account of each kind to try (_Shortcuts_).
 
 A change the caller's roles do not allow answers 403
 `{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`, after
-the 404 of a monitor that is not there and the 400 of an invalid body. Only a lead
-or above changes the text the status page shows (a public monitor's name, a cause
-typed by hand), and the page lists a monitor's incidents opened since it was last
-made public (_Status page_).
+the 404 of a monitor or a team that is not there and the 400 of an invalid body.
+Only a lead or above changes the text the status page shows (a public monitor's
+name, a cause typed by hand), and the page lists a monitor's incidents opened
+since it was last made public (_Status page_).
 
 Maintenance: a member of the monitor's team sets `maintenance_until` at most 24
 hours after the window's start, a lead or above further; anyone who may change
@@ -777,7 +820,7 @@ Dynatrace baselining) learn *metric* baselines and need weeks of history. Source
 
 Idempotent means calling it twice leaves the system in the same state as calling it once.
 
-Monitor, invite and member paths are under `/t/<slug>/`.
+Monitor, team, invite and member paths are under `/t/<slug>/`.
 
 | Endpoint                     | Idempotent? | Why                                                                                                                                                                        |
 | ---------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -789,6 +832,10 @@ Monitor, invite and member paths are under `/t/<slug>/`.
 | `POST /invites/`             | no          | each call makes a new invite with a token of its own, and each works until used, revoked or expired: after a lost answer, revoke the extra one                            |
 | `DELETE /invites/<id>/`      | yes         | after the first call the invite is revoked; a second answers 404 and changes nothing                                                                                     |
 | `PATCH /members/<id>/`       | yes         | it sets the role; the same role again changes nothing                                                                                                                      |
+| `POST /teams/`               | no          | each call tries to create a new team (the second one gets 409 only because names are unique, ignoring case)                                                               |
+| `PATCH /teams/<id>/`         | yes         | it sets the name; the same name again leaves it                                                                                                                            |
+| `DELETE /teams/<id>/`        | yes         | after the first call the team is gone; a second answers 404 and changes nothing                                                                                            |
+| `PUT /monitors/<id>/team/`   | yes         | it sets the monitor's team; the same team again writes nothing                                                                                                             |
 
 ## Database
 
@@ -992,12 +1039,12 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | An organization's schema is named after its id, and is no other's | `ck_organization_schema_name_is_id` (check: `org_` and the id, or `public`), `uq_organization_schema_name` (unique) | 500, logged at ERROR: ids and schemas disagree |
 | One public id per organization | `uq_organization_public_id` (unique)                                                    | 500             |
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
-| A membership's role is `owner`, `admin` or `member`, and an organization has one owner at most | `ck_membership_role` (check), `uq_membership_one_owner` (partial unique index on `organization_id` `WHERE role = 'owner'`) | no endpoint gives a role yet: sign-up makes the owner |
+| A membership's role is `owner`, `admin` or `member`, and an organization has one owner at most | `ck_membership_role` (check), `uq_membership_one_owner` (partial unique index on `organization_id` `WHERE role = 'owner'`) | 500, a bug: invites and role changes give `admin` or `member` only, and sign-up makes the one owner |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
-| Team names are unique in an organization, ignoring case | `uq_team_name` (unique index on `lower(name)`, in each organization's schema) | no endpoint creates a team yet |
-| A team name has no whitespace around it and is not empty | `ck_team_name_trimmed` (check)                                                | no endpoint creates a team yet |
+| Team names are unique in an organization, ignoring case | `uq_team_name` (unique index on `lower(name)`, in each organization's schema) | 409             |
+| A team name has no whitespace around it and is not empty | `ck_team_name_trimmed` (check); the API trims the name and answers 400 for an empty one before Postgres sees it | 500, a bug      |
 | One role per person per team, `lead` or `member` | `uq_team_member` (unique on `(team_id, membership_id)`), `ck_team_member_role` (check) | no endpoint adds people yet |
-| A monitor's team is one of its organization's, and a team with monitors is not deleted | the foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, checked at the INSERT when a monitor is created (`SET CONSTRAINTS ... IMMEDIATE`); Django's `PROTECT` | 400 on `team_id` |
+| A monitor's team is one of its organization's, and a team with monitors is not deleted | the foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, checked at the statement (`SET CONSTRAINTS ... IMMEDIATE`) when a monitor is created or moved and when a team is deleted; Django's `PROTECT` for any other `Team.delete()` | 400 on `team_id`; 409 on deleting the team |
 
 The code never asks "is the name free?" or "is an incident already open?" before
 inserting. Two requests at the same moment could both get "yes" and both insert.
@@ -2134,7 +2181,9 @@ start, with its `pulse.E0xx` line (_Troubleshooting_).
 - **403 `role_not_allowed`** on a monitor you can read: your roles do not allow
   this change on it. `GET /t/<slug>/` gives your organization role, the monitor's
   `team` its team, and `GET /t/<slug>/teams/<id>/` your role there; a monitor
-  with `"team": null` is changed by the owner and admins only (_Roles_). On the
+  with `"team": null` is changed by the owner and admins only (_Roles_). Creating
+  and deleting teams and moving monitors are the owner's and admins', renaming a
+  team its lead's too (_Teams_). On the
   member list, invites, promoting or demoting: those are the owner's and admins',
   inviting an admin and promoting or demoting the owner's alone (_People_).
 - **`password authentication failed for user`**: Postgres only applies `POSTGRES_PASSWORD`

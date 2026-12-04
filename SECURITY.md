@@ -260,8 +260,8 @@ Who may change what (the whole table, one row per action, is `orgs/policy.py`):
 
 | Who | May change |
 | --- | ---------- |
-| The owner, an admin | every monitor, in every team and in none; the organization's people: the member list, inviting members and revoking their invites. The owner alone invites an admin, revokes an admin's invite, promotes and demotes, each but revoking with a password typed in the last 5 minutes; transferring ownership and deleting the organization join these when built |
-| A team's lead | the team's monitors: as its members, and also deleting one, making one public or private, renaming a public one, opening an incident by hand on a public one |
+| The owner, an admin | every monitor, in every team and in none; the teams: creating, renaming and deleting them, moving a monitor into one or to organization level; the organization's people: the member list, inviting members and revoking their invites. The owner alone invites an admin, revokes an admin's invite, promotes and demotes, each but revoking with a password typed in the last 5 minutes; transferring ownership and deleting the organization join these when built |
+| A team's lead | the team's monitors: as its members, and also deleting one, making one public or private, renaming a public one, opening an incident by hand on a public one; renaming the team |
 | A team's member | the team's monitors: create, change (every field but `is_public`, and the name while public), check now, open an incident by hand on one that is not public |
 | A member in no team | nothing: in effect a viewer |
 
@@ -277,18 +277,20 @@ member reached only the monitors whose contact they were.
 **The fix.** Every service that changes a monitor takes the caller (an `Actor`)
 and checks its own action against the caller's roles on the monitor's team
 before writing: `create_monitor`, `update_monitor`, `delete_monitor`,
-`check_monitor_now`, `open_incident_by_hand`. The action is bound to the
-operation inside the service, so a view can neither skip the check nor name the
+`check_monitor_now`, `open_incident_by_hand`, `move_monitor`; so do the team
+services, `create_team` and `change_team`, and `delete_team`, which takes the
+caller's membership and reads it again under the organization's row lock, as the
+changes to people do. The action is bound to the operation inside the service, so a view can neither skip the check nor name the
 wrong action. A refused change on a monitor the caller can read is 403
 `{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`, after
-the 404 of a monitor that is not there and the 400 of an invalid body. A team
-action asked without its team falls back to the organization role, so the
+the 404 of a monitor or a team that is not there and the 400 of an invalid body.
+A team action asked without its team falls back to the organization role, so the
 mistake refuses rather than allows. Roles are read from the database on every
 request, the team roles once per request and only when a member's change needs
 them: a demoted lead loses the lead's powers from their next request. Changing,
-deleting and opening an incident by hand re-read the monitor's team, name and
-`is_public` under a row lock, so a change committed meanwhile (a lead publishing
-it) is the one judged.
+deleting, moving and opening an incident by hand re-read the monitor's team, name
+and `is_public` under a row lock, so a change committed meanwhile (a lead
+publishing it) is the one judged.
 
 **The tests.** `tests/orgs/test_policy.py` writes the role table out a second
 time and checks each cell. `tests/orgs/test_route_actions.py` calls each use of
@@ -593,7 +595,8 @@ database constraint crosses from a tenant schema to `public`.
 **Since teams (2026-12-02).** `assignee` is `contact`, set from the caller's
 membership as before; the test sends `contact`, `contact_id` and the old names.
 `team` in a body is not read, and `team_id` is read when a monitor is created,
-never on a `PATCH`: a change cannot move a monitor to another team.
+never on a `PATCH`: a change cannot move a monitor to another team. Moving is its
+own call, `PUT /t/<slug>/monitors/<id>/team/`, for the owner and admins only.
 
 ## 6. SQL injection
 

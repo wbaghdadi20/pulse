@@ -5,8 +5,10 @@
   organization roles, one owner per organization, and the role table with its
   `Actor`; then the table applied to every monitor write, publishing and the
   public page, and the seed; then the maintenance limits (below). Amended
-  2026-12-03: the owner's own actions on people, with invites. The routes
-  that manage teams and their people check their actions as they are built. The shape, two
+  2026-12-03: the owner's own actions on people, with invites; then the team
+  actions of creating, renaming and deleting teams and moving monitors, each
+  checked in its service (below). The routes that manage a team's people check
+  their actions as they are built. The shape, two
   scopes (option A below), was decided by the project owner on 2026-12-01
   (question Q1 of the design); what a member in no team, a team member and a
   lead may do on 2026-12-02 (question Q6). A review of the open choices the
@@ -579,3 +581,24 @@ calls the routes of organization actions once per kind of caller.
 **When to revisit**: as in ADR 0040 for invites; and when the owner's next own
 actions land (removing an admin, transferring ownership, deleting the
 organization), they join `_OWNER_ONLY`.
+
+## Amended 2026-12-03: creating, renaming and deleting teams, and moving monitors
+
+"Team leads and team members", its first part ([ADR 0034](0034-teams.md), its
+amendment of this date), uses four actions the table already held, adding none:
+`CREATE_TEAM` and `DELETE_TEAM` (organization: the owner and admins),
+`CHANGE_TEAM` (team: the owner, admins and the team's lead, renaming it) and
+`MOVE_MONITOR` (organization: the owner and admins, whether the monitor goes into
+a team or to organization level).
+
+Where they are checked: in each service, `create_team`, `change_team`,
+`delete_team` (again after the organization's lock, as a change to people) and
+`move_monitor`, not in the view's `Allows(action)` as the design's section 4.4
+names for organization actions. So a 404 and a 400 come before the 403 on these
+routes, as on every change to a monitor; why, and the options:
+[ADR 0036](0036-visibility-inside-an-organization.md), its amendment of this date.
+`Allows` stays for the organization's people, whose 403 comes first.
+`tests/orgs/test_route_actions.py` calls the four routes as each kind of caller.
+
+**When to revisit**: as in ADR 0036's amendment of this date, where the choice of
+where the action is checked is made with its options.

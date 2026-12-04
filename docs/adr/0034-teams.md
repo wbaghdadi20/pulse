@@ -2,7 +2,9 @@
 
 - Status: accepted, 2026-12-02. Decided by the owner. Built in part, amended 2026-12-02 ("Teams and
   the monitors they own": the tables, a monitor's team and contact, reading
-  teams); "Team leads and team members" builds the rest and records it there. Question Q3 of the design (must a monitor
+  teams) and 2026-12-03 ("Team leads and team members", its first part:
+  creating, renaming and deleting teams, moving monitors); its second part, the
+  people of a team, records itself there. Question Q3 of the design (must a monitor
   belong to a team?) was first answered on 2026-12-02 with "exactly one, and
   'General' first"; a review of the open choices the same day changed it to an
   optional team, which is the decision below, with the first answer kept as an
@@ -330,3 +332,134 @@ as it already keeps their memberships removed.
 is built, every member reads every monitor, and `?team=none`'s `count` is the
 organization's; when Pulse has production data, a rename like this one goes out
 in two releases.
+
+## Amended 2026-12-03: creating, renaming and deleting teams, and moving monitors, built
+
+The first part of "Team leads and team members" (slice P5 of the design, section
+9.1). The people of a team (adding, changing, removing, leaving) are its second
+part.
+
+**Built.**
+
+- `POST /t/<slug>/teams/` `{"name"}`, by the owner or an admin (`CREATE_TEAM`):
+  201 with the team as `GET /t/<slug>/teams/<id>/` answers it. The name loses the
+  whitespace around it (Python's `str.strip`), must then hold 1 to 100 characters
+  (400), and is unique ignoring case (409 `A team named "erp" exists.`, from
+  `uq_team_name`, the name as sent).
+- `PATCH /t/<slug>/teams/<id>/` `{"name"?}`, by the team's lead, an admin or the
+  owner (`CHANGE_TEAM` on that team): 200 with the team; the same rules on the
+  name; an empty body changes nothing, after the role is checked.
+- `DELETE /t/<slug>/teams/<id>/`, by the owner or an admin (`DELETE_TEAM`): 204;
+  Postgres deletes the team's `team_members` rows with it (`ON DELETE CASCADE`);
+  409 `This team has 4 monitors. Move them to another team or to organization
+  level first.` while any monitor is in it. `teams.services.delete_team`, in this
+  order: the team looked up (404), the caller's role checked (403), so a caller
+  who may not delete never takes the lock below; then, in one transaction, the
+  monitors' team foreign key set `IMMEDIATE` by its name, the organization's row
+  locked, the caller's role read again under it (`members.require_again`), the
+  team's row locked (404 if a delete committed meanwhile), and the `DELETE`, whose
+  foreign key violation (SQLSTATE 23503, matched by name) is the 409. It writes
+  one log line, `team_deleted`, with who did it and the team's name as locked.
+- `PUT /t/<slug>/monitors/<id>/team/` `{"team_id": <id> | null}`, by the owner or
+  an admin (`MOVE_MONITOR`): 200 with the monitor. `monitors.services.move_monitor`
+  locks the monitor's row (as every change to a monitor does, ADR 0036), sets the
+  same foreign key `IMMEDIATE`, and updates `team_id` alone; the same team again
+  writes nothing. Checks, hourly rows, incidents and alerts reference the
+  monitor, not its team, so they stay with it; an open incident stays open; the
+  contact is unchanged.
+- `core.db.check_at_each_statement(constraint)`, the `SET CONSTRAINTS ...
+  IMMEDIATE` of one named constraint, now shared by `create_monitor`,
+  `move_monitor` and `delete_team`.
+- Tests: `tests/teams/test_team_admin.py`, `tests/monitors/test_moving_monitors.py`;
+  the race on two connections, `tests/teams/test_team_delete_race.py`; each route
+  per role in `tests/orgs/test_route_actions.py`; the tenancy test's new cases.
+
+**Measured.** The race, in its four orders: a team deleted while a monitor is
+created in it, or moved into it, answers 409 to the delete when the monitor's
+write commits first, and 400 on `team_id` to the monitor's write when the delete
+commits first; never a 500, never a monitor in a team that is gone. Without the
+`IMMEDIATE` on the delete, the first order answers 500 at the commit; without it
+on the create or the move, the second does. Also on two connections: two deletes
+of one team take turns, the second a 404; a delete while a monitor is being moved
+out of the team answers 409 at once (its foreign key check sees the monitor's
+committed row, and the move's row lock does not stop it), and the same delete
+after the move, 204; a member who may not delete gets 403 without waiting for an
+organization's lock someone else holds. Queries per request, counted in the tests
+(savepoints included): creating a team 8; renaming 10 by a lead (9 by an admin,
+whose team roles are never read), the same for 1 and 20 people; deleting 12, the
+same for 1 and 20 people; moving a monitor 11, the same for 1 and 20 checks and
+incidents.
+
+**Choices made while building it.**
+
+How a delete finds the team's monitors:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Count the monitors first (Django's `PROTECT`, or a `COUNT`), then delete with the foreign key `IMMEDIATE` as a backstop (the design's wording, 3.8) | the common case refused without a failed statement | two paths to one answer; measured, the first is never needed: with the foreign key checked at the statement, removing the count left every test green, so it would be untested code |
+| **The foreign key alone, checked at the `DELETE`** (chosen) | one path, taken by every refused delete and by the race; a monitor committed while the `DELETE` waited for the team's row is seen, which a count made before it would miss | a refused delete runs the `DELETE` and rolls it back in a savepoint, its cascade to `team_members` included; the count in the message is taken after it |
+
+The model's `PROTECT` stays: it guards any other caller of `Team.delete()`.
+
+Whether deleting a team takes the organization's lock: yes, as the design's lock
+order says (3.8). It ends the team's memberships, so it takes turns with every
+other change to people, "Team leads and team members"'s second part included; the
+team row comes after the organization's. Renaming and creating take no such lock:
+they change no one's place.
+
+Which changes write a log line until "Audit recording":
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The delete only** (chosen) | the one change here that ends people's places in teams logs as every change to people does (`members.log_change`, with the account's id and the organization), and it already holds both | creating, renaming and moving leave no line, as creating, changing and deleting a monitor leave none today |
+| Every change here | an operator sees who renamed a team or moved a monitor | the services that take an `Actor` hold no account id or organization row, so each would need the caller's membership too, for lines "Audit recording" replaces with entries that already list team actions and moves |
+
+Which name a 409 names: the name as sent, as a monitor's 409 does. Naming the
+team that holds it ("ERP" for "erp") needs a second query after the violation,
+which may find nothing if that team is renamed meanwhile.
+
+**Where it differs from the design, and why.**
+
+- The design (4.4) puts organization actions (creating a team, moving a monitor)
+  in the view's permission class, `Allows(action)`, which answers 403 before the
+  id or the body is read. Each service checks its own action instead, so on all
+  four routes a 404 (no such team or monitor) and a 400 (an invalid body, an
+  unknown `team_id`) come before the 403. The published contract
+  (`config/api_description.py`) already said so for every change on a monitor,
+  and now says it for teams; teams and monitors are read by every member, so
+  answering 404 or 400 first tells nobody anything they cannot read. The 403
+  comes first only for the organization's people, as before. Agreed on
+  2026-12-03; [ADR 0036](0036-visibility-inside-an-organization.md) records it
+  too.
+- The delete reads no monitor before the `DELETE` (above).
+- The ticket's 409 adds "deleted monitors count until they are purged"; the
+  design adds it once soft-deleted monitors exist, and they do not yet.
+
+**Left for later, with where it starts.**
+
+- API keys of a team ("API keys for scripts"): a team with usable keys is refused
+  like one with monitors, and its ended keys deleted with it, in
+  `teams.services._delete_unless_in_use`.
+- Soft-deleted monitors: they keep their `team_id`, so the foreign key already
+  refuses the team until they are purged; the 409 then says so.
+- `team_member_problems()` after every lifecycle test, and dropping restored team
+  rows of people removed since: with the second part and "Remove, leave, rejoin,
+  deactivate", which write and end team memberships (P5 only deletes them, with
+  their team).
+- An entry per change in the audit log ("Audit recording"); until then only the
+  delete writes a log line, as the changes to people do.
+
+**When to revisit.**
+
+- A team deleted by mistake, with its roster, asked back: nothing restores one
+  but a per-organization restore (ADR 0029). Then a confirmation step, or soft
+  deletion of teams.
+- Admins moving many monitors in a row, more than about 10 a day in one
+  organization (from the audit log, once it exists): a call that moves several
+  at once, or a team chosen on the monitors' list.
+- A deployment whose database's character type differs from the image's
+  `en_US.utf8`: Postgres's whitespace could then differ from Python's, and a name
+  the API trimmed could still break `ck_team_name_trimmed` as a 500. Measured on
+  `en_US.utf8`: no character from U+0001 to U+30FF, or from U+FE00 to U+FF0F,
+  that Postgres's `\s` matches is left by `str.strip`. Then map that constraint
+  to a 400 on `name`.
