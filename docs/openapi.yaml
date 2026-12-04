@@ -29,11 +29,11 @@ info:
     team. What you may change depends on your role in the organization (`owner`,
     `admin` or `member`, in `GET /t/<slug>/`) and on your role in the monitor's team
     (`lead` or `member`, in the team's roster). A change your roles do not allow on a
-    monitor answers `403` `{"detail": "Your role does not allow this.", "code":
-    "role_not_allowed"}`, after the `404` of a monitor that is not there and the `400`
-    of an invalid body. The organization's people are the owner's and admins': its
-    member list, its invites, promoting and demoting. There the same `403` comes first,
-    before the body or the id is read.
+    monitor or a team answers `403` `{"detail": "Your role does not allow this.",
+    "code": "role_not_allowed"}`, after the `404` of a monitor or a team that is not
+    there and the `400` of an invalid body. The organization's people are the owner's
+    and admins': its member list, its invites, promoting and demoting. There the same
+    `403` comes first, before the body or the id is read.
 
     ## Logging in
 
@@ -3420,8 +3420,7 @@ paths:
     get:
       operationId: teams_list
       description: Every team of this organization, by name, with how many people
-        are in each and its leads. Every member may read them. No call creates a team
-        yet.
+        are in each and its leads. Every member may read them.
       summary: List the teams
       parameters:
       - in: path
@@ -3511,6 +3510,156 @@ paths:
                   summary: not found
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+    post:
+      operationId: teams_create
+      description: 'A team of this organization, with nobody in it and no monitor.
+        Its name is unique in the organization, ignoring case, and spaces before and
+        after it are dropped. Who may: an admin or the owner. Then move monitors into
+        it with `PUT /t/<slug>/monitors/<id>/team/`.'
+      summary: Create a team
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - teams
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamRequest'
+            examples:
+              Payroll:
+                value:
+                  name: Payroll
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamDetail'
+              examples:
+                Payroll:
+                  value:
+                    id: 4
+                    name: Payroll
+                    members: 0
+                    leads: []
+                    created_at: '2026-12-03T09:00:00Z'
+                    roster: []
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Missing:
+                  value:
+                    name:
+                    - This field is required.
+                  summary: missing
+                Blank:
+                  value:
+                    name:
+                    - This field may not be blank.
+                  summary: blank
+                TooLong:
+                  value:
+                    name:
+                    - Ensure this field has no more than 100 characters.
+                  summary: too long
+          description: '`name` is missing, blank, or longer than 100 characters.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: 'Only an admin or the owner creates teams. The body is checked
+            first: an invalid one is a 400.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A team named "ERP" exists.
+                  summary: name taken
+          description: Another team of the organization has this name, ignoring case.
         '429':
           headers:
             Retry-After:
@@ -3627,6 +3776,292 @@ paths:
                   summary: no team
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such team.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+    patch:
+      operationId: teams_partial_update
+      description: 'Changes the fields sent, the others stay: today its `name`, unique
+        in the organization, ignoring case. Who may: the team''s lead, an admin or
+        the owner. Its monitors and people stay as they are.'
+      summary: Rename a team
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The team's id.
+        required: true
+        examples:
+          '3':
+            value: 3
+      tags:
+      - teams
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedTeamRequest'
+            examples:
+              Rename:
+                value:
+                  name: ERP systems
+                summary: rename
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamDetail'
+              examples:
+                ERPSystems:
+                  value:
+                    id: 3
+                    name: ERP systems
+                    members: 2
+                    leads:
+                    - id: 13
+                      email: lead@acme.example
+                    created_at: '2026-12-01T09:00:00Z'
+                    roster:
+                    - id: 14
+                      email: dev@acme.example
+                      role: member
+                      added_at: '2026-12-01T09:05:00Z'
+                    - id: 13
+                      email: lead@acme.example
+                      role: lead
+                      added_at: '2026-12-01T09:01:00Z'
+                  summary: ERP systems
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Blank:
+                  value:
+                    name:
+                    - This field may not be blank.
+                  summary: blank
+                TooLong:
+                  value:
+                    name:
+                    - Ensure this field has no more than 100 characters.
+                  summary: too long
+          description: '`name` is blank or too long.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: 'Only the team''s lead, an admin or the owner renames it. The
+            body is checked first: an invalid one is a 400.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoTeam:
+                  value:
+                    detail: Team 3 not found.
+                  summary: no team
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such team.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A team named "ERP" exists.
+                  summary: name taken
+          description: Another team of the organization has this name, ignoring case.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+    delete:
+      operationId: teams_destroy
+      description: 'The team and everyone''s place in it; their memberships of the
+        organization stay. A team that still has monitors is not deleted: move them
+        first, to another team or to organization level, so none moves without someone
+        deciding where. Who may: an admin or the owner.'
+      summary: Delete a team
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The team's id.
+        required: true
+        examples:
+          '3':
+            value: 3
+      tags:
+      - teams
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: Only an admin or the owner deletes teams.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoTeam:
+                  value:
+                    detail: Team 3 not found.
+                  summary: no team
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such team.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                HasMonitors:
+                  value:
+                    detail: This team has 4 monitors. Move them to another team or
+                      to organization level first.
+                  summary: has monitors
+          description: The team still has monitors; `detail` says how many.
         '429':
           headers:
             Retry-After:
@@ -4620,6 +5055,16 @@ components:
             hours after the window''s start (`maintenance_started_at`), and shorten
             or end any window; its lead, an admin or the owner, further; nobody more
             than 92 days from now.'
+    PatchedTeamRequest:
+      type: object
+      description: What a team is created with, and what a change to one may send.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Unique in the organization, ignoring case. Spaces before and
+            after it are dropped.
+          maxLength: 100
     Ready:
       type: object
       description: Whether the process and what it needs answer.
@@ -5001,6 +5446,18 @@ components:
       - next
       - previous
       - results
+    TeamRequest:
+      type: object
+      description: What a team is created with, and what a change to one may send.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Unique in the organization, ignoring case. Spaces before and
+            after it are dropped.
+          maxLength: 100
+      required:
+      - name
     TeamRoleEnum:
       enum:
       - lead

@@ -1,11 +1,11 @@
 from typing import Any
 
-from drf_spectacular.utils import extend_schema_field
+from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 
 from orgs.serializers import MemberSerializer, shown_email
 
-from .models import Team, TeamMember
+from .models import NAME_MAX_LENGTH, Team, TeamMember
 
 
 class TeamSummarySerializer(serializers.ModelSerializer[Team]):
@@ -80,6 +80,19 @@ class TeamDetailSerializer(TeamSerializer):
     class Meta(TeamSerializer.Meta):
         fields = [*TeamSerializer.Meta.fields, "roster"]
         read_only_fields: list[Any] = fields
+
+
+# POST /teams/ and PATCH /teams/<id>/. Named Team, so that their request schemas are
+# TeamRequest and PatchedTeamRequest.
+@extend_schema_serializer(component_name="Team")
+class TeamWriteSerializer(serializers.Serializer[Any]):
+    """What a team is created with, and what a change to one may send."""
+
+    name = serializers.CharField(
+        max_length=NAME_MAX_LENGTH,
+        help_text="Unique in the organization, ignoring case. Spaces before and "
+        "after it are dropped.",
+    )
 
 
 # DRF's LimitOffsetPagination.

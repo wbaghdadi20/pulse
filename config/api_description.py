@@ -27,11 +27,11 @@ Inside an organization every member reads everything: every monitor and every
 team. What you may change depends on your role in the organization (`owner`,
 `admin` or `member`, in `GET /t/<slug>/`) and on your role in the monitor's team
 (`lead` or `member`, in the team's roster). A change your roles do not allow on a
-monitor answers `403` `{"detail": "Your role does not allow this.", "code":
-"role_not_allowed"}`, after the `404` of a monitor that is not there and the `400`
-of an invalid body. The organization's people are the owner's and admins': its
-member list, its invites, promoting and demoting. There the same `403` comes first,
-before the body or the id is read.
+monitor or a team answers `403` `{"detail": "Your role does not allow this.",
+"code": "role_not_allowed"}`, after the `404` of a monitor or a team that is not
+there and the `400` of an invalid body. The organization's people are the owner's
+and admins': its member list, its invites, promoting and demoting. There the same
+`403` comes first, before the body or the id is read.
 
 ## Logging in
 

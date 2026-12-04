@@ -191,8 +191,8 @@ USES = [
 
 @dataclass(frozen=True)
 class OrganizationUse:
-    """One way to call a route about the organization itself, its people say: only
-    the organization role decides, so it is called once per caller."""
+    """One way to call a route about the organization itself, its people or its
+    teams say: called once per caller. `on_erp`: the actions are checked on ERP."""
 
     route: str
     method: str
@@ -200,6 +200,7 @@ class OrganizationUse:
     allowed: int
     body: dict[str, Any] | None = None
     path: Callable[["Rows"], dict[str, Any]] = field(default=lambda rows: {})
+    on_erp: bool = False
 
 
 ORGANIZATION_USES = [
@@ -247,6 +248,26 @@ ORGANIZATION_USES = [
         {"role": "member"},
         path=lambda rows: {"pk": rows.targets[Membership.Role.ADMIN]},
     ),
+    OrganizationUse(
+        "team-list", "post", frozenset({C.CREATE_TEAM}), 201, {"name": "new"}
+    ),
+    OrganizationUse(
+        "team-detail",
+        "patch",
+        frozenset({C.CHANGE_TEAM}),
+        200,
+        {"name": "renamed"},
+        path=lambda rows: {"pk": rows.teams["ERP"]},
+        on_erp=True,
+    ),
+    # Payroll has no monitor: deleting ERP would be a 409 for everyone allowed.
+    OrganizationUse(
+        "team-detail",
+        "delete",
+        frozenset({C.DELETE_TEAM}),
+        204,
+        path=lambda rows: {"pk": rows.teams["Payroll"]},
+    ),
 ]
 
 # Each caller's organization role, and their place in ERP, the team acted on.
@@ -279,6 +300,7 @@ class Rows:
     monitors: dict[tuple[bool, bool], Monitor]  # (in ERP, public)
     invites: dict[str, int]  # a pending invite's id, by the role it gives
     targets: dict[str, int]  # a membership no caller holds, by its role
+    teams: dict[str, int]  # ERP's and Payroll's ids
 
 
 @pytest.fixture
@@ -295,7 +317,7 @@ def rows(acme, fake_check) -> Rows:
             people["member of ERP"]: TeamRole.MEMBER,
         },
     )
-    create_team("Payroll", {people["lead of Payroll"]: TeamRole.LEAD})
+    payroll = create_team("Payroll", {people["lead of Payroll"]: TeamRole.LEAD})
     monitors = {
         (in_erp, public): create_monitor(
             people["owner"],
@@ -318,7 +340,9 @@ def rows(acme, fake_check) -> Rows:
         ).pk
         for role in (Membership.Role.MEMBER, Membership.Role.ADMIN)
     }
-    return Rows(clients, monitors, pending, targets)
+    return Rows(
+        clients, monitors, pending, targets, {"ERP": erp.pk, "Payroll": payroll.pk}
+    )
 
 
 def call(client: APIClient, use: Use, monitor: Monitor) -> Any:
@@ -363,7 +387,7 @@ def test_each_use_of_each_organization_route_answers_by_the_role_table(rows):
                     reverse(use.route, kwargs=use.path(rows)), use.body, format="json"
                 )
                 transaction.set_rollback(True)
-            expected = use.allowed if allowed(caller, False, use.actions) else 403
+            expected = use.allowed if allowed(caller, use.on_erp, use.actions) else 403
             if response.status_code != expected:
                 problems.append(
                     f"{use.method.upper()} {use.route} {use.body} {use.path(rows)}"

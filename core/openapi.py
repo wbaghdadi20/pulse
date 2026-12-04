@@ -246,6 +246,10 @@ REAUTH_REQUIRED_TEXT = (
 )
 
 
+def role_refused(description: str) -> OpenApiResponse:
+    return coded_error(description, role_not_allowed=ROLE_NOT_ALLOWED)
+
+
 # /health and /ready, the two endpoints of core itself.
 
 health = extend_schema(
