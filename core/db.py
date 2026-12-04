@@ -15,7 +15,11 @@ class PercentileCont(Aggregate):
     """
 
     function = "percentile_cont"
-    template = "%(function)s(%(fraction)s) WITHIN GROUP (ORDER BY %(expressions)s)"
+    # Django writes an aggregate's FILTER (WHERE ...) where %(filter)s is: without
+    # it, a filter is dropped and its values are still sent.
+    template = (
+        "%(function)s(%(fraction)s) WITHIN GROUP (ORDER BY %(expressions)s)%(filter)s"
+    )
     output_field = FloatField()
 
     def __init__(
