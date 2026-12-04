@@ -58,6 +58,7 @@ OPERATIONS = {
     ("put", "/t/{slug}/monitors/{id}/team/"): "monitors_team_update",
     ("post", "/t/{slug}/monitors/{id}/check/"): "monitors_check",
     ("get", "/t/{slug}/monitors/{id}/uptime/"): "monitors_uptime",
+    ("get", "/t/{slug}/monitors/{id}/breakdown/"): "monitors_breakdown",
     ("post", "/t/{slug}/monitors/{id}/incidents/"): "monitors_incidents_create",
     ("get", "/t/{slug}/status"): "status_retrieve",
     ("get", "/t/{slug}/teams/"): "teams_list",
@@ -96,6 +97,7 @@ ERRORS = {
     "monitors_team_update": {"400", "401", "403", "404", "429"},
     "monitors_check": {"401", "403", "404", "429"},
     "monitors_uptime": {"400", "401", "404", "429"},
+    "monitors_breakdown": {"400", "401", "404", "429"},
     "monitors_incidents_create": {"400", "401", "403", "404", "409", "429"},
     "status_retrieve": {"404"},
     "teams_list": {"401", "404", "429"},
@@ -455,7 +457,7 @@ def documented(schema: dict[str, Any], method: str, path: str, status: str) -> A
 
 
 @pytest.mark.django_db
-def test_login_check_uptime_status_health_and_ready_answer_as_documented(
+def test_login_check_uptime_breakdown_status_health_and_ready_answer_as_documented(
     schema, anon, api, fake_check
 ):
     User.objects.create_user("owner@acme.example", password="a long passphrase")
@@ -468,6 +470,7 @@ def test_login_check_uptime_status_health_and_ready_answer_as_documented(
     )
     check = api.post(f"/monitors/{monitor.pk}/check/")
     uptime = api.get(f"/monitors/{monitor.pk}/uptime/?days=30")
+    breakdown = api.get(f"/monitors/{monitor.pk}/breakdown/?days=30&per=day")
     status = anon.get("/status")
     health = anon.get("/health")
     ready = anon.get("/ready")
@@ -476,6 +479,7 @@ def test_login_check_uptime_status_health_and_ready_answer_as_documented(
         (login, "post", "/login"),
         (check, "post", "/t/{slug}/monitors/{id}/check/"),
         (uptime, "get", "/t/{slug}/monitors/{id}/uptime/"),
+        (breakdown, "get", "/t/{slug}/monitors/{id}/breakdown/"),
         (status, "get", "/t/{slug}/status"),
         (health, "get", "/health"),
         (ready, "get", "/ready"),
@@ -627,6 +631,16 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         (client_for(reader).delete(f"/monitors/{monitor.pk}/"), "delete", one),
         (api.post(f"/monitors/{monitor.pk}/check/"), "post", one + "check/"),
         (api.get(f"/monitors/{monitor.pk}/uptime/?days=30"), "get", one + "uptime/"),
+        (
+            api.get(f"/monitors/{monitor.pk}/breakdown/?days=7&per=day"),
+            "get",
+            one + "breakdown/",
+        ),
+        (
+            api.get(f"/monitors/{monitor.pk}/breakdown/?per=week"),
+            "get",
+            one + "breakdown/",
+        ),
         (
             api.post(f"/monitors/{monitor.pk}/incidents/", {}, format="json"),
             "post",

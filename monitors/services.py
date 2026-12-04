@@ -37,7 +37,7 @@ from orgs.policy import Action, Actor
 from teams.errors import UnknownTeam
 from teams.services import given_team
 
-from . import alerting, incidents, status_page, uptime, verdict
+from . import alerting, breakdown, incidents, status_page, uptime, verdict
 from .checks import probe
 from .errors import (
     IncidentAlreadyOpen,
@@ -457,6 +457,15 @@ def get_uptime(
     """
     totals = uptime.totals(Q(monitor=monitor), days, now).get(monitor.pk)
     return {"days": days, **uptime.summarise(totals)}
+
+
+def get_breakdown(
+    monitor: Monitor, days: int, *, per_day: bool = False, now: datetime | None = None
+) -> dict[str, Any]:
+    """The monitor's checks over the last `days` days by outcome, status class and
+    code, and cause, with uptime and its p95s; with `per_day`, the same per UTC day.
+    `now` is injectable, as for get_uptime()."""
+    return breakdown.read(monitor, days, per_day, now or timezone.now())
 
 
 def open_incident_for(

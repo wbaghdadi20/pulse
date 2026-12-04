@@ -12,7 +12,7 @@ from orgs.policy import MAX_MAINTENANCE
 from orgs.serializers import MemberSerializer
 from teams.serializers import TeamSummarySerializer
 
-from . import ssrf
+from . import breakdown, ssrf
 from .models import (
     EXPECTABLE_CODES,
     MAX_EXPECTED_CODES,
@@ -362,6 +362,15 @@ class UptimeQuerySerializer(serializers.Serializer[Any]):
     days = serializers.ChoiceField(choices=UPTIME_WINDOWS_DAYS, default=7)
 
 
+PER_DAY = "day"
+
+
+class BreakdownQuerySerializer(UptimeQuerySerializer):
+    """Validates the query string of GET /monitors/<id>/breakdown/."""
+
+    per = serializers.ChoiceField(choices=[PER_DAY], required=False)
+
+
 # What the views answer as dicts, described for the OpenAPI schema. They shape
 # nothing; tests/core/test_openapi.py compares them with real answers.
 
@@ -417,6 +426,128 @@ class UptimeSerializer(serializers.Serializer[Any]):
         allow_null=True, help_text="null when there was no check."
     )
     checks = serializers.IntegerField(help_text="Every check, maintenance included.")
+
+
+# breakdown.read(). The keys of `outcomes`, `status_classes` and `errors` are fixed,
+# so each is an object with one integer property per key, named in get_fields().
+Fields = dict[str, serializers.Field[Any, Any, Any, Any]]
+
+
+class OutcomeCountsSerializer(serializers.Serializer[Any]):
+    """Checks per outcome."""
+
+    def get_fields(self) -> Fields:
+        return {outcome: serializers.IntegerField() for outcome in CheckOutcome.values}
+
+
+class StatusClassCountsSerializer(serializers.Serializer[Any]):
+    """Checks per status class, summed from the codes received: `1xx` is 100 to 199,
+    and so on to `5xx`; `other` is 600 to 999, codes the standard does not define,
+    always `down`. Every key is there, 0 included."""
+
+    def get_fields(self) -> Fields:
+        return {key: serializers.IntegerField() for key in breakdown.STATUS_CLASSES}
+
+
+class ErrorCountsSerializer(serializers.Serializer[Any]):
+    """Checks per cause of failure, by `error_type`. Every cause is there, 0
+    included."""
+
+    def get_fields(self) -> Fields:
+        return {cause: serializers.IntegerField() for cause in Check.ErrorType.values}
+
+
+class StatusCodeCountSerializer(serializers.Serializer[Any]):
+    """One status code received, whatever the outcome of its checks."""
+
+    code = serializers.IntegerField(min_value=100, max_value=999)
+    name = serializers.CharField(
+        allow_null=True,
+        help_text="Python's name for it (`http.HTTPStatus`), never the server's own "
+        "text. null for a code Python does not name, such as 520 or 999.",
+    )
+    checks = serializers.IntegerField()
+
+
+P95_PASSING_HELP = (
+    "Of the correct answers only, `up` and `degraded`: how fast the service answers, "
+    "without the timeouts. null when there was none."
+)
+
+
+class BreakdownLatencySerializer(serializers.Serializer[Any]):
+    """The 95th percentile of the latency, in ms: exact over 7 days, within 5% over
+    30 and 90, as uptime's."""
+
+    all = serializers.IntegerField(
+        allow_null=True, help_text="Of every check. null when there was none."
+    )
+    passing = serializers.IntegerField(allow_null=True, help_text=P95_PASSING_HELP)
+
+
+class BreakdownDayLatencySerializer(serializers.Serializer[Any]):
+    """The day's 95th percentile of the latency, in ms."""
+
+    passing = serializers.IntegerField(allow_null=True, help_text=P95_PASSING_HELP)
+
+
+class BreakdownDaySerializer(serializers.Serializer[Any]):
+    """One UTC day of the window."""
+
+    date = serializers.DateField()
+    checks = serializers.IntegerField()
+    outcomes = OutcomeCountsSerializer()
+    status_classes = StatusClassCountsSerializer()
+    p95_latency_ms = BreakdownDayLatencySerializer()
+
+
+class BreakdownSerializer(serializers.Serializer[Any]):
+    """The monitor's checks over the last `days` days, broken down."""
+
+    # Named in a dict: `from` is a Python keyword, `errors` a serializer's attribute.
+    def get_fields(self) -> Fields:
+        return {
+            "days": serializers.ChoiceField(choices=UPTIME_WINDOWS_DAYS),
+            "from": serializers.DateTimeField(
+                help_text="Where the window starts: `days` days before `to`. When "
+                "it is read from the hourly sums (over 30 and 90 days, once they "
+                "reach into the window), the top of that hour."
+            ),
+            "to": serializers.DateTimeField(help_text="When the answer was built."),
+            "checks": serializers.IntegerField(
+                help_text="Every check, maintenance included."
+            ),
+            "outcomes": OutcomeCountsSerializer(),
+            "uptime_percent": serializers.FloatField(
+                allow_null=True, help_text=UPTIME_HELP
+            ),
+            "maintenance_percent": serializers.FloatField(
+                allow_null=True, help_text=MAINTENANCE_HELP
+            ),
+            "slow_percent": serializers.FloatField(
+                allow_null=True,
+                help_text="The share of correct answers, `up` or `degraded`, that "
+                "were `degraded`: slower than the monitor's threshold. Maintenance "
+                "included. Two decimals. null when there was no correct answer; 0 "
+                "also when no threshold is set.",
+            ),
+            "status_classes": StatusClassCountsSerializer(),
+            "status_codes": StatusCodeCountSerializer(
+                many=True, help_text="The codes received, by code: only those seen."
+            ),
+            "no_response": serializers.IntegerField(
+                help_text="Checks that got no status code: no answer in time, DNS, "
+                "refused, blocked, TLS or another error."
+            ),
+            "errors": ErrorCountsSerializer(),
+            "p95_latency_ms": BreakdownLatencySerializer(),
+            "per_day": BreakdownDaySerializer(
+                many=True,
+                allow_null=True,
+                help_text="Every UTC day of the window, oldest first, days with no "
+                "check included. null unless `per=day` is asked for.",
+            ),
+        }
 
 
 class StatusIncidentSerializer(serializers.Serializer[Any]):

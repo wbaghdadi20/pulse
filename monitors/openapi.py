@@ -13,10 +13,14 @@ from drf_spectacular.utils import (
 from core import openapi
 from orgs.openapi import SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
 
+from .breakdown import STATUS_CLASSES
+from .models import Check
 from .serializers import (
     NOT_A_TEAM_FILTER,
+    PER_DAY,
     TEAM_FILTER,
     UPTIME_WINDOWS_DAYS,
+    BreakdownSerializer,
     CheckResultSerializer,
     IncidentSerializer,
     MonitorAfterPageSerializer,
@@ -471,6 +475,15 @@ monitors_check = extend_schema(
     ],
 )
 
+DAYS = OpenApiParameter(
+    "days",
+    int,
+    enum=UPTIME_WINDOWS_DAYS,
+    default=7,
+    description="The window: 7, 30 or 90 days, 7 unless given.",
+)
+OTHER_DAYS = {"days": ['"14" is not a valid choice.']}
+
 monitors_uptime = extend_schema(
     operation_id="monitors_uptime",
     summary="A monitor's uptime",
@@ -483,22 +496,10 @@ monitors_uptime = extend_schema(
         "the traffic of the service's users."
     ),
     tags=["monitors"],
-    parameters=[
-        *MONITOR_PARAMETERS,
-        OpenApiParameter(
-            "days",
-            int,
-            enum=UPTIME_WINDOWS_DAYS,
-            default=7,
-            description="The window: 7, 30 or 90 days, 7 unless given.",
-        ),
-    ],
+    parameters=[*MONITOR_PARAMETERS, DAYS],
     responses={
         200: UptimeSerializer,
-        400: openapi.field_errors(
-            "`days` is not 7, 30 or 90.",
-            other_days={"days": ['"14" is not a valid choice.']},
-        ),
+        400: openapi.field_errors("`days` is not 7, 30 or 90.", other_days=OTHER_DAYS),
         **MONITOR_ERRORS,
     },
     examples=[
@@ -512,6 +513,145 @@ monitors_uptime = extend_schema(
                 "maintenance_percent": 0.42,
                 "p95_latency_ms": 212,
                 "checks": 43200,
+            },
+        ),
+    ],
+)
+
+NO_CAUSE = dict.fromkeys(Check.ErrorType.values, 0)
+NO_CLASS = dict.fromkeys(STATUS_CLASSES, 0)
+
+
+def breakdown_day(
+    day: str, checks: int, degraded: int, failed: int, passing_p95: int
+) -> dict[str, Any]:
+    """A day of erp-login's week: every check answered 200, but the failed ones 503."""
+    return {
+        "date": day,
+        "checks": checks,
+        "outcomes": {
+            "up": checks - degraded - failed,
+            "degraded": degraded,
+            "down": failed,
+        },
+        "status_classes": {**NO_CLASS, "2xx": checks - failed, "5xx": failed},
+        "p95_latency_ms": {"passing": passing_p95},
+    }
+
+
+monitors_breakdown = extend_schema(
+    operation_id="monitors_breakdown",
+    summary="A monitor's checks, broken down",
+    description=(
+        "The monitor's checks over the last 7, 30 or 90 days, counted by outcome, "
+        "by status class and code, and by cause of failure, with its uptime, the "
+        "share run during maintenance, the share of correct answers that were "
+        "slow, and two p95 latencies; with `per=day`, the same per UTC day. Every "
+        "member reads it.\n\n"
+        "Over 7 days the checks themselves are counted, exactly. Over 30 and 90, "
+        "once the hourly sums reach into the window, they are read with the checks "
+        "not summed up yet: the window starts at the top of an hour (`from`), the "
+        "counts are still exact, and the p95s are within 5%. Hours summed up "
+        "before codes and causes were kept (only in development and load-test "
+        "databases) have no codes, causes or `passing` latencies: they count in "
+        "`checks`, `outcomes`, the percentages and `p95_latency_ms.all` only.\n\n"
+        "A code from 600 to 999 is counted under `other`. A code's name is "
+        "Python's, never the text the server sent with it.\n\n"
+        "Pulse's own requests, one every `interval_s`, from Pulse's host: not the "
+        "error rate or latency of the service's users."
+    ),
+    tags=["monitors"],
+    parameters=[
+        *MONITOR_PARAMETERS,
+        DAYS,
+        OpenApiParameter(
+            "per",
+            str,
+            enum=[PER_DAY],
+            description="`day`: `per_day` holds the counts of each UTC day; null "
+            "without it.",
+        ),
+    ],
+    responses={
+        200: BreakdownSerializer,
+        400: openapi.field_errors(
+            "`days` is not 7, 30 or 90, or `per` is not `day`.",
+            other_days=OTHER_DAYS,
+            other_per={"per": ['"week" is not a valid choice.']},
+        ),
+        **MONITOR_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "30 days",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "days": 30,
+                "from": "2026-11-01T10:00:00Z",
+                "to": "2026-12-01T10:20:31Z",
+                "checks": 43212,
+                "outcomes": {"up": 41990, "degraded": 820, "down": 402},
+                "uptime_percent": 99.07,
+                "maintenance_percent": 0.0,
+                "slow_percent": 1.92,
+                "status_classes": {
+                    **NO_CLASS,
+                    "2xx": 41010,
+                    "3xx": 1800,
+                    "4xx": 12,
+                    "5xx": 330,
+                },
+                "status_codes": [
+                    {"code": 200, "name": "OK", "checks": 41010},
+                    {"code": 301, "name": "Moved Permanently", "checks": 1800},
+                    {"code": 404, "name": "Not Found", "checks": 12},
+                    {"code": 502, "name": "Bad Gateway", "checks": 20},
+                    {"code": 503, "name": "Service Unavailable", "checks": 310},
+                ],
+                "no_response": 60,
+                "errors": {
+                    **NO_CAUSE,
+                    "wrong_status": 342,
+                    "timeout": 50,
+                    "dns": 8,
+                    "blocked": 2,
+                },
+                "p95_latency_ms": {"all": 640, "passing": 410},
+                "per_day": None,
+            },
+        ),
+        OpenApiExample(
+            "per day, over 7 days",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "days": 7,
+                "from": "2026-11-24T10:20:31Z",
+                "to": "2026-12-01T10:20:31Z",
+                "checks": 10080,
+                "outcomes": {"up": 9901, "degraded": 96, "down": 83},
+                "uptime_percent": 99.18,
+                "maintenance_percent": 0.0,
+                "slow_percent": 0.96,
+                "status_classes": {**NO_CLASS, "2xx": 9997, "5xx": 83},
+                "status_codes": [
+                    {"code": 200, "name": "OK", "checks": 9997},
+                    {"code": 503, "name": "Service Unavailable", "checks": 83},
+                ],
+                "no_response": 0,
+                "errors": {**NO_CAUSE, "wrong_status": 83},
+                "p95_latency_ms": {"all": 620, "passing": 560},
+                "per_day": [
+                    breakdown_day("2026-11-24", 820, 0, 0, 300),
+                    breakdown_day("2026-11-25", 1440, 2, 0, 310),
+                    breakdown_day("2026-11-26", 1440, 4, 3, 340),
+                    breakdown_day("2026-11-27", 1440, 9, 7, 420),
+                    breakdown_day("2026-11-28", 1440, 15, 12, 510),
+                    breakdown_day("2026-11-29", 1440, 22, 20, 580),
+                    breakdown_day("2026-11-30", 1440, 30, 29, 700),
+                    breakdown_day("2026-12-01", 620, 14, 12, 690),
+                ],
             },
         ),
     ],

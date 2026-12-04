@@ -3448,6 +3448,357 @@ paths:
                   summary: throttled
           description: Over the rate limit. `Retry-After` says in how many seconds
             to try again.
+  /t/{slug}/monitors/{id}/breakdown/:
+    get:
+      operationId: monitors_breakdown
+      description: |-
+        The monitor's checks over the last 7, 30 or 90 days, counted by outcome, by status class and code, and by cause of failure, with its uptime, the share run during maintenance, the share of correct answers that were slow, and two p95 latencies; with `per=day`, the same per UTC day. Every member reads it.
+
+        Over 7 days the checks themselves are counted, exactly. Over 30 and 90, once the hourly sums reach into the window, they are read with the checks not summed up yet: the window starts at the top of an hour (`from`), the counts are still exact, and the p95s are within 5%. Hours summed up before codes and causes were kept (only in development and load-test databases) have no codes, causes or `passing` latencies: they count in `checks`, `outcomes`, the percentages and `p95_latency_ms.all` only.
+
+        A code from 600 to 999 is counted under `other`. A code's name is Python's, never the text the server sent with it.
+
+        Pulse's own requests, one every `interval_s`, from Pulse's host: not the error rate or latency of the service's users.
+      summary: A monitor's checks, broken down
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      - in: query
+        name: days
+        schema:
+          type: integer
+          enum:
+          - 30
+          - 7
+          - 90
+          default: 7
+        description: 'The window: 7, 30 or 90 days, 7 unless given.'
+      - in: query
+        name: per
+        schema:
+          type: string
+          enum:
+          - day
+        description: '`day`: `per_day` holds the counts of each UTC day; null without
+          it.'
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Breakdown'
+              examples:
+                30Days:
+                  value:
+                    days: 30
+                    from: '2026-11-01T10:00:00Z'
+                    to: '2026-12-01T10:20:31Z'
+                    checks: 43212
+                    outcomes:
+                      up: 41990
+                      degraded: 820
+                      down: 402
+                    uptime_percent: 99.07
+                    maintenance_percent: 0.0
+                    slow_percent: 1.92
+                    status_classes:
+                      1xx: 0
+                      2xx: 41010
+                      3xx: 1800
+                      4xx: 12
+                      5xx: 330
+                      other: 0
+                    status_codes:
+                    - code: 200
+                      name: OK
+                      checks: 41010
+                    - code: 301
+                      name: Moved Permanently
+                      checks: 1800
+                    - code: 404
+                      name: Not Found
+                      checks: 12
+                    - code: 502
+                      name: Bad Gateway
+                      checks: 20
+                    - code: 503
+                      name: Service Unavailable
+                      checks: 310
+                    no_response: 60
+                    errors:
+                      timeout: 50
+                      connection_refused: 0
+                      dns: 8
+                      wrong_status: 342
+                      assertion_failed: 0
+                      blocked: 2
+                      error: 0
+                    p95_latency_ms:
+                      all: 640
+                      passing: 410
+                    per_day: null
+                  summary: 30 days
+                PerDay,Over7Days:
+                  value:
+                    days: 7
+                    from: '2026-11-24T10:20:31Z'
+                    to: '2026-12-01T10:20:31Z'
+                    checks: 10080
+                    outcomes:
+                      up: 9901
+                      degraded: 96
+                      down: 83
+                    uptime_percent: 99.18
+                    maintenance_percent: 0.0
+                    slow_percent: 0.96
+                    status_classes:
+                      1xx: 0
+                      2xx: 9997
+                      3xx: 0
+                      4xx: 0
+                      5xx: 83
+                      other: 0
+                    status_codes:
+                    - code: 200
+                      name: OK
+                      checks: 9997
+                    - code: 503
+                      name: Service Unavailable
+                      checks: 83
+                    no_response: 0
+                    errors:
+                      timeout: 0
+                      connection_refused: 0
+                      dns: 0
+                      wrong_status: 83
+                      assertion_failed: 0
+                      blocked: 0
+                      error: 0
+                    p95_latency_ms:
+                      all: 620
+                      passing: 560
+                    per_day:
+                    - date: '2026-11-24'
+                      checks: 820
+                      outcomes:
+                        up: 820
+                        degraded: 0
+                        down: 0
+                      status_classes:
+                        1xx: 0
+                        2xx: 820
+                        3xx: 0
+                        4xx: 0
+                        5xx: 0
+                        other: 0
+                      p95_latency_ms:
+                        passing: 300
+                    - date: '2026-11-25'
+                      checks: 1440
+                      outcomes:
+                        up: 1438
+                        degraded: 2
+                        down: 0
+                      status_classes:
+                        1xx: 0
+                        2xx: 1440
+                        3xx: 0
+                        4xx: 0
+                        5xx: 0
+                        other: 0
+                      p95_latency_ms:
+                        passing: 310
+                    - date: '2026-11-26'
+                      checks: 1440
+                      outcomes:
+                        up: 1433
+                        degraded: 4
+                        down: 3
+                      status_classes:
+                        1xx: 0
+                        2xx: 1437
+                        3xx: 0
+                        4xx: 0
+                        5xx: 3
+                        other: 0
+                      p95_latency_ms:
+                        passing: 340
+                    - date: '2026-11-27'
+                      checks: 1440
+                      outcomes:
+                        up: 1424
+                        degraded: 9
+                        down: 7
+                      status_classes:
+                        1xx: 0
+                        2xx: 1433
+                        3xx: 0
+                        4xx: 0
+                        5xx: 7
+                        other: 0
+                      p95_latency_ms:
+                        passing: 420
+                    - date: '2026-11-28'
+                      checks: 1440
+                      outcomes:
+                        up: 1413
+                        degraded: 15
+                        down: 12
+                      status_classes:
+                        1xx: 0
+                        2xx: 1428
+                        3xx: 0
+                        4xx: 0
+                        5xx: 12
+                        other: 0
+                      p95_latency_ms:
+                        passing: 510
+                    - date: '2026-11-29'
+                      checks: 1440
+                      outcomes:
+                        up: 1398
+                        degraded: 22
+                        down: 20
+                      status_classes:
+                        1xx: 0
+                        2xx: 1420
+                        3xx: 0
+                        4xx: 0
+                        5xx: 20
+                        other: 0
+                      p95_latency_ms:
+                        passing: 580
+                    - date: '2026-11-30'
+                      checks: 1440
+                      outcomes:
+                        up: 1381
+                        degraded: 30
+                        down: 29
+                      status_classes:
+                        1xx: 0
+                        2xx: 1411
+                        3xx: 0
+                        4xx: 0
+                        5xx: 29
+                        other: 0
+                      p95_latency_ms:
+                        passing: 700
+                    - date: '2026-12-01'
+                      checks: 620
+                      outcomes:
+                        up: 594
+                        degraded: 14
+                        down: 12
+                      status_classes:
+                        1xx: 0
+                        2xx: 608
+                        3xx: 0
+                        4xx: 0
+                        5xx: 12
+                        other: 0
+                      p95_latency_ms:
+                        passing: 690
+                  summary: per day, over 7 days
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                OtherDays:
+                  value:
+                    days:
+                    - '"14" is not a valid choice.'
+                  summary: other days
+                OtherPer:
+                  value:
+                    per:
+                    - '"week" is not a valid choice.'
+                  summary: other per
+          description: '`days` is not 7, 30 or 90, or `per` is not `day`.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
   /t/{slug}/monitors/{id}/incidents/:
     post:
       operationId: monitors_incidents_create
@@ -4356,6 +4707,134 @@ components:
       - admin
       - member
       type: string
+    Breakdown:
+      type: object
+      description: The monitor's checks over the last `days` days, broken down.
+      properties:
+        days:
+          $ref: '#/components/schemas/DaysEnum'
+        from:
+          type: string
+          format: date-time
+          description: 'Where the window starts: `days` days before `to`. When it
+            is read from the hourly sums (over 30 and 90 days, once they reach into
+            the window), the top of that hour.'
+        to:
+          type: string
+          format: date-time
+          description: When the answer was built.
+        checks:
+          type: integer
+          description: Every check, maintenance included.
+        outcomes:
+          $ref: '#/components/schemas/OutcomeCounts'
+        uptime_percent:
+          type: number
+          format: double
+          nullable: true
+          description: The share of checks that passed, `up` or `degraded`, of those
+            run outside maintenance. Two decimals. null when there was none.
+        maintenance_percent:
+          type: number
+          format: double
+          nullable: true
+          description: The share of checks run during maintenance, left out of `uptime_percent`.
+            Two decimals. null when there was no check.
+        slow_percent:
+          type: number
+          format: double
+          nullable: true
+          description: 'The share of correct answers, `up` or `degraded`, that were
+            `degraded`: slower than the monitor''s threshold. Maintenance included.
+            Two decimals. null when there was no correct answer; 0 also when no threshold
+            is set.'
+        status_classes:
+          $ref: '#/components/schemas/StatusClassCounts'
+        status_codes:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusCodeCount'
+          description: 'The codes received, by code: only those seen.'
+        no_response:
+          type: integer
+          description: 'Checks that got no status code: no answer in time, DNS, refused,
+            blocked, TLS or another error.'
+        errors:
+          $ref: '#/components/schemas/ErrorCounts'
+        p95_latency_ms:
+          $ref: '#/components/schemas/BreakdownLatency'
+        per_day:
+          type: array
+          items:
+            $ref: '#/components/schemas/BreakdownDay'
+          nullable: true
+          description: Every UTC day of the window, oldest first, days with no check
+            included. null unless `per=day` is asked for.
+      required:
+      - checks
+      - days
+      - errors
+      - from
+      - maintenance_percent
+      - no_response
+      - outcomes
+      - p95_latency_ms
+      - per_day
+      - slow_percent
+      - status_classes
+      - status_codes
+      - to
+      - uptime_percent
+    BreakdownDay:
+      type: object
+      description: One UTC day of the window.
+      properties:
+        date:
+          type: string
+          format: date
+        checks:
+          type: integer
+        outcomes:
+          $ref: '#/components/schemas/OutcomeCounts'
+        status_classes:
+          $ref: '#/components/schemas/StatusClassCounts'
+        p95_latency_ms:
+          $ref: '#/components/schemas/BreakdownDayLatency'
+      required:
+      - checks
+      - date
+      - outcomes
+      - p95_latency_ms
+      - status_classes
+    BreakdownDayLatency:
+      type: object
+      description: The day's 95th percentile of the latency, in ms.
+      properties:
+        passing:
+          type: integer
+          nullable: true
+          description: 'Of the correct answers only, `up` and `degraded`: how fast
+            the service answers, without the timeouts. null when there was none.'
+      required:
+      - passing
+    BreakdownLatency:
+      type: object
+      description: |-
+        The 95th percentile of the latency, in ms: exact over 7 days, within 5% over
+        30 and 90, as uptime's.
+      properties:
+        all:
+          type: integer
+          nullable: true
+          description: Of every check. null when there was none.
+        passing:
+          type: integer
+          nullable: true
+          description: 'Of the correct answers only, `up` and `degraded`: how fast
+            the service answers, without the timeouts. null when there was none.'
+      required:
+      - all
+      - passing
     CheckOutcomeEnum:
       enum:
       - up
@@ -4441,6 +4920,34 @@ components:
           type: string
       required:
       - detail
+    ErrorCounts:
+      type: object
+      description: |-
+        Checks per cause of failure, by `error_type`. Every cause is there, 0
+        included.
+      properties:
+        timeout:
+          type: integer
+        connection_refused:
+          type: integer
+        dns:
+          type: integer
+        wrong_status:
+          type: integer
+        assertion_failed:
+          type: integer
+        blocked:
+          type: integer
+        error:
+          type: integer
+      required:
+      - assertion_failed
+      - blocked
+      - connection_refused
+      - dns
+      - error
+      - timeout
+      - wrong_status
     ErrorTypeEnum:
       enum:
       - timeout
@@ -5176,6 +5683,20 @@ components:
       - next
       - previous
       - results
+    OutcomeCounts:
+      type: object
+      description: Checks per outcome.
+      properties:
+        up:
+          type: integer
+        degraded:
+          type: integer
+        down:
+          type: integer
+      required:
+      - degraded
+      - down
+      - up
     PasswordRequest:
       type: object
       description: The caller's password, typed again.
@@ -5461,6 +5982,32 @@ components:
       - up
       - down
       type: string
+    StatusClassCounts:
+      type: object
+      description: |-
+        Checks per status class, summed from the codes received: `1xx` is 100 to 199,
+        and so on to `5xx`; `other` is 600 to 999, codes the standard does not define,
+        always `down`. Every key is there, 0 included.
+      properties:
+        1xx:
+          type: integer
+        2xx:
+          type: integer
+        3xx:
+          type: integer
+        4xx:
+          type: integer
+        5xx:
+          type: integer
+        other:
+          type: integer
+      required:
+      - 1xx
+      - 2xx
+      - 3xx
+      - 4xx
+      - 5xx
+      - other
     StatusClassEnum:
       enum:
       - 2xx
@@ -5468,6 +6015,25 @@ components:
       - 4xx
       - 5xx
       type: string
+    StatusCodeCount:
+      type: object
+      description: One status code received, whatever the outcome of its checks.
+      properties:
+        code:
+          type: integer
+          maximum: 999
+          minimum: 100
+        name:
+          type: string
+          nullable: true
+          description: Python's name for it (`http.HTTPStatus`), never the server's
+            own text. null for a code Python does not name, such as 520 or 999.
+        checks:
+          type: integer
+      required:
+      - checks
+      - code
+      - name
     StatusIncident:
       type: object
       description: One of the monitor's latest incidents.
