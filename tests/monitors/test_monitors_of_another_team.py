@@ -33,6 +33,7 @@ BY_ID = [
     ("put", "monitor-team", {"team_id": None}),
     ("post", "monitor-check", None),
     ("get", "monitor-uptime", None),
+    ("get", "monitor-breakdown", None),
     ("post", "monitor-incidents", {"cause": "planted"}),
 ]
 READS = [(m, r, b) for m, r, b in BY_ID if m == "get"]

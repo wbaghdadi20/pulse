@@ -24,6 +24,8 @@ from orgs.permissions import current_actor
 
 from . import openapi, services, status_page
 from .serializers import (
+    PER_DAY,
+    BreakdownQuerySerializer,
     IncidentSerializer,
     MonitorCreateSerializer,
     MonitorListQuerySerializer,
@@ -136,6 +138,23 @@ class MonitorUptimeView(APIView):
         query = UptimeQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         return Response(services.get_uptime(monitor, query.validated_data["days"]))
+
+
+class MonitorBreakdownView(APIView):
+    """/monitors/<pk>/breakdown/?days=7|30|90&per=day"""
+
+    @openapi.monitors_breakdown
+    def get(self, request: Request, pk: int) -> Response:
+        monitor = services.get_monitor(pk, current_actor(request))
+        query = BreakdownQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        return Response(
+            services.get_breakdown(
+                monitor,
+                query.validated_data["days"],
+                per_day=query.validated_data.get("per") == PER_DAY,
+            )
+        )
 
 
 class MonitorIncidentListView(APIView):
