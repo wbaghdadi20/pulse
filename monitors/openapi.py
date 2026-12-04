@@ -138,10 +138,6 @@ CREATE_ERRORS = openapi.field_errors(
 )
 
 
-def refused(description: str) -> OpenApiResponse:
-    return openapi.coded_error(description, role_not_allowed=openapi.ROLE_NOT_ALLOWED)
-
-
 # Who may, from the role table (orgs/policy.py, docs/adr/0035).
 TEAM_OR_ABOVE = (
     "a lead or a member of the monitor's team, an admin or the owner; for a "
@@ -254,7 +250,7 @@ monitors_create = extend_schema(
     responses={
         201: MonitorSerializer,
         400: CREATE_ERRORS,
-        403: refused(
+        403: openapi.role_refused(
             "Your role may not create a monitor there, or not a public one. The "
             "body is checked first: an invalid one is a 400."
         ),
@@ -334,7 +330,7 @@ monitors_partial_update = extend_schema(
     responses={
         200: MonitorSerializer,
         400: FIELD_ERRORS,
-        403: refused(
+        403: openapi.role_refused(
             "Your role may not change this monitor, or not this way. The body is "
             "checked first: an invalid one is a 400."
         ),
@@ -380,7 +376,7 @@ monitors_destroy = extend_schema(
     parameters=MONITOR_PARAMETERS,
     responses={
         204: OpenApiResponse(description="Deleted. No body."),
-        403: refused("Your role may not delete this monitor."),
+        403: openapi.role_refused("Your role may not delete this monitor."),
         **MONITOR_ERRORS,
     },
 )
@@ -401,7 +397,7 @@ monitors_check = extend_schema(
     request=None,
     responses={
         200: CheckResultSerializer,
-        403: refused("Your role may not check this monitor now."),
+        403: openapi.role_refused("Your role may not check this monitor now."),
         **MONITOR_ERRORS,
     },
     examples=[
@@ -503,7 +499,7 @@ monitors_incidents_create = extend_schema(
                 "cause": ["Ensure this field has no more than 255 characters."]
             },
         ),
-        403: refused(
+        403: openapi.role_refused(
             "Your role may not open an incident on this monitor, or on a public "
             "one. The body is checked first: an invalid one is a 400."
         ),

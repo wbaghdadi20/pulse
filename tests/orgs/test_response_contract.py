@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from orgs.models import Membership
-from tests.conftest import create_monitor, membership_of, token_for
+from tests.conftest import create_monitor, create_team, membership_of, token_for
 
 pytestmark = pytest.mark.django_db
 
@@ -164,6 +164,18 @@ def test_what_is_not_there_and_an_invalid_body_come_before_the_role(reader_token
     )
 
     assert (missing.status_code, invalid.status_code) == (404, 400)
+
+
+def test_the_same_order_on_a_team(reader_token):
+    team = create_team()
+    client = caller(reader_token)
+
+    missing = client.patch("/t/acme/teams/999999/", {"name": "x"}, format="json")
+    invalid = client.patch(f"/t/acme/teams/{team.pk}/", {"name": ""}, format="json")
+    refused = client.patch(f"/t/acme/teams/{team.pk}/", {"name": "x"}, format="json")
+
+    assert (missing.status_code, invalid.status_code) == (404, 400)
+    assert refused.status_code == 403
 
 
 # The order

@@ -60,7 +60,10 @@ OPERATIONS = {
     ("post", "/t/{slug}/monitors/{id}/incidents/"): "monitors_incidents_create",
     ("get", "/t/{slug}/status"): "status_retrieve",
     ("get", "/t/{slug}/teams/"): "teams_list",
+    ("post", "/t/{slug}/teams/"): "teams_create",
     ("get", "/t/{slug}/teams/{id}/"): "teams_retrieve",
+    ("patch", "/t/{slug}/teams/{id}/"): "teams_partial_update",
+    ("delete", "/t/{slug}/teams/{id}/"): "teams_destroy",
 }
 # The errors each operation can answer, and nothing else: 405, 415 and 500 are in
 # the schema's description, once.
@@ -94,7 +97,10 @@ ERRORS = {
     "monitors_incidents_create": {"400", "401", "403", "404", "409", "429"},
     "status_retrieve": {"404"},
     "teams_list": {"401", "404", "429"},
+    "teams_create": {"400", "401", "403", "404", "409", "429"},
     "teams_retrieve": {"401", "404", "429"},
+    "teams_partial_update": {"400", "401", "403", "404", "409", "429"},
+    "teams_destroy": {"401", "403", "404", "409", "429"},
 }
 PUBLIC = {"health", "ready", "signup", "login", "token_refresh", "status_retrieve"}
 TAGS = {"accounts", "organizations", "monitors", "teams", "status", "health"}

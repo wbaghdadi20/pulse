@@ -119,9 +119,13 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("team-list", "get"): Case(200),
     ("team-list", "head"): Case(200),
     ("team-list", "options"): Case(200),
+    ("team-list", "post"): Case(201, {"name": "added"}),
     ("team-detail", "get"): Case(200),
     ("team-detail", "head"): Case(200),
     ("team-detail", "options"): Case(200),
+    ("team-detail", "patch"): Case(200, {"name": "renamed"}),
+    # acme-web is in the team: the member gets as far as the rule that keeps it.
+    ("team-detail", "delete"): Case(409),
     ("status-page", "get"): Case(200, public=True),
     ("status-page", "head"): Case(200, public=True),
     ("status-page", "options"): Case(204, public=True),
