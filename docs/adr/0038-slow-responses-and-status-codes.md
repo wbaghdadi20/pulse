@@ -1,11 +1,11 @@
 # 38. Slow responses open their own incident, and status codes are kept per hour
 
 - Status: accepted, 2026-12-02. Decided by the owner; open to the reviewer's
-  comments in this pull request. Built in part: "Status codes and causes kept
+  comments in this pull request. Built: "Status codes and causes kept
   per hour" (amendment of 2026-12-03, below, with the sizes measured) and "Status
   codes and outcomes through the API" (the second amendment of 2026-12-03, below,
-  with its cost measured). Not built: "Slow responses: a degraded state and its
-  own incident", which records what it builds there. The project owner decided on
+  with its cost measured) and "Slow responses: a degraded state and its own
+  incident" (the third amendment of 2026-12-03, below). The project owner decided on
   2026-12-02 that the public status page shows `degraded` and publishes a
   latency incident's cause (question Q7 of the design), and that codes from 600
   to 999 count under a class of their own, `other` (question Q4). A review of
@@ -447,3 +447,93 @@ uptime query reads 111 index pages. From disk each page is one more read.
   gain a key, which the release notes name. A new outcome (the deferred
   `invalid`, design 5.2) needs a count of its own in the hourly rows and in
   `breakdown.Counts` first.
+
+## Amended 2026-12-03: what "Slow responses: a degraded state and its own incident" built
+
+**Built**, as decided above, with the choices below.
+
+- `monitors.degraded_latency_ms` and `teams.degraded_latency_ms`, both null
+  (migrations `monitors.0024` and `teams.0002`: nullable columns and check
+  constraints, no row rewritten). No monitor is `degraded` until someone sets a
+  threshold. `ck_monitor_degraded_below_timeout` answers 400 on
+  `degraded_latency_ms`, "Must be below timeout_s × 1000 (5000).", also when a
+  `PATCH` lowers `timeout_s` under it; `ck_team_degraded_latency_range` and
+  `ck_incident_kind` back the serializers' own bounds and choices.
+- A team's default is set through `PATCH /t/<slug>/teams/<id>/` by its lead, an
+  admin or the owner (`CHANGE_TEAM`, unchanged), and team answers show it.
+  Creating a team takes a name only.
+- `monitors/thresholds.degraded_latency(monitor)` returns a `Threshold` (`ms`,
+  `source`) or `None`; monitor answers show it as `latency_threshold`. The
+  scheduled check loads the monitor with its team in one join, so a check still
+  takes 5 queries from the task (`tests/monitors/test_latency_incidents.py`).
+- `verdict.judge(observation, monitor, threshold_ms)`: an expected answer slower
+  than the threshold is `degraded`, `error_type` null.
+- `services.evaluate_incidents` returns what each rule did, by kind. The open
+  incidents of both kinds come with the query that already read the monitor's
+  window again; the last max(N, M) checks are read once for both rules. A check
+  is 4 queries in `check_monitor`, as before; in a window where no incident of
+  either kind is judged, 3, with no read of the last checks.
+- The status page's `State` (`up`, `degraded`, `maintenance`, `down`), picked
+  in the order decided above. The query of open incidents returns their kind, and the
+  query of public monitors their `maintenance_until`: still at most seven
+  queries. The live page draws `degraded` amber (`#9a6700`) and `maintenance`
+  blue (`#0969da`).
+- A latency incident's cause names the threshold in force at the check that
+  opens it; slow checks judged under an earlier threshold keep their outcome and
+  count in the run.
+- `GET /t/<slug>/monitors/?in_maintenance=true|false`; `POST
+  .../incidents/` takes `kind: latency`; the help texts of `state`, the
+  incident, `time_to_detect_s` and `time_to_resolve_s` say what the ticket asks.
+
+**Choices made while building, with what each gives and costs.**
+
+| Choice | Options | Chosen, and why |
+| --- | --- | --- |
+| Which open incident keeps a check in maintenance unmarked | (a) the availability incident only, as before; (b) an incident of either kind opened before the window | (a): the mark decides whether a check counts in uptime, and a `degraded` check counts as up whatever its mark, so a latency incident has nothing to protect there; (b) would count a slow deploy's failures against uptime. Cost: the one exception below |
+| What `evaluate_incidents` returns | (a) a dict of each kind's action, every kind present; (b) the availability action, as before; (c) nothing | (a): a caller and a test see what each rule did. Cost: its callers changed (tests only) |
+| When the latency rule runs | (a) while a threshold is set or a latency incident is open; (b) always | (a): with neither, the rule could only say nothing, and outside a window the checks are read for availability anyway, so it costs no query. Cost: none |
+| A check for `ck_incident_kind` in `migrate_all`'s preflight (ADR 0036) | (a) none; (b) a check, and the same refusal in the migration | (a): only a write from the shell could have stored another kind: the API's choices and the services wrote `availability` alone since ADR 0004. Cost: if such a row exists, `migrate_all` stops in its organization, Postgres naming `ck_incident_kind`, the organizations before it migrated; once the row is fixed, running it again goes on from there |
+| Undoing `monitors.0024` | (a) it also resolves the open latency incidents; (b) it leaves them | (a): the code before it judges no latency incident, so one left open would show its monitor `down` for good. Cost: they end without a `resolved` alert, and the worker must be stopped first, or a check under way can open one again (seen in a trial run): the README's rollback steps say so |
+| Where a threshold not below `timeout_s` × 1000 is refused | (a) the check constraint, mapped to a 400 by its name, as `ck_monitor_timeout_below_interval`; (b) the serializer, comparing with the stored `timeout_s` | (a): a `PATCH` of `timeout_s` alone and two `PATCH`es at once are caught too, by the same rule. Cost: the 400 comes after the other fields' checks, which the documentation says |
+| Where a team's default is accepted | (a) `PATCH` only, through its own serializer; (b) `POST /teams/` as well | (a): the design's table names `PATCH`; a team is created empty and its lead sets the default. Cost: an admin who wants both sends two requests |
+| The live page's first line with several states | (a) the count of each state that is not `up`, the worst first, coloured as the worst ("Of 4: 1 down, 1 degraded"); (b) the count of `down` only, as before | (a): a page with only slow monitors would otherwise say "All systems up". A state the page does not know is counted under its own name, uncoloured, so a value added later shows before the page learns it |
+
+**The one exception to "N slow checks made after the window".** While an
+availability incident opened before a window is open, the window's checks are
+not marked as in maintenance: they are real evidence of the service, and count
+in uptime (ADR 0037). For the same reason they count for latency too: with no
+latency incident open, the rule judges the checks after the newest marked one,
+and those are not marked. So after an outage that spanned a window, slow answers
+at the end of the window join those after it, and a latency incident can open
+fewer than N checks after the window: with N = 3 and M = 2, down three times,
+then in the window slow, down, slow, then after it slow (the outage resolves)
+and slow, which opens it two checks after the window. This is the one case
+where gap 1 of the design's 0.4 ("N failing checks in a row made after it")
+does not hold for latency; `tests/monitors/test_latency_incidents.py` pins it.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **As built: the mark alone decides** (chosen) | one meaning of the mark for uptime and both rules; no new column | a latency incident up to N − 1 checks early, only after an outage that spanned a window, on slow answers that were real |
+| A second flag per check, "made in a window", apart from the uptime mark | exact | a column and a write on `checks`, the busiest table, and the roll-up deciding which one to count |
+| A cut by time, at the window's `maintenance_started_at` and `maintenance_until` | no column | a window ended early by a `PATCH` to `null` leaves no end, so it fixes only windows that end by themselves |
+
+When to revisit: someone reports a latency incident opened early after an
+outage that spanned a window (its `opened_at` within N × `interval_s` of the
+window's end, with an availability incident resolved just before it): the
+second flag.
+
+**Measured**, by the tests: 4 queries per `check_monitor`, with a threshold
+from the team or with none, as before; 5 per scheduled check, the team joined to
+the monitor's read; the status page at most seven, its test unchanged.
+
+**When to revisit.**
+
+- A team default at or above many of its monitors' timeouts (from
+  `SELECT count(*) FROM monitors m JOIN teams t ON t.id = m.team_id WHERE
+  m.degraded_latency_ms IS NULL AND t.degraded_latency_ms >= m.timeout_s * 1000`
+  in a schema): such monitors are never `degraded`, silently. Answer the team's
+  `PATCH` with the monitors it cannot reach, or refuse it.
+- A third incident kind: the tripwire test fails; `_results` and `_cause` in
+  `monitors/services.py` become a table per kind instead of two branches.
+- People read the live page's colours only: the state's word is printed next to
+  each monitor; a legend when someone asks for one.

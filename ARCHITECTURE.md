@@ -12,8 +12,8 @@ Box notation: **name**, [type: technology], what it does. Arrow labels: what
 travels, [protocol].
 
 Sections headed **Planned** show a design that is decided and not built: roles
-in two scopes, managing teams and their people, signals beyond up and down, and
-limits read through one function with API keys ([ADRs 0034 to 0039](docs/adr/),
+in two scopes, managing teams and their people, and limits read through one
+function with API keys ([ADRs 0034 to 0039](docs/adr/),
 accepted on 2026-12-02; the whole design in
 [docs/design/teams-roles-and-signals.md](docs/design/teams-roles-and-signals.md)).
 In their diagrams a dashed border marks what is new. Everything outside them
@@ -22,7 +22,9 @@ team and contact, reading teams, creating, renaming and deleting them, moving
 a monitor between them, and a team's people (adding by email, changing a role,
 taking out, leaving) are built (ADR 0034), and so are a check's
 outcome, the checks run during maintenance and the expected status as classes
-and codes (ADR 0037), the three
+and codes (ADR 0037), slow answers judged `degraded` against a threshold, the
+`latency` incident they open, the status page's `degraded` and `maintenance`
+states and the counts per code and cause (ADR 0038), the three
 organization roles, the role table of `orgs/policy.py`, every member reading
 every monitor and every change to a monitor held to the caller's roles (ADRs
 0035 and 0036), with the maintenance limits.
@@ -91,11 +93,11 @@ planned is marked.
 ```mermaid
 flowchart TB
     admins["<b>Owner and admins</b><br/>[Person]<br/>Every monitor of the organization;<br/>create and delete teams, move monitors,<br/>make leads, put anyone in a team;<br/>invite people, only the owner makes admins"]
-    lead["<b>Team lead</b><br/>[Person]<br/>Publishes and deletes the team's monitors,<br/>maintenance beyond 24 hours, renames<br/>the team, puts members in it and takes<br/>them out. Planned: the team's defaults,<br/>monitors' contact and destinations"]
+    lead["<b>Team lead</b><br/>[Person]<br/>Publishes and deletes the team's monitors,<br/>maintenance beyond 24 hours, renames<br/>the team and sets its slow-response<br/>default, puts members in it and takes<br/>them out. Planned: monitors' contact<br/>and destinations"]
     member["<b>Team member</b><br/>[Person]<br/>Creates and changes the team's monitors,<br/>checks now, maintenance up to<br/>24 hours from the window's start;<br/>leaves the team"]
     reader["<b>Member in no team</b><br/>[Person]<br/>Reads every monitor<br/>of the organization, changes none"]
     visitor["<b>Visitor</b><br/>[Person]<br/>Reads the public status page"]
-    pulse["<b>Pulse</b><br/>[Software system]<br/>Teams own monitors. Each check judged<br/>and stored up or down, maintenance left<br/>out of uptime; status codes and causes<br/>counted per hour and read back by outcome,<br/>class, code and cause. Planned: degraded, and<br/>a run of slow answers opens a latency incident"]
+    pulse["<b>Pulse</b><br/>[Software system]<br/>Teams own monitors. Each check judged<br/>and stored up, degraded (slower than its<br/>threshold) or down, maintenance left out<br/>of uptime; a run of failures opens an availability<br/>incident, a run of slow answers a latency one;<br/>status codes and causes counted per hour<br/>and read back by outcome, class, code and cause"]
     targets["<b>Monitored services</b><br/>[External systems]"]
     receiver["<b>Alert receiver</b><br/>[External system]"]
 
@@ -103,7 +105,7 @@ flowchart TB
     lead -- "their team's people and monitors<br/>[JSON over HTTP, bearer token]" --> pulse
     member -- "reads all; changes their team's monitors<br/>[JSON over HTTP, bearer token]" --> pulse
     reader -- "reads the organization and every monitor<br/>[JSON over HTTP, bearer token]" --> pulse
-    visitor -- "GET /t/{slug}/status: up, degraded or down<br/>[JSON over HTTP]" --> pulse
+    visitor -- "GET /t/{slug}/status: up, degraded,<br/>maintenance or down [JSON over HTTP]" --> pulse
     pulse -- "checks<br/>[HTTP GET or HEAD]" --> targets
     pulse -- "availability and latency incidents<br/>[signed webhook, HTTP POST]" --> receiver
 
@@ -136,7 +138,7 @@ flowchart TB
     subgraph pulse ["Pulse"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page"]
         beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC<br/>and delete_old_account_events at 03:05"]
-        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>incidents, alerts. The tick visits every one;<br/>the session cleanup runs in public"]
+        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The tick visits every one;<br/>the session cleanup runs in public"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships<br/>tenant_template, and one schema per<br/>organization: monitors, checks, incidents, alerts")]
         backup["<b>backup</b><br/>[Container: Python, pg_dump 16]<br/>Dumps the whole database at 02:00 UTC,<br/>keeps a week of dumps in its own volume;<br/>the restores run in it"]
@@ -194,19 +196,17 @@ flowchart TB
 
     subgraph pulse ["Pulse: the planned changes only"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: API keys counted per key and per<br/>organization, limits read from limits_of"]
-        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Planned: judges a slow answer degraded;<br/>opens availability and latency incidents"]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>Planned: public: memberships with the roles<br/>owner, admin and member, an organization's<br/>limits. Each organization's schema:<br/>api_keys")]
     end
 
     people -- "REST calls with a bearer token<br/>[JSON over HTTP, host port 8100]" --> api
     api -- "the caller's membership, then their<br/>team roles when a change needs them<br/>[SQL, psycopg]" --> postgres
-    worker -- "latency incidents and<br/>their alerts [SQL, psycopg]" --> postgres
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
     classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
     classDef store fill:#438dd5,stroke:#2e6295,color:#ffffff
     class people person
-    class api,worker container
+    class api container
     class postgres store
 ```
 
@@ -382,13 +382,14 @@ flowchart TB
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
-        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor, evaluate_incidents (around<br/>maintenance windows too), uptime,<br/>the breakdown, open and resolve"]
+        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor, evaluate_incidents (one rule<br/>per kind, around maintenance windows too),<br/>uptime, the breakdown, open and resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; teams_of a person;<br/>create_team, change_team; under the<br/>organization's lock, then the team's row:<br/>delete_team, add_team_member,<br/>change_team_member, remove_team_member"]
         ssrf["<b>monitors/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address, return the one to call"]
-        statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most seven<br/>queries from public monitors, cache it, invalidate it"]
+        statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most seven<br/>queries from public monitors, each up,<br/>degraded, maintenance or down; cache it,<br/>invalidate it"]
+        thresholds["<b>monitors/thresholds.py</b><br/>degraded_latency: the slow-response<br/>threshold, the monitor's or else its team's"]
         uptime["<b>monitors/uptime.py</b><br/>The uptime, maintenance share<br/>and p95 aggregates; Window: where<br/>the last 7, 30 or 90 days are read from"]
         breakdown["<b>monitors/breakdown.py</b><br/>A monitor's checks by outcome, status<br/>class and code, and cause, over the<br/>window uptime reads; per UTC day"]
-        verdict["<b>monitors/verdict.py</b><br/>[Pure function]<br/>judge: up or down, and the cause;<br/>during_maintenance: the check's mark"]
+        verdict["<b>monitors/verdict.py</b><br/>[Pure function]<br/>judge: up, degraded or down, and the cause;<br/>during_maintenance: the check's mark"]
         incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide: open, resolve or nothing"]
         alerting["<b>monitors/alerting.py</b><br/>Record an alert, sign it, deliver it,<br/>retry policy"]
         checks["<b>monitors/checks.py</b><br/>probe: one HTTP call with a deadline,<br/>what came back as an Observation,<br/>no verdict"]
@@ -397,8 +398,8 @@ flowchart TB
     subgraph infra ["Infrastructure"]
         accmodels["<b>accounts/models.py</b><br/>[Django ORM, argon2]<br/>User: email and password hash;<br/>Session, RefreshToken, AccountEvent"]
         orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization (objects.active(): those<br/>that can be served), Membership, Invite,<br/>in public"]
-        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, Incident,<br/>Alert, in each organization's schema"]
-        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team, TeamMember (a membership id<br/>and a role), in each organization's schema"]
+        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, Incident<br/>(availability or latency), Alert,<br/>in each organization's schema"]
+        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team (with its slow-response default),<br/>TeamMember (a membership id and a role),<br/>in each organization's schema"]
         clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>probe_client, webhook_client,<br/>redis_client"]
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
         cache["<b>Django cache framework</b><br/>[Redis backend]"]
@@ -473,6 +474,7 @@ flowchart TB
     tasks --> alerting
     tasks --> locks
     services --> checks
+    services --> thresholds
     services --> verdict
     services --> incidents
     services --> alerting
@@ -503,7 +505,7 @@ flowchart TB
 | Views and tasks hold no business rules                      | both call `services`; "check now" and the scheduler share `check_monitor` |
 | `services` knows nothing about HTTP status codes            | it raises domain errors; `core/exception_handler.py` maps them |
 | `incidents.decide` has no I/O                               | it takes a list of booleans and returns an enum      |
-| `verdict.judge` has no I/O                                  | it takes the observation and the monitor, and returns the outcome and its cause; `tests/monitors/test_verdict.py` is a table with no database |
+| `verdict.judge` has no I/O                                  | it takes the observation, the monitor and its threshold, and returns the outcome and its cause; the threshold is resolved by `thresholds.degraded_latency` from the monitor already loaded with its team; `tests/monitors/test_verdict.py` is a table with no database |
 | Rules that two requests could break at once live in Postgres | named constraints; `violated_constraint` reads which one fired |
 | Every endpoint needs a token unless it says otherwise       | `IsAuthenticated` is DRF's default; only a `PublicAPIView` subclass is open, and a test holds the list |
 | A request sees one organization's rows, and only as its member | the middleware sets the schema from `/t/<slug>/`; `IsMember` answers 404 to anyone without an active membership there |
@@ -549,17 +551,11 @@ flowchart TB
         policy["<b>orgs/policy.py</b><br/>The role table in two scopes, organization<br/>and team; Actor, allows, require.<br/>RoleNotAllowed is a 403. Every<br/>monitor write is checked by it"]
         members["<b>orgs/members.py</b><br/>Memberships: active_membership,<br/>require_active_member,<br/>active_member_with_email"]
         teamservices["<b>teams/services.py</b><br/>Teams; adding a member by email,<br/>changing a role, removing, leaving"]
-        services["<b>monitors/services.py</b><br/>Every write service checks its action.<br/>Planned: evaluate_incidents runs two rules"]
-        verdict["<b>monitors/verdict.py</b><br/>[Pure function]<br/>judge. Planned: degraded against<br/>the threshold"]
-        thresholds["<b>monitors/thresholds.py</b><br/>Planned: the slow-response threshold,<br/>the monitor's or else its team's"]
-        incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide, unchanged, called once per kind"]
-        retention["<b>monitors/retention.py</b><br/>The hourly roll-up: outcomes, codes,<br/>causes and latency buckets per hour"]
-        statuspage["<b>monitors/status_page.py</b><br/>Planned: a degraded state while<br/>a latency incident is open"]
+        services["<b>monitors/services.py</b><br/>Every write service checks its action"]
     end
 
     subgraph infra ["Infrastructure"]
-        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team, TeamMember, in each<br/>organization's schema. Planned:<br/>a team's latency default"]
-        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Planned: Incident kind latency"]
+        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team, TeamMember, in each<br/>organization's schema"]
     end
 
     teamviews --> policy
@@ -568,17 +564,6 @@ flowchart TB
     teamservices -- "an active member,<br/>under the organization's lock" --> members
     teamservices --> teammodels
     services --> policy
-    services --> thresholds
-    services --> verdict
-    services --> incidents
-    services --> models
-    services -. "invalidate after commit" .-> statuspage
-    thresholds --> models
-    retention --> models
-    models -- "a monitor's team" --> teammodels
-
-    classDef planned stroke:#d97706,stroke-width:3px,stroke-dasharray: 6 4
-    class thresholds planned
 ```
 
 | Rule (planned, except where it says built)                   | Kept by                                              |
@@ -586,7 +571,6 @@ flowchart TB
 | Only `orgs/policy.py` decides by role (built)                | one mapping per scope; `tests/orgs/test_policy.py` writes the table out again, one test per cell; a test fails for an action without a scope |
 | A change reaches a monitor only after its own action is checked (built) | every write service (`update_monitor`, `delete_monitor`, `check_monitor_now`, `open_incident_by_hand`, `create_monitor`, `move_monitor`; and the team services, `create_team`, `change_team`, `delete_team`, `add_team_member`, `change_team_member`, `remove_team_member`) takes the actor and calls `policy.require` for its action before writing; the tenancy test's member in no team gets 403 on every unsafe method of every route under `/t/<slug>/` but a written list; `tests/orgs/test_route_actions.py`, built from the map of routes to actions, catches a wrong action |
 | A team action checked without its team fails closed (built)  | `require` then falls back to the organization table: for a member, a 403 |
-| `verdict.judge` still has no I/O                             | it takes the threshold as well, resolved by `thresholds.degraded_latency` from the monitor already loaded with its team |
 | A team membership's membership id is an active member here   | `teams.services.add_team_member` finds the person among the active members under the organization's row lock (built); removal from the organization will delete the person's team rows in the same transaction; `team_member_problems()` after every test of `tests/teams/test_team_members.py` and `test_team_member_races.py` (built), and of every lifecycle test |
 | A monitor in no team is changed by the owner and admins only (built) | every action on it is checked with no team, so the organization table decides; the per-role test includes such a monitor |
 
@@ -695,6 +679,7 @@ erDiagram
     TEAM {
         bigint id PK
         varchar name "unique ignoring case, trimmed"
+        int degraded_latency_ms "nullable: its monitors' slow-response default"
         timestamptz created_at
     }
     TEAM_MEMBER {
@@ -717,6 +702,7 @@ erDiagram
         smallint expected_status_codes "array of 200 to 599, at most 20"
         smallint timeout_s "1 to 30, less than interval_s"
         int interval_s "10 to 86400, a day"
+        int degraded_latency_ms "nullable: the team's; below timeout_s x 1000"
         jsonb assertions "nullable"
         timestamptz created_at
         timestamptz last_checked_at "nullable"
@@ -752,7 +738,7 @@ erDiagram
     INCIDENT {
         bigint id PK
         bigint monitor_id FK
-        varchar kind "availability"
+        varchar kind "availability or latency"
         timestamptz opened_at
         timestamptz resolved_at "null while open"
         varchar cause
@@ -782,10 +768,12 @@ erDiagram
 | `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
 | `monitors`  | `ck_monitor_timeout_below_interval` check `timeout_s < interval_s`           | `timeout_s` is below `interval_s`, also when two PATCHes each send one of them |
 | `monitors`  | `ck_monitor_interval_at_most_day` check `interval_s <= 86400`                | no writer stores an interval above a day, the shell and seeds included; the API's validator answers 400 first |
+| `monitors`  | `ck_monitor_degraded_below_timeout` check `degraded_latency_ms` null, or from 1 to below `timeout_s * 1000` | a threshold an answer can cross before it is a timeout, also when two PATCHes each send one of the two; a 400 on `degraded_latency_ms` |
 | `monitors`  | `ck_monitor_status_classes_valid` check classes contained in `2xx` to `5xx`; `ck_monitor_status_codes_valid` check codes contained in 200 to 599, at most 20; both one-dimensional; `ck_monitor_expects_a_status` check at least one class or code | no writer stores an expectation no answer can meet, a 1xx included; the serializer answers 400 first |
 | `monitors`  | index on `(contact_id)`, and no foreign key: it would cross schemas          | "the monitors whose contact I am"; `require_active_member` stands in for the constraint |
 | `monitors`  | `monitors_team_id_idx` on `(team_id)`; foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, `PROTECT` | `?team=<id>` and `?team=none` (Postgres indexes nulls); a team with monitors is not deleted |
 | `teams`     | `uq_team_name` unique index on `lower(name)`; `ck_team_name_trimmed` check: not empty, no whitespace at either end (`name !~ '^\s\|\s$'`) | "ERP" and "erp" are one team, in every organization (a clone keeps an index's name); the list's order |
+| `teams`     | `ck_team_degraded_latency_range` check null or 1 to 29,999                   | a team default no writer can set out of range; the serializer answers 400 first |
 | `team_members` | `uq_team_member` unique `(team_id, membership_id)`; `ck_team_member_role` check `lead` or `member`; `team_members_membership_idx` on `(membership_id)` | one role per person per team, and the index behind a team's roster; a person's teams, when removing them |
 | `monitors`  | index on `(next_check_at)`                                                   | "which monitors are due" every 10 s            |
 | `checks`    | `checks_monitor_checked_outcome` on `(monitor_id, checked_at)`, carrying `outcome`, `latency_ms` and `during_maintenance` | the uptime query (answered from the index alone), "last N checks", the status page |
@@ -793,6 +781,7 @@ erDiagram
 | `check_hours` | `uq_check_hour_monitor_hour` unique `(monitor_id, hour)`                   | summing an hour up twice replaces its row; also the index behind a monitor's hours |
 | `check_hours` | index on `(hour)`                                                          | "how far has the roll-up got": the newest hour |
 | `incidents` | `uq_one_open_incident_per_kind` unique `(monitor_id, kind)` where `resolved_at IS NULL` | at most one open incident per monitor and kind |
+| `incidents` | `ck_incident_kind` check `availability` or `latency`                         | no writer stores a kind no rule judges          |
 | `alerts`    | `uq_alert_incident_kind` unique `(incident_id, kind)`                        | one alert per incident event, however often it is queued |
 
 Nothing in `public` reaches into a tenant schema: deleting a user deletes their
@@ -811,39 +800,10 @@ for a week and its hour's sums for 91 days, so `checks` and `check_hours` depend
 the number of monitors and not on how long Pulse has run
 ([ADR 0024](docs/adr/0024-check-retention.md)).
 
-### Planned: the data model (ADRs 0034, 0035, 0037 and 0038)
+### Existing rows, as the teams and signals work migrated them (ADRs 0034, 0037 and 0038)
 
-Only the new tables and the columns that change; everything else stays as
-drawn above, `teams`, `team_members` and a monitor's `team_id` and `contact_id`
-included, which are built.
-
-```mermaid
-erDiagram
-    TEAM |o--o{ MONITOR : "owns, or none"
-    MONITOR ||--o{ INCIDENT : "has"
-
-    TEAM {
-        bigint id PK
-        int degraded_latency_ms "nullable: the team's slow-response default"
-    }
-    MONITOR {
-        bigint id PK
-        int degraded_latency_ms "nullable: the team's"
-    }
-    INCIDENT {
-        bigint id PK
-        varchar kind "availability or latency"
-    }
-```
-
-| Table          | Index or constraint (planned)                                                  | Serves                                         |
-| -------------- | ------------------------------------------------------------------------------ | ---------------------------------------------- |
-| `teams`        | `ck_team_degraded_latency_range` (1 to 29,999)                                 | a team default no writer can set out of range  |
-| `monitors`     | `ck_monitor_degraded_below_timeout`                                            | a threshold below `timeout_s` × 1,000          |
-| `incidents`    | `ck_incident_kind`                                                             | `availability` or `latency`, nothing else      |
-
-Existing rows (ADR 0037; ADR 0034's step is built: every monitor was left in no
-team with its contact, the assignee renamed). Built (ADR 0037, amended
+ADR 0034's step: every monitor was left in no team with its contact, the
+assignee renamed. Built (ADR 0037, amended
 2026-12-03): a monitor's `expected_status` X became the code list `[X]` with no
 class, so the same answers pass; new monitors expect `2xx`. `migrate_all`
 refuses to migrate any schema while a monitor of any organization expects a
@@ -855,7 +815,8 @@ kept, `during_maintenance` is false for them (past windows were never
 recorded), and the hourly counts of `degraded` and maintenance are 0 for hours
 rolled up before. Built (ADR 0038, amended 2026-12-03): hours rolled up before
 the counts per code and cause existed have `{}` for them and for the latencies of
-correct answers. The steps, and how each splits into two releases on
+correct answers, and every monitor and team starts with no slow-response
+threshold, so no check is `degraded` until someone sets one. The steps, and how each splits into two releases on
 production data, are in the design, 3.7.
 
 ## Flows
@@ -1045,17 +1006,17 @@ sequenceDiagram
         T-->>P: response, or timeout, refused
     end
     P-->>S: an Observation, never an exception
-    S->>J: judge(observation, monitor)
-    J-->>S: up or down, and the cause
-    S->>DB: SELECT the monitor's window again, with its open availability incident
-    Note over S,J: verdict.during_maintenance: in a window, and no incident<br/>open since before it, the check is marked
+    S->>J: judge(observation, monitor, its threshold)
+    J-->>S: up, degraded or down, and the cause
+    S->>DB: SELECT the monitor's window again, with its open incidents of both kinds
+    Note over S,J: verdict.during_maintenance: in a window, and no availability<br/>incident open since before it, the check is marked
     S->>DB: INSERT check with its outcome and mark
     S->>DB: UPDATE monitor SET last_checked_at
-    alt in a window, and no incident open since before it
+    alt in a window, and no incident of either kind open since before it
         Note over S: nothing opens or resolves
     else otherwise
         S->>DB: SELECT last max(N, M) checks
-        Note over S: no incident open: only those after the newest marked one.<br/>incidents.decide returns OPEN, RESOLVE or NOTHING
+        Note over S: once per kind (latency: with a threshold or one open, down checks left out).<br/>None of that kind open: only those after the newest marked one.<br/>incidents.decide returns OPEN, RESOLVE or NOTHING
         opt decide returned OPEN
             S->>DB: BEGIN, INSERT incident, INSERT alert, COMMIT
             S->>R: after commit, queue send_alert(alert_id)
@@ -1334,7 +1295,7 @@ locks are held: 403. Removal from the organization ("Remove, leave, rejoin,
 deactivate") will take the organization's row first too, so it never interleaves
 with an add. Leaving needs no action: the caller's own place.
 
-### A check judged (ADR 0037)
+### A check judged (ADRs 0037 and 0038)
 
 The probe only observes; `verdict.judge`, a pure function, decides, and the
 outcome is stored with the check. Check now and the scheduled check both go
@@ -1351,17 +1312,20 @@ flowchart TD
     E -- no --> DOWN
     D -- no --> F{"code listed, or<br/>its class listed?"}
     F -- no --> DOWN
-    E -- yes --> UP["up"]
-    F -- yes --> UP
+    E -- yes --> S{"slower than<br/>its threshold?"}
+    F -- yes --> S
+    S -- "yes" --> DEGRADED["degraded"]
+    S -- "no, or no threshold" --> UP["up"]
 ```
 
 An answer that came after `timeout_s` is `down` with `timeout`, its status code
 kept. A code passes when it is in the monitor's `expected_status_codes`, or its
-class (`f"{code // 100}xx"`) is in `expected_status_classes`. Planned: an answer
-that passed is `degraded` when a slow-response threshold is set and `latency_ms`
-is above it (ADR 0038).
+class (`f"{code // 100}xx"`) is in `expected_status_classes`. An answer that
+passed is `degraded` when its `latency_ms` is above the threshold that
+`thresholds.degraded_latency` resolves: the monitor's `degraded_latency_ms`, else
+its team's.
 
-### Planned: a run of slow answers (ADR 0038)
+### A run of slow answers (ADR 0038)
 
 The threshold is the monitor's `degraded_latency_ms`, else its team's; with
 neither, no check is `degraded`. Three slow answers in a row from a monitor of
@@ -1376,23 +1340,25 @@ sequenceDiagram
     participant R1 as Redis db 1
 
     R0->>W: run_check(41), in the header's schema
-    W->>DB: SELECT monitor 41 with its team
+    W->>DB: SELECT monitor 41 joined with its team
     W->>T: GET to the judged address
     T-->>W: 200 after 1,200 ms
     Note over W: judge: 200 is in 2xx, as expected. Threshold 800 ms from the team, 1,200 ms is above it: degraded
+    W->>DB: SELECT its maintenance window again, with the open incidents of both kinds: none
     W->>DB: INSERT check, outcome degraded, then UPDATE last_checked_at
     W->>DB: SELECT the last max(N, M) checks: degraded, degraded, degraded
-    W->>DB: SELECT the open incidents of both kinds: none
     Note over W: availability: none is down, decide says nothing. Latency: no down check to leave out, three slow in a row, decide says OPEN
     W->>DB: one transaction: INSERT incident, kind latency, INSERT alert opened
     W->>R1: after commit, drop the cached status page
     W->>R0: after commit, send_alert(alert id)
 ```
 
-Still two queries to judge incidents, as today: one window serves both rules,
-and one query finds the open incidents of both kinds. The webhook that
-`send_alert` delivers carries `incident_kind: latency`. The status page now shows
-this monitor `degraded`; two fast answers in a row resolve the incident.
+Two queries to judge incidents, as before latency existed: one query finds the
+open incidents of both kinds with the window, and one read of the last checks
+serves both rules. The webhook that `send_alert` delivers carries
+`incident_kind: latency` and the cause "3 checks in a row slower than 800 ms
+(team default)". The status page now shows this monitor `degraded`; two fast
+answers in a row resolve the incident.
 
 ## State machines
 
@@ -1415,11 +1381,11 @@ With no incident open, the machine reads only the checks after the newest one
 run during maintenance, so after a window it takes N failures made after it
 (ADR 0037, ADR 0004's amendment of 2026-12-02).
 
-### Planned: a second kind, `latency` (ADR 0038)
+### The second kind, `latency` (ADR 0038)
 
-The machine above becomes the `availability` kind: a failed check is a `down`
-one, already. A second machine runs beside it on the same checks, for each monitor
-with a slow-response threshold:
+The machine above is the `availability` kind: a failed check is a `down` one. A
+second machine runs beside it on the same checks, for each monitor with a
+slow-response threshold or an open latency incident:
 
 ```mermaid
 stateDiagram-v2
@@ -1439,19 +1405,20 @@ Maintenance acts on the latency kind as on availability above.
 
 The state a public monitor shows on the status page:
 
-| Open incidents                     | Today  | Planned    |
-| ---------------------------------- | ------ | ---------- |
-| an `availability` one              | `down` | `down`     |
-| a `latency` one only               | (none) | `degraded`, with the latency incident's cause, on the public page too |
-| none, during maintenance           | `up`   | `maintenance` (ADR 0038) |
-| none                               | `up`   | `up`       |
+| Open incidents                     | `state`    |
+| ---------------------------------- | ---------- |
+| an `availability` one              | `down`     |
+| a `latency` one only               | `degraded`, with the latency incident's cause, on the public page too |
+| none, during maintenance           | `maintenance` |
+| none                               | `up`       |
 
 An open incident wins over maintenance: an outage that began before the window
-is still an outage. Built already: checks run during maintenance are stored with
+is still an outage. Checks run during maintenance are stored with
 `during_maintenance` and left out of uptime, with `maintenance_percent` next to
 it on the page, except while an availability incident opened before the window
 is open, for the same reason
-([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)). Built too: the
+([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)); a latency
+incident does not change which checks are marked. The
 page lists only the incidents opened since a monitor was last made public, so a cause typed
 while it was private never appears ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)). The later
 "`unknown` state" ticket adds `unknown`, for a monitor not checked when it
@@ -1627,12 +1594,12 @@ table after them lists every record.
 | [0001](docs/adr/0001-shared-http-clients.md) | One shared HTTP client per process, keep-alive off for checks |
 | [0002](docs/adr/0002-layering.md) | Thin views and tasks over a service layer, the ORM as the repository |
 | [0003](docs/adr/0003-database-enforced-rules.md) | Rules that can race are enforced by Postgres constraints |
-| [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect; amended: incidents around maintenance windows (ADR 0037); a change accepted, planned, ADR 0038 |
+| [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect; amended: incidents around maintenance windows (ADR 0037); amended: a second kind, `latency`, by the same `decide()` (ADR 0038) |
 | [0005](docs/adr/0005-scheduling.md) | Celery with Redis, one beat tick that queues what is due |
 | [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery; amended: repeats told apart by `organization_id`, for now |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
 | [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis |
-| [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes |
+| [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes; amended: a window that ends by itself shows `maintenance` up to one TTL longer |
 | [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037) |
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset |
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor |
@@ -1648,7 +1615,7 @@ table after them lists every record.
 | [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index; amended: the index carries the outcome and the maintenance mark, swapped concurrently (ADR 0037) |
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code |
 | [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; amended: an hour counts outcomes and checks run during maintenance (ADR 0037); amended: each deletion is one statement; amended: an hour keeps status codes, causes and the latencies of correct answers (ADR 0038) |
-| [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed; a change accepted, planned, ADR 0038 |
+| [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed; amended: `degraded` amber and `maintenance` blue, and a first line that counts each state (ADR 0038) |
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034) |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
@@ -1659,8 +1626,8 @@ table after them lists every record.
 | [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams; amended 2026-12-03: creating, renaming and deleting teams, moving monitors; then a team's people, adding by email, leaving, the lock order and the caller's teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
 | [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; amended 2026-12-03: the owner's own actions on people, inviting an admin, promoting and demoting; then the team actions of creating, renaming and deleting teams and moving monitors, checked in their services; then the actions each route of a team's people needs, leaving needing none): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight; then every member reading every monitor, and every change held to its action; amended 2026-12-03: changes to teams and moving a monitor answer 404 and 400 before the 403; then putting someone in a team answers the 403 before the 400 of an email that is no member's): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
-| [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window; amended 2026-12-03: the expected status as classes and codes): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime; what makes a check `degraded` is ADR 0038's, planned |
-| [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built in part: status codes, causes and outcomes kept per hour for 91 days (built, measured); the breakdown endpoint, which reads them with `other` and names from `http.HTTPStatus` (built, measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance` (planned) |
+| [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window; amended 2026-12-03: the expected status as classes and codes): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime; what makes a check `degraded` is ADR 0038's |
+| [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built: status codes, causes and outcomes kept per hour for 91 days (measured); the breakdown endpoint, which reads them with `other` and names from `http.HTTPStatus` (measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance` |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
 | [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner |
 
@@ -1691,7 +1658,10 @@ not on this branch.
 | Checks do not follow redirects | a URL that redirects records the 3xx | not scheduled: judge every hop, ADR 0015 |
 | A mistyped expected code inside 200 to 599 is accepted | 209 for 200 is stored, and the monitor fails every answer until it is corrected | accepted: codes are never checked against the registry, which changes and leaves out codes in use (ADR 0037) |
 | No code fails inside an expected class | with `4xx` expected, a 429 passes like a 404 | later: a list of codes that fail anyway (ADR 0037) |
-| A slow but correct answer is `up` | nothing marks an endpoint getting slower until it times out | planned: a slow-response threshold that makes it `degraded`, and a `latency` incident (ADR 0038) |
+| Slowness that comes and goes opens no incident | slow, fast, slow, fast never makes N slow answers in a row; it shows in the breakdown's `slow_percent` only | accepted: ADR 0038 has the signal for "K of N" |
+| A team default at or above a monitor's timeout never makes it `degraded` | the monitor's `latency_threshold` shows the default, and no answer can cross it before it is a timeout; nothing warns | accepted: ADR 0038's amendment of 2026-12-03 has the query and the signal |
+| Every check comes from Pulse's host | a slow network there makes every monitor with a threshold `degraded` at once, and pages every team | accepted: ADR 0038 has the signal for a self-check |
+| A window that ends by itself shows on the status page a little longer | the page can show `maintenance` up to one cache TTL (15 s) after `maintenance_until` | accepted: ADR 0009's amendment of 2026-12-03 |
 | The breakdown over 7 days reads every raw check's row | the covering index carries the outcome, the latency and the maintenance mark, not the status code or the cause: 10,079 checks of one monitor among 100, written as checks arrive, were 8,467 table pages, 6.7 ms from memory, more from disk | accepted: ADR 0038, its second amendment of 2026-12-03 (the signal to add both to the index) |
 | Checks run before outcomes were stored count their maintenance windows | figures over hours from before the release still count failures during past windows; nothing recorded which | accepted: ADR 0037 |
 | After a maintenance window, an outage is found N checks later | a deploy that ends broken opens its incident after N failures made after the window, not at the first | accepted: ADR 0037, the cost of not joining failures across a window |
@@ -1714,7 +1684,7 @@ not on this branch.
 | Every member reads everything (ADR 0036) | every member, one in no team included, reads every monitor's URL and assertions and every team roster's emails: a token in a URL's query string is seen by the whole organization; a user name or password in the URL is refused | accepted: the `url` help text warns; later, the per-team "members only" switch, and credentials in write-only fields (ADR 0036) |
 | A monitor in no team is changed by the owner and admins only | a team member on call cannot adjust the website's monitor at night | accepted: an admin moves it into a team (`PUT /t/<slug>/monitors/<id>/team/`); `?team=none` shows them (ADR 0034) |
 | A team member's maintenance is limited to 24 hours from the window's start, and anyone's to 92 days ahead | a longer window needs a lead, an admin or the owner, and renewing one does not get around it; a client move longer than 92 days needs its window renewed | accepted: ADR 0035, with the signal to raise it; pausing is later |
-| The maintenance limit stops mistakes, not a member set on silencing a monitor | a team member can end a window and open another, or change a monitor's URL, interval or expected status instead | accepted (ADR 0035); what will show such a silence, the audit trail and the public `maintenance` state, is planned |
+| The maintenance limit stops mistakes, not a member set on silencing a monitor | a team member can end a window and open another, or change a monitor's URL, interval or expected status instead | accepted (ADR 0035); a public monitor's status page shows `maintenance` during a window; the audit trail, which will show the rest, is planned |
 | A team may have no lead | its lead-only work (adding members, publishing, deleting monitors) waits for the owner or an admin; `"leads": []` is the only sign | accepted (ADR 0035): a count of teams with no lead in the organization summary, when admins do such work more than once a week |
 | A monitor moved to another team brings its past hours | a report per team over 90 days would count them for the new team | later, with per-team targets: the team written into each hourly row (ADR 0034) |
 | A deleted team cannot be brought back | its roster goes with it; only a restore of the whole organization returns it | accepted: only the owner and admins delete, and never a team with monitors; ADR 0034 has the signal for a soft delete |
@@ -1730,8 +1700,6 @@ not on this branch.
 | Limit | Effect | Where it is addressed |
 | ----- | ------ | --------------------- |
 | Probes measure Pulse's own requests | one request every `interval_s` from Pulse's host: a 503 count is Pulse's requests that got a 503, not a share of the service's users, and an hour's p95 at one check a minute is its 4th-slowest check | accepted: real traffic's error rates and latencies belong to the service's logs or metrics; every endpoint that reports them says so |
-| One vantage point | a slow network at Pulse's host makes many monitors `degraded` at once and pages every team | later: a self-check against a known target before a latency incident opens (ADR 0038) |
-| Intermittent problems open no incident | a monitor slow or failing one check in three never has N in a row; it shows in the breakdown only | later: "K of N" for both kinds (ADR 0038) |
 | A target that needs credentials cannot be monitored | the URL may not carry a user name or password, and no other credential field exists | later: authenticated checks, with write-only credential fields (ADR 0036) |
 | Checks from before the maintenance mark count their windows | figures over those days include planned work | accepted: nothing can tell them apart (ADR 0037) |
 | Hours rolled up before the counts per code exist have none | their status codes and causes are `{}` | accepted: only development and load-test databases have such hours (ADR 0038) |

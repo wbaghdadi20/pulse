@@ -312,7 +312,10 @@ Text on the public page. Only a lead or above makes a monitor public, renames a
 public one or opens an incident by hand on one, and the page lists only the
 incidents opened since a monitor was last made public (`monitors.public_since`),
 so a cause a team member typed while it was private never reaches the page when
-it is published. An incident opened by hand locks the monitor first, so a lead
+it is published. A latency incident's cause, written by Pulse, publishes the
+threshold and where it comes from ("3 checks in a row slower than 800 ms (team
+default)"), as decided (ADR 0038): a threshold is no secret, and visitors learn
+why the page says `degraded`. An incident opened by hand locks the monitor first, so a lead
 publishing it at the same moment waits, and the incident is older than
 `public_since`; published first, the team member is refused.
 `tests/monitors/test_public_since.py`, on two connections.
@@ -326,11 +329,12 @@ change of the end keeps, so moving the end forward every day stops there (403
 and the per-role test with 2 hours, 3 days and 100 days. The 24-hour limit stops
 mistakes, not a member set on silencing a monitor: the role also lets them end
 the window and open another, or change its URL, its interval or its expected
-status. What will make any such silence visible is the audit entry (who, the
-window's start, the old end, the new end, once audit recording is built), the
-public page's `maintenance` and `?in_maintenance=true` for members, both planned
-(ADR 0038).
-Built already: checks run during maintenance are stored, marked as such, and
+status. What makes such a silence visible: a public monitor shows `maintenance`
+on the status page while its window lasts, and members list the monitors in a
+window with `?in_maintenance=true` (ADR 0038,
+`tests/monitors/test_latency_incidents.py`); the audit entry (who, the window's
+start, the old end, the new end) once audit recording is built.
+Built too: checks run during maintenance are stored, marked as such, and
 left out of uptime with `maintenance_percent` shown next to it, so a long window
 cannot quietly raise the figure, and a check made while an availability incident
 opened before the window is open is not marked, so a window set during an outage

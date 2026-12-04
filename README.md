@@ -242,7 +242,7 @@ the released images, and leave `shop` alone.
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
-| `make status` | Prints `up` or `down` and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
+| `make status` | Prints the state (`up`, `degraded`, `maintenance` or `down`) and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
 | `make rollup` | Queues the hourly roll-up of checks now (_Data retention_) |
 | `make backup` | One dump of the whole database now, into the `backups` volume (_Backups_) |
 | `make backups` | Lists the dumps, oldest first, with their time and size |
@@ -460,8 +460,10 @@ so another organization's teams are out of reach (_Database_).
   around it, is 1 to 100 characters, and is unique in the organization ignoring
   case: "erp" next to "ERP" is a 409 `{"detail": "A team named \"erp\" exists."}`.
   The answer (201) is the team as `GET /t/<slug>/teams/<id>/` shows it.
-- **Renaming a team**: `PATCH /t/<slug>/teams/<id>/` with `{"name"}`, by the
-  team's lead, an admin or the owner. Its monitors and people stay.
+- **Changing a team**: `PATCH /t/<slug>/teams/<id>/` with `{"name"}`, its
+  `degraded_latency_ms` (the slow-response default of its monitors, _Slow
+  responses_), or both, by the team's lead, an admin or the owner. Its monitors
+  and people stay.
 - **Deleting a team**: `DELETE /t/<slug>/teams/<id>/`, by the owner or an admin,
   answers 204. Everyone's place in the team goes with it; their memberships of the
   organization stay. A team that still has monitors is not deleted: 409
@@ -489,7 +491,8 @@ so another organization's teams are out of reach (_Database_).
 - **Filtering**: `GET /t/<slug>/monitors/?team=3` lists that team's monitors,
   `?team=none` those in no team; the answer's `count` is how many there are. A
   value that is neither a team's id nor `none`, or an id that is no team here, is
-  a 400 on `team`.
+  a 400 on `team`. `?in_maintenance=true` lists the monitors in a maintenance
+  window now, `false` the others; the two filters combine.
 - **Reading teams**: `GET /t/<slug>/teams/` lists every team by name with how
   many people are in it and its leads, 20 a page by default (`?limit`, `?offset`);
   `GET /t/<slug>/teams/<id>/` adds its roster, everyone in it with their role
@@ -618,7 +621,7 @@ On a monitor of a team:
 | Who | May |
 | --- | --- |
 | A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public, set maintenance ending at most 24 hours after the window's start, shorten or end any window; leave the team |
-| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance; rename the team, put members in it and take members out |
+| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance; rename the team and set its slow-response default, put members in it and take members out |
 | The owner, an admin | all of it, on every team's monitors; create and delete teams, make and unmake leads, put anyone in a team or take them out, move a monitor to another team or to organization level |
 | Anyone else in the organization | read them, nothing more |
 
@@ -784,6 +787,68 @@ curl -X PATCH localhost:8100/t/my-team/monitors/<id>/ -H "Authorization: Bearer 
 `id`. It answers the monitor, with
 `"expected_status": {"classes": ["2xx"], "codes": [301]}`.
 
+### Slow responses
+
+A correct answer can still be too slow. A check whose answer was expected but
+came slower than the monitor's slow-response threshold is `degraded` instead of
+`up`, and a run of them opens an incident of its own, of kind `latency`
+([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)).
+
+- **The threshold is the monitor's, else its team's.** Anyone who may change a
+  monitor sets its own `degraded_latency_ms`; the team's lead, an admin or the
+  owner sets the team's default with `PATCH /t/<slug>/teams/<id>/`
+  `{"degraded_latency_ms": 800}`. The monitor's wins; `null` clears either. A
+  monitor in no team has only its own: there is no organization default. With
+  neither, no check is `degraded` and no latency incident opens. Every monitor
+  answer shows the one that applies, `"latency_threshold": {"ms": 800,
+  "source": "team"}` (`source` is `monitor` or `team`), or `null`.
+- **Below the timeout.** An answer after `timeout_s` is a `timeout`, `down`, and
+  never slow, so a monitor's own threshold is from 1 to below `timeout_s` × 1000:
+  5000 with `timeout_s` 5 answers 400
+  `{"degraded_latency_ms": ["Must be below timeout_s × 1000 (5000)."]}`, and so
+  does a `PATCH` that lowers `timeout_s` under the threshold. A team's default is
+  1 to 29,999 ms; on a monitor whose timeout it is not below, it is shown in
+  `latency_threshold` and never crossed.
+- **`degraded` counts as up**: uptime does not move. The breakdown's
+  `slow_percent` is its share of the correct answers.
+- **N `degraded` checks in a row open a `latency` incident, and M `up` ones
+  resolve it**, with the same `PULSE_FAIL_THRESHOLD` (3) and `PULSE_OK_THRESHOLD`
+  (2) as availability. Its cause names the threshold: "3 checks in a row slower
+  than 800 ms (team default)", or "(monitor)". Its alerts go where availability
+  alerts go, with `"incident_kind": "latency"`. The two kinds open and resolve
+  on their own, and both can be open at once.
+- **`down` checks are left out**: the latency rule judges the answers among the
+  same last max(N, M) checks and never reads further back. Slow, slow, timeout,
+  slow, slow opens nothing; the next slow answer opens it, once the timeout has
+  left the last three checks. A `down` check between fast answers does not stop
+  them resolving it.
+- **A new threshold applies from the next check on**; checks already made keep
+  their outcome. An open latency incident whose threshold is removed resolves
+  after M checks.
+- **Maintenance acts on it as on availability** (_Maintenance windows_).
+
+Try it on `flaky` (_flaky: a target you control_), made slower than one second:
+
+```bash
+curl -X POST localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name": "flaky", "url": "http://flaky:8000/", "team_id": null, "timeout_s": 5, "interval_s": 10, "is_public": true, "degraded_latency_ms": 1000}'
+curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode": "slow", "slow_seconds": 2}'
+```
+
+The first creates a public monitor of `flaky`, checked every 10 seconds, whose
+own threshold is 1000 ms. The second makes `flaky` answer 200 after 2 seconds:
+below the 5-second timeout, so expected and slow. About 30 seconds later (three
+`degraded` checks) the status page shows it `degraded`, with the cause
+`3 checks in a row slower than 1000 ms (monitor)`, and the alert inbox at
+http://localhost:8400/ has an alert with `"incident_kind": "latency"`:
+
+```bash
+curl -s localhost:8100/t/my-team/status | python3 -m json.tool
+curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode": "ok"}'
+```
+
+The second line makes `flaky` fast again: two `up` checks later the latency
+incident resolves, a second alert goes out, and the page shows `up`.
+
 ### A monitor's breakdown
 
 `GET /t/<slug>/monitors/<id>/breakdown/` counts a monitor's checks over the last
@@ -836,9 +901,8 @@ monitor checked every minute, it answers (each object on one line here):
   trend; real traffic is in the service's own logs.
 - `outcomes` add up to `checks`. `uptime_percent` and `maintenance_percent` are
   the uptime endpoint's over the same window. `slow_percent` is the share of
-  correct answers (`up` and `degraded`) that were `degraded`. No monitor can be
-  `degraded` until slow-response thresholds are built (ADR 0038), so it is 0
-  until then.
+  correct answers (`up` and `degraded`) that were `degraded`: slower than the
+  monitor's threshold (_Slow responses_), so 0 for a monitor that has none.
 - `status_classes` always has its six keys, summed from `status_codes`. `other`
   counts the codes from 600 to 999, which the standard does not define and which
   are always `down`. `status_codes` lists the codes received, whatever the
@@ -893,9 +957,10 @@ Every check result feeds a small state machine (`monitors/incidents.py`):
   → nothing. Networks blip; alerting on every blip trains people to ignore alerts.
 - A monitor never has two open incidents of the same kind: the state machine won't
   ask for one, and the database forbids it anyway (see _Rules the database enforces_).
-  Incidents carry a `kind`; `availability` is the only one so far, and the only one
-  the state machine opens. A second, `latency`, opened by a run of slow answers,
-  is planned and not built ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)).
+  Incidents carry a `kind`: `availability`, opened by failed checks, or `latency`,
+  opened by slow answers (_Slow responses_). The same state machine runs once per
+  kind, over the same last checks; for `latency`, a failed check is a `degraded`
+  one, and `down` checks are left out.
 
 N and M are settings: `PULSE_FAIL_THRESHOLD` (default 3) and `PULSE_OK_THRESHOLD`
 (default 2). The decision function is pure (no Django, no database) and takes the
@@ -992,7 +1057,7 @@ Monitor, team, invite and member paths are under `/t/<slug>/`.
 | `DELETE /invites/<id>/`                       | yes            | after the first call the invite is revoked; a second answers 404 and changes nothing                                                                                       |
 | `PATCH /members/<id>/`                        | yes            | it sets the role; the same role again changes nothing                                                                                                                      |
 | `POST /teams/`                                | no             | each call tries to create a new team (the second one gets 409 only because names are unique, ignoring case)                                                                |
-| `PATCH /teams/<id>/`                          | yes            | it sets the name; the same name again leaves it                                                                                                                            |
+| `PATCH /teams/<id>/`                          | yes            | it sets the name and the default threshold; the same values again leave them                                                                                              |
 | `DELETE /teams/<id>/`                         | yes            | after the first call the team is gone; a second answers 404 and changes nothing                                                                                            |
 | `PUT /monitors/<id>/team/`                    | yes            | it sets the monitor's team; the same team again writes nothing                                                                                                             |
 | `POST /teams/<id>/members/`                   | yes, in effect | the person is in the team after the first call; a second answers 409 and changes nothing, even with another role (`PATCH` changes a role)                                  |
@@ -1196,6 +1261,8 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | Monitor names are unique in an organization | `uq_monitor_name` (unique on `name`, in each organization's schema)        | 409             |
 | A monitor's `timeout_s` is less than its `interval_s` | `ck_monitor_timeout_below_interval` (check)                      | 400             |
 | A monitor's `interval_s` is at most 86,400 | `ck_monitor_interval_at_most_day` (check), also a validator: the API answers 400 before Postgres sees it | 500, a bug      |
+| A monitor's `degraded_latency_ms` is null, or from 1 to below its `timeout_s` × 1000 | `ck_monitor_degraded_below_timeout` (check) | 400 on `degraded_latency_ms`, also when `timeout_s` was the field lowered |
+| A team's `degraded_latency_ms` is null, or from 1 to 29,999 | `ck_team_degraded_latency_range` (check), also the serializer's bounds: the API answers 400 before Postgres sees it | 500, a bug      |
 | A monitor expects classes `2xx` to `5xx` and codes 200 to 599, at most 20 codes, and at least one class or code | `ck_monitor_status_classes_valid`, `ck_monitor_status_codes_valid`, `ck_monitor_expects_a_status` (checks), also the serializer's rules: the API answers 400 before Postgres sees it | 500, a bug      |
 | One organization per slug     | `uq_organization_slug` (unique)                                                          | 409             |
 | An organization's schema is named after its id, and is no other's | `ck_organization_schema_name_is_id` (check: `org_` and the id, or `public`), `uq_organization_schema_name` (unique) | 500, logged at ERROR: ids and schemas disagree |
@@ -1203,6 +1270,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
 | A membership's role is `owner`, `admin` or `member`, and an organization has one owner at most | `ck_membership_role` (check), `uq_membership_one_owner` (partial unique index on `organization_id` `WHERE role = 'owner'`) | 500, a bug: invites and role changes give `admin` or `member` only, and sign-up makes the one owner |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
+| An incident's kind is `availability` or `latency` | `ck_incident_kind` (check), also the serializer's choices | 500, a bug      |
 | Team names are unique in an organization, ignoring case | `uq_team_name` (unique index on `lower(name)`, in each organization's schema) | 409             |
 | A team name has no whitespace around it and is not empty | `ck_team_name_trimmed` (check); the API trims the name and answers 400 for an empty one before Postgres sees it | 500, a bug      |
 | One role per person per team, `lead` or `member` | `uq_team_member` (unique on `(team_id, membership_id)`), `ck_team_member_role` (check) | 409 for the first; 500, a bug, for the second: the API checks the role first |
@@ -1211,7 +1279,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 The code never asks "is the name free?" or "is an incident already open?" before
 inserting. Two requests at the same moment could both get "yes" and both insert.
 It inserts and lets Postgres decide. The `IntegrityError` is mapped to a 409, or a
-400 for the timeout rule, by the constraint's name, inside `transaction.atomic()` (a
+400 for the timeout and threshold rules, by the constraint's name, inside `transaction.atomic()` (a
 savepoint) so the failure doesn't break a surrounding transaction.
 
 Two `psql` sessions, B starting while A's transaction is still open:
@@ -1321,6 +1389,12 @@ Payload, for example:
  "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39}
 ```
 
+`incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
+is what Pulse wrote when it opened the incident. `downtime_seconds`, `null` in
+an `opened` alert, is how long the incident lasted, for either kind: for a
+latency incident, how long the monitor was slow. Its name stays until the
+payload gets a version.
+
 `organization_id` is the organization the alert is from: its public id, which is
 never given to another organization. `organization` is its slug, for people reading
 the alert; once purging is built, the slug of an organization that is gone can be
@@ -1345,17 +1419,25 @@ maintenance until then; `null` ends it now. While it lasts:
   uptime endpoint, the status page), so a long window cannot quietly flatter the
   figure. With every check of the 7, 30 or 90 days in maintenance, uptime is
   `null`, not 100.
-- No incident opens, and no alert is sent for one.
-- An outage that began before the window is still an outage: while an incident
-  opened before the window is open, its checks are not marked, so they count in
-  uptime, and it resolves as usual once M checks pass, during the window too.
+- No incident of either kind opens, and no alert is sent for one.
+- An outage that began before the window is still an outage: while an
+  availability incident opened before the window is open, its checks are not
+  marked, so they count in uptime, and it resolves as usual once M checks pass,
+  during the window too. A latency incident opened before the window resolves
+  the same way, after M fast checks; it does not change which checks are marked.
 - An incident opened by hand during the window, to announce the deploy, stays open
   until the window has ended and checks pass, and the window's checks stay marked.
   Open the window first, then the incident: one opened before the window counts as
   an outage. One still open after its window counts as an outage in the next.
 - After the window, an incident opens after N failing checks in a row made after
-  it: failures at the end of the window do not count. A deploy that ends broken
-  is found N checks after its window, like any outage.
+  it, or a latency incident after N slow ones: those at the end of the window do
+  not count. A deploy that ends broken is found N checks after its window, like
+  any outage. One exception: after an outage that began before the window and
+  lasted into it, the window's checks were not marked, so slow answers at its end
+  count, and a latency incident can open sooner (ADR 0038, amended 2026-12-03).
+- The public status page shows the monitor as `maintenance`, unless an incident
+  is open (_Status page_). Members list the monitors in a window now with
+  `GET /t/<slug>/monitors/?in_maintenance=true`, and the others with `false`.
 
 A check counts as run during maintenance when it is saved while the window is
 open: `checked_at` is when its probe ended, as everywhere else. Checks saved
@@ -1384,7 +1466,8 @@ How far ahead ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)):
 
 The limit stops mistakes, not someone set on silencing a monitor: a team member
 can end a window and open another, or change the URL, the interval or the
-expected status. Planned, not built: the public page shows `maintenance`
+expected status. A public monitor's window is visible to anyone: its status
+page shows `maintenance` while it lasts
 ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)).
 
 ### catcher: the alert inbox
@@ -1553,16 +1636,26 @@ again: no rows either, and one check where there had been six.
 ## Status page
 
 `GET /t/<slug>/status` is public: no login. For each of the organization's monitors
-with `is_public` set, whatever its team or contact, it returns `state` (`down` while an incident is open, otherwise `up`),
+with `is_public` set, whatever its team or contact, it returns `state`,
 `uptime_percent` (checks run during maintenance left out), `maintenance_percent`
 and `p95_latency_ms` over the last 90 days, and its three latest incidents opened
 since it was last made public: an incident opened while it was private, whose
-cause a team member may have typed, is never listed, and still makes it `down`
+cause a team member may have typed, is never listed, and still sets its `state`
 while it is open. It never returns a monitor's URL, team or contact, and a private monitor is
-not on it at all. Two more values of `state`, `degraded` while a monitor's latency
-incident is open and `maintenance` during a maintenance window, are planned and not
-built ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)): a page that
-reads `state` should not assume `up` and `down` are the only values.
+not on it at all.
+
+| `state`       | While                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------- |
+| `down`        | an `availability` incident is open                                                        |
+| `degraded`    | else, a `latency` incident is open: answering, but slowly; its cause names the threshold  |
+| `maintenance` | else, a maintenance window is open (`maintenance_until` is ahead)                         |
+| `up`          | otherwise                                                                                 |
+
+An open incident wins over maintenance: an outage that began before the window
+is still shown as one ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)).
+More values may come (a planned `unknown`, for a monitor not checked when it
+should have been): a page that reads `state` should show a value it does not
+know as unknown.
 
 ```bash
 curl -s localhost:8100/t/my-team/status | python -m json.tool
@@ -1574,7 +1667,10 @@ organization (the key starts with its schema), for
 `PULSE_STATUS_CACHE_SECONDS` (default 15): a request returns the cached page if
 there is one, otherwise builds it, stores it and returns it. When an incident
 opens or resolves the key is deleted, so the next visitor sees the change at
-once instead of up to 15 s later. Options and trade-offs:
+once instead of up to 15 s later; so does a change to a public monitor, a
+maintenance window opened or ended included. A window that ends by itself, at
+its `maintenance_until`, drops nothing: the page can show `maintenance` up to
+15 s after it. Options and trade-offs:
 [ADR 0009](docs/adr/0009-status-page-cache.md).
 
 ```bash
@@ -1585,7 +1681,10 @@ docker compose exec redis redis-cli -n 1 ttl org_17::1:status:page   # the schem
 
 http://localhost:8100/t/my-team/status/live is the same page for a browser. It asks
 `/t/my-team/status` every 5 seconds and redraws when something changed, so an incident
-shows up, and clears, with nobody refreshing.
+shows up, and clears, with nobody refreshing. It draws `up` green, `degraded`
+amber, `maintenance` blue and `down` red, and its first line counts the monitors
+that are not up, the worst first ("Of 4: 1 down, 1 degraded"); a state it does
+not know is counted under its own name, uncoloured.
 
 Most of those requests cost almost nothing. `/t/<slug>/status` sends an `ETag`, the page
 sends it back as `If-None-Match`, and while nothing has changed the answer is
@@ -2001,7 +2100,7 @@ curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode"
 | ------ | --------------------------- | --------------------------------------------------------------------------------------- |
 | `ok`   | 200                         | `outcome: up`, `ok: true`                                                               |
 | `500`  | 500                         | `outcome: down`, `wrong_status`                                                         |
-| `slow` | waits 10 s, then 200 (`"slow_seconds": 14` in the body changes the wait) | `timeout` (with `timeout_s` below the wait)              |
+| `slow` | waits 10 s, then 200 (`"slow_seconds": 14` in the body changes the wait) | `timeout` with `timeout_s` below the wait; `degraded` with the wait below `timeout_s` and above the monitor's threshold (_Slow responses_) |
 | down   | `docker compose stop flaky` | `dns`: a stopped container disappears from Docker's DNS, so the name no longer resolves |
 
 `down` is deliberately not a mode: a crashed service doesn't answer politely, so
@@ -2610,6 +2709,29 @@ version until its code is changed. Each organization's `monitors` is held about
 the newer code's monitor routes and uptime answer 500, and its checks fail and
 record nothing. Without the second, the older code answers 500 to every request
 that reads a monitor.
+
+Between versions with organizations: going back to one without slow responses
+(`monitors.0024` and `teams.0002`) needs three steps first, in this order:
+
+```bash
+docker compose -f compose.yaml -f compose.release.yaml stop worker
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas teams 0001 --schema=tenant_template
+docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas teams 0001
+```
+
+The first stops the checks, waiting for those under way (up to 80 s): a check of
+the newer code that ends after the third step could open a latency incident
+again. The second and third unapply both migrations (`monitors.0024` depends on
+`teams.0002`, so Django undoes it first), in the template for the reasons given
+for teams, then in every organization. There it resolves the open latency
+incidents, which the older code would never judge and would show as `down` on
+the status page for good, without a `resolved` alert, then drops the thresholds
+of monitors and teams, which nothing brings back. The incidents keep their kind,
+and the checks their `degraded` outcome, which the older code reads. From the
+third step until the older version runs, the newer api answers 500 to every
+request that reads a monitor; `up -d` with the older version starts the worker
+again. Without the third, the older code answers 500 to a `PATCH` that lowers
+`timeout_s` under a threshold.
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
