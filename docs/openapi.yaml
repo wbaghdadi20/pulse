@@ -2061,9 +2061,10 @@ paths:
       operationId: monitors_list
       description: 'Every monitor of the organization, by id, each with its team and
         latest check, whatever your role: every member reads them all. With `team`,
-        those of one team, or those in none. Two kinds of page: without `after` (`limit`
-        and `offset`, or nothing) the answer has `count`, `next`, `previous` and `results`;
-        with `after`, only `next` and `results`. Follow `next` until it is null.'
+        those of one team, or those in none; with `in_maintenance`, those in a maintenance
+        window, or the others. Two kinds of page: without `after` (`limit` and `offset`,
+        or nothing) the answer has `count`, `next`, `previous` and `results`; with
+        `after`, only `next` and `results`. Follow `next` until it is null.'
       summary: List the monitors
       parameters:
       - in: path
@@ -2096,6 +2097,12 @@ paths:
           InNoTeam:
             value: none
             summary: in no team
+      - in: query
+        name: in_maintenance
+        schema:
+          type: boolean
+        description: '`true`: the monitors in a maintenance window now, whose `maintenance_until`
+          is ahead. `false`: the others.'
       - in: query
         name: limit
         schema:
@@ -2222,13 +2229,19 @@ paths:
                     team:
                     - No team of this organization has this id.
                   summary: unknown team
+                BadInMaintenance:
+                  value:
+                    in_maintenance:
+                    - '"yes" is not a valid choice.'
+                  summary: bad in maintenance
                 BadAfter:
                   value:
                     after:
                     - Must be the id of the last row seen, or 0 to start.
                   summary: bad after
           description: '`team` is neither a team''s id nor `none`, or no team of this
-            organization has that id; or `after` is not a number of 0 or more.'
+            organization has that id; `in_maintenance` is neither true nor false;
+            or `after` is not a number of 0 or more.'
         '401':
           headers:
             WWW-Authenticate:

@@ -58,7 +58,7 @@ class MonitorListView(APIView):
     @openapi.monitors_list
     def get(self, request: Request) -> Response:
         # From a QueryDict, DRF reads an empty value as none: `?team=` would list all.
-        query = MonitorListQuerySerializer(data=request.query_params)
+        query = MonitorListQuerySerializer(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
         paginator: AfterIdPagination | DefaultPagination = (
             AfterIdPagination()
@@ -66,7 +66,9 @@ class MonitorListView(APIView):
             else DefaultPagination()
         )
         monitors = services.list_monitors(
-            current_actor(request), query.validated_data.get("team")
+            current_actor(request),
+            query.validated_data.get("team"),
+            query.validated_data.get("in_maintenance"),
         )
         page = paginator.paginate_queryset(monitors, request, view=self)
         return paginator.get_paginated_response(MonitorSerializer(page, many=True).data)

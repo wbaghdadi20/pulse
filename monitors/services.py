@@ -94,14 +94,25 @@ def _monitors(caller: Actor) -> QuerySet[Monitor]:
 
 
 def list_monitors(
-    caller: Actor, team: int | Literal["none"] | None = None
+    caller: Actor,
+    team: int | Literal["none"] | None = None,
+    in_maintenance: bool | None = None,
 ) -> QuerySet[Monitor]:
-    """`team`: a team's id, NO_TEAM for the monitors in none, None for every one."""
+    """`team`: a team's id, NO_TEAM for the monitors in none, None for every one.
+    `in_maintenance`: true for the monitors in a window now, false for the others,
+    None for every one."""
     monitors = _monitors(caller)
     if isinstance(team, int):
         monitors = monitors.filter(team=given_team(team, "team"))
     elif team == NO_TEAM:
         monitors = monitors.filter(team=None)
+    if in_maintenance is not None:
+        in_a_window = Q(maintenance_until__gt=timezone.now())
+        monitors = (
+            monitors.filter(in_a_window)
+            if in_maintenance
+            else monitors.exclude(in_a_window)
+        )
     # Lazy: the paginator adds COUNT(*) and LIMIT/OFFSET before anything runs.
     return monitors.order_by("id")
 

@@ -788,3 +788,45 @@ def test_the_live_page_draws_degraded_amber_and_maintenance_blue(anon):
     assert "--maintenance: #0969da" in page
     for state in ("degraded", "maintenance"):
         assert f".{state} .state {{ color: var(--{state}); }}" in page
+
+
+# --- ?in_maintenance ----------------------------------------------------------------
+
+
+@pytest.fixture
+def one_in_maintenance(db) -> list[Monitor]:
+    """deploying is in a window, done's ended, idle never had one."""
+    deploying = create_monitor(name="deploying")
+    in_maintenance(deploying)
+    done = create_monitor(name="done")
+    in_maintenance(done)
+    end_window(done)
+    return [deploying, done, create_monitor(name="idle")]
+
+
+@pytest.mark.parametrize(
+    ("value", "names"),
+    [("true", ["deploying"]), ("false", ["done", "idle"])],
+)
+def test_in_maintenance_lists_the_monitors_in_a_window_or_the_others(
+    api, one_in_maintenance, value, names
+):
+    response = api.get(f"/monitors/?in_maintenance={value}")
+
+    assert [m["name"] for m in response.json()["results"]] == names
+
+
+def test_in_maintenance_and_team_combine(api, erp_login, one_in_maintenance):
+    in_maintenance(erp_login)
+
+    response = api.get(f"/monitors/?in_maintenance=true&team={erp_login.team_id}")
+
+    assert [m["name"] for m in response.json()["results"]] == ["erp-login"]
+
+
+@pytest.mark.parametrize("value", ["", "maybe"])
+def test_in_maintenance_that_is_not_true_or_false_is_a_400(api, value):
+    response = api.get(f"/monitors/?in_maintenance={value}")
+
+    assert response.status_code == 400
+    assert list(response.json()) == ["in_maintenance"]
