@@ -6,18 +6,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pulse status</title>
 <style nonce="{{ nonce }}">
-  :root { color-scheme: light dark; --up: #1a7f37; --down: #cf222e; --muted: #6e7781; }
+  :root { color-scheme: light dark; --up: #1a7f37; --degraded: #9a6700; --maintenance: #0969da; --down: #cf222e; --muted: #6e7781; }
   body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
   h1 { font-size: 1.4rem; }
   #summary { font-weight: 600; }
   #summary.up { color: var(--up); }
+  #summary.degraded { color: var(--degraded); }
+  #summary.maintenance { color: var(--maintenance); }
   #summary.down { color: var(--down); }
   ul { list-style: none; padding: 0; }
   .monitor { border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 8px; padding: .75rem 1rem; margin: .5rem 0; }
+  .monitor.degraded { border-color: var(--degraded); }
+  .monitor.maintenance { border-color: var(--maintenance); }
   .monitor.down { border-color: var(--down); }
   .name { font-weight: 600; }
   .state { float: right; font-weight: 600; text-transform: uppercase; font-size: .85rem; }
   .up .state { color: var(--up); }
+  .degraded .state { color: var(--degraded); }
+  .maintenance .state { color: var(--maintenance); }
   .down .state { color: var(--down); }
   .numbers, .incident, footer { color: var(--muted); font-size: .9rem; }
   .incident { margin: .25rem 0 0; }
@@ -47,13 +53,29 @@
     return new Date(iso).toLocaleString();
   }
 
+  // The worst first. A state this page does not know yet counts under its own name,
+  // after these, and is drawn uncoloured.
+  const WORST_FIRST = ["down", "degraded", "maintenance"];
+  const WORDS = { maintenance: "in maintenance" };
+
+  function rank(state) {
+    const position = WORST_FIRST.indexOf(state);
+    return position === -1 ? WORST_FIRST.length : position;
+  }
+
   function render(page) {
-    const down = page.monitors.filter((monitor) => monitor.state === "down");
+    const counts = new Map();
+    for (const monitor of page.monitors) {
+      if (monitor.state !== "up") counts.set(monitor.state, (counts.get(monitor.state) || 0) + 1);
+    }
+    const states = [...counts.keys()].sort((a, b) => rank(a) - rank(b));
     const summary = document.getElementById("summary");
-    summary.className = down.length ? "down" : "up";
+    summary.className = states.length ? states[0] : "up";
     summary.textContent = page.monitors.length === 0
       ? "No public monitors."
-      : down.length ? `${down.length} of ${page.monitors.length} down` : "All systems up";
+      : states.length
+        ? `Of ${page.monitors.length}: ${states.map((state) => `${counts.get(state)} ${WORDS[state] || state}`).join(", ")}`
+        : "All systems up";
 
     const list = document.getElementById("monitors");
     list.replaceChildren(...page.monitors.map((monitor) => {

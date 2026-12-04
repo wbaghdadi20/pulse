@@ -1,8 +1,11 @@
 """Teams inside an organization, in its schema like its monitors (docs/adr/0026)."""
 
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
+
+from monitors.models import MAX_DEGRADED_LATENCY_MS
 
 NAME_MAX_LENGTH = 100
 
@@ -14,6 +17,12 @@ class TeamRole(models.TextChoices):
 
 class Team(models.Model):
     name = models.CharField(max_length=NAME_MAX_LENGTH)
+    # The slow-response threshold of its monitors that set none. null: none.
+    degraded_latency_ms = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(MAX_DEGRADED_LATENCY_MS)],
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -26,6 +35,11 @@ class Team(models.Model):
             models.CheckConstraint(
                 condition=~Q(name="") & ~Q(name__regex=r"^\s|\s$"),
                 name="ck_team_name_trimmed",
+            ),
+            models.CheckConstraint(
+                condition=Q(degraded_latency_ms__isnull=True)
+                | Q(degraded_latency_ms__range=(1, MAX_DEGRADED_LATENCY_MS)),
+                name="ck_team_degraded_latency_range",
             ),
         ]
 

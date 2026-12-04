@@ -11,6 +11,7 @@ from orgs.permissions import current_actor, current_membership
 from . import openapi, services
 from .serializers import (
     RosterEntrySerializer,
+    TeamChangeSerializer,
     TeamDetailSerializer,
     TeamMemberAddSerializer,
     TeamRoleChangeSerializer,
@@ -51,7 +52,7 @@ class TeamDetailView(APIView):
     @openapi.teams_partial_update
     def patch(self, request: Request, pk: int) -> Response:
         team = services.team_by_id(pk)  # 404 before validating the body
-        serializer = TeamWriteSerializer(data=request.data, partial=True)
+        serializer = TeamChangeSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         services.change_team(current_actor(request), team, serializer.validated_data)
         return Response(TeamDetailSerializer(services.get_team(pk)).data)

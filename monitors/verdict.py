@@ -3,6 +3,7 @@
 Decided once, when the check is saved, and stored with it: docs/adr/0037.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -30,7 +31,9 @@ class Verdict:
     error_type: str | None
 
 
-def judge(observation: Observation, monitor: Monitor) -> Verdict:
+def judge(
+    observation: Observation, monitor: Monitor, threshold_ms: int | None
+) -> Verdict:
     if observation.transport_error is not None:
         return _down(observation.transport_error)
     if observation.latency_ms > monitor.timeout_s * 1000:
@@ -42,11 +45,18 @@ def judge(observation: Observation, monitor: Monitor) -> Verdict:
             return _down(Check.ErrorType.ASSERTION_FAILED)
     elif not _expected(observation.status_code, monitor):
         return _down(Check.ErrorType.WRONG_STATUS)
+    if threshold_ms is not None and observation.latency_ms > threshold_ms:
+        return Verdict(CheckOutcome.DEGRADED, None)
     return Verdict(CheckOutcome.UP, None)
 
 
 def passed(outcome: str) -> bool:
     return outcome != CheckOutcome.DOWN
+
+
+def fast_answers(outcomes: Sequence[str]) -> list[bool]:
+    """What the latency rule reads: the correct answers only, true when not slow."""
+    return [outcome == CheckOutcome.UP for outcome in outcomes if passed(outcome)]
 
 
 def opened_before_window(incident: Incident | None, monitor: Monitor) -> bool:

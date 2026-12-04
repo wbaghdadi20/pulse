@@ -12,6 +12,7 @@ from orgs.openapi import SAME_404, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .serializers import (
     RosterEntrySerializer,
+    TeamChangeSerializer,
     TeamDetailSerializer,
     TeamMemberAddSerializer,
     TeamPageSerializer,
@@ -47,6 +48,7 @@ LEAD = {"id": 13, "email": "lead@acme.example"}
 ERP = {
     "id": 3,
     "name": "ERP",
+    "degraded_latency_ms": 800,
     "members": 2,
     "leads": [LEAD],
     "created_at": "2026-12-01T09:00:00Z",
@@ -106,6 +108,7 @@ teams_retrieve = extend_schema(
 NEW_TEAM = {
     "id": 4,
     "name": "Payroll",
+    "degraded_latency_ms": None,
     "members": 0,
     "leads": [],
     "created_at": "2026-12-03T09:00:00Z",
@@ -116,10 +119,11 @@ teams_create = extend_schema(
     operation_id="teams_create",
     summary="Create a team",
     description=(
-        "A team of this organization, with nobody in it and no monitor. Its name "
-        "is unique in the organization, ignoring case, and spaces before and after "
-        "it are dropped. Who may: an admin or the owner. Then move monitors into it "
-        "with `PUT /t/<slug>/monitors/<id>/team/`."
+        "A team of this organization, with nobody in it, no monitor and no "
+        "default threshold. Its name is unique in the organization, ignoring case, "
+        "and spaces before and after it are dropped. Who may: an admin or the "
+        "owner. Then move monitors into it with `PUT "
+        "/t/<slug>/monitors/<id>/team/`."
     ),
     tags=["teams"],
     parameters=TENANT_PARAMETERS,
@@ -146,20 +150,32 @@ teams_create = extend_schema(
 
 teams_partial_update = extend_schema(
     operation_id="teams_partial_update",
-    summary="Rename a team",
+    summary="Change a team",
     description=(
-        "Changes the fields sent, the others stay: today its `name`, unique in the "
-        "organization, ignoring case. Who may: the team's lead, an admin or the "
-        "owner. Its monitors and people stay as they are."
+        "Changes the fields sent, the others stay: its `name`, unique in the "
+        "organization, ignoring case, and its `degraded_latency_ms`, the "
+        "slow-response threshold of its monitors that set none of their own "
+        "(`null`: none). A new default applies from each monitor's next check on, "
+        "and turns latency incidents on for those monitors. Who may: the team's "
+        "lead, an admin or the owner. Its monitors and people stay as they are."
     ),
     tags=["teams"],
     parameters=[*TENANT_PARAMETERS, TEAM_ID],
-    request=TeamWriteSerializer,
+    request=TeamChangeSerializer,
     responses={
         200: TeamDetailSerializer,
-        400: openapi.field_errors("`name` is blank or too long.", **NAME_ERRORS),
+        400: openapi.field_errors(
+            "`name` is blank or too long, or `degraded_latency_ms` is not a number "
+            "from 1 to 29999.",
+            **NAME_ERRORS,
+            threshold_too_high={
+                "degraded_latency_ms": [
+                    "Ensure this value is less than or equal to 29999."
+                ]
+            },
+        ),
         403: openapi.role_refused(
-            "Only the team's lead, an admin or the owner renames it. The body is "
+            "Only the team's lead, an admin or the owner changes it. The body is "
             "checked first: an invalid one is a 400."
         ),
         409: NAME_TAKEN,
@@ -167,6 +183,9 @@ teams_partial_update = extend_schema(
     },
     examples=[
         OpenApiExample("rename", request_only=True, value={"name": "ERP systems"}),
+        OpenApiExample(
+            "slow above 800 ms", request_only=True, value={"degraded_latency_ms": 800}
+        ),
         OpenApiExample(
             "ERP systems",
             response_only=True,

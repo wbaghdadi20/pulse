@@ -88,7 +88,7 @@ def assert_still_behind(*orgs: Organization) -> None:
 
 
 def passes(monitor: Monitor, status_code: int) -> bool:
-    verdict = judge(Observation(status_code=status_code, latency_ms=80), monitor)
+    verdict = judge(Observation(status_code=status_code, latency_ms=80), monitor, None)
     return verdict.outcome == CheckOutcome.UP
 
 

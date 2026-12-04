@@ -9,6 +9,7 @@ take no actor. Everything here runs in the current organization's schema: other
 organizations' monitors are not in reach at all.
 """
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any, Literal, TypedDict
 
@@ -37,15 +38,17 @@ from orgs.policy import Action, Actor
 from teams.errors import UnknownTeam
 from teams.services import given_team
 
-from . import alerting, breakdown, incidents, status_page, uptime, verdict
+from . import alerting, breakdown, incidents, status_page, thresholds, uptime, verdict
 from .checks import probe
 from .errors import (
+    DegradedNotBelowTimeout,
     IncidentAlreadyOpen,
     MonitorNameTaken,
     MonitorNotFound,
     TimeoutNotBelowInterval,
 )
 from .models import TEAM_FOREIGN_KEY, Alert, Check, Incident, Monitor
+from .thresholds import Threshold
 
 # How long a claim waits for a lock on the monitors table before its organization's
 # tick gives up; the next tick tries again.
@@ -328,12 +331,15 @@ def claim_due_monitors(now: datetime | None = None) -> list[tuple[int, int]]:
 
 
 def check_monitor(monitor: Monitor) -> CheckResult:
-    """Check once, judge and record the result, then let the state machine react."""
+    """Check once, judge and record the result, then let the incident rules react."""
+    threshold = thresholds.degraded_latency(monitor)
     observation = probe(monitor)
-    found = verdict.judge(observation, monitor)
+    found = verdict.judge(
+        observation, monitor, None if threshold is None else threshold.ms
+    )
     checked_at = timezone.now()
-    # Before the check is saved: in a window, the open incident decides its mark.
-    current = _reread_window(monitor)
+    # Before the check is saved: in a window, the open outage decides its mark.
+    open_now = _reread_window(monitor)
     Check.objects.create(
         monitor=monitor,
         checked_at=checked_at,
@@ -341,10 +347,12 @@ def check_monitor(monitor: Monitor) -> CheckResult:
         status_code=observation.status_code,
         latency_ms=observation.latency_ms,
         error_type=found.error_type,
-        during_maintenance=verdict.during_maintenance(monitor, checked_at, current),
+        during_maintenance=verdict.during_maintenance(
+            monitor, checked_at, open_now.get(Incident.Kind.AVAILABILITY)
+        ),
     )
     Monitor.objects.filter(pk=monitor.pk).update(last_checked_at=checked_at)
-    _evaluate(monitor, current, checked_at)
+    _evaluate(monitor, open_now, checked_at, threshold)
     return {
         "outcome": found.outcome,
         "ok": verdict.passed(found.outcome),
@@ -354,79 +362,125 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     }
 
 
-def evaluate_incidents(monitor: Monitor) -> incidents.Action:
-    """Apply the state machine to the monitor's latest checks and act on the answer.
+def evaluate_incidents(monitor: Monitor) -> dict[str, incidents.Action]:
+    """Apply each kind's rule to the monitor's latest checks and act on the answers;
+    what each rule did, by kind.
 
-    This is the I/O half: load the recent results and the current state, ask
-    incidents.decide() (pure), then open or resolve in the database.
+    This is the I/O half: load the recent results and the open incidents, ask
+    incidents.decide() (pure) once per kind, then open or resolve in the database.
     """
-    return _evaluate(monitor, _reread_window(monitor), timezone.now())
-
-
-def _reread_window(monitor: Monitor) -> Incident | None:
-    """Reads the monitor's window again, which a PATCH may have moved while the
-    probe ran, and returns its open availability incident: one query."""
-    # At most one: the partial unique index uq_one_open_incident_per_kind.
-    open_incident = Incident.objects.filter(
-        monitor=OuterRef("pk"),
-        kind=Incident.Kind.AVAILABILITY,
-        resolved_at__isnull=True,
+    return _evaluate(
+        monitor,
+        _reread_window(monitor),
+        timezone.now(),
+        thresholds.degraded_latency(monitor),
     )
-    row = (
+
+
+def _reread_window(monitor: Monitor) -> dict[str, Incident]:
+    """Reads the monitor's window again, which a PATCH may have moved while the
+    probe ran, and returns its open incidents by kind: one query."""
+    found: dict[str, Subquery] = {}
+    for kind in Incident.Kind:
+        # At most one: the partial unique index uq_one_open_incident_per_kind.
+        open_one = Incident.objects.filter(
+            monitor=OuterRef("pk"), kind=kind, resolved_at__isnull=True
+        )
+        found[f"{kind}_id"] = Subquery(open_one.values("pk")[:1])
+        found[f"{kind}_opened_at"] = Subquery(open_one.values("opened_at")[:1])
+    row: Mapping[str, Any] | None = (
         Monitor.objects.filter(pk=monitor.pk)
         .values("maintenance_until", "maintenance_started_at")
-        .annotate(
-            incident_id=Subquery(open_incident.values("pk")[:1]),
-            incident_opened_at=Subquery(open_incident.values("opened_at")[:1]),
-        )
+        .annotate(**found)
         .first()
     )
     if row is None:  # deleted meanwhile: saving its check fails as before
-        return None
+        return {}
     monitor.maintenance_until = row["maintenance_until"]
     monitor.maintenance_started_at = row["maintenance_started_at"]
-    if row["incident_id"] is None:
-        return None
-    return Incident(
-        pk=row["incident_id"],
-        monitor=monitor,
-        kind=Incident.Kind.AVAILABILITY,
-        opened_at=row["incident_opened_at"],
-    )
+    return {
+        kind: Incident(
+            pk=row[f"{kind}_id"],
+            monitor=monitor,
+            kind=kind,
+            opened_at=row[f"{kind}_opened_at"],
+        )
+        for kind in Incident.Kind
+        if row[f"{kind}_id"] is not None
+    }
 
 
 def _evaluate(
-    monitor: Monitor, current: Incident | None, now: datetime
-) -> incidents.Action:
-    """During a window nothing opens, and only an incident opened before it is
-    judged: one opened by hand in it, a planned outage, waits for its end."""
-    if monitor.in_maintenance(now) and not verdict.opened_before_window(
-        current, monitor
-    ):
-        return incidents.Action.NOTHING
-
-    fail_threshold = settings.PULSE_FAIL_THRESHOLD
-    ok_threshold = settings.PULSE_OK_THRESHOLD
-
-    # Only the last max(N, M) checks can matter; fetch exactly those (LIMIT).
+    monitor: Monitor,
+    open_now: dict[str, Incident],
+    now: datetime,
+    threshold: Threshold | None,
+) -> dict[str, incidents.Action]:
+    judged = [
+        kind
+        for kind in Incident.Kind
+        if _judged(kind, monitor, open_now.get(kind), now, threshold)
+    ]
+    actions: dict[str, incidents.Action] = dict.fromkeys(
+        Incident.Kind, incidents.Action.NOTHING
+    )
+    if not judged:
+        return actions
     newest_first = (
         Check.objects.filter(monitor=monitor)
         .order_by("-checked_at", "-id")
         .values_list("outcome", "during_maintenance")
     )
-    latest = list(newest_first[: max(fail_threshold, ok_threshold)])[::-1]
+    window = max(settings.PULSE_FAIL_THRESHOLD, settings.PULSE_OK_THRESHOLD)
+    latest = list(newest_first[:window])[::-1]
+    for kind in judged:
+        actions[kind] = _apply_rule(
+            kind, monitor, open_now.get(kind), latest, threshold
+        )
+    return actions
+
+
+def _judged(
+    kind: str,
+    monitor: Monitor,
+    current: Incident | None,
+    now: datetime,
+    threshold: Threshold | None,
+) -> bool:
+    """During a window nothing opens, and only an incident opened before it is
+    judged: one opened by hand in it, a planned outage, waits for its end. Outside
+    one, the latency rule opens only while a threshold is set."""
+    if monitor.in_maintenance(now):
+        return verdict.opened_before_window(current, monitor)
+    return (
+        kind == Incident.Kind.AVAILABILITY
+        or current is not None
+        or threshold is not None
+    )
+
+
+def _apply_rule(
+    kind: str,
+    monitor: Monitor,
+    current: Incident | None,
+    latest: list[tuple[str, bool]],
+    threshold: Threshold | None,
+) -> incidents.Action:
     if current is None:
         latest = _after_maintenance(latest)
-
+    outcomes = [outcome for outcome, _ in latest]
+    fail_threshold = settings.PULSE_FAIL_THRESHOLD
     action = incidents.decide(
-        [verdict.passed(outcome) for outcome, _ in latest],
+        _results(kind, outcomes),
         incident_open=current is not None,
         fail_threshold=fail_threshold,
-        ok_threshold=ok_threshold,
+        ok_threshold=settings.PULSE_OK_THRESHOLD,
     )
     if action is incidents.Action.OPEN:
         try:
-            open_incident_for(monitor, cause=f"{fail_threshold} failed checks in a row")
+            open_incident_for(
+                monitor, cause=_cause(kind, fail_threshold, threshold), kind=kind
+            )
         except IncidentAlreadyOpen:
             # Another check of this monitor opened it between our read and our insert.
             return incidents.Action.NOTHING
@@ -434,6 +488,19 @@ def _evaluate(
         assert current is not None, "decide() only resolves when incident_open=True"
         resolve_incident(current)
     return action
+
+
+def _results(kind: str, outcomes: list[str]) -> list[bool]:
+    if kind == Incident.Kind.LATENCY:
+        return verdict.fast_answers(outcomes)
+    return [verdict.passed(outcome) for outcome in outcomes]
+
+
+def _cause(kind: str, checks: int, threshold: Threshold | None) -> str:
+    if kind == Incident.Kind.LATENCY:
+        assert threshold is not None, "the latency rule opens only with a threshold"
+        return f"{checks} checks in a row slower than {threshold}"
+    return f"{checks} failed checks in a row"
 
 
 def _after_maintenance(latest: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
@@ -522,11 +589,22 @@ def _save(monitor: Monitor, update_fields: list[str] | None = None) -> None:
         if constraint == TEAM_FOREIGN_KEY:
             raise UnknownTeam("team_id") from exc
         if constraint == "ck_monitor_timeout_below_interval":
-            if update_fields is not None and "interval_s" not in update_fields:
-                # Another request may have stored a new one after this one read it.
-                try:
-                    monitor.refresh_from_db(fields=["interval_s"])
-                except Monitor.DoesNotExist:
-                    raise MonitorNotFound(monitor.pk) from None
+            _read_unwritten(monitor, "interval_s", update_fields)
             raise TimeoutNotBelowInterval(monitor.interval_s) from exc
+        if constraint == "ck_monitor_degraded_below_timeout":
+            _read_unwritten(monitor, "timeout_s", update_fields)
+            raise DegradedNotBelowTimeout(monitor.timeout_s) from exc
         raise
+
+
+def _read_unwritten(
+    monitor: Monitor, field: str, update_fields: list[str] | None
+) -> None:
+    """The stored value of a field the save did not write: another request may have
+    stored a new one after this one read it."""
+    if update_fields is None or field in update_fields:
+        return
+    try:
+        monitor.refresh_from_db(fields=[field])
+    except Monitor.DoesNotExist:
+        raise MonitorNotFound(monitor.pk) from None

@@ -1940,7 +1940,11 @@ paths:
     get:
       operationId: status_retrieve
       description: |-
-        Each public monitor's state, uptime, share of checks run during maintenance and p95 latency over 90 days, and its latest incidents opened since it was last made public. Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise; an incident opened or resolved shows at once.
+        Each public monitor's state, uptime, share of checks run during maintenance and p95 latency over 90 days, and its latest incidents opened since it was last made public, with their causes: a `latency` incident's names the threshold crossed.
+
+        `state` is `down` while an availability incident is open, else `degraded` (answering, but slowly) while a latency incident is, else `maintenance` during a maintenance window, else `up`. More values may come: show one you do not know as unknown.
+
+        Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise; an incident opened or resolved shows at once.
 
         Send the `ETag` of your copy back in `If-None-Match`: while nothing has changed the answer is a `304` with no body.
 
@@ -1997,6 +2001,18 @@ paths:
                     generated_at: '2026-11-25T09:41:07Z'
                     window_days: 90
                     monitors:
+                    - id: 41
+                      name: erp-login
+                      state: degraded
+                      uptime_percent: 99.99
+                      maintenance_percent: 0.0
+                      p95_latency_ms: 1180
+                      incidents:
+                      - id: 31
+                        kind: latency
+                        cause: 3 checks in a row slower than 800 ms (team default)
+                        opened_at: '2026-11-25T09:38:00Z'
+                        resolved_at: null
                     - id: 5
                       name: shop
                       state: up
@@ -2131,6 +2147,8 @@ paths:
                         classes:
                         - 2xx
                         codes: []
+                      degraded_latency_ms: null
+                      latency_threshold: null
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -2166,6 +2184,8 @@ paths:
                         classes:
                         - 2xx
                         codes: []
+                      degraded_latency_ms: null
+                      latency_threshold: null
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -2315,6 +2335,7 @@ paths:
                     - 2xx
                     codes:
                     - 301
+                  degraded_latency_ms: null
                   timeout_s: 10
                   interval_s: 60
                 summary: erp-login, in a team
@@ -2342,6 +2363,8 @@ paths:
                       classes:
                       - 2xx
                       codes: []
+                    degraded_latency_ms: null
+                    latency_threshold: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -2372,6 +2395,10 @@ paths:
                       - 2xx
                       codes:
                       - 301
+                    degraded_latency_ms: null
+                    latency_threshold:
+                      ms: 800
+                      source: team
                     timeout_s: 10
                     interval_s: 60
                     time_to_detect_s: 180
@@ -2422,6 +2449,11 @@ paths:
                     maintenance_until:
                     - Maintenance can end at most 92 days from now.
                   summary: maintenance too far
+                ThresholdNotBelowTimeout:
+                  value:
+                    degraded_latency_ms:
+                    - Must be below timeout_s × 1000 (5000).
+                  summary: threshold not below timeout
                 PrivateAddress:
                   value:
                     url:
@@ -2451,8 +2483,9 @@ paths:
                       - Expect at least one class or code.
                   summary: expected status empty
           description: A field is refused. Every field refused on its own is named
-            at once; `timeout_s` is compared with `interval_s`, and `team_id` with
-            the organization's teams, only once the others are valid.
+            at once; `timeout_s` is compared with `interval_s`, `degraded_latency_ms`
+            with `timeout_s`, and `team_id` with the organization's teams, only once
+            the others are valid.
         '401':
           headers:
             WWW-Authenticate:
@@ -2486,7 +2519,9 @@ paths:
                     code: role_not_allowed
                   summary: role not allowed
           description: 'Your role may not create a monitor there, or not a public
-            one. The body is checked first: an invalid one is a 400.'
+            one. The body is checked first: an invalid one is a 400, except `timeout_s`
+            against `interval_s` and `degraded_latency_ms` against `timeout_s`, compared
+            as the monitor is saved, after the role.'
         '404':
           content:
             application/json:
@@ -2585,6 +2620,8 @@ paths:
                       classes:
                       - 2xx
                       codes: []
+                    degraded_latency_ms: null
+                    latency_threshold: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -2667,6 +2704,8 @@ paths:
 
         Who may: a lead or a member of the monitor's team, an admin or the owner; for a monitor in no team, an admin or the owner. Making it public or private, or renaming it while it is public, writes on the public status page: the lead of its team, an admin or the owner.
 
+        Slow answers: `degraded_latency_ms` sets its own slow-response threshold, below `timeout_s` × 1000; `null` goes back to its team's default. From the next check on, a correct answer slower than it is `degraded`: `degraded` checks in a row open a `latency` incident as failed ones open an availability incident, and fast ones resolve it the same way. Checks already made are not judged again.
+
         Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded as run during maintenance, which uptime leaves out, and no incident opens until then. An incident open since before the window still resolves when checks pass, and its checks still count in uptime: an outage that began before the window is still an outage. One opened by hand during the window stays open until it ends. After the window, an incident opens once checks made after it fail, as many in a row as always. After the deploy, send `null` to end it sooner.
 
         A member of the monitor's team may set an end at most 24 hours after the window's start, `maintenance_started_at`, which moving the end keeps: renewing a window does not go past it. A later end needs the lead of the team, an admin or the owner. Anyone who may change the monitor may shorten or end any window. Nobody sets an end more than 92 days from now.
@@ -2721,6 +2760,10 @@ paths:
                     - 200
                     - 301
                 summary: expect 200 or 301
+              SlowAbove1.5S:
+                value:
+                  degraded_latency_ms: 1500
+                summary: slow above 1.5 s
       security:
       - bearerAuth: []
       responses:
@@ -2744,6 +2787,8 @@ paths:
                       classes:
                       - 2xx
                       codes: []
+                    degraded_latency_ms: null
+                    latency_threshold: null
                     timeout_s: 5
                     interval_s: 300
                     time_to_detect_s: 900
@@ -2790,6 +2835,11 @@ paths:
                     maintenance_until:
                     - Maintenance can end at most 92 days from now.
                   summary: maintenance too far
+                ThresholdNotBelowTimeout:
+                  value:
+                    degraded_latency_ms:
+                    - Must be below timeout_s × 1000 (5000).
+                  summary: threshold not below timeout
                 PrivateAddress:
                   value:
                     url:
@@ -2818,9 +2868,10 @@ paths:
                       non_field_errors:
                       - Expect at least one class or code.
                   summary: expected status empty
-          description: A field is refused. Every field refused on its own is named
-            at once; `timeout_s` is compared with `interval_s` only once both are
-            valid.
+          description: 'A field is refused. Every field refused on its own is named
+            at once; `timeout_s` is compared with `interval_s`, and `degraded_latency_ms`
+            with `timeout_s`, only once the fields are valid: the refusal is on `degraded_latency_ms`,
+            also when it is `timeout_s` that was lowered.'
         '401':
           headers:
             WWW-Authenticate:
@@ -2854,7 +2905,9 @@ paths:
                     code: role_not_allowed
                   summary: role not allowed
           description: 'Your role may not change this monitor, or not this way. The
-            body is checked first: an invalid one is a 400.'
+            body is checked first: an invalid one is a 400, except `timeout_s` against
+            `interval_s` and `degraded_latency_ms` against `timeout_s`, compared as
+            the monitor is saved, after the role.'
         '404':
           content:
             application/json:
@@ -3084,6 +3137,8 @@ paths:
                       classes:
                       - 2xx
                       codes: []
+                    degraded_latency_ms: null
+                    latency_threshold: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -3250,6 +3305,14 @@ paths:
                     latency_ms: 84
                     error_type: null
                   summary: up
+                Slow:
+                  value:
+                    outcome: degraded
+                    ok: true
+                    status_code: 200
+                    latency_ms: 1240
+                    error_type: null
+                  summary: slow
                 Down:
                   value:
                     outcome: down
@@ -3814,7 +3877,7 @@ paths:
     post:
       operationId: monitors_incidents_create
       description: |-
-        For an outage Pulse cannot see, such as a planned one; the body may be empty. It is resolved like any other, once checks pass again (two in a row unless the server is set otherwise), and its alerts go out the same way. No call resolves it by hand. During maintenance it is opened all the same, and stays open, the monitor `down` on the status page, until maintenance has ended and checks pass.
+        For an outage Pulse cannot see, such as a planned one; the body may be empty. `kind` is `availability` unless given; a `latency` one announces slowness. It is resolved like any other of its kind, at a check once the last checks pass, or for `latency` the last correct answers are fast (two in a row unless the server is set otherwise), those made before it included: on a monitor that passes and is not slow, at its next check. Its alerts go out the same way. No call resolves it by hand. During maintenance it is opened all the same, and stays open, the monitor `down` (or `degraded`) on the status page, until maintenance has ended and checks pass.
 
         Who may: a lead or a member of the monitor's team, an admin or the owner; for a monitor in no team, an admin or the owner. On a public monitor its cause is text on the status page: the lead of its team, an admin or the owner. The page lists only incidents opened since the monitor was last made public.
       summary: Open an incident by hand
@@ -3856,6 +3919,11 @@ paths:
                 value:
                   cause: database upgrade
                 summary: planned
+              SlowOnPurpose:
+                value:
+                  kind: latency
+                  cause: search slow while the index rebuilds
+                summary: slow on purpose
       security:
       - bearerAuth: []
       responses:
@@ -3886,7 +3954,13 @@ paths:
                     cause:
                     - Ensure this field has no more than 255 characters.
                   summary: cause too long
-          description: '`cause` is longer than 255 characters, or `kind` is not `availability`.'
+                UnknownKind:
+                  value:
+                    kind:
+                    - '"saturation" is not a valid choice.'
+                  summary: unknown kind
+          description: '`cause` is longer than 255 characters, or `kind` is neither
+            `availability` nor `latency`.'
         '401':
           headers:
             WWW-Authenticate:
@@ -4021,6 +4095,7 @@ paths:
                     results:
                     - id: 3
                       name: ERP
+                      degraded_latency_ms: 800
                       members: 2
                       leads:
                       - id: 13
@@ -4079,10 +4154,10 @@ paths:
             to try again.
     post:
       operationId: teams_create
-      description: 'A team of this organization, with nobody in it and no monitor.
-        Its name is unique in the organization, ignoring case, and spaces before and
-        after it are dropped. Who may: an admin or the owner. Then move monitors into
-        it with `PUT /t/<slug>/monitors/<id>/team/`.'
+      description: 'A team of this organization, with nobody in it, no monitor and
+        no default threshold. Its name is unique in the organization, ignoring case,
+        and spaces before and after it are dropped. Who may: an admin or the owner.
+        Then move monitors into it with `PUT /t/<slug>/monitors/<id>/team/`.'
       summary: Create a team
       parameters:
       - in: path
@@ -4126,6 +4201,7 @@ paths:
                   value:
                     id: 4
                     name: Payroll
+                    degraded_latency_ms: null
                     members: 0
                     leads: []
                     created_at: '2026-12-03T09:00:00Z'
@@ -4274,6 +4350,7 @@ paths:
                   value:
                     id: 3
                     name: ERP
+                    degraded_latency_ms: 800
                     members: 2
                     leads:
                     - id: 13
@@ -4345,10 +4422,13 @@ paths:
             to try again.
     patch:
       operationId: teams_partial_update
-      description: 'Changes the fields sent, the others stay: today its `name`, unique
-        in the organization, ignoring case. Who may: the team''s lead, an admin or
-        the owner. Its monitors and people stay as they are.'
-      summary: Rename a team
+      description: 'Changes the fields sent, the others stay: its `name`, unique in
+        the organization, ignoring case, and its `degraded_latency_ms`, the slow-response
+        threshold of its monitors that set none of their own (`null`: none). A new
+        default applies from each monitor''s next check on, and turns latency incidents
+        on for those monitors. Who may: the team''s lead, an admin or the owner. Its
+        monitors and people stay as they are.'
+      summary: Change a team
       parameters:
       - in: path
         name: slug
@@ -4387,6 +4467,10 @@ paths:
                 value:
                   name: ERP systems
                 summary: rename
+              SlowAbove800Ms:
+                value:
+                  degraded_latency_ms: 800
+                summary: slow above 800 ms
       security:
       - bearerAuth: []
       responses:
@@ -4400,6 +4484,7 @@ paths:
                   value:
                     id: 3
                     name: ERP systems
+                    degraded_latency_ms: 800
                     members: 2
                     leads:
                     - id: 13
@@ -4432,7 +4517,13 @@ paths:
                     name:
                     - Ensure this field has no more than 100 characters.
                   summary: too long
-          description: '`name` is blank or too long.'
+                ThresholdTooHigh:
+                  value:
+                    degraded_latency_ms:
+                    - Ensure this value is less than or equal to 29999.
+                  summary: threshold too high
+          description: '`name` is blank or too long, or `degraded_latency_ms` is not
+            a number from 1 to 29999.'
         '401':
           headers:
             WWW-Authenticate:
@@ -4465,7 +4556,7 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: 'Only the team''s lead, an admin or the owner renames it. The
+          description: 'Only the team''s lead, an admin or the owner changes it. The
             body is checked first: an invalid one is a 400.'
         '404':
           content:
@@ -5320,9 +5411,9 @@ components:
           allOf:
           - $ref: '#/components/schemas/CheckOutcomeEnum'
           description: '`up`: answered as expected; `degraded`: answered as expected,
-            but slower than a slow-response threshold, which no monitor has yet; `down`:
-            anything else, the reason in `error_type`. What Pulse''s own request got,
-            not the traffic of the service''s users.'
+            but slower than the monitor''s slow-response threshold (`latency_threshold`);
+            `down`: anything else, the reason in `error_type`. What Pulse''s own request
+            got, not the traffic of the service''s users.'
         ok:
           type: boolean
           description: 'Whether the check passed: `outcome` is `up` or `degraded`.'
@@ -5502,7 +5593,7 @@ components:
       type: string
     Incident:
       type: object
-      description: 'An incident: a time the monitor was down.'
+      description: 'An incident: a time the monitor was down or slow, by `kind`.'
       properties:
         id:
           type: integer
@@ -5511,7 +5602,11 @@ components:
           type: integer
           readOnly: true
         kind:
-          $ref: '#/components/schemas/KindEnum'
+          allOf:
+          - $ref: '#/components/schemas/KindEnum'
+          description: '`availability`: failed checks in a row; `latency`: correct
+            answers slower than the monitor''s threshold in a row. Each kind opens
+            and resolves on its own.'
         opened_at:
           type: string
           format: date-time
@@ -5524,7 +5619,8 @@ components:
           description: null while it is open.
         cause:
           type: string
-          description: Why, in a few words. Empty unless given.
+          description: 'Why, in a few words: written by Pulse for one it opened, given
+            or empty for one opened by hand.'
           maxLength: 255
       required:
       - cause
@@ -5535,13 +5631,18 @@ components:
       - resolved_at
     IncidentRequest:
       type: object
-      description: 'An incident: a time the monitor was down.'
+      description: 'An incident: a time the monitor was down or slow, by `kind`.'
       properties:
         kind:
-          $ref: '#/components/schemas/KindEnum'
+          allOf:
+          - $ref: '#/components/schemas/KindEnum'
+          description: '`availability`: failed checks in a row; `latency`: correct
+            answers slower than the monitor''s threshold in a row. Each kind opens
+            and resolves on its own.'
         cause:
           type: string
-          description: Why, in a few words. Empty unless given.
+          description: 'Why, in a few words: written by Pulse for one it opened, given
+            or empty for one opened by hand.'
           maxLength: 255
     Invite:
       type: object
@@ -5673,7 +5774,24 @@ components:
     KindEnum:
       enum:
       - availability
+      - latency
       type: string
+    LatencyThreshold:
+      type: object
+      description: |-
+        The slow-response threshold that applies: a correct answer slower than `ms`
+        is `degraded`.
+      properties:
+        ms:
+          type: integer
+        source:
+          allOf:
+          - $ref: '#/components/schemas/ThresholdSourceEnum'
+          description: '`monitor`: its own `degraded_latency_ms`; `team`: its team''s
+            default.'
+      required:
+      - ms
+      - source
     LatestCheck:
       type: object
       description: The monitor's newest check. null before its first one.
@@ -5685,9 +5803,9 @@ components:
           allOf:
           - $ref: '#/components/schemas/CheckOutcomeEnum'
           description: '`up`: answered as expected; `degraded`: answered as expected,
-            but slower than a slow-response threshold, which no monitor has yet; `down`:
-            anything else, the reason in `error_type`. What Pulse''s own request got,
-            not the traffic of the service''s users.'
+            but slower than the monitor''s slow-response threshold (`latency_threshold`);
+            `down`: anything else, the reason in `error_type`. What Pulse''s own request
+            got, not the traffic of the service''s users.'
         ok:
           type: boolean
           description: 'Whether the check passed: `outcome` is `up` or `degraded`.'
@@ -5797,6 +5915,25 @@ components:
             999 never passes. Redirects are not followed. Both lists in every write,
             which replaces them; repeats are removed and both are sorted. A new monitor
             without it expects any 2xx: `{"classes": ["2xx"], "codes": []}`.'
+        degraded_latency_ms:
+          type: integer
+          maximum: 29999
+          minimum: 1
+          nullable: true
+          description: 'Its slow-response threshold: a correct answer slower than
+            this many milliseconds is `degraded`, and a run of them opens a `latency`
+            incident, alerted where its availability incidents are. Below `timeout_s`
+            × 1000. null: its team''s default, if any.'
+        latency_threshold:
+          allOf:
+          - $ref: '#/components/schemas/LatencyThreshold'
+          nullable: true
+          readOnly: true
+          description: 'The slow-response threshold that applies, and where it comes
+            from: `degraded_latency_ms`, else its team''s default. null: neither is
+            set, and no check is `degraded`. A team default at or above `timeout_s`
+            × 1000 is shown, and no answer is ever slower than it without being a
+            timeout.'
         timeout_s:
           type: integer
           maximum: 30
@@ -5810,15 +5947,17 @@ components:
         time_to_detect_s:
           type: integer
           readOnly: true
-          description: 'About the longest an outage goes unnoticed: an incident opens
-            after `PULSE_FAIL_THRESHOLD` failed checks in a row (3 unless the operator
-            changed it), one every `interval_s`.'
+          description: 'About the longest an outage, or a run of slow answers, goes
+            unnoticed: an incident of either kind opens after `PULSE_FAIL_THRESHOLD`
+            failed or slow checks in a row (3 unless the operator changed it), one
+            every `interval_s`.'
         time_to_resolve_s:
           type: integer
           readOnly: true
-          description: 'About how long the incident stays open once the URL is back:
-            it resolves after `PULSE_OK_THRESHOLD` passing checks in a row (2 unless
-            the operator changed it), one every `interval_s`.'
+          description: 'About how long an incident of either kind stays open once
+            the URL is back, or fast again: it resolves after `PULSE_OK_THRESHOLD`
+            passing, or fast, checks in a row (2 unless the operator changed it),
+            one every `interval_s`.'
         assertions:
           type: object
           additionalProperties:
@@ -5880,11 +6019,13 @@ components:
       - assertions
       - contact
       - created_at
+      - degraded_latency_ms
       - expected_status
       - id
       - interval_s
       - is_public
       - last_checked_at
+      - latency_threshold
       - latest_check
       - maintenance_started_at
       - maintenance_until
@@ -5968,6 +6109,15 @@ components:
             999 never passes. Redirects are not followed. Both lists in every write,
             which replaces them; repeats are removed and both are sorted. A new monitor
             without it expects any 2xx: `{"classes": ["2xx"], "codes": []}`.'
+        degraded_latency_ms:
+          type: integer
+          maximum: 29999
+          minimum: 1
+          nullable: true
+          description: 'Its slow-response threshold: a correct answer slower than
+            this many milliseconds is `degraded`, and a run of them opens a `latency`
+            incident, alerted where its availability incidents are. Below `timeout_s`
+            × 1000. null: its team''s default, if any.'
         timeout_s:
           type: integer
           maximum: 30
@@ -6074,8 +6224,9 @@ components:
           allOf:
           - $ref: '#/components/schemas/TeamRoleEnum'
           description: '`member`: creates and changes the team''s monitors. `lead`:
-            also publishes and deletes them, renames the team, and adds and removes
-            its members. Only an admin or the owner makes or unmakes a lead.'
+            also publishes and deletes them, renames the team, sets its slow-response
+            default, and adds and removes its members. Only an admin or the owner
+            makes or unmakes a lead.'
       required:
       - email
       - role
@@ -6234,6 +6385,15 @@ components:
             999 never passes. Redirects are not followed. Both lists in every write,
             which replaces them; repeats are removed and both are sorted. A new monitor
             without it expects any 2xx: `{"classes": ["2xx"], "codes": []}`.'
+        degraded_latency_ms:
+          type: integer
+          maximum: 29999
+          minimum: 1
+          nullable: true
+          description: 'Its slow-response threshold: a correct answer slower than
+            this many milliseconds is `degraded`, and a run of them opens a `latency`
+            incident, alerted where its availability incidents are. Below `timeout_s`
+            × 1000. null: its team''s default, if any.'
         timeout_s:
           type: integer
           maximum: 30
@@ -6275,7 +6435,7 @@ components:
             than 92 days from now.'
     PatchedTeamRequest:
       type: object
-      description: What a team is created with, and what a change to one may send.
+      description: What a change to a team may send.
       properties:
         name:
           type: string
@@ -6283,6 +6443,16 @@ components:
           description: Unique in the organization, ignoring case. Spaces before and
             after it are dropped.
           maxLength: 100
+        degraded_latency_ms:
+          type: integer
+          maximum: 29999
+          minimum: 1
+          nullable: true
+          description: 'The slow-response threshold of its monitors that set none
+            of their own, in milliseconds: a correct answer slower than it is `degraded`,
+            and a run of them opens a `latency` incident, alerted where availability
+            incidents are. A monitor whose `timeout_s` × 1000 is not above it is never
+            `degraded` by it. null: no default.'
     Ready:
       type: object
       description: Whether the process and what it needs answer.
@@ -6478,6 +6648,8 @@ components:
     StateEnum:
       enum:
       - up
+      - degraded
+      - maintenance
       - down
       type: string
     StatusClassCounts:
@@ -6567,7 +6739,9 @@ components:
         state:
           allOf:
           - $ref: '#/components/schemas/StateEnum'
-          description: '`down` while an incident is open.'
+          description: '`down` while an `availability` incident is open; else `degraded`
+            while a `latency` one is; else `maintenance` while a maintenance window
+            is; else `up`. Values may be added: show one you do not know as unknown.'
         uptime_percent:
           type: number
           format: double
@@ -6627,6 +6801,15 @@ components:
           type: string
           readOnly: true
           description: Unique in the organization, ignoring case.
+        degraded_latency_ms:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: 'The slow-response threshold of its monitors that set none
+            of their own, in milliseconds: a correct answer slower than it is `degraded`,
+            and a run of them opens a `latency` incident, alerted where availability
+            incidents are. A monitor whose `timeout_s` × 1000 is not above it is never
+            `degraded` by it. null: no default.'
         members:
           type: integer
           readOnly: true
@@ -6643,6 +6826,7 @@ components:
           readOnly: true
       required:
       - created_at
+      - degraded_latency_ms
       - id
       - leads
       - members
@@ -6658,6 +6842,15 @@ components:
           type: string
           readOnly: true
           description: Unique in the organization, ignoring case.
+        degraded_latency_ms:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: 'The slow-response threshold of its monitors that set none
+            of their own, in milliseconds: a correct answer slower than it is `degraded`,
+            and a run of them opens a `latency` incident, alerted where availability
+            incidents are. A monitor whose `timeout_s` × 1000 is not above it is never
+            `degraded` by it. null: no default.'
         members:
           type: integer
           readOnly: true
@@ -6680,6 +6873,7 @@ components:
           description: Everyone in the team, by email.
       required:
       - created_at
+      - degraded_latency_ms
       - id
       - leads
       - members
@@ -6711,7 +6905,7 @@ components:
       - results
     TeamRequest:
       type: object
-      description: What a team is created with, and what a change to one may send.
+      description: What a team is created with.
       properties:
         name:
           type: string
@@ -6729,8 +6923,9 @@ components:
           allOf:
           - $ref: '#/components/schemas/TeamRoleEnum'
           description: '`member`: creates and changes the team''s monitors. `lead`:
-            also publishes and deletes them, renames the team, and adds and removes
-            its members. Only an admin or the owner makes or unmakes a lead.'
+            also publishes and deletes them, renames the team, sets its slow-response
+            default, and adds and removes its members. Only an admin or the owner
+            makes or unmakes a lead.'
       required:
       - role
     TeamRoleEnum:
@@ -6751,6 +6946,11 @@ components:
       required:
       - id
       - name
+    ThresholdSourceEnum:
+      enum:
+      - monitor
+      - team
+      type: string
     Token:
       type: object
       description: |-

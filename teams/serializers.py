@@ -4,9 +4,18 @@ from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 
 from core.serializers import WholeOnPatch
+from monitors.models import MAX_DEGRADED_LATENCY_MS
 from orgs.serializers import MemberSerializer, shown_email
 
 from .models import NAME_MAX_LENGTH, Team, TeamMember, TeamRole
+
+DEGRADED_LATENCY_HELP = (
+    "The slow-response threshold of its monitors that set none of their own, in "
+    "milliseconds: a correct answer slower than it is `degraded`, and a run of them "
+    "opens a `latency` incident, alerted where availability incidents are. A "
+    "monitor whose `timeout_s` × 1000 is not above it is never `degraded` by it. "
+    "null: no default."
+)
 
 
 class TeamSummarySerializer(serializers.ModelSerializer[Team]):
@@ -58,10 +67,11 @@ class TeamSerializer(serializers.ModelSerializer[Team]):
 
     class Meta:
         model = Team
-        fields = ["id", "name", "members", "leads", "created_at"]
+        fields = ["id", "name", "degraded_latency_ms", "members", "leads", "created_at"]
         read_only_fields: list[Any] = fields
         extra_kwargs = {
-            "name": {"help_text": "Unique in the organization, ignoring case."}
+            "name": {"help_text": "Unique in the organization, ignoring case."},
+            "degraded_latency_ms": {"help_text": DEGRADED_LATENCY_HELP},
         }
 
     @extend_schema_field(MemberSerializer(many=True))
@@ -83,11 +93,10 @@ class TeamDetailSerializer(TeamSerializer):
         read_only_fields: list[Any] = fields
 
 
-# POST /teams/ and PATCH /teams/<id>/. Named Team, so that their request schemas are
-# TeamRequest and PatchedTeamRequest.
+# POST /teams/. Named Team, so that its request schema is TeamRequest.
 @extend_schema_serializer(component_name="Team")
 class TeamWriteSerializer(serializers.Serializer[Any]):
-    """What a team is created with, and what a change to one may send."""
+    """What a team is created with."""
 
     name = serializers.CharField(
         max_length=NAME_MAX_LENGTH,
@@ -98,8 +107,8 @@ class TeamWriteSerializer(serializers.Serializer[Any]):
 
 TEAM_ROLE_HELP = (
     "`member`: creates and changes the team's monitors. `lead`: also publishes and "
-    "deletes them, renames the team, and adds and removes its members. Only an "
-    "admin or the owner makes or unmakes a lead."
+    "deletes them, renames the team, sets its slow-response default, and adds "
+    "and removes its members. Only an admin or the owner makes or unmakes a lead."
 )
 
 
@@ -119,6 +128,19 @@ class TeamRoleChangeSerializer(WholeOnPatch, serializers.Serializer[Any]):
     """Their new role in the team."""
 
     role = serializers.ChoiceField(choices=TeamRole.choices, help_text=TEAM_ROLE_HELP)
+
+
+# PATCH /teams/<id>/. Named Team too, so that its schema stays PatchedTeamRequest.
+@extend_schema_serializer(component_name="Team")
+class TeamChangeSerializer(TeamWriteSerializer):
+    """What a change to a team may send."""
+
+    degraded_latency_ms = serializers.IntegerField(
+        min_value=1,
+        max_value=MAX_DEGRADED_LATENCY_MS,
+        allow_null=True,
+        help_text=DEGRADED_LATENCY_HELP,
+    )
 
 
 # DRF's LimitOffsetPagination.

@@ -20,6 +20,14 @@ class TimeoutNotBelowInterval(InvalidInputError):
         )
 
 
+class DegradedNotBelowTimeout(InvalidInputError):
+    def __init__(self, timeout_s: int) -> None:
+        super().__init__(
+            f"Must be below timeout_s × 1000 ({timeout_s * 1000}).",
+            field="degraded_latency_ms",
+        )
+
+
 class IncidentAlreadyOpen(ConflictError):
     def __init__(self, monitor_id: int, kind: str) -> None:
         super().__init__(f"Monitor {monitor_id} already has an open {kind} incident.")

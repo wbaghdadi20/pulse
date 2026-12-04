@@ -11,6 +11,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import models
 from django.db.models import F, Q, QuerySet, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
@@ -23,6 +24,15 @@ from .models import Incident, Monitor
 WINDOW_DAYS = 90
 RECENT_INCIDENTS = 3
 CACHE_KEY = "status:page"
+
+
+class State(models.TextChoices):
+    """A public monitor's state. Values may be added."""
+
+    UP = "up"
+    DEGRADED = "degraded"
+    MAINTENANCE = "maintenance"
+    DOWN = "down"
 
 
 def get_status_page() -> tuple[dict[str, Any], str]:
@@ -65,11 +75,11 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
     now = now or timezone.now()
 
     stats = uptime.totals(Q(monitor__is_public=True), WINDOW_DAYS, now)
-    down = set(
-        Incident.objects.filter(
-            monitor__is_public=True, resolved_at__isnull=True
-        ).values_list("monitor_id", flat=True)
-    )
+    open_kinds: defaultdict[int, set[str]] = defaultdict(set)
+    for monitor_id, kind in Incident.objects.filter(
+        monitor__is_public=True, resolved_at__isnull=True
+    ).values_list("monitor_id", "kind"):
+        open_kinds[monitor_id].add(kind)
     incidents: defaultdict[int, list[dict[str, Any]]] = defaultdict(list)
     for incident in _recent_incidents():
         incidents[incident.monitor_id].append(
@@ -87,15 +97,31 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
         {
             "id": monitor["id"],
             "name": monitor["name"],
-            "state": "down" if monitor["id"] in down else "up",
+            "state": _state(
+                open_kinds[monitor["id"]], monitor["maintenance_until"], now
+            ),
             **_uptime(stats.get(monitor["id"])),
             "incidents": incidents.get(monitor["id"], []),
         }
         for monitor in Monitor.objects.filter(is_public=True)
         .order_by("name", "id")
-        .values("id", "name")
+        .values("id", "name", "maintenance_until")
     ]
     return {"generated_at": now, "window_days": WINDOW_DAYS, "monitors": monitors}
+
+
+def _state(
+    open_kinds: set[str], maintenance_until: datetime | None, now: datetime
+) -> str:
+    """An open incident wins over maintenance: an outage that began before the
+    window is still one (docs/adr/0038)."""
+    if Incident.Kind.AVAILABILITY in open_kinds:
+        return State.DOWN
+    if Incident.Kind.LATENCY in open_kinds:
+        return State.DEGRADED
+    if maintenance_until is not None and maintenance_until > now:
+        return State.MAINTENANCE
+    return State.UP
 
 
 def _uptime(totals: uptime.Totals | None) -> dict[str, Any]:

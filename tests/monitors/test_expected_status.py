@@ -63,7 +63,7 @@ def answer(status_code: int, **fields: Any) -> Observation:
 def test_an_answer_passes_when_its_code_or_its_class_is_expected(
     classes, codes, status_code, verdict
 ):
-    assert judge(answer(status_code), expecting(classes, codes)) == verdict
+    assert judge(answer(status_code), expecting(classes, codes), None) == verdict
 
 
 @pytest.mark.parametrize(
@@ -73,7 +73,7 @@ def test_an_answer_passes_when_its_code_or_its_class_is_expected(
 def test_with_assertions_the_body_decides_whatever_is_expected(held, verdict):
     monitor = expecting(["2xx"], [], assertions={"database": "ok"})
 
-    assert judge(answer(500, assertions_held=held), monitor) == verdict
+    assert judge(answer(500, assertions_held=held), monitor, None) == verdict
 
 
 @pytest.mark.django_db

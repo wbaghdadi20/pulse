@@ -532,11 +532,11 @@ def create_monitor(
 
 
 def create_team(
-    name: str = "ERP", people: dict[Membership, TeamRole] | None = None
+    name: str = "ERP", people: dict[Membership, TeamRole] | None = None, **fields: Any
 ) -> Team:
-    """A saved team, with `people` in it in their roles. It skips the services'
-    checks, as create_monitor does."""
-    team = Team.objects.create(name=name)
+    """A saved team, with `fields` and `people` in it in their roles. It skips the
+    services' checks, as create_monitor does."""
+    team = Team.objects.create(name=name, **fields)
     TeamMember.objects.bulk_create(
         TeamMember(team=team, membership=membership, role=role)
         for membership, role in (people or {}).items()
