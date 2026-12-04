@@ -77,6 +77,16 @@ def given_team(pk: int, field: str) -> Team:
         raise UnknownTeam(field) from None
 
 
+def teams_of(membership: Membership) -> QuerySet[TeamMember]:
+    """The person's places in teams, each with its team, by the team's name: one
+    query."""
+    return (
+        TeamMember.objects.select_related("team")
+        .filter(membership=membership)
+        .order_by(Lower("team__name"))
+    )
+
+
 def create_team(actor: Actor, name: str) -> Team:
     policy.require(actor, Action.CREATE_TEAM)
     with _name_taken_as_conflict(name):

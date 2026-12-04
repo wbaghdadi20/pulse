@@ -1,11 +1,14 @@
 """GET /t/<slug>/: the organization as its members see it. Non-members and callers
 without a token: the tenancy test (tests/orgs/test_every_route.py)."""
 
+from unittest.mock import ANY
+
 import pytest
 
 from accounts.models import User
 from orgs.models import Membership
-from tests.conftest import client_for, membership_of
+from teams.models import Team, TeamRole
+from tests.conftest import client_for, create_team, membership_of
 
 pytestmark = pytest.mark.django_db
 
@@ -20,6 +23,7 @@ def test_a_member_gets_the_organization_and_their_role(api, acme):
         "name": "Acme",
         "role": "owner",
         "created_at": acme.created_at.isoformat().replace("+00:00", "Z"),
+        "teams": [],
     }
 
 
@@ -37,14 +41,43 @@ def test_each_organization_answers_with_its_own_details(globex):
     )
 
 
-def test_reading_it_takes_no_query_beyond_the_callers_membership(
-    api, django_assert_num_queries
-):
-    api.get("/t/acme/")  # the default owner's membership now exists
+def test_a_member_gets_their_teams_by_name_with_their_role_in_each(api, membership):
+    for name, role in (("payroll", TeamRole.MEMBER), ("ERP", TeamRole.LEAD)):
+        create_team(name, {membership: role})
+    create_team("Billing")
 
-    # SET search_path, then the token's user with their membership and organization.
-    with django_assert_num_queries(2):
-        assert api.get("/t/acme/").status_code == 200
+    assert api.get("/t/acme/").json()["teams"] == [
+        {"id": Team.objects.get(name="ERP").pk, "name": "ERP", "role": "lead"},
+        {
+            "id": Team.objects.get(name="payroll").pk,
+            "name": "payroll",
+            "role": "member",
+        },
+    ]
+
+
+def test_their_teams_in_another_organization_are_not_listed(api, membership, globex):
+    with globex:
+        theirs = membership_of(membership.user, globex)
+        create_team("Globex team", {theirs: TeamRole.LEAD})
+
+    assert api.get("/t/acme/").json()["teams"] == []
+    assert client_for(membership.user, "globex").get("/t/globex/").json()["teams"] == [
+        {"id": ANY, "name": "Globex team", "role": "lead"}
+    ]
+
+
+@pytest.mark.parametrize("teams", [0, 1, 20])
+def test_reading_it_takes_one_query_beyond_the_callers_membership(
+    api, membership, django_assert_num_queries, teams
+):
+    for n in range(teams):
+        create_team(f"team-{n}", {membership: TeamRole.MEMBER})
+
+    # SET search_path, the token's user with their membership and organization, then
+    # their places in teams with the teams.
+    with django_assert_num_queries(3):
+        assert len(api.get("/t/acme/").json()["teams"]) == teams
 
 
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])

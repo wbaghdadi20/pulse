@@ -1145,9 +1145,10 @@ paths:
     get:
       operationId: organization_retrieve
       description: 'The organization as you see it: its id, slug and name, your role,
-        and when it was created. A script that keeps a slug can compare `organization_id`
-        with the one it stored before acting: a slug may be given to another organization
-        once its organization is gone.'
+        when it was created, and the teams you are in with your role in each. A script
+        that keeps a slug can compare `organization_id` with the one it stored before
+        acting: a slug may be given to another organization once its organization
+        is gone.'
       summary: Get the organization
       parameters:
       - in: path
@@ -1184,6 +1185,13 @@ paths:
                     name: Acme
                     role: owner
                     created_at: '2026-11-25T09:00:00Z'
+                    teams:
+                    - id: 3
+                      name: ERP
+                      role: lead
+                    - id: 4
+                      name: Payroll
+                      role: member
           description: ''
         '401':
           headers:
@@ -5592,8 +5600,8 @@ components:
     Organization:
       type: object
       description: |-
-        The organization as you see it: its public id, slug and name, your role, and
-        when it was created.
+        The organization as you see it: its public id, slug and name, your role and
+        your teams, and when it was created.
       properties:
         organization_id:
           type: string
@@ -5617,12 +5625,20 @@ components:
           type: string
           format: date-time
           readOnly: true
+        teams:
+          type: array
+          items:
+            $ref: '#/components/schemas/YourTeam'
+          readOnly: true
+          description: The teams you are in, by name, with your role in each. `[]`
+            for none.
       required:
       - created_at
       - name
       - organization_id
       - role
       - slug
+      - teams
     OrganizationMember:
       type: object
       description: A person in the organization, their role there, and who invited
@@ -6303,6 +6319,26 @@ components:
       - maintenance_percent
       - p95_latency_ms
       - uptime_percent
+    YourTeam:
+      type: object
+      description: A team you are in, and your role in it.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: 'The team''s id: `GET /t/<slug>/teams/<id>/`.'
+        name:
+          type: string
+          readOnly: true
+        role:
+          allOf:
+          - $ref: '#/components/schemas/TeamRoleEnum'
+          readOnly: true
+          description: '`lead` or `member`: yours in this team.'
+      required:
+      - id
+      - name
+      - role
   securitySchemes:
     bearerAuth:
       type: http
