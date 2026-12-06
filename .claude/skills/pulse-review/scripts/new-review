@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Write one review, whole, once: a header from git plus the body given with --body.
+
+Reviews are append-only. A file is created once, with O_EXCL, so an existing review
+is never overwritten. A later review supersedes an earlier one by naming it with
+--supersedes, never by editing it.
+
+The reviews folder is --dir, or else PULSE_REVIEWS_DIR; the file goes to
+<folder>/<task>/<UTC yyyymmddThhmmssZ>-<kind>-<reviewed sha7>.md, so `ls` lists a
+task's reviews in the order they were written, and the path is printed. With
+neither, no file is created and the whole review is printed instead.
+
+Read-only on git; no network. Output goes to stdout, warnings to stderr.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+KINDS = ("code", "security", "code-delta", "security-delta")
+TASK = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+NAME = re.compile(r"(\d{8}T\d{6}Z)-([a-z-]+)-([0-9a-f]{7})(?:-\d+)?\.md")
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def git(*args: str) -> str:
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    done = subprocess.run(
+        ["git", "--literal-pathspecs", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if done.returncode != 0:
+        raise SystemExit(f"new-review: git {' '.join(args)}: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def warn_if_trackable(folder: Path) -> None:
+    """The reviews folder is local: say so when git would offer it for a commit."""
+    try:
+        top = Path(git("rev-parse", "--show-toplevel"))
+        folder.relative_to(top)
+    except (SystemExit, ValueError):
+        return
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", str(folder)],
+        cwd=top,
+        env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+    )
+    if ignored.returncode == 1:
+        print(
+            f"new-review: warning: {folder} is not ignored by git; add it to "
+            ".git/info/exclude so it is never committed",
+            file=sys.stderr,
+        )
+
+
+def round_of(folder: Path, kind: str) -> int:
+    """Reviews of the same kind already in the folder, plus this one. A delta
+    review is a later round of the review it follows."""
+    family = kind.removesuffix("-delta")
+    earlier = 0
+    for path in folder.glob("*.md"):
+        match = NAME.fullmatch(path.name)
+        if match and match.group(2).removesuffix("-delta") == family:
+            earlier += 1
+    return earlier + 1
+
+
+def create_exclusively(folder: Path, stem: str, text: str) -> Path:
+    for attempt in range(1, 100):
+        path = folder / (f"{stem}.md" if attempt == 1 else f"{stem}-{attempt}.md")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text)
+        return path
+    raise SystemExit(f"new-review: no free name for {stem} in {folder}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Write a review once, into a new file of the reviews folder "
+        "(--dir or PULSE_REVIEWS_DIR), and print its path; with neither, print it."
+    )
+    parser.add_argument("--task", required=True, help="task name, e.g. api-keys")
+    parser.add_argument("--kind", required=True, choices=KINDS)
+    parser.add_argument("--sha", default="HEAD", help="the reviewed commit (HEAD)")
+    parser.add_argument(
+        "--base", default="origin/main", help="the PR's base branch (origin/main)"
+    )
+    parser.add_argument("--pr", default="none", help='e.g. "#70 (api keys)"')
+    parser.add_argument("--supersedes", help="path of the review this one follows")
+    parser.add_argument(
+        "--files",
+        nargs="+",
+        help="the files this review covers (a delta); default: the PR's whole diff",
+    )
+    parser.add_argument(
+        "--body",
+        required=True,
+        help="the review's text, after the header: a file, or '-' for stdin",
+    )
+    parser.add_argument(
+        "--dir",
+        help="the reviews folder (default: PULSE_REVIEWS_DIR); the file goes to "
+        "<dir>/<task>/",
+    )
+    args = parser.parse_args()
+
+    if not TASK.fullmatch(args.task):
+        parser.error("--task: lowercase letters, digits, '.', '_' or '-', at most 64")
+    # Each value becomes one header line, and review-delta trusts those lines.
+    single_lines = {"--sha": [args.sha], "--base": [args.base], "--pr": [args.pr]}
+    single_lines["--supersedes"] = [args.supersedes or ""]
+    single_lines["--files"] = args.files or []
+    single_lines["--dir"] = [args.dir or ""]
+    for option, values in single_lines.items():
+        if any(CONTROL.search(value) for value in values):
+            parser.error(f"{option}: no newline or other control character")
+        if any(value.startswith("-") for value in values):
+            parser.error(f"{option}: no value that starts with '-'")
+    sha = git("rev-parse", "--verify", f"{args.sha}^{{commit}}")
+    base_sha = git("merge-base", args.base, sha)
+    if args.supersedes and not Path(args.supersedes).is_file():
+        parser.error(f"--supersedes: no such file {args.supersedes}")
+
+    if args.files:
+        covered = [f"- {path}" for path in args.files]
+    else:
+        status = git("diff", "--no-renames", "--name-status", base_sha, sha)
+        covered = [f"- {line.replace(chr(9), ' ', 1)}" for line in status.splitlines()]
+
+    configured = args.dir or os.environ.get("PULSE_REVIEWS_DIR")
+    folder = Path(configured) / args.task if configured else None
+    if folder:
+        folder.mkdir(parents=True, exist_ok=True)
+        warn_if_trackable(folder.parent)
+
+    now = datetime.now(UTC)
+    round_line = round_of(folder, args.kind) if folder else "not counted (no folder)"
+    header = "\n".join(
+        [
+            f"# Review: {args.kind}, {args.task}, {sha[:7]}",
+            "",
+            f"- Task: {args.task}",
+            f"- Kind: {args.kind}",
+            f"- PR: {args.pr}",
+            f"- Base: {args.base} @ {base_sha}",
+            f"- Reviewed SHA: {sha}",
+            f"- Round: {round_line}",
+            f"- Supersedes: {args.supersedes or 'none'}",
+            f"- Created (UTC): {now.isoformat(timespec='seconds')}",
+            "- Verdict: see the last section",
+            "",
+            f"## Files covered ({len(covered)})",
+            "",
+            *covered,
+            "",
+        ]
+    )
+    if args.body == "-":
+        body = sys.stdin.read()
+    else:
+        body = Path(args.body).read_text(encoding="utf-8")
+    if not body.strip():
+        parser.error("--body: the review is empty")
+    if not folder:
+        sys.stdout.write(header + body)
+        return 0
+    stem = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{args.kind}-{sha[:7]}"
+    path = create_exclusively(folder, stem, header + body)
+    print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

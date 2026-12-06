@@ -10,3 +10,8 @@ mutants/
 .ruff_cache/
 .hypothesis/
 .coverage
+.worktrees/
+.claude/
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md

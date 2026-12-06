@@ -1,0 +1,122 @@
+# Paths whose change needs a security review as well as a code review.
+# The single list: review-delta reads it, pulse-review and pulse-security-review cite it.
+# One pattern per line, matched against the repository path with fnmatch, where *
+# also matches /. A line ending in / matches everything under it. # starts a comment.
+# A match wins over the docs-and-tests rule, which is why guard tests are listed.
+
+# Tenancy: the schema a request or task runs in, and lookups by slug
+orgs/middleware.py
+orgs/tenancy.py
+orgs/worker.py
+orgs/lookup.py
+orgs/template.py
+orgs/schemas.py
+orgs/tenant_urls.py
+config/
+
+# Who may do what: the role table, membership and invites
+orgs/policy.py
+orgs/permissions.py
+orgs/members.py
+orgs/invites.py
+# Not the services that call orgs.policy: the guard tests listed below hold the checks they make
+
+# Authentication, sessions, tokens, wrong-password limits
+accounts/
+
+# Outbound requests and what they carry
+monitors/ssrf.py
+monitors/clients.py
+monitors/checks.py
+monitors/alerting.py
+monitors/validators.py
+
+# Answers every caller gets, logs, rate limits, the public pages
+core/exception_handler.py
+core/views.py
+core/middleware.py
+core/logs.py
+core/ratelimit.py
+core/throttling.py
+core/docs.py
+monitors/status_page.py
+
+# Redis locks and per-organization tasks
+monitors/locks.py
+monitors/tasks.py
+
+# Raw SQL
+core/db.py
+monitors/uptime.py
+monitors/breakdown.py
+
+# Schema changes, in every organization
+*/migrations/*
+orgs/management/commands/migrate_all.py
+orgs/preflight.py
+monitors/preflight.py
+
+# Dependencies, images, compose, CI, settings examples, backups
+requirements*.txt
+Dockerfile
+*/Dockerfile
+compose*.yaml
+gunicorn.conf.py
+.env.example
+.dockerignore
+.github/
+backup/
+docs/RESTORE.md
+# The restore targets and their CONFIRM guard, and end-sessions after a leaked secret
+Makefile
+# Ruff's banned APIs (Django's on_commit), the private-key hook, .env kept out of git
+pyproject.toml
+.pre-commit-config.yaml
+.gitignore
+
+# Guard tests: weakening one removes a security property
+tests/orgs/test_every_route.py
+tests/orgs/test_response_contract.py
+tests/orgs/test_route_actions.py
+tests/orgs/test_policy.py
+tests/orgs/test_tenancy.py
+tests/orgs/test_task_schemas.py
+tests/orgs/test_after_commit.py
+tests/monitors/test_ssrf.py
+tests/monitors/test_url_credentials.py
+tests/monitors/test_monitors_of_another_team.py
+tests/core/test_request_id.py
+tests/core/test_docs_routes.py
+tests/core/test_rate_limit.py
+tests/core/test_error_answers.py
+tests/orgs/test_alerts_per_organization.py
+tests/orgs/test_invites.py
+tests/orgs/test_joining.py
+tests/orgs/test_backup_shared_tables.py
+tests/orgs/test_backup_clone_lock.py
+tests/monitors/test_sql_injection.py
+tests/monitors/test_mass_assignment.py
+tests/monitors/test_clients.py
+tests/monitors/test_locks.py
+tests/monitors/test_alerts.py
+tests/monitors/test_status_cors.py
+tests/teams/test_team_members.py
+tests/teams/test_team_admin.py
+tests/teams/test_team_member_races.py
+tests/monitors/test_maintenance_limits.py
+tests/monitors/test_public_since.py
+tests/orgs/test_contact.py
+tests/conftest.py
+tests/accounts/
+
+# Agent roles: disallowedTools keeps the reviewers from editing what they review
+.claude/agents/
+.claude/settings.json
+.mcp.json
+# Review and check scripts, this list included: loosening one lets a change skip what it checks
+.claude/skills/*/scripts/*
+# The review method and the rules every agent reads
+.claude/skills/pulse-review/
+.claude/skills/pulse-security-review/
+AGENTS.md
+CLAUDE.md

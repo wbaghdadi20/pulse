@@ -1,0 +1,62 @@
+---
+name: pulse-gotchas
+description: The traps Pulse changes most often get wrong - migrations, tenancy, locks, roles, the order of answers, OpenAPI, tests, Celery, Redis and Python 3.14 typing - one line each with the rule, what catches it and where the how lives. Use first on every Pulse task, before planning, implementing or reviewing, and as the checklist a diff must pass ("what could go wrong", "what am I missing"). Not the how - each line points to the domain skill that holds it.
+metadata:
+  sources: [compose.yaml, pyproject.toml, .pre-commit-config.yaml, core/db.py, core/system_checks.py, orgs/tenancy.py, orgs/policy.py, orgs/models.py, orgs/template.py, monitors/ssrf.py, tests/conftest.py, tests/orgs/test_every_route.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0036-visibility-inside-an-organization.md]
+  verified-at: 61d20501e2e0fd304b7dc039c39a21acd95ac7eb
+---
+
+# Pulse gotchas
+
+One line per trap. "Review" means nothing automatic catches it. The last column names the source and the skill that
+holds the how.
+
+| Trap | Rule | Caught by | Source, how |
+|---|---|---|---|
+| `manage.py migrate` (django-tenants' `migrate_schemas`) skips the template schema | `make migrate` (`migrate_all`); otherwise every signup answers 503 `TemplateNotReady` | 503 at runtime | ADR 0026; `pulse-data` |
+| Django's `transaction.on_commit` runs in whatever schema the connection is in at commit | `orgs.tenancy.on_commit`, or a task's `delay_on_commit` | ruff TID251 | `pulse-celery` |
+| `compose.yaml` fixes the project name `pulse` | In any other checkout, no `make` and no `docker compose exec`: they act on the main stack and the checkout it mounts. Run on the host against your own Postgres and Redis | Review | `pulse-testing` running.md |
+| Tests keep their database (`--reuse-db`) | After a migration change, run once with `--create-db` | Wrong results only | `pyproject.toml` |
+| An endpoint, field, message or example changed without the schema | Regenerate `docs/openapi.yaml` in the checkout you are changing; commit it in the same PR | CI "API schema is current" | ADR 0028; `pulse-django` |
+| `core.db.delete_at_once` is one raw DELETE: no signals, no Django cascade | Only where every reference to those rows is `DB_CASCADE`/`DB_SET_NULL`, absent, or meant to refuse; never monitors | Review | ADR 0024; `pulse-data` |
+| Deciding by role outside the table | Only `orgs.policy` (`allows`/`require`); each write service checks its own action | `tests/orgs/test_policy.py`, `test_route_actions.py`, `test_every_route.py` | ADRs 0035, 0036; `pulse-django` |
+| A non-member's 404 differs from an unknown slug's | Same status, body and headers (no `Allow`); never a 403 or 401 there | `test_response_contract.py`, `test_every_route.py` | ADR 0026 |
+| Answer order inside an organization | 404 (the object), 400 (the body), then the role's 403; on the organization's people the 403 comes first | `test_route_actions.py`, `test_response_contract.py` | ADR 0036; `pulse-django` |
+| Resolving a monitor's host twice | Connect to the address `ssrf.safe_address` returned, on every check; no redirects, `trust_env=False`, no cookies | `tests/monitors/test_ssrf.py`, `test_checks.py` | ADR 0015 |
+| Hand-made Redis keys have no tenant | Keys for `clients.redis_client()` carry `current_schema()`; the default cache prefixes the schema; `ratelimit` does not, on purpose | Review (tests use LocMem caches) | ADRs 0008, 0016; `pulse-celery` |
+| Taking locks in another order | Organization row, invites, memberships by id, then the team row, then team member rows; re-read the caller under the first lock | Race tests, review | ADRs 0034, 0040; `pulse-data` |
+| Cross-schema references have no foreign key | Writers of `monitors.contact_id` and `team_members.membership_id` call `require_active_member` / `active_member_with_email`; `contact_problems()`, `team_member_problems()` stay empty | Tests | ADR 0026; `pulse-tenancy` |
+| A deferred foreign key fails at COMMIT, outside the service's `try` | `check_at_each_statement(<constraint>)` first in the transaction; never `SET CONSTRAINTS ALL` outside tests | Race tests, review | ADR 0026 amendment 2026-12-02; `pulse-data` |
+| "Is the name free?" before inserting | Insert in a savepoint, map `violated_constraint(exc)` to a domain error; switch DRF's unique validators off | Tests | ADR 0003; `pulse-data` |
+| Plain `select_for_update()` on a row other rows reference | `no_key=True` unless the lock must block deletes or key changes: plain FOR UPDATE also blocks every child INSERT's FK check | Race tests, review | ADRs 0030, 0034 |
+| A new numeric setting with no bound | A bound in `core/system_checks.py` (next free `pulse.E0nn`) with its test; a line in `.env.example` and README "Configuration" | Review | ADR 0032 |
+| Django 6 has `django.tasks` | Pulse queues with Celery through `orgs.worker.OrganizationTask`; don't mix | Review | ADR 0005 |
+| A task queued from public runs in public | Queue from inside the organization; pass ids, load fresh | `tests/orgs/test_task_schemas.py` | ADR 0026; `pulse-celery` |
+| pre-commit's mypy hook is `language: system` with `pass_filenames: false` | Commit with the project venv on PATH. It checks every file in `[tool.mypy] files`, staged or not: move untracked Python files in those folders aside before a partial commit | Commit fails | `.pre-commit-config.yaml` |
+| The django-stubs plugin caches what it read from the settings | After changing `config/settings.py`, delete that checkout's `.mypy_cache` when mypy reports errors the code no longer has | Stale mypy errors | `pyproject.toml` |
+| An app module imports a dev-only package | The runtime image has `requirements.txt` only | CI "Image works" | ADR 0019 |
+| A new shared model that points at a user or an organization | `backup/backup.py` restores it or lists it as left out | `tests/orgs/test_backup_shared_tables.py` | ADR 0029 |
+| A new tenant route or method without its route tests | The list in `pulse-django`, "Add or change an endpoint", step 6 | `test_every_route.py`, `test_route_actions.py`, `tests/core/test_openapi.py` fail, naming it | ADR 0036; `pulse-django` |
+| `transaction=True` tests | Use the `committed` fixture; the transactional cleanup empties the shared tables | Review | `pulse-testing` |
+| Literal schema names in tests (`org_17`) | `schema_of("acme")` or `acme.schema_name`: ids differ per database | Flaky under xdist | `tests/conftest.py` |
+| Squashing tenant migrations | Don't: `check_template` ignores `replaces` and refuses every signup | Review | ADR 0026 |
+| Changing a slug or public id; naming a schema from the slug | Both are immutable (`Organization.save` refuses); the schema is `org_<id>` | Tests | ADR 0033 |
+| SQL identifiers built with f-strings | `psycopg.sql.Identifier` (`orgs.template._compose`); values as `%s` parameters | Review (`check-tenant-boundaries.py --changed <base> <sha>` lists every raw-SQL call site; `pulse-tenancy`) | SECURITY.md 6 |
+| Comparing times written by two processes | Compare on the database clock (`clock_timestamp()`, `monitors.services._database_clock`), not each process's `timezone.now()` | Review | ADR 0035 |
+| A status chosen in a view or service | Services raise `core.errors`; `core/exception_handler.py` is the only mapping; no `try/except` in views | Review | ADR 0002; `pulse-django` |
+
+## Python 3.14 under ruff and mypy strict
+
+| Trap | Rule | Caught by | Source |
+|---|---|---|---|
+| ruff has no `target-version` | It lints as Python 3.11: every row below is review-only | Review | `pyproject.toml` |
+| `from __future__ import annotations`, quoted forward references | Annotations are deferred on 3.14: write them unquoted. Quote only what runs: a base class (`models.QuerySet["Organization"]`), `cast("T", x)`, a `TypeAlias` value | Review | Dockerfile, CI (3.14) |
+| `TypeVar` or `Generic[...]` in new code | PEP 695 is the house form: `def in_each_organization[T](...)`, `paginate_queryset[M: Model]` | Review | `orgs/tenancy.py`, `core/pagination.py` |
+| `type Role = ...` (what ruff UP040 proposes once a target is set) | Keep `Role: TypeAlias = MembershipRole`: a `type` alias has no members, so `Membership.Role.OWNER` raises | Review | `orgs/models.py` |
+| `except A, B:` (valid on 3.14) | Keep the parentheses: `except (A, B):` | Review | House form |
+| `uuid.uuid7()` for an id a client sees | `uuid4` (public ids, sessions, lock tokens, request ids): uuid7 carries its creation time | Review | `orgs/models.py`, `accounts/models.py` |
+| Calling django-tenants or tenant-schemas-celery from app code | Both are untyped (`ignore_missing_imports`, so every call is `Any`): keep them behind `orgs/tenancy.py` and `orgs/worker.py` | Review; mypy cannot see it | `pyproject.toml` |
+| A new top-level package | Add it to `[tool.mypy] files` and ruff's `known-first-party`, or it is never type-checked and its imports sort as third-party | Review | `pyproject.toml` |
+
+Add a line when a review finds a mistake that could repeat; drop one when a lint or test starts enforcing it (then
+change "Caught by").

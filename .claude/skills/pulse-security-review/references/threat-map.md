@@ -1,0 +1,154 @@
+# Threat map: SECURITY.md and the ADRs, mapped to the code
+
+Each area: the property and where the code keeps it, **held by** (the tests that fail without it), and **look for**
+(what a diff can break). When the code and this map disagree, the code and its ADR win, and the drift is a finding.
+Most diffs touch 2 to 4 areas; every area still gets its line.
+
+| The diff touches | Areas |
+|---|---|
+| `orgs/middleware.py`, `orgs/tenancy.py`, `orgs/lookup.py`, `orgs/template.py`, `orgs/schemas.py`, `orgs/tenant_urls.py`, `config/urls*.py`, a schema switch | 1, 3 |
+| `orgs/policy.py`, `orgs/permissions.py`, `orgs/members.py`, `orgs/invites.py`, a write in `*/services.py`, a new route | 2, 3 |
+| A new or changed error, status, list, or lookup by email or slug | 3 |
+| `monitors/ssrf.py`, `clients.py`, `checks.py`, `validators.py`, `alerting.py`, a new outbound call | 4 |
+| A field that could hold a credential, URL fields, logs | 5 |
+| `accounts/`, `make end-sessions` | 6, 7 |
+| `core/throttling.py`, `core/ratelimit.py`, the `ratelimit` cache | 7 |
+| `*/tasks.py`, `orgs/worker.py`, `monitors/locks.py`, `config/celery.py`, cache keys | 8 |
+| Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
+| `core/docs.py`, CORS headers, the status API, templates | 10 |
+| `requirements*.txt`, Dockerfiles, `compose*.yaml`, `.github/`, `gunicorn.conf.py`, `.env.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `AGENTS.md`, `CLAUDE.md` | 11 |
+| `backup/`, `docs/RESTORE.md`, the restore targets in `Makefile`, `*/migrations/*`, `migrate_all.py`, preflight | 12 (and 1 for migrations) |
+| A guard test in `sensitive-paths.txt` | Whatever property it holds: did it get weaker? |
+
+## 1. Tenant isolation (ADR 0026; SECURITY.md 2)
+
+A request under `/t/<slug>/` reads and writes only that organization's schema, and only for an active member;
+background work runs in the schema its message names. Kept by `orgs/middleware.py`, `IsMember`, `orgs/tenancy.py`,
+`orgs/worker.py` and the schema-prefixed default cache.
+
+- **Held by**: `tests/orgs/test_every_route.py`, `test_tenancy.py`, `test_task_schemas.py`, `test_after_commit.py`,
+  `test_alerts_per_organization.py` (all in `tests/orgs/`).
+- **Look for**: a query in public that reads a tenant table, or the reverse; a schema switch outside `orgs.tenancy`
+  (`check-tenant-boundaries.py`); Django's `on_commit` behind a `# noqa`; a task queued before commit or from the
+  wrong schema; a hand-built key on the unprefixed `ratelimit` cache; a membership id written without
+  `require_active_member`; a route added to an exception list instead of the test's cases; a tenant app missing from
+  `TENANT_APPS`.
+
+## 2. Object-level access inside an organization (ADRs 0014, 0035, 0036; SECURITY.md 2, 5)
+
+Every member reads everything; every change is decided by `orgs/policy.py`, by the organization role, then the team
+role for a team action on a known team.
+
+- **Held by**: `tests/orgs/test_policy.py` (the table written twice), `test_route_actions.py` (each changing route ×
+  six callers), `tests/monitors/test_monitors_of_another_team.py`, `test_mass_assignment.py`,
+  `test_maintenance_limits.py`, `test_public_since.py`.
+- **Look for**: a write path that does not call `require`, or calls it with an action the view chose; a check only
+  before the lock, where the role can change meanwhile; a role compared outside `policy.py`; a serializer field that
+  lets the body set `contact`, `team`, `role`, `is_public` or an id the caller does not own; a new `Action` missing
+  from a table or the tests; a "members only" read added outside the read function.
+
+## 3. What answers reveal (`disclosure-order.md`)
+
+A non-member cannot tell a real organization's 404 from an unknown slug's; inside, a caller learns about its people
+only what their role already shows.
+
+- **Held by**: `tests/orgs/test_response_contract.py`, `test_every_route.py`, `tests/teams/test_team_members.py`,
+  `tests/orgs/test_invites.py`.
+
+## 4. Outbound requests: SSRF (ADR 0015; SECURITY.md 3)
+
+A check or webhook connects only to an address resolved and judged once (`monitors/ssrf.safe_address`), with the name
+in `Host` and SNI, no cookies, no redirects, no proxy variables (`monitors/clients.py`). Only
+`PULSE_ALLOWED_PRIVATE_HOSTS`, from the environment, names a private host.
+
+- **Held by**: `tests/monitors/test_ssrf.py`, `test_clients.py`; every other test resolves through the fake `dns`.
+- **Look for**: a new outbound call that skips `safe_address`, resolves the name again, or uses another client;
+  redirects or `trust_env` turned on; a user-supplied host or port reaching any HTTP client; an allow-list the API can
+  extend.
+
+## 5. Credentials and secrets (SECURITY.md "Secrets"; ADR 0036)
+
+No credential is readable by members or written to logs; monitor URLs hold no user or password; later credential
+fields are write-only; tokens never in URLs; secrets only from the environment.
+
+- **Held by**: `tests/monitors/test_url_credentials.py`, `tests/core/test_request_id.py` (no password, token or query
+  string in any log line), `tests/accounts/test_sessions.py`, `tests/orgs/test_invites.py`, `test_joining.py`.
+- **Look for**: a token, key or password in a URL or query parameter; a log call with a body, header or token; a
+  credential returned by a serializer; an alert payload with a secret; a secret default in `config/settings.py` or
+  `.env.example`; a real-looking value in a test; `detect-private-key` bypassed.
+
+## 6. Authentication and sessions (ADRs 0013, 0030; SECURITY.md 1, 8)
+
+Every endpoint needs a token unless it is a `PublicAPIView`; HS256 with the algorithm and required claims fixed
+(`accounts/tokens.py`); the session checked on every request; a refresh token works once, and its reuse ends the
+session; sensitive actions need a password typed in the last 5 minutes.
+
+- **Held by**: `tests/accounts/` (`test_authentication.py`, `test_refresh_race.py`, `test_reauth.py`,
+  `test_recent_password.py`, `test_logout.py`, `test_session_limit.py`) and the public routes in the every-route test.
+- **Look for**: a new `PublicAPIView` or `permission_classes = []`; the algorithm read from the token; a claim no
+  longer required; a refresh that does not rotate; a sensitive action without `sensitive(...)`; a session check
+  skipped for speed; a failure event written inside a transaction a 401 rolls back (keep `non_atomic_requests`).
+
+## 7. Rate limits and guessing (ADR 0016; SECURITY.md 4)
+
+Per client address, with wrong passwords counted per email at `/login` and per session at `/reauth`;
+`X-Forwarded-For` ignored unless `PULSE_NUM_PROXIES` says a proxy is in front; with Redis down the API answers 500
+rather than run unlimited.
+
+- **Held by**: `tests/accounts/test_guessing_limit.py`, `tests/core/test_rate_limit.py`, `tests/core/test_docs_routes.py`.
+- **Look for**: a new route with no throttle or the wrong one; a count keyed on something the client chooses; a schema
+  prefix added to the rate-limit key (one count per organization); a limit that fails open.
+
+## 8. Redis and Celery (ADRs 0005, 0006, 0008, 0021)
+
+Redis reachable only inside the stack; tasks carry their schema and a message naming an unknown one fails; locks
+released only by their owner; alerts signed (`X-Pulse-Signature`, HMAC-SHA256 with `PULSE_WEBHOOK_SECRET`) and
+delivered at least once.
+
+- **Held by**: `tests/orgs/test_task_schemas.py`, `tests/monitors/test_locks.py`, `test_alerts.py`,
+  `test_retry_policy.py`, `tests/config/test_celery_call.py`.
+- **Look for**: a task argument that is a whole object or a secret (messages sit in Redis in clear); a task that
+  trusts a schema or id from its message without the worker's check; a lock released without its token; a result
+  backend turned on; an unsigned outbound payload; a Redis port published outside the compose network.
+
+## 9. SQL (SECURITY.md 6)
+
+Values are bound parameters; identifiers go through `psycopg.sql.Identifier`.
+
+- **Held by**: `tests/monitors/test_sql_injection.py`.
+- **Look for**: a value or name formatted into SQL text (f-string, `%`, `.format()`, concatenation) reaching
+  `cursor.execute`, `RawSQL`, `extra()` or `.raw()`; an `order_by` or filter key from the request without an
+  allow-list; a schema name not from `orgs/schemas.py`. `check-tenant-boundaries.py` lists only an `execute()` whose
+  first argument is built in place. List every raw-SQL call site in the changed Python files with
+  `python3 .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py --changed <base> <sha>`, then read each call and where its SQL is built
+  (`pulse-tenancy`, "Before review").
+
+## 10. Browser-facing answers (ADRs 0027, 0028; SECURITY.md 7)
+
+CORS only on the public status API (`*`, never credentials); the docs pages public, under a CSP with no inline script
+and no cookie, their files served by Pulse; errors are JSON; member lists and invites send `no-store`.
+
+- **Held by**: `tests/monitors/test_status_cors.py`, `tests/core/test_docs_routes.py`, `test_error_answers.py`,
+  `test_openapi.py` (made-up examples).
+- **Look for**: CORS headers on a non-public route; `Allow-Credentials`; a template that marks input safe; a CDN
+  script; a cookie on a public page; an example with a real-looking token or host.
+
+## 11. Infrastructure and supply chain (ADRs 0019, 0020, 0032)
+
+- **Look for**: a new or bumped dependency (needed, maintained, pinned like the rest, the runtime/dev split kept); a
+  Dockerfile that runs as root or copies secrets (`.dockerignore` keeps the root `.env` out); a compose port on `0.0.0.0`
+  that should be `127.0.0.1`; broader CI permissions (only the publishing job in `release.yml` has
+  `packages: write`), `pull_request_target`, a secret echoed in a step; a new setting without a start-up bound; a reviewer agent's
+  `disallowedTools` narrowed; a ruff banned API, a pre-commit hook, a review script or `sensitive-paths.txt` loosened; a review step or an `AGENTS.md`
+  rule dropped or weakened.
+
+## 12. Backups and restore (ADR 0029; SECURITY.md "In the backups", "In a restore")
+
+Dumps hold every organization's data and password hashes; only the `backup` service mounts them (0700/0600), with the
+database login only. A restore names an organization by public id, overwrites nothing, acts only with `CONFIRM=yes`;
+after a full restore, sessions end and Redis is cleared.
+
+- **Held by**: `backup/test_backup.py`, `tests/orgs/test_backup_shared_tables.py`, `test_backup_clone_lock.py`.
+- **Look for**: a new table a single-organization restore must bring back or leave out (invites were one); a new
+  secret given to the backup service; a restore step without `CONFIRM=yes` or its undo; a migration that changes
+  what a dump restores.

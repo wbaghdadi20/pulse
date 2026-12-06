@@ -1,0 +1,77 @@
+---
+name: pulse-tenancy
+description: Pulse's schema-per-organization model (ADRs 0026, 0033) - where a new model goes, entering a schema only through orgs.tenancy, membership ids stored across schemas without a foreign key, ids and keys outside the schema, identity and the template, and the tests each kind of change must add to prove one organization cannot see or change another's data, with a script that lists boundary problems. Use when a change adds a model or app, stores a membership or organization id, switches schema, runs raw SQL, or touches signup, routing or lookups ("shared or tenant app", "which schema", "isolation test", "another organization's data"). Not for writing a task, cache entry or Redis key (pulse-celery), nor a migration (pulse-data).
+metadata:
+  sources: [config/settings.py, orgs/tenancy.py, orgs/lookup.py, orgs/members.py, orgs/template.py, backup/backup.py, tests/conftest.py, tests/orgs/test_every_route.py, tests/orgs/test_route_actions.py, docs/adr/0026-schema-per-tenant.md, docs/adr/0033-organization-identity-and-slug-lifecycle.md]
+  verified-at: 61d20501e2e0fd304b7dc039c39a21acd95ac7eb
+---
+
+# Tenancy in Pulse
+
+One database: `public` holds the shared apps (`core`, `accounts`, `orgs`: users, organizations, memberships,
+invites); each organization has a schema `org_<id>` with the tenant apps (`monitors`, `teams`); `tenant_template` is
+the schema every new organization is cloned from (ADR 0026).
+
+## Before review
+
+```bash
+python3 .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py
+```
+
+From the repository root. Exit 1 on a problem: a relation between a tenant and a shared app that is a real foreign
+key, or a schema switch outside `orgs/tenancy.py`, `orgs/middleware.py` and `tests/`. It also lists, for review, an
+`execute()` or `executemany()` whose first argument is built in place (f-string, `%`, `.format()`). It does not see
+`.raw()`, `RawSQL`, `extra()`, or SQL built in a variable or a module constant first. For those, list every raw-SQL
+call site in the Python files the diff changes, changed lines or not, as they are at the reviewed commit:
+
+```bash
+python3 .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py --changed <base> <sha>
+```
+
+It prints `path:line: text`, and needs no checkout of the commit. Read each call and follow its SQL back to where it is
+built: a value or schema formatted into that text is the finding, even when the diff changed only the variable. For an
+SQL constant the diff changes, grep for its name to find the calls in other files.
+
+## Rules
+
+1. **Where a model goes.** About a person's account or an organization as a whole (who belongs, invites, keys,
+   limits): a shared app, and `backup/backup.py` restores it or lists it as left out. About what an organization
+   monitors or how it is organised: a tenant app. A shared model never points at a tenant one: the id means nothing
+   without a schema.
+2. **A tenant model pointing at a shared one** is `ForeignKey(..., on_delete=models.DO_NOTHING, db_constraint=False)`
+   (`Monitor.contact`, `TeamMember.membership`). Every write checks the row after the organization lock:
+   `orgs.members.require_active_member(id)` or `active_member_with_email(org, email)`. Code that ends a membership
+   (none yet) must clear it as contact and delete its team rows in the same transaction (ADR 0026, amendment
+   2026-12-02). A new such column gets a checker next to `contact_problems()` and `team_member_problems()` in
+   `tests/conftest.py`, and a line in that amendment's SQL query.
+3. **Reverse accessors from a shared model** (`membership.monitors`, `membership.team_memberships`) query whatever
+   schema the connection is in: read them only inside that organization.
+4. **Enter a schema only through `orgs.tenancy`** (`in_schema`, `in_public`, `with org:`, `in_each_organization`) and
+   read it with `current_schema()`. The module is short: read it before using a helper.
+5. **A raw or second connection starts wherever it starts**: `TENANT_LIMIT_SET_CALLS = True` skips `SET search_path`
+   when django-tenants believes it is already there. Enter the schema explicitly.
+6. **Ids repeat across organizations.** Anything keyed outside the schema (Redis and cache keys you build, file
+   names) carries the schema or the organization's public id (`pulse-celery` for keys). Logs name an organization by
+   public id and slug (`core.logs`), never by schema name or integer id.
+7. **Identity (ADR 0033).** The integer id stays in the database and in schema names; clients see `public_id` as
+   `organization_id`, next to the slug. Slug, public id and schema name never change. Lookups by slug or public id
+   live only in `orgs/lookup.py`: `routable` (URLs, active only), `slug_is_held` (signup), `find` (operators, any
+   state).
+8. **The template must match the code** (`check_template` compares both ways); a template behind refuses every
+   signup with 503. Migrating it: `pulse-data`.
+9. **SQL in a schema**: enter it with `in_schema` and use unqualified names, or compose identifiers with
+   `orgs.template._compose`; never a schema name from input. A query over every organization is
+   `in_each_organization`, not a `UNION` over schemas.
+
+## Tests each change adds
+
+| Change | Add |
+|---|---|
+| A route, tenant or public | The route tests in `pulse-django`, "Add or change an endpoint", step 6 |
+| A task | The task tests in `pulse-celery`, "Add a task", step 8 |
+| A tenant column holding a public id | Its checker in `tests/conftest.py`, asserted `== []` after the tests that write it |
+| A shared table holding a user or organization | Restored in `backup/backup.py` or listed as left out (`tests/orgs/test_backup_shared_tables.py`) |
+| A cache entry or Redis key | Written in `acme`, read in `globex`, nothing found (`redis_db` for Redis) |
+| A migration of a tenant app | Forward and back in a schema (`pulse-data`); `tests/orgs/test_schemas.py` then covers the clone |
+
+Fixtures (`acme`, `globex`, `schema_of`, `committed`, `as_the_worker`): `pulse-testing`.
