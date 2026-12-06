@@ -1,0 +1,60 @@
+---
+name: pulse-data
+description: How Pulse writes rows safely and changes its schema - insert-and-map with named constraints, savepoints, the lock order and lock strengths, deferred foreign keys, bounded lock waits, raw deletes, query shapes on the large tables, and writing, testing and undoing a migration across public, the template and every organization, with a script that checks migrations. Use when a change writes rows, takes a row lock, adds a constraint, index or migration, or queries checks or check hours ("add a migration", "race", "deadlock", "select_for_update", "row lock", "lock timeout", "IntegrityError", "slow query"). Not for Redis locks (pulse-celery), which schema a model lives in (pulse-tenancy), or race-test fixtures (pulse-testing).
+metadata:
+  sources: [core/db.py, core/migration_operations.py, orgs/members.py, orgs/preflight.py, orgs/management/commands/migrate_all.py, monitors/services.py, monitors/uptime.py, monitors/retention.py, teams/services.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0011-keyset-pagination.md, docs/adr/0012-latest-check-without-n-plus-one.md, docs/adr/0022-uptime-covering-index.md, docs/adr/0024-check-retention.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0040-invites-without-email.md]
+  verified-at: 61d20501e2e0fd304b7dc039c39a21acd95ac7eb
+---
+
+# Data in Pulse
+
+Postgres's default READ COMMITTED, no `ATOMIC_REQUESTS`: a service that writes more than one row, or reads then
+writes, opens its own `transaction.atomic()`.
+
+## Before review of a migration
+
+```bash
+python3 .claude/skills/pulse-data/scripts/check-migrations.py              # migrations changed against origin/main
+python3 .claude/skills/pulse-data/scripts/check-migrations.py <migration files>
+```
+
+Run from the repository root. Exit 1 on a problem: a model imported instead of `apps.get_model`, a `RunPython` or
+`RunSQL` without a reverse, a concurrent index without `atomic = False` or from `django.contrib.postgres`, a plain
+index on `checks` or `check_hours`, a foreign key from a tenant app to a shared one with its constraint. It also
+lists what review must judge (stored rows against a new constraint, a refusal without its preflight check).
+
+## Rules
+
+1. **A rule that can race is a named constraint** (ADR 0003), never "is it free?" then insert. The how and which rule
+   goes where: `references/constraints.md`.
+2. **Name every constraint and index.** The code maps violations by name, and clones of the template get its names
+   back (`restore_constraint_names`).
+3. **The lock order** (ADRs 0034, 0040): the organization row (`orgs.members.lock_organization`), then invites, then
+   memberships by ascending id, then, in the organization's schema, the team row, then team member rows
+   (`select_for_update(of=("self",))`). After the first lock, re-read the caller (`members.read_again` /
+   `require_again`): a role changed since the request's own check is caught. A new service that locks more than
+   one row follows this order, or its ADR says why it cannot deadlock.
+4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
+   blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the
+   organization row). Claims use `skip_locked=True`, so workers never wait on each other.
+5. **Deferred foreign keys fail at COMMIT**, outside every `try`, as a 500. Where a write races a delete of the row
+   it references, `core.db.check_at_each_statement(<constraint name>)` comes first in the transaction
+   (`TEAM_FOREIGN_KEY` in `monitors/services.py`), so the violation maps inside the `try`. Never `SET CONSTRAINTS
+   ALL` outside tests.
+6. **Bound lock waits where the caller must not hang**: `core.db.time_out_lock_waits(connection, ms,
+   transaction_only=True)`, then `lock_not_granted(exc)` → 503 with `Retry-After` (signup's `OrganizationsBusy`) or
+   "skip, the next run catches up" (the claim, the roll-up). Requests and `run_check` have no timeout (a known
+   limit, ARCHITECTURE.md).
+7. **`DB_CASCADE` / `DB_SET_NULL`** where rows are deleted by SQL outside Django (`delete_at_once`, a restore's undo).
+   `Monitor`'s children cascade in Python: delete monitors with `monitor.delete()`.
+8. **Raw SQL**: values as `%s` parameters, names through `psycopg.sql.Identifier`. An ORM subquery is inlined only with
+   its own params from `query.sql_with_params()` (`monitors/uptime.py`).
+9. **Races are proven on two real connections**, never mocked: `pulse-testing` recipes, "A race".
+
+## References
+
+| File | Read when |
+|---|---|
+| `references/constraints.md` | Adding or mapping a constraint; constraint or validator; a 500 from an `IntegrityError` |
+| `references/migrations.md` | Writing, testing, releasing or undoing a migration |
+| `references/queries.md` | A query on monitors, checks or check hours; a list endpoint; an index; measuring |

@@ -1,0 +1,70 @@
+---
+name: pulse-celery
+description: How Pulse writes background work - a task that runs in the schema it was queued from, ids not objects, queueing after commit, at-least-once effects made idempotent, retries with backoff, hard time limits and the grace period they need, beat entries run per organization, and Redis keys, locks and caches that carry the schema. Use when adding or changing a Celery task, a beat entry, a retry, a cache entry, a Redis lock or key ("add a task", "periodic job", "queue after commit", "retry", "Redis lock", "cache key"). Not for row locks, select_for_update or deadlocks (pulse-data), the schema model itself (pulse-tenancy) or test fixtures (pulse-testing).
+metadata:
+  sources: [config/celery.py, orgs/worker.py, monitors/tasks.py, monitors/locks.py, monitors/alerting.py, monitors/clients.py, compose.yaml, tests/test_project_files.py, tests/orgs/test_task_schemas.py, docs/adr/0005-scheduling.md, docs/adr/0006-alert-delivery.md, docs/adr/0008-one-check-per-interval.md, docs/adr/0021-early-ack-and-grace-period.md]
+  verified-at: 61d20501e2e0fd304b7dc039c39a21acd95ac7eb
+---
+
+# Tasks and Redis in Pulse
+
+Every `@shared_task` is an `orgs.worker.OrganizationTask` (`config/celery.py`): the message carries the schema of the
+connection that sent it, and the worker runs the task there, or raises `NoSuchOrganization` when no organization owns
+that schema. Called directly (in a test or a service), a task runs in place. No result backend.
+
+## Add a task
+
+1. **Thin, by id.** A `@shared_task` in the app's `tasks.py` loads the row by id (`select_related` what the service
+   reads); a row gone is "nothing to do", logged at INFO; it calls the same service the API uses and logs one line
+   with ids, never URLs, names or secrets. Arguments are ids: they sit in Redis in clear.
+2. **Queue after the commit, from the organization's schema**: `task.delay_on_commit(pk)` or
+   `tenancy.on_commit(lambda: task.apply_async(args=(pk,)))`. Never tenant work from public; never a schema name as an
+   argument (the header carries it).
+3. **A repeat must be harmless.** Tasks are acknowledged early (ADR 0021: a killed worker's task is lost, not
+   redelivered) and a message can still arrive twice. Use a unique constraint (`uq_alert_incident_kind`), a state
+   check (`send_alert` stops unless `pending`), `ON CONFLICT DO UPDATE` (the roll-up) or a Redis lock (`run_check`).
+4. **A hard `time_limit`** sized to the work. A limit above `CHECK_TIME_LIMIT_S` raises the worker's
+   `stop_grace_period` in `compose.yaml` in the same PR, with `tests/test_project_files.py` comparing the two. No soft
+   limit on a task that uses `in_each_organization`: it would catch the exception.
+5. **`expires`** when a later message replaces this one (`run_check` with `expires=interval_s`, beat's tick 10 s).
+6. **Retries** only when the receiver fails; a monitored site being down is never a task failure. Copy `send_alert`:
+   `bind=True` and `max_retries`; count the attempt in the row before the side effect (`F("attempts") + 1`), then
+   `raise self.retry(exc=exc, countdown=alerting.retry_delay(n)) from exc` (exponential, with jitter). A retry keeps
+   the headers, so it stays in its organization. No retry on a domain error or a missing row.
+7. **A setting it reads** gets a bound in `core/system_checks.py`; worker and beat refuse to start on a bad value.
+8. **Tests**, the one list of what a task needs (how to write each: `pulse-testing` recipes, "A task"): the count in
+   `tests/orgs/test_task_schemas.py::test_every_task_is_checked` bumped for a `monitors.` task; where and from which
+   schema it is queued; a run as the worker in globex that changes only globex.
+
+## Add a periodic job
+
+1. A task as above. Per organization: it runs in public and calls `in_each_organization("<name>", work)`; `work` runs
+   inside each schema; one organization failing is logged, the rest still run, and the task fails at the end naming
+   them. Public-only work (`accounts/tasks.py`) is a plain task.
+2. A lock timeout if it takes locks others hold (`pulse-data`), a hard time limit, `expires` if a later run replaces
+   it.
+3. The entry in `CELERY_BEAT_SCHEDULE` (`config/settings.py`, UTC), with a comment saying why that time.
+4. Tests marked `starts_in_public`, with two organizations: one failing does not stop the other.
+5. README "Scheduled checks and alerts" or "Data retention" says what it does and how to run it by hand.
+
+## Redis
+
+- One server: Celery's queue in db 0 (`CELERY_BROKER_URL`); caches, locks and rate limits in db 1
+  (`PULSE_REDIS_URL`); tests in db 15 (`redis_db`). Emptying the cache must never drop queued tasks.
+- The `default` cache prefixes keys with the current schema: write and invalidate an entry from the same schema (the
+  status page is invalidated with `tenancy.on_commit`, inside the organization). The `ratelimit` cache is not
+  prefixed, on purpose: one count per client across organizations (ADR 0016).
+- Keys built for `monitors.clients.redis_client()`, only for what the cache API cannot do (locks, scripts), carry the
+  schema by hand: `lock:{current_schema()}:monitor:{id}` (`monitors/tasks.py` `lock_key`).
+- Locks (ADR 0008): `monitors.locks.acquire(key, ttl_s)` and `release(key, token)`, which deletes only its own token.
+  The TTL outlives the task's hard limit. Locks are for one-at-a-time across processes; rules between rows belong to
+  the database.
+- Clients are one per process (`@cache` factories in `monitors/clients.py`), never one per task; tests monkeypatch the
+  factory. Default tests use LocMem caches, so a key that forgets the schema is caught only by a `redis_db` test or
+  review.
+
+## Known gaps
+
+ARCHITECTURE.md "Known limits": a lost `send_alert` message leaves the alert `pending` with no sweep; a crash
+between claim and queue loses that slot's check. From the code: "check now" (`services.check_monitor_now`) runs in
+the request without the Redis lock, so it can overlap a scheduled check of the same monitor.

@@ -1,0 +1,39 @@
+# Fixtures and helpers
+
+In `tests/conftest.py` unless named otherwise. Read a fixture's docstring there before relying on it.
+
+## People and clients
+
+| Name | What |
+|---|---|
+| `user`, `membership` | The default owner of acme and their membership |
+| `api`, `anon` | A client logged in as `user`, and one with no token; paths without `/t/` go to `/t/acme/...` |
+| `client_for(user, slug)`, `token_for(user, now=)` | A client for another person or organization; a token of a session opened directly |
+| `membership_of(user, org=None, role=None)` | Gets or creates; the first in an organization is its owner |
+| `alice` (owner), `bob` (admin), `carol` (member) | `tests/orgs/conftest.py`: accounts with a password in acme |
+| `person(email, role)`, `logged_in(membership, minutes_since_login=0)` | `tests/orgs/conftest.py`: more people; a login more than 5 minutes old is not a recent password |
+| `logged` | `tests/core/conftest.py`: the JSON log lines the test produced |
+
+## Rows, checks, tasks
+
+| Name | What |
+|---|---|
+| `monitor`, `create_monitor(contact="default", **fields)` | A monitor without the services' checks; `contact=None` for none, `team=` to put it in one |
+| `team`, `create_team(name=..., people={membership: TeamRole.LEAD})` | A team with people in their roles |
+| `fake_check` | Replaces `monitors.services.probe`: `fake_check(ok=False)`, `fake_check(error_type="dns")`, `fake_check(status_code=503)`; `.calls` |
+| `published` | Records each Celery message instead of sending it; `.task`, `.args`, `.schema`, `.options` |
+| `as_the_worker(task, schema, *args)` | Runs one message as the worker does, header included |
+| `one_clock_minute` | Every request lands in the same rate-limit window |
+
+## Database state
+
+| Name | What |
+|---|---|
+| `schema_of("acme")` | A schema name; never write `org_<n>` |
+| `committed` | No test transaction, acme only; acme's tables emptied around it; a row left in or removed from public fails the test |
+| `template_being_migrated` | Holds the template's lock in another thread; signup gives up after 200 ms here |
+| `schemas_migrated` | The schemas `migrate_all` migrated, in order |
+| `contact_problems()`, `team_member_problems()`, `owner_problems()` | Cross-schema references and the one-owner rule over every organization; assert `== []` |
+| `use_public()` | Moves the connection to public for the rest of the test |
+
+Hypothesis profiles: `dev` by default, `ci` (more examples, no deadline) with `HYPOTHESIS_PROFILE=ci`.

@@ -1,0 +1,40 @@
+---
+name: pulse-testing
+description: How Pulse is tested - running the suite in the dev stack or on the host from a second checkout (a worktree) against your own Postgres and Redis, the kept test database with acme, globex and the template, the autouse fixtures and helpers, recipes for an endpoint, roles, a query count, a race on two connections, a migration, a task, SSRF, a setting, logs and properties, and what a failure usually means. Use when writing or reviewing tests, choosing which tests to run, running them from a worktree, or reading a failure ("run the tests", "which fixture", "test a race", "passes alone, fails in parallel"). Not for which tests a new route or task must add (pulse-django for routes, pulse-celery for tasks).
+metadata:
+  sources: [pyproject.toml, Makefile, compose.yaml, .github/workflows/ci.yml, tests/conftest.py, tests/orgs/conftest.py, tests/core/conftest.py]
+  verified-at: 61d20501e2e0fd304b7dc039c39a21acd95ac7eb
+---
+
+# Testing in Pulse
+
+Tests live in `tests/<app>/`; shared fixtures in `tests/conftest.py`.
+
+## Where to run them
+
+- **In the checkout the dev stack runs from**: `make test`, one file with `make test ARGS=tests/monitors/test_retention.py`.
+- **In any other checkout** (a git worktree, a second clone): never `make` or `docker compose exec`; run `pytest` on
+  the host against a Postgres and Redis of your own: `references/running.md`.
+
+## What every test relies on
+
+- The test database is kept (`--reuse-db`) with `public`, the template, and two committed organizations, `acme` and
+  `globex`. Each xdist worker has its own. After a migration change, run once with `--create-db`.
+- Every test that uses the database runs inside acme (autouse `in_tenant`) unless marked
+  `@pytest.mark.starts_in_public` (as a worker or `manage.py` would). `with globex:` runs a block in the other one.
+- No real network: the autouse `dns` fixture answers every lookup (`dns["host"] = ["10.0.0.1"]`; `[]` does not
+  resolve; other names get a public address); probes go through `fake_check` or `httpx.MockTransport`.
+- Caches are LocMem (autouse `local_cache`); real Redis only through `redis_db` (db 15, a file lock across workers).
+- A second connection sees only committed rows: the `committed` fixture, never `transaction=True`.
+- Defaults (`user`, `api`, `monitor`) grant access in acme only (`assert_in_acme`): a test expecting a 404 elsewhere
+  names its own member.
+- Names are sentences about behaviour (`test_a_member_of_another_organization_gets_404`); a docstring only when the
+  setup is not obvious.
+
+## References
+
+| File | Read when |
+|---|---|
+| `references/fixtures.md` | Choosing a fixture or helper |
+| `references/recipes.md` | Writing a test for an endpoint, roles, a query count, a race, a migration, a task, SSRF, a setting, logs or a property |
+| `references/running.md` | Running from a second checkout; the checks before a PR; reading a failure |

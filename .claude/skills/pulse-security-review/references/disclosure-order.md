@@ -1,0 +1,49 @@
+# What an answer reveals, and the order of errors
+
+An error answers a question the caller may not be allowed to ask; the order of the checks decides what each caller
+learns. The orders themselves are in `pulse-django` errors-and-statuses.md (sources: SECURITY.md 2 "The response
+contract", ADR 0036 amended 2026-12-03). This file is what to check against them.
+
+## Outside an organization
+
+A non-member's 404 and an unknown slug's must not differ in status, body or headers: `core/exception_handler.py` drops
+DRF's `Allow` on every 404, and the tenant middleware sits inside every middleware that adds headers. Accepted: that a
+slug exists can be learnt (its status page, the 401, the slash redirect, timing); slugs are not secret.
+
+**Look for**: a middleware or decorator that answers before the tenant middleware, or adds a header to one 404 only;
+a view raising `Http404` with its own message; a 403 for non-members, which confirms the organization exists.
+
+## Inside an organization
+
+404, then 400, then 403 is safe because every member reads everything (ADR 0036): the 404 and 400 tell a member
+nothing reading would not. A refused change confirms, inside the organization only, that a monitor exists: accepted.
+
+Where a later check would reveal the organization's people, the 403 comes first. Putting someone in a team checks the
+role before the email is looked up (`teams.services.add_team_member` calls `policy.require` before
+`members.active_member_with_email`; `tests/teams/test_team_members.py`), so only those allowed to add can tell "no
+active member has this email" from a success.
+
+Accepted (SECURITY.md "What is still open"): a monitor's URL is judged before the role, so a member whose role
+refuses can still learn from the 400 that an internal name resolves.
+
+## People, invites, tokens (ADR 0040)
+
+- Making an invite answers the same, headers included, whether or not the email has an account; a 409 only for an
+  active member of this organization, whom the inviter can list anyway.
+- An unknown, used, revoked, expired or other-email token gets one 400, the same bytes, at sign-up and at accept.
+- The member list and pending invites answer `Cache-Control: no-store`.
+- Accepted: `/signup` answers 409 for a registered email and for a taken slug (no email verification).
+- Tokens (access, refresh, invite) are never in URLs, logs, errors or lists; invite and refresh tokens are kept as
+  sha256 only. Logs name an organization by public id and slug, monitors by id, never a member's email.
+
+## For any new or changed endpoint, write down
+
+1. Each answer it can give (status, body shape, headers), in the order the code checks them.
+2. For each answer, which caller can get it: anonymous, another organization's member, a member in no team, the role
+   that may act.
+3. Whether any answer lets a caller learn about a person (an email, a membership, a role, a team) their role cannot
+   already read. If one does, the role check comes before that lookup, and a test holds the order.
+4. Whether two answers that must be the same differ in headers, body or timing on a path an attacker controls.
+
+Breaking one of these is a vulnerability when a caller learns about another organization, or about people their role
+cannot read; otherwise an architectural concern citing ADR 0036.

@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Does an earlier review still stand now that the PR's head has moved?
+
+    review-delta <review-file> [--head REF] [--base REF]
+    review-delta <reviewed-sha> [<head>] [<base>]
+
+It compares the PR's own patch, from its fork point on the base to its head, as
+reviewed and as it is now, so whatever a rebase brings in from the base never
+counts. The first line of output names the case:
+
+  VALID (a)           the PR's patch is the same (whole-patch patch-id, or
+                      per file)
+  VALID-NOTED (b)     only Markdown, docs/ or tests/ changed: the review stands,
+                      and the reader looks at that small delta
+  DELTA (c)           code changed, inside or outside the earlier review: a delta
+                      review covers the files listed
+  DELTA+SECURITY (d)  a changed file matches sensitive-paths.txt: a security delta
+                      review too
+
+Exit status: 0 for (a) and (b), 3 for (c), 4 for (d), 2 when it cannot tell.
+Read-only on git (GIT_OPTIONAL_LOCKS=0, no fetch); no network.
+"""
+
+import argparse
+import fnmatch
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SENSITIVE_FILE = HERE / "sensitive-paths.txt"
+EXIT = {"VALID": 0, "VALID-NOTED": 0, "DELTA": 3, "DELTA+SECURITY": 4}
+
+
+class Unknown(Exception):
+    pass
+
+
+def git(*args: str, stdin: str | None = None) -> str:
+    done = subprocess.run(
+        ["git", "--literal-pathspecs", *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+    )
+    if done.returncode != 0:
+        raise Unknown(f"git {' '.join(args)}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def commit(ref: str) -> str:
+    try:
+        return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").strip()
+    except Unknown:
+        return ""
+
+
+def files_changed(a: str, b: str) -> dict[str, str]:
+    out = git("diff", "--no-renames", "--name-status", "-z", a, b)
+    parts = out.split("\0")
+    return {parts[i + 1]: parts[i] for i in range(0, len(parts) - 1, 2)}
+
+
+def blobs(rev: str, paths: list[str]) -> dict[str, str]:
+    if not paths:
+        return {}
+    out = git("ls-tree", "-r", "-z", rev, "--", *paths)
+    found = {}
+    for entry in filter(None, out.split("\0")):
+        meta, path = entry.split("\t", 1)
+        found[path] = meta.split()[2]
+    return found
+
+
+def patch_id(a: str, b: str, paths: list[str] | None = None) -> str:
+    diff = git(
+        "diff",
+        "--no-renames",
+        "--no-color",
+        "--no-ext-diff",
+        "--binary",
+        "-U3",
+        a,
+        b,
+        "--",
+        *(paths or []),
+    )
+    if not diff:
+        return ""
+    return git("patch-id", "--verbatim", stdin=diff).split()[0]
+
+
+def sensitive_patterns() -> list[str]:
+    lines = SENSITIVE_FILE.read_text(encoding="utf-8").splitlines()
+    return [
+        ln.strip() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+
+
+def sensitive_match(path: str, patterns: list[str]) -> str | None:
+    for pattern in patterns:
+        if pattern.endswith("/") and path.startswith(pattern):
+            return pattern
+        if fnmatch.fnmatchcase(path, pattern):
+            return pattern
+    return None
+
+
+def docs_or_tests(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return (
+        path.endswith(".md")
+        or path.startswith(("docs/", "tests/"))
+        or (name.startswith("test_") and name.endswith(".py"))
+        or name == "conftest.py"
+    )
+
+
+def read_review(path: Path) -> tuple[str, str | None, str | None, list[str]]:
+    """The reviewed SHA, the base branch and the fork point it was reviewed on, and
+    the files covered."""
+    text = path.read_text(encoding="utf-8")
+    header = text.split("\n## ", 1)[0]
+    shas = re.findall(r"^- Reviewed SHA: (.*)$", header, re.M)
+    bases = re.findall(r"^- Base: (.*)$", header, re.M)
+    if len(shas) != 1 or len(bases) > 1:
+        raise Unknown(
+            f"{path}: the header must hold one Reviewed SHA line and at most one Base line"
+        )
+    sha = re.fullmatch(r"([0-9a-f]{40})\s*", shas[0])
+    if not sha:
+        raise Unknown(f"{path}: no '- Reviewed SHA: <40 hex>' line")
+    base = re.fullmatch(r"(\S+) @ ([0-9a-f]{40})\s*", bases[0]) if bases else None
+    covered: list[str] = []
+    section = re.search(r"^## Files covered[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if section:
+        for line in section.group(1).splitlines():
+            item = re.match(r"- (?:[ACDMRTU]\d*\s+)?(\S.*)$", line)
+            if item:
+                covered.append(item.group(1).strip())
+    if not base:
+        return sha.group(1), None, None, covered
+    return sha.group(1), base.group(1), base.group(2), covered
+
+
+def compare(old_base: str, reviewed: str, new_base: str, head: str):
+    """Per file of either patch: 'same', or how it changed."""
+    old = files_changed(old_base, reviewed)
+    new = files_changed(new_base, head)
+    paths = sorted(old.keys() | new.keys())
+    trees = {rev: blobs(rev, paths) for rev in {old_base, reviewed, new_base, head}}
+    verdicts: dict[str, str] = {}
+    for path in paths:
+        if path not in new:
+            verdicts[path] = "dropped from the PR"
+            continue
+        if path not in old:
+            verdicts[path] = "new in the PR"
+            continue
+        base_unchanged = trees[old_base].get(path) == trees[new_base].get(path)
+        if base_unchanged:
+            # Same starting point: the PR's change is the same exactly when the result is.
+            same = trees[reviewed].get(path) == trees[head].get(path)
+            verdicts[path] = "same" if same else "changed"
+        elif patch_id(old_base, reviewed, [path]) == patch_id(new_base, head, [path]):
+            verdicts[path] = "same"
+        else:
+            verdicts[path] = "changed"
+    return verdicts
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Which case applies to an earlier review now that the head moved."
+    )
+    parser.add_argument("review", help="a review file, or the reviewed commit")
+    parser.add_argument("positional", nargs="*", help="[head] [base] after a commit")
+    parser.add_argument("--head", help="the PR's head now (HEAD)")
+    parser.add_argument("--base", help="the PR's base branch (origin/main)")
+    args = parser.parse_args()
+
+    review_file = Path(args.review) if Path(args.review).is_file() else None
+    extra = list(args.positional)
+    head_ref = args.head or (extra.pop(0) if extra else "HEAD")
+    base_ref = args.base or (extra.pop(0) if extra else None)
+    covered: list[str] = []
+    try:
+        if review_file:
+            reviewed_ref, review_base, old_base, covered = read_review(review_file)
+            base_ref = base_ref or review_base
+        else:
+            reviewed_ref, old_base = args.review, None
+        base_ref = base_ref or "origin/main"
+        reviewed = commit(reviewed_ref)
+        head = commit(head_ref)
+        if not reviewed:
+            raise Unknown(
+                f"the reviewed commit {reviewed_ref} is not in this repository"
+            )
+        if not head:
+            raise Unknown(f"no commit {head_ref}")
+        old_base = old_base or git("merge-base", base_ref, reviewed).strip()
+        if not commit(old_base):
+            raise Unknown(f"the reviewed base {old_base} is not in this repository")
+        new_base = git("merge-base", base_ref, head).strip()
+
+        if reviewed == head:
+            verdicts: dict[str, str] = {}
+            how = "same commit"
+        elif patch_id(old_base, reviewed) == patch_id(new_base, head):
+            verdicts = {}
+            how = "the PR's whole patch is the same (patch-id --verbatim)"
+        else:
+            verdicts = compare(old_base, reviewed, new_base, head)
+            how = "per-file comparison of the PR's own patch"
+        patterns = sensitive_patterns()
+    except (Unknown, OSError) as problem:
+        print(f"review-delta: UNKNOWN: {problem}")
+        print("A full review of the current head is the safe answer.")
+        return 2
+
+    changed = {p: v for p, v in verdicts.items() if v != "same"}
+    sensitive = {p: m for p in changed if (m := sensitive_match(p, patterns))}
+    # A path that starts with '-' would be read as an option of a printed command.
+    dashed = {p for p in changed if p.startswith("-")}
+    if dashed:
+        case, letter = "UNKNOWN", ""
+    elif not changed:
+        case, letter = "VALID", "a"
+    elif sensitive:
+        case, letter = "DELTA+SECURITY", "d"
+    elif all(docs_or_tests(p) for p in changed):
+        case, letter = "VALID-NOTED", "b"
+    else:
+        case, letter = "DELTA", "c"
+
+    rebased = old_base != new_base
+    if dashed:
+        print("review-delta: UNKNOWN: a changed path starts with '-'")
+    else:
+        print(f"review-delta: {case} ({letter})")
+    if review_file:
+        print(f"review    {review_file}")
+    print(f"reviewed  {reviewed[:7]} on base {old_base[:7]}")
+    print(f"head      {head[:7]} on base {new_base[:7]} ({base_ref})")
+    print(f"rebased   {'yes' if rebased else 'no'}; {how}")
+    if changed:
+        print("\nChanged in the PR's own patch:")
+        for path, how_changed in changed.items():
+            notes = [how_changed]
+            if covered:
+                notes.append(
+                    "reviewed before"
+                    if path in covered
+                    else "not in the earlier review"
+                )
+            if path in sensitive:
+                notes.append(f"sensitive: {sensitive[path]}")
+            if path in dashed:
+                notes.append("starts with '-': review it by hand")
+            print(f"  {shlex.quote(path)}  ({'; '.join(notes)})")
+    if case in ("DELTA", "DELTA+SECURITY", "VALID-NOTED"):
+        files = " ".join(shlex.quote(path) for path in changed)
+        print("\nThe delta to read:")
+        if rebased:
+            print(
+                f"  git range-diff {old_base[:12]}..{reviewed[:12]} {new_base[:12]}..{head[:12]} -- {files}"
+            )
+        else:
+            print(f"  git diff {reviewed[:12]} {head[:12]} -- {files}")
+    if case in ("DELTA", "DELTA+SECURITY"):
+        kinds = ["code-delta"] + (
+            ["security-delta"] if case == "DELTA+SECURITY" else []
+        )
+        supersedes = (
+            f" --supersedes={shlex.quote(str(review_file))}" if review_file else ""
+        )
+        for kind in kinds:
+            print(
+                f"New review: new-review --task <task> --kind {kind} --sha {head[:12]} "
+                f"--base={shlex.quote(base_ref)}{supersedes} --files {files} "
+                "--body - <<'EOF'"
+            )
+    if dashed:
+        print(
+            "\nNo command is printed for these files. A full review of the current "
+            "head is the safe answer."
+        )
+        return 2
+    return EXIT[case]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

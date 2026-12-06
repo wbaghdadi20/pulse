@@ -1,0 +1,47 @@
+# Running the tests
+
+## In the checkout the dev stack runs from
+
+```bash
+make test                                              # pytest -q -n auto in the api container
+make test ARGS="tests/teams -k race"                   # a folder, a name filter
+docker compose exec api pytest --create-db -n auto     # after adding or changing a migration
+docker compose run --rm catcher pytest -q              # the catcher's own tests
+docker compose run --rm backup python3 -m pytest -q    # the backup service's, against the postgres service
+```
+
+## From a second checkout (a git worktree, another clone)
+
+`compose.yaml` has `name: pulse` and `compose.override.yaml` mounts the directory `make up` ran from, so from here
+`make test` tests the stack's checkout, `make openapi` rewrites its `docs/openapi.yaml`, and `make down` stops the
+stack for everyone. Run on the host instead, the way CI does:
+
+1. Start a Postgres 16 (with `-c max_locks_per_transaction=512`, as `compose.yaml` does) and a Redis 7 of your own,
+   under a compose project name other than `pulse` (`docker compose -p <name>`) and on host ports nothing else uses
+   (`127.0.0.1::5432` lets Docker pick one). Never the `pulse` project's containers or volumes.
+2. Export what the `env:` block of `.github/workflows/ci.yml` sets, pointing at them: `POSTGRES_HOST`,
+   `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `CELERY_BROKER_URL` (Redis db 0),
+   `PULSE_REDIS_URL` (db 1), and throwaway `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `PULSE_WEBHOOK_SECRET`,
+   `PULSE_JWT_SECRET`.
+3. From the checkout's top, with the project's virtualenv on `PATH`, run AGENTS.md "Definition of done" as written:
+   `pytest -n auto`, `python manage.py makemigrations --check --dry-run`, the `spectacular` command and its `diff`.
+4. When done, remove the containers and their data (`docker compose -p <name> down -v`).
+
+Two runs at once against the same Postgres and `POSTGRES_DB` share the `test_<db>_gwN` databases: run one at a time.
+
+Report the real numbers (passed, failed, skipped, time) in the PR's "How it was tested".
+
+## Reading failures
+
+| Symptom | Usual cause |
+|---|---|
+| `relation "..." does not exist`, or a column missing after a migration change | The kept test database: `--create-db` |
+| Passes alone, fails with `-n auto` | A literal schema name, a Redis key without `redis_db`, or a `committed` test that left rows |
+| `committed` fails with rows in public | The test created users, memberships or organizations and did not delete them |
+| `assert_in_acme` fails | A default fixture (`user`, `monitor`) used outside acme: name your own member |
+| A 404 where a 403 was expected | The caller is not a member of that organization, or the role check runs before the lookup |
+| `TemplateNotReady` in a test that migrates | The template was left behind: migrate with `migrate_all`, or `--create-db` |
+| Hypothesis `Flaky` or a deadline in CI only | Reproduce from the `print_blob` output; CI has no example database |
+| CI fails, local passes | An environment variable or a host name (README "Continuous integration") |
+
+Coverage (`pytest --cov`) and mutation testing (`mutmut`): README "Tests" and "Mutation testing".
