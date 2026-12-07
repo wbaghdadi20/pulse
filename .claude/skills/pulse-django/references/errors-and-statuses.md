@@ -15,8 +15,8 @@ Raise a subclass of a `core.errors` class from the app's `errors.py`; `core/exce
 | The role refuses | `policy.require` raises `RoleNotAllowed` | 403 `{detail, code}`; codes: `role_not_allowed`, `reauth_required`, `invalid_password` |
 | A lock wait gave up, the template is behind the code | `UnavailableError` (`OrganizationsBusy`, `TemplateNotReady`) | 503 + `Retry-After`; never a 500 |
 
-ADR 0002's Decision still names only 400, 401, 404, 409 and 503; 403 and 429 came later (ADRs 0016, 0030, 0035). The
-handler is the truth. A non-member never gets a 403: that is the unknown slug's 404 (`IsMember`).
+The handler maps to 400, 401, 403, 404, 409, 429 and 503 (ADR 0002, amended 2026-12-07); 403 and 429 came later
+(ADRs 0016, 0030, 0035). The handler is the truth. A non-member never gets a 403: that is the unknown slug's 404 (`IsMember`).
 
 ## The order of answers
 
