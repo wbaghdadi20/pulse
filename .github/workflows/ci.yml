@@ -74,6 +74,13 @@ jobs:
           ruff check .
           ruff format --check .
 
+      # Rules ruff cannot see. The review and known lines they print do not fail.
+      - name: Tenant boundaries (script)
+        run: python .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py
+
+      - name: Migration rules (script)
+        run: python .claude/skills/pulse-data/scripts/check-migrations.py --all
+
       - name: Types (mypy)
         run: mypy
 
