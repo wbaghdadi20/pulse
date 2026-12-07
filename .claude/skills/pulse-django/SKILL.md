@@ -3,7 +3,7 @@ name: pulse-django
 description: How Pulse builds an endpoint - service, serializer, view, route, extend_schema and docs/openapi.yaml, the tests every route needs, which domain error gives which status, the order of 404, 400 and 403, and where a role check goes through orgs.policy. Use when adding or changing an endpoint, a serializer, a service, an error or a role action ("add a route", "new endpoint", "which status", "who may do this", "regenerate the schema"). Not for locks, constraints or migrations (pulse-data), tasks (pulse-celery) or test fixtures (pulse-testing).
 metadata:
   sources: [core/exception_handler.py, core/openapi.py, core/serializers.py, config/api_description.py, config/settings.py, config/urls.py, config/urls_public.py, orgs/policy.py, orgs/permissions.py, orgs/views.py, orgs/openapi.py, accounts/permissions.py, teams/views.py, teams/services.py, docs/adr/0002-layering.md, docs/adr/0028-api-documentation.md, docs/adr/0035-roles-in-two-scopes.md, docs/adr/0036-visibility-inside-an-organization.md]
-  verified-at: 61d20501e2e0fd304b7dc039c39a21acd95ac7eb
+  verified-at: 1dc1287309e557f253fa07a4d683537b1922a447
 ---
 
 # Endpoints in Pulse

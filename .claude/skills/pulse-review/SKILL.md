@@ -3,7 +3,7 @@ name: pulse-review
 description: Independent code review of a Pulse change at one exact commit - what to read and run, the Pulse checklist by area, finding classes and the evidence each needs, the verdict, the review file written once by new-review, and review-delta, which says whether an earlier review still stands after the head moved. Use when asked to review a Pulse branch, PR, commit or delta, to write or read a review file, or to check a review after a rebase ("review this PR", "review the branch at this commit", "is the review still valid", "delta review"). Not for security review (pulse-security-review), which is separate and uses the same classes and file.
 metadata:
   sources: [ARCHITECTURE.md, core/exception_handler.py, orgs/policy.py, orgs/members.py, tests/orgs/test_every_route.py, tests/core/test_openapi.py, docs/adr/0002-layering.md, docs/adr/0036-visibility-inside-an-organization.md]
-  verified-at: 61d20501e2e0fd304b7dc039c39a21acd95ac7eb
+  verified-at: 1dc1287309e557f253fa07a4d683537b1922a447
 ---
 
 # Pulse code review
