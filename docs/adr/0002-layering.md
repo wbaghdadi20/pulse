@@ -1,6 +1,7 @@
 # 2. Thin views and tasks over a service layer, the ORM as the repository
 
-- Status: accepted, amended 2026-11-24 (Tenancy, "Requests and the tenancy test")
+- Status: accepted, amended 2026-11-24 (Tenancy, "Requests and the tenancy test") and
+  2026-12-07 (the statuses the handler maps)
 - Date: 2026-11-03 (D2), recorded 2026-11-10
 
 ## Context
@@ -29,7 +30,8 @@ do not copy it.
 - `services.py`: the rules. No `Request`, no `Response`, no status codes. It
   raises domain errors (`core/errors.py`).
 - `core/exception_handler.py`: the single place a domain error becomes 400, 401,
-  404, 409 or 503.
+  403, 404, 409, 429 or 503 (403 and 429 since 2026-11-25: amendment of
+  2026-12-07).
 - `incidents.py`, `checks.py`, `alerting.py`: one concern each, called by services.
 
 ## Consequences
@@ -74,3 +76,20 @@ pages, or with an empty body labelled HTML.
   the CSRF 403 are JSON either way. Tests and CI run with `DEBUG` off.
 
 When to revisit: cookie authentication comes back (then `CsrfViewMiddleware` protects something again, and its 403 needs tests of its own), or a client needs a format other than JSON (a second renderer brings back `Vary: Accept` on DRF's answers, and the tenancy test must compare the two 404s again).
+
+## Amended 2026-12-07 (the statuses the handler maps)
+
+The Decision named 400, 401, 404, 409 and 503. Two domain errors were added later,
+each mapped in `core/exception_handler.py` like the others:
+
+- `ForbiddenError`, a 403 `{"detail", "code"}`: added for a session action that
+  needs a recent password (`reauth_required`, `invalid_password`,
+  [ADR 0030](0030-sessions.md)), then raised by `orgs.policy` when a role refuses
+  (`role_not_allowed`, [ADR 0035](0035-roles-in-two-scopes.md)).
+- `TooManyAttemptsError`, a 429 with `Retry-After`: wrong passwords limited per
+  email and per session ([ADR 0016](0016-rate-limiting.md)). DRF's own throttles
+  answer 429 too, without a domain error.
+
+This amendment records what was built; it makes no choice of its own.
+
+When to revisit: a new domain error class in `core/errors.py`: it is mapped in `core/exception_handler.py` and added to the Decision's list.
