@@ -17,7 +17,7 @@ class RecentPassword(BasePermission):
     known only after a lookup calls services.require_recent_password in the
     service."""
 
-    def has_permission(self, request: Request, view: "APIView") -> bool:
+    def has_permission(self, request: Request, view: APIView) -> bool:
         if not (request.user and request.user.is_authenticated):
             return False
         services.require_recent_password(current_access(request).claims)

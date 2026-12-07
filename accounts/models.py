@@ -18,7 +18,7 @@ class UserManager(BaseUserManager["User"]):
         """Lowercase all of it. Django's version keeps the case of the part before @."""
         return (email or "").strip().lower()
 
-    def create_user(self, email: str, password: str | None = None) -> "User":
+    def create_user(self, email: str, password: str | None = None) -> User:
         """With password=None the account exists but nobody can log in to it."""
         user = self.model(email=self.normalize_email(email))
         user.set_password(password)

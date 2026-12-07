@@ -58,7 +58,7 @@ class Window:
     rolled: datetime | None = None
 
     @classmethod
-    def last(cls, days: int, now: datetime) -> "Window":
+    def last(cls, days: int, now: datetime) -> Window:
         since = now - timedelta(days=days)
         rolled = None
         if days > settings.PULSE_RAW_CHECK_DAYS:

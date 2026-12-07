@@ -67,7 +67,7 @@ class JWTAuthentication(BaseAuthentication):
             return None
         try:
             return tokens.verify(credentials[0].decode())
-        except (tokens.InvalidToken, UnicodeError):
+        except tokens.InvalidToken, UnicodeError:
             return None
 
 

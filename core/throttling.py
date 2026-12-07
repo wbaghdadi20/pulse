@@ -23,7 +23,7 @@ class RateLimitThrottle(BaseThrottle):
     # The strategy. staticmethod: a plain function here would be bound as a method.
     limiter: Limiter = staticmethod(fixed_window)
 
-    def allow_request(self, request: Request, view: "APIView") -> bool:
+    def allow_request(self, request: Request, view: APIView) -> bool:
         # get_ident is DRF's: the connection's address, or the one a trusted proxy
         # reported when NUM_PROXIES says there is one.
         client = f"{self.scope}:{self.get_ident(request)}"

@@ -18,7 +18,7 @@ class IsMember(BasePermission):
     """Inside /t/<slug>/, only an active member of that organization gets past. Anyone
     else gets 404, as if it did not exist. After IsAuthenticated: no token is a 401."""
 
-    def has_permission(self, request: Request, view: "APIView") -> bool:
+    def has_permission(self, request: Request, view: APIView) -> bool:
         schema = request_schema(request._request)
         if schema is None:
             return True
@@ -49,7 +49,7 @@ def current_actor(request: Request) -> Actor:
 class _Allows(BasePermission):
     action: ClassVar[Action]
 
-    def has_permission(self, request: Request, view: "APIView") -> bool:
+    def has_permission(self, request: Request, view: APIView) -> bool:
         require(current_actor(request), self.action)
         return True
 
