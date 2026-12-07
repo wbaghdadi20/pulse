@@ -2026,7 +2026,7 @@ is not JSON):
 ```
 08:03:39 Task monitors.tasks.run_check[229b3530-...] received
 worker: Warm shutdown (MainProcess)
-08:03:59 monitor 8 ok=True error=None
+08:03:59 monitor 8 outcome=up error=None
 08:03:59 Task monitors.tasks.run_check[229b3530-...] succeeded in 20.019698635005625s: None
 ```
 

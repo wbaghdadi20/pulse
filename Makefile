@@ -222,7 +222,7 @@ demo-ready: ## Before the demo: is everything it needs running? Each line says o
 		|| echo "FAIL  no status page for $(ORG).      Run: make up, then make seed"
 
 demo-watch: ## Follow the worker: failed checks and alerts sent, as they happen (Ctrl+C stops)
-	$(DEV) logs -f --since 1m worker | grep --line-buffered -oE '"message": "(monitor [0-9]+ ok=False[^"]*|alert [0-9]+ sent[^"]*)"'
+	$(DEV) logs -f --since 1m worker | grep --line-buffered -oE '"message": "(monitor [0-9]+ outcome=down[^"]*|alert [0-9]+ sent[^"]*)"'
 
 demo-break: ## Stop shop's Redis: the deep monitor fails, the shallow one does not. Undo: make demo-fix
 	$(SHOP) stop shop-redis
