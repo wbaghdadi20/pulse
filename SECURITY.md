@@ -1028,6 +1028,7 @@ A restore must not hand an organization's data or access to someone else
 | Dumps are not encrypted by Pulse | whoever reads the `backups` volume, or the copy kept elsewhere, reads every organization's data and password hashes; encryption at rest is the storage's job |
 | A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed: up to one interval longer, since the newest dump at least that old is kept |
 | A dump is accepted by its name, `<POSTGRES_DB>-<time>.dump` | a dump of another stack with the same `POSTGRES_DB` brought in with `make backup-import` would be restored, with that stack's data and accounts; `make restore-check` names its organizations first (ADR 0029, amended 2026-12-01) |
+| GitHub enforces no check on `main` | a pull request with a red or unfinished `ci`, or with no review, can be merged; only the rule in [AGENTS.md](AGENTS.md), _Git and pull requests_, stops it. Branch protection needs a paid plan or a public repository ([ADR 0020](docs/adr/0020-ci-and-releases.md), amended 2026-12-07) |
 
 ## Account lockout
 
