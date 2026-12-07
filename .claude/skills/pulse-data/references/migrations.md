@@ -14,8 +14,10 @@ advisory lock; then every organization, oldest first. It stops at the first sche
 - Tenant apps (`monitors`, `teams`) migrate the template and every `org_<id>`; shared apps (`accounts`, `orgs`) public
   only. A `RunPython` in a tenant app runs once per schema; `schema_editor.connection.schema_name` names it in
   messages. Data it writes must also be right in the template, which every new organization is cloned from.
-- ruff and mypy skip `*/migrations/*`: everything in a migration is review-only. `check-migrations.py` covers the
-  mechanical part.
+- ruff and mypy skip `*/migrations/*`: everything else in a migration is review-only. `check-migrations.py` covers
+  the mechanical part, and `check-migrations.py --all` runs in CI. A schema switch made by a Python call in a
+  migration fails `check-tenant-boundaries.py` (CI too). One made in SQL (`migrations.RunSQL` with `SET search_path`,
+  or `set_config('search_path', ...)`) fails no CI step: review.
 - Historical models only (`apps.get_model("monitors", "Monitor")`). Copy a helper into the migration as it was when it
   ran (`monitors/migrations/0017_no_credentials_in_urls.py`).
 - Every `RunPython`/`RunSQL` has a reverse, real code or `.noop`. Say what the reverse leaves behind.

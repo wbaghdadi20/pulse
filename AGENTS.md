@@ -46,6 +46,8 @@ Open the named section, not the whole file (README is ~190 KB):
 All of these pass (CI runs them in `.github/workflows/ci.yml`):
 - `pytest -n auto` (as CI), and once serially (`--create-db` after migration changes);
 - `ruff check .` and `ruff format --check .`;
+- `python3 .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py` and
+  `python3 .claude/skills/pulse-data/scripts/check-migrations.py --all`;
 - `mypy` with a cache directory of your own checkout;
 - `python manage.py makemigrations --check --dry-run`;
 - `python manage.py spectacular --file <tmp>/openapi.yaml --validate --fail-on-warn`, then
