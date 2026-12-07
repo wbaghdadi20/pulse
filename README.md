@@ -2869,12 +2869,14 @@ Postgres and Redis run as service containers. The steps run on the runner itself
 where those are on `localhost` and not under their Compose names; the workflow sets
 `POSTGRES_HOST`, `CELERY_BROKER_URL` and `PULSE_REDIS_URL` accordingly. A second
 job runs the catcher's tests, and a third the backup service's, in its own image
-against a Postgres service container. The check `ci` is required on `main`: a red pull
-request cannot be merged.
+against a Postgres service container. GitHub enforces no check: `main` has no branch
+protection, which GitHub offers a private repository only on a paid plan. A pull
+request is merged only when `ci` is green on its head, by the project's rule
+([AGENTS.md](AGENTS.md), _Definition of done_), and nothing stops a merge that breaks it.
 
 `.github/workflows/jira.yml` fails a pull request whose description names no Jira
 issue (`BGERP-<number>`), unless it has the label `no-jira` (dependency bumps, pure
-chores). Its check `jira` is not required on `main` yet. A pull request opened in
+chores). Like `ci`, its check `jira` is not enforced by GitHub. A pull request opened in
 the browser starts from `.github/pull_request_template.md`, which begins with that link.
 
 To reproduce a CI failure, read the failing step's log in the pull request's

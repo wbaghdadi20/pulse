@@ -1,6 +1,7 @@
 # 20. Every pull request passes CI; a version tag publishes the image
 
-- Status: accepted, amended 2026-11-25 (API documentation, then the release check)
+- Status: accepted, amended 2026-11-25 (API documentation, then the release check) and
+  2026-12-07 (no check is enforced by GitHub)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -40,7 +41,8 @@ author's machine, and "the version of Pulse" meant whatever `main` was that day.
   (a shared runner can stall one), and the failing example printed (CI keeps no
   example database).
 - Its last step runs the image it built, not only builds it (ADR 0019).
-- The check `ci` is required on `main`, for administrators too.
+- The check `ci` is required on `main`, for administrators too. (Never in force:
+  amendment of 2026-12-07.)
 - `release.yml` runs on tags matching `v*.*.*`. It calls `ci.yml` on the tagged
   commit, then builds and pushes. It logs in with the workflow's own
   `GITHUB_TOKEN`; only that job has `packages: write`.
@@ -101,3 +103,23 @@ When to revisit: releases cut often enough that the bump commit is a chore (more
 than about one a week), or images wanted for commits that are not releases (nightly
 or per-branch builds), whose docs would need a version of their own. Then build the
 version from the tag.
+
+## Amended 2026-12-07 (no check is enforced by GitHub)
+
+The Decision says the check `ci` is required on `main`. It never was: `main` has no
+branch protection and no ruleset. GitHub offers neither for a private repository on
+the free plan; the API answers 403 "Upgrade to GitHub Pro or make this repository
+public" to both. Nothing stops a merge of a pull request whose `ci`, or `jira`, is
+red.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **A rule, not a setting: a pull request is merged only when `ci` is green on its head (AGENTS.md, _Definition of done_)** (what holds today) | nothing to pay; the person who merges sees the checks next to the button | a merge on a red or unfinished `ci` is possible, by mistake or by a second person who does not know the rule |
+| GitHub Pro (or Team), then branch protection with `ci` required, for administrators too | the Decision as written: a red pull request cannot be merged | a paid plan per person |
+| Make the repository public | branch protection for free | the code, its history and its issues are public |
+
+README (_Development_, _Continuous integration_) says what holds.
+
+When to revisit: a second person who can merge, the repository made public or moved
+to a paid plan (then require `ci`, and `jira`, on `main`), or a merge found on a red
+`ci`.
