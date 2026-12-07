@@ -10,7 +10,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, transaction
 from django.db.migrations.loader import MigrationLoader
-from django_tenants.utils import schema_context
+from django_tenants.utils import schema_context  # noqa: TID251
 
 from orgs.management.commands import migrate_all
 from orgs.preflight import Check

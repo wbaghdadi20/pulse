@@ -12,6 +12,18 @@ ignore = ["E501"]
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "django.db.transaction.on_commit".msg = "Use orgs.tenancy.on_commit: Django's runs the work in whatever schema the connection is in at commit."
 "django.db.connection.on_commit".msg = "Use orgs.tenancy.on_commit: Django's runs the work in whatever schema the connection is in at commit."
+"uuid.uuid7".msg = "Ids a client sees use uuid4: a uuid7 carries its creation time."
+"django.db.connection.set_schema".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"django.db.connection.set_schema_to_public".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"django.db.connection.set_tenant".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"django_tenants.utils.schema_context".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"django_tenants.utils.tenant_context".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"tenant_schemas_celery.compat.schema_context".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"tenant_schemas_celery.compat.tenant_context".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"tenant_schemas_celery.app.switch_schema".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"tenant_schemas_celery.app.restore_schema".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"orgs.models.Organization.activate".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
+"orgs.models.Organization.deactivate".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
 
 [tool.ruff.lint.per-file-ignores]
 "orgs/tenancy.py" = ["TID251"]
