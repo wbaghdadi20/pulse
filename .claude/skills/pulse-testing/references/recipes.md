@@ -77,7 +77,8 @@ are there, and no URL, email or secret is.
 `tests/monitors/test_incidents_properties.py`: Hypothesis over pure functions (`incidents.decide`, `verdict.judge`);
 invariants, not examples.
 
-## Numbers that must agree across files
+## Values that must agree across files
 
-`tests/test_project_files.py` keeps grace periods above time limits and the ruff versions equal; extend it when a new
-pair must agree.
+`tests/test_project_files.py` keeps grace periods above time limits, the ruff versions equal, and every root package
+(a root directory holding `__init__.py`) in `[tool.mypy] files` and `known-first-party`; extend it when a new pair
+must agree.

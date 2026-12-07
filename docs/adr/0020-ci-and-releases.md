@@ -123,3 +123,50 @@ README (_Development_, _Continuous integration_) says what holds.
 When to revisit: a second person who can merge, the repository made public or moved
 to a paid plan (then require `ci`, and `jira`, on `main`), or a merge found on a red
 `ci`.
+
+## Amended 2026-12-07 (repository rules as checks)
+
+Rules that only a reviewer caught become checks that fail CI.
+
+- **ruff lints as Python 3.14** (`target-version = "py314"`), the version of the
+  app image and CI; with no target it assumed 3.11. That turns on UP037 (quoted
+  annotations, deferred on 3.14) and UP046/UP047 (PEP 695 generics), and the
+  formatter writes `except A, B:` (PEP 758) where there is no `as`.
+  `backup/**` stays at `py313` (`per-file-target-version`): the backup image is
+  `postgres:16` with Debian's Python 3.13, where `except A, B:` is a syntax error.
+  Rejected: py313 everywhere (loses UP037), and `# fmt: skip` on each `except`
+  (pre-commit's formatter would fight every new one).
+- **Banned APIs** (ruff TID251): `uuid.uuid7` (an id a client sees would carry its
+  creation time), and every django-tenants and tenant-schemas-celery schema switch
+  ruff can resolve, outside `orgs/tenancy.py`. ruff resolves names through imports
+  only, so it cannot see a switch on a subscript (`connections["default"]`), a
+  `cast(...)` or an organization instance (`org.activate()`). "Tenant boundaries
+  (script)" runs `check-tenant-boundaries.py`, which matches by name at any call
+  outside `orgs/tenancy.py` and `orgs/middleware.py`, tests and migrations
+  included: `schema_context`, `tenant_context`, `set_schema`,
+  `set_schema_to_public`, `set_tenant`, and `.activate()` or `.deactivate()` with
+  no arguments on anything not imported from `django.utils` (whose `timezone` and
+  `translation` have their own). Neither tool sees a switch reached through
+  `getattr(...)` or a bound method kept in a variable and called later, or a
+  switch made in SQL in a migration (`migrations.RunSQL` with `SET search_path`,
+  or `set_config('search_path', ...)`): those stay review. One exemption marker
+  serves both: `# noqa: TID251`, on the import for ruff and on one of the call's
+  lines for the script; `grep -rn "noqa: TID251"` lists every exemption.
+- **Migration rules** run `check-migrations.py --all` over every migration of the
+  root apps. Whole tree, not the files a pull request changed: the same command
+  gives the same answer on a pull request, a push to `main` and a release's
+  `workflow_call`, with no history to fetch and no base to compute.
+- Two migrations released in v0.1.0 break rules written after them (a plain
+  `AddIndex` on `checks`; `django.contrib.postgres` operations instead of
+  `core.migration_operations`). An applied migration is never edited, so the
+  script lists those (file, problem) pairs in `RELEASED_BEFORE_THE_RULE` and prints
+  them as `known`. A new kind of problem in the same files still fails.
+- `tests/test_project_files.py` keeps `[tool.mypy] files` and `known-first-party`
+  complete: mypy skips a missing package's modules that nothing imports.
+
+When to revisit:
+- the backup image moves to Python 3.14: drop the per-file target;
+- ruff resolves banned calls through types: drop the script's switch check;
+- a third released migration would need the list: check a rule's migrations at
+  the release that adds the rule instead;
+- either script takes more than a few seconds in CI.

@@ -3,7 +3,7 @@ name: pulse-tenancy
 description: Pulse's schema-per-organization model (ADRs 0026, 0033) - where a new model goes, entering a schema only through orgs.tenancy, membership ids stored across schemas without a foreign key, ids and keys outside the schema, identity and the template, and the tests each kind of change must add to prove one organization cannot see or change another's data, with a script that lists boundary problems. Use when a change adds a model or app, stores a membership or organization id, switches schema, runs raw SQL, or touches signup, routing or lookups ("shared or tenant app", "which schema", "isolation test", "another organization's data"). Not for writing a task, cache entry or Redis key (pulse-celery), nor a migration (pulse-data).
 metadata:
   sources: [config/settings.py, orgs/tenancy.py, orgs/lookup.py, orgs/members.py, orgs/template.py, backup/backup.py, tests/conftest.py, tests/orgs/test_every_route.py, tests/orgs/test_route_actions.py, docs/adr/0026-schema-per-tenant.md, docs/adr/0033-organization-identity-and-slug-lifecycle.md]
-  verified-at: 61d20501e2e0fd304b7dc039c39a21acd95ac7eb
+  verified-at: d1d336fb32543369da46939ef419f206b263063f
 ---
 
 # Tenancy in Pulse
@@ -18,8 +18,19 @@ the schema every new organization is cloned from (ADR 0026).
 python3 .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py
 ```
 
-From the repository root. Exit 1 on a problem: a relation between a tenant and a shared app that is a real foreign
-key, or a schema switch outside `orgs/tenancy.py`, `orgs/middleware.py` and `tests/`. It also lists, for review, an
+From the repository root; CI runs it on the whole tree ("Tenant boundaries (script)"). Exit 1 on a problem: a
+relation between a tenant and a shared app that is a real foreign key, or a schema switch outside `orgs/tenancy.py`
+and `orgs/middleware.py`, tests and migrations included. A switch is a call named `schema_context`, `tenant_context`,
+`set_schema`, `set_schema_to_public` or `set_tenant`, or `.activate()` / `.deactivate()` with no arguments on anything
+not imported from `django.utils` (an organization's `TenantMixin` methods; `timezone` and `translation` have their
+own). A switch that must stay (a fixture that restores the connection unconditionally, a test of the library's own
+bookkeeping) carries `# noqa: TID251` on one of the call's lines. ruff's TID251 bans the same switches where it can
+resolve them and reports at the import, so a test file that imports a switch has the marker on its import line too.
+ruff resolves through imports only: it cannot see a subscript (`connections["default"]`), a `cast(...)` or an
+organization instance (`org.activate()`), which is why the script runs as well. Neither sees a switch reached through
+`getattr(connection, "set_schema")` or a bound method kept in a variable and called later, nor a switch made in SQL in
+a migration (`migrations.RunSQL` with `SET search_path`, or `set_config('search_path', ...)`): review.
+`grep -rn "noqa: TID251"` lists every exemption. It also lists, for review, an
 `execute()` or `executemany()` whose first argument is built in place (f-string, `%`, `.format()`). It does not see
 `.raw()`, `RawSQL`, `extra()`, or SQL built in a variable or a module constant first. For those, list every raw-SQL
 call site in the Python files the diff changes, changed lines or not, as they are at the reviewed commit:
@@ -47,7 +58,8 @@ SQL constant the diff changes, grep for its name to find the calls in other file
 3. **Reverse accessors from a shared model** (`membership.monitors`, `membership.team_memberships`) query whatever
    schema the connection is in: read them only inside that organization.
 4. **Enter a schema only through `orgs.tenancy`** (`in_schema`, `in_public`, `with org:`, `in_each_organization`) and
-   read it with `current_schema()`. The module is short: read it before using a helper.
+   read it with `current_schema()`. The module is short: read it before using a helper. ruff TID251 and the script
+   above hold it.
 5. **A raw or second connection starts wherever it starts**: `TENANT_LIMIT_SET_CALLS = True` skips `SET search_path`
    when django-tenants believes it is already there. Enter the schema explicitly.
 6. **Ids repeat across organizations.** Anything keyed outside the schema (Redis and cache keys you build, file

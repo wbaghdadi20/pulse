@@ -2856,6 +2856,8 @@ at the first failure:
 | Step                         | Runs                                                                 |
 | ---------------------------- | -------------------------------------------------------------------- |
 | Lint (ruff)                  | `ruff check .` and `ruff format --check .`                           |
+| Tenant boundaries (script)   | `python .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py`: fails on a foreign key across schemas, or a schema switch outside `orgs/tenancy.py` and `orgs/middleware.py` (tests and migrations included) without `# noqa: TID251` on one of its lines; prints SQL built in Python for review |
+| Migration rules (script)     | `python .claude/skills/pulse-data/scripts/check-migrations.py --all`: every migration of the root apps; the two released before their rule print as `known` |
 | Types (mypy)                 | `mypy`                                                               |
 | Migrations match the models  | `manage.py makemigrations --check --dry-run`                         |
 | API schema is current        | `manage.py spectacular --validate --fail-on-warn` into a temporary file, then `diff -u` with `docs/openapi.yaml`. Fails on a warning, an invalid schema or any difference: run `make openapi` and commit the file |
