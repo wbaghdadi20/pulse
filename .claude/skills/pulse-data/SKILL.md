@@ -3,7 +3,7 @@ name: pulse-data
 description: How Pulse writes rows safely and changes its schema - insert-and-map with named constraints, savepoints, the lock order and lock strengths, deferred foreign keys, bounded lock waits, raw deletes, query shapes on the large tables, and writing, testing and undoing a migration across public, the template and every organization, with a script that checks migrations. Use when a change writes rows, takes a row lock, adds a constraint, index or migration, or queries checks or check hours ("add a migration", "race", "deadlock", "select_for_update", "row lock", "lock timeout", "IntegrityError", "slow query"). Not for Redis locks (pulse-celery), which schema a model lives in (pulse-tenancy), or race-test fixtures (pulse-testing).
 metadata:
   sources: [core/db.py, core/migration_operations.py, orgs/members.py, orgs/preflight.py, orgs/management/commands/migrate_all.py, monitors/services.py, monitors/uptime.py, monitors/retention.py, teams/services.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0011-keyset-pagination.md, docs/adr/0012-latest-check-without-n-plus-one.md, docs/adr/0022-uptime-covering-index.md, docs/adr/0024-check-retention.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0040-invites-without-email.md]
-  verified-at: 61d20501e2e0fd304b7dc039c39a21acd95ac7eb
+  verified-at: 1dc1287309e557f253fa07a4d683537b1922a447
 ---
 
 # Data in Pulse
