@@ -9,7 +9,7 @@ from types import ModuleType, SimpleNamespace
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django_tenants.urlresolvers import get_subfolder_urlconf
-from django_tenants.utils import schema_context
+from django_tenants.utils import schema_context  # noqa: TID251
 
 from core import logs
 from core.views import not_found

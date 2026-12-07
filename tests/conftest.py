@@ -41,7 +41,7 @@ from django.db import connection, models
 from django.test.utils import setup_databases, teardown_databases
 from django.urls import Resolver404, resolve
 from django_tenants.signals import schema_pre_migration
-from django_tenants.utils import schema_context
+from django_tenants.utils import schema_context  # noqa: TID251
 from hypothesis import settings as hypothesis_settings
 from psycopg import sql
 from rest_framework.test import APIClient
@@ -299,7 +299,7 @@ def forget_tenants_tasks_looked_up() -> Iterator[None]:
 
 def use_public() -> None:
     """Leave the organization: what runs next sees public only."""
-    connection.set_schema_to_public()  # type: ignore[attr-defined]
+    connection.set_schema_to_public()  # type: ignore[attr-defined]  # noqa: TID251
 
 
 def empty_tenant_tables() -> None:
