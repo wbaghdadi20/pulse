@@ -1,8 +1,8 @@
 # 3. Rules that can race are enforced by Postgres constraints
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-11-22 (a rule
-  over two fields of a row) and 2026-11-24 (a single-field range that is also a
-  constraint)
+  over two fields of a row), 2026-11-24 (a single-field range that is also a
+  constraint) and 2026-12-07 (single-row rules in the database)
 - Date: 2026-11-04 (D3), recorded 2026-11-10
 
 ## Context
@@ -33,7 +33,8 @@ uniqueness validators are switched off so there is one source of truth.
 
 Rules about a single row (ranges, enum values) cannot race. They are validated
 at the API boundary by model validators and are not duplicated as `CHECK`
-constraints.
+constraints. (Replaced for new rules by the amendment of 2026-12-07, which lists
+every single-row rule and where it is held.)
 
 ## Consequences
 
@@ -144,3 +145,98 @@ constraint. Once there is, a change like this ships in two releases:
    above the bound would stop every check of its organization.
 
 When to revisit: a customer needs monitors checked less often than daily (a weekly job), which means a higher maximum and the thresholds of [ADR 0004](0004-incident-detection.md) again; or the first range change on customer data, which follows the two releases above.
+
+## Amendment, 2026-12-07: single-row rules in the database
+
+The Decision says that single-row rules are validated at the API and not
+duplicated as `CHECK` constraints. The code no longer follows that throughout: the
+models define 18 named `CHECK` constraints, and other single-row rules are still
+validators only. This amendment lists every single-row rule as it is today, then
+decides the rule for new code.
+
+**Over two fields that two requests can change separately**: a constraint and
+nowhere else, its violation mapped to a 400 on the field (amendment of
+2026-11-22, `monitors/services.py:602-607`).
+
+| Constraint | Where | Rule |
+| --- | --- | --- |
+| `ck_monitor_timeout_below_interval` | `monitors/models.py:122` | `timeout_s` < `interval_s` |
+| `ck_monitor_degraded_below_timeout` | `monitors/models.py:135` | `degraded_latency_ms` null, or at least 1 and below `timeout_s` × 1000 ([0038](0038-slow-responses-and-status-codes.md)) |
+
+**Also checked by the code that writes the row** (a validator, the field's choices,
+the service, or the worker for checks), held by the database for every writer that
+skips it: the shell, data migrations, seeds, operator commands. A violation is not
+mapped to a domain error; through the API it is a 500 and a bug.
+
+| Constraint | Where | Rule | Why the database holds it too |
+| --- | --- | --- | --- |
+| `ck_user_email_lowercase` | `accounts/models.py:47` | an email is stored in lowercase | `A@x.com` and `a@x.com` are one account whichever code wrote the row ([0013](0013-authentication.md)) |
+| `ck_invite_email_lowercase` | `orgs/models.py:199` | the same for an invite | [0040](0040-invites-without-email.md) |
+| `ck_organization_schema_name_is_id` | `orgs/models.py:60` | a schema is `org_<id>`, or `public` | the schema is named from the id and nothing else ([0033](0033-organization-identity-and-slug-lifecycle.md)) |
+| `ck_membership_role` | `orgs/models.py:145` | `owner`, `admin` or `member` | [0035](0035-roles-in-two-scopes.md) |
+| `ck_invite_role` | `orgs/models.py:203` | `admin` or `member` | [0040](0040-invites-without-email.md) |
+| `ck_team_member_role` | `teams/models.py:73` | `lead` or `member` | [0034](0034-teams.md) |
+| `ck_team_name_trimmed` | `teams/models.py:35` | not empty, no whitespace at either end as Postgres's `\s` sees it | "ERP\t" could otherwise be a second ERP for any writer but the API ([0034](0034-teams.md)) |
+| `ck_team_degraded_latency_range` | `teams/models.py:39` | null, or 1 to 29,999 | backs the serializer's bound ([0038](0038-slow-responses-and-status-codes.md)) |
+| `ck_monitor_interval_at_most_day` | `monitors/models.py:128` | `interval_s` at most 86,400 | the amendment of 2026-11-24 |
+| `ck_monitor_status_classes_valid` | `monitors/models.py:144` | known classes, one dimension | a two-dimensional list passes `contained_by`, and a monitor holding one would answer 500 to every read ([0037](0037-check-outcomes-and-expected-status.md)) |
+| `ck_monitor_status_codes_valid` | `monitors/models.py:151` | codes 200 to 599, at most 20, one dimension | the same |
+| `ck_monitor_expects_a_status` | `monitors/models.py:157` | at least one class or code | [0037](0037-check-outcomes-and-expected-status.md) |
+| `ck_monitor_public_since` | `monitors/models.py:164` | `public_since` set exactly when the monitor is public | no writer can make a public monitor whose page lists no incident ([0035](0035-roles-in-two-scopes.md)) |
+| `ck_check_outcome` | `monitors/models.py:229` | `up`, `degraded` or `down` | the worker writes these rows ([0037](0037-check-outcomes-and-expected-status.md)) |
+| `ck_check_status_code` | `monitors/models.py:233` | null, or 100 to 999, what h11 lets through | the same |
+| `ck_incident_kind` | `monitors/models.py:329` | `availability` or `latency` | backs the choices ([0038](0038-slow-responses-and-status-codes.md)) |
+
+**Validators only**: checked by the serializer, the field's choices or the service;
+a writer that skips them can store anything the column's type allows.
+
+| Rule | Where | Postgres could hold it |
+| --- | --- | --- |
+| `users.email` is an email address | `accounts/models.py:33`, `accounts/serializers.py:26` | only its rough shape (below) |
+| `invites.email` is an email address | `orgs/models.py:180`, `orgs/serializers.py:121` | only its rough shape (below) |
+| `organizations.slug`'s format | `orgs/models.py:38` (`validate_slug`) | yes, a regular expression |
+| `organizations.name` not empty | `orgs/models.py:37`, `accounts/serializers.py:45` | yes |
+| `account_events.action` one of the actions | `accounts/models.py:128` | yes |
+| `monitors.name` not empty | `monitors/models.py:70` | yes |
+| `monitors.url` an `http` or `https` URL with a host and no user part | `monitors/models.py:71`, `monitors/validators.py:11` | partly: the scheme; not the host's address, which the SSRF guard judges when it resolves (`monitors/serializers.py:282`, [0015](0015-ssrf-guard.md)) |
+| `monitors.method` one of the methods | `monitors/models.py:77` | yes |
+| `monitors.timeout_s` 1 to 30 | `monitors/models.py:86-88` | yes |
+| `monitors.interval_s` at least 10 | `monitors/models.py:89-91` | yes |
+| `monitors.degraded_latency_ms` at most 29,999 | `monitors/models.py:93-97` | yes |
+| `monitors.assertions`' shape | `monitors/serializers.py:311` | no simple form |
+| `monitors.maintenance_until` in the future, and at most `MAX_MAINTENANCE` ahead, when set | `monitors/serializers.py:300` | no: it depends on the time of the write |
+| `checks.error_type` one of the types | `monitors/models.py:220-221` | yes |
+| `alerts.kind` and `alerts.status` one of theirs | `monitors/models.py:355-358` | yes |
+
+**The rule for new code.**
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| (a) Validator only, as the Decision and the amendment of 2026-11-24 say | no migration for a new rule; a violation is always a clean 400 | the shell, a data migration or a seed can store a value the API refuses; the next reader of the row (a status page, a check) meets it as a 500 or a wrong answer |
+| **(b) A `CHECK` for every new single-row rule Postgres can express simply, next to its validator; an older validator-only rule gets its constraint when its column next changes or a bad row is found** (chosen) | AGENTS.md's invariant "rules the database can enforce are enforced there"; what most changes since 2026-12-02 did; no migration now | each new rule is stated twice (validator and constraint) and its migration must repair stored rows first (amendment of 2026-11-24); a constraint with no validator in front is a 500; the older rules above stay open until touched |
+| (c) A migration now for every validator-only rule Postgres can express | the whole list closed at once | a migration per schema with a repair of stored rows for each rule, a release step and its undo, for rules no stored row is known to break |
+
+The validator answers first and gives the 400; the constraint is the floor. The
+amendment of 2026-11-24's "a new range that no stored row breaks ... stays a
+validator only" is replaced by (b).
+
+An email's format stays a validator. Postgres has no email type, and the format is
+checked by Django's `EmailField` in the serializers, not by `Model.save()`. A `CHECK`
+could test only the rough shape, text, an `@`, then a domain with no `@` or space
+(`email ~ '^.+@[^@[:space:]]+$'`); a stricter one would refuse addresses Django
+accepts, such as `"a.b"@example.com` or `user@localhost`. The lowercase constraints
+are already there, and the writers that skip the serializers store addresses that
+are fixed in the code (`seed_demo`, `loadtest/seed.py`) or come from a dump of rows
+the API wrote (a restore), so a migration over `users` and `invites` buys nothing
+today.
+
+When to revisit: a row found that breaks a validator-only rule above, which closes
+that rule under (b). The known gap is the monitor's latency pair: `timeout_s` at most
+30 and `degraded_latency_ms` at most 29,999 are validators only, so a writer that
+skips the serializer can store `timeout_s` 60 with `degraded_latency_ms` 45,000,
+which `ck_monitor_degraded_below_timeout` accepts. For emails: the first writer
+that stores addresses from outside without the serializer, such as an import or a
+management command that takes one. Also revisit when a constraint's
+violation reaches a user as a 500 through the API (then the validator in front of
+it is missing), or when stating rules twice costs more than it catches (then (a)
+again, with a check that compares validators and constraints).
