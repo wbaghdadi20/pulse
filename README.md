@@ -2872,7 +2872,7 @@ job runs the catcher's tests, and a third the backup service's, in its own image
 against a Postgres service container. GitHub enforces no check: `main` has no branch
 protection, which GitHub offers a private repository only on a paid plan. A pull
 request is merged only when `ci` is green on its head, by the project's rule
-([AGENTS.md](AGENTS.md), _Definition of done_), and nothing stops a merge that breaks it.
+([AGENTS.md](AGENTS.md), _Git and pull requests_), and nothing stops a merge that breaks it.
 
 `.github/workflows/jira.yml` fails a pull request whose description names no Jira
 issue (`BGERP-<number>`), unless it has the label `no-jira` (dependency bumps, pure

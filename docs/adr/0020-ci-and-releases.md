@@ -114,7 +114,7 @@ red.
 
 | Option | Gives | Costs |
 | --- | --- | --- |
-| **A rule, not a setting: a pull request is merged only when `ci` is green on its head (AGENTS.md, _Definition of done_)** (what holds today) | nothing to pay; the person who merges sees the checks next to the button | a merge on a red or unfinished `ci` is possible, by mistake or by a second person who does not know the rule |
+| **A rule, not a setting: a pull request is merged only when `ci` is green on its head (AGENTS.md, _Git and pull requests_)** (what holds today) | nothing to pay; the person who merges sees the checks next to the button | a merge on a red or unfinished `ci` is possible, by mistake or by a second person who does not know the rule |
 | GitHub Pro (or Team), then branch protection with `ci` required, for administrators too | the Decision as written: a red pull request cannot be merged | a paid plan per person |
 | Make the repository public | branch protection for free | the code, its history and its issues are public |
 
