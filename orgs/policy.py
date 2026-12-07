@@ -136,7 +136,7 @@ class Actor:
             raise ValueError("An actor is one membership or one key.")
 
     @classmethod
-    def of(cls, membership: Membership) -> "Actor":
+    def of(cls, membership: Membership) -> Actor:
         return cls(membership.role, _TeamRolesOf(membership.pk), membership.pk)
 
 

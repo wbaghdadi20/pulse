@@ -1,6 +1,9 @@
 [tool.ruff]
 line-length = 88
 extend-exclude = ["*/migrations/*"]
+target-version = "py314"
+# The backup image is postgres:16, whose Debian Python is 3.13.
+per-file-target-version = { "backup/**" = "py313" }
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "DJ", "TID251"]

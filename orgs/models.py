@@ -21,11 +21,11 @@ NAME_MAX_LENGTH = 100
 
 
 class OrganizationQuerySet(models.QuerySet["Organization"]):
-    def any_state(self) -> "OrganizationQuerySet":
+    def any_state(self) -> OrganizationQuerySet:
         """Every organization, whatever its state: all rows but the public tenant's."""
         return self.exclude(schema_name=PUBLIC_SCHEMA)
 
-    def active(self) -> "OrganizationQuerySet":
+    def active(self) -> OrganizationQuerySet:
         """The organizations that can be served: all of them until organizations can
         be deleted."""
         return self.any_state()
@@ -72,7 +72,7 @@ class Organization(TenantMixin):  # type: ignore[misc]
         return f"{self.slug} ({self.public_id})"
 
     @classmethod
-    def from_db(cls, *args: Any, **kwargs: Any) -> "Organization":
+    def from_db(cls, *args: Any, **kwargs: Any) -> Organization:
         org: Organization = super().from_db(*args, **kwargs)
         org._remember_saved()
         return org
@@ -95,7 +95,7 @@ class Organization(TenantMixin):  # type: ignore[misc]
 
 
 class MembershipQuerySet(models.QuerySet["Membership"]):
-    def active(self) -> "MembershipQuerySet":
+    def active(self) -> MembershipQuerySet:
         """Memberships that still give access: their account exists."""
         return self.filter(user__isnull=False)
 
@@ -109,7 +109,7 @@ class MembershipRole(models.TextChoices):
 
 
 class Membership(models.Model):
-    Role: TypeAlias = MembershipRole
+    Role: TypeAlias = MembershipRole  # noqa: UP040
 
     # Nullable, SET_NULL: the membership, and what tenant rows say about it, outlive
     # a purged account.
@@ -163,7 +163,7 @@ INVITE_ROLES = [MembershipRole.ADMIN, MembershipRole.MEMBER]
 
 
 class InviteQuerySet(models.QuerySet["Invite"]):
-    def pending(self, now: datetime) -> "InviteQuerySet":
+    def pending(self, now: datetime) -> InviteQuerySet:
         """Neither used nor revoked, and not expired at `now`: the ones that work."""
         return self.filter(
             used_at__isnull=True, revoked_at__isnull=True, expires_at__gt=now

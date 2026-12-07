@@ -213,7 +213,7 @@ class OrganizationUse:
     actions: frozenset[Action]
     allowed: int
     body: dict[str, Any] | None = None
-    path: Callable[["Rows"], dict[str, Any]] = field(default=lambda rows: {})
+    path: Callable[[Rows], dict[str, Any]] = field(default=lambda rows: {})
     on_erp: bool = False
 
 
@@ -333,7 +333,7 @@ ORGANIZATION_USES = [
 ]
 
 
-def in_erp(rows: "Rows", role: str) -> dict[str, Any]:
+def in_erp(rows: Rows, role: str) -> dict[str, Any]:
     """The place in ERP of someone who is no caller, in this role."""
     return {"pk": rows.teams["ERP"], "membership_id": rows.in_erp[role]}
 
