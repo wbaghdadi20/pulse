@@ -147,8 +147,8 @@ logs: ## Follow one service's log: make logs SERVICE=worker
 psql: ## Open psql on Pulse's database, or another: make psql DB=pulse_loadtest
 	$(DEV) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$(if $(DB),$(DB),$$POSTGRES_DB)"'
 
-explain: ## How Postgres runs the uptime query in an organization: make explain ORG=acme MONITOR=1 DAYS=30
-	$(DEV) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$(if $(DB),$(DB),$$POSTGRES_DB)" -v ON_ERROR_STOP=1 -c "SELECT set_config('"'"'search_path'"'"', schema_name, false) AS search_path FROM organizations WHERE slug = '"'"'$(ORG)'"'"'" -c "EXPLAIN (ANALYZE, BUFFERS) SELECT count(*), count(ok) FILTER (WHERE NOT ok), percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) FROM checks WHERE monitor_id = $(MONITOR) AND checked_at > now() - make_interval(days => $(DAYS))"'
+explain: ## How Postgres runs the uptime query over raw checks in an organization: make explain ORG=acme MONITOR=1 DAYS=7
+	$(DEV) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$(if $(DB),$(DB),$$POSTGRES_DB)" -v ON_ERROR_STOP=1 -c "SELECT set_config('"'"'search_path'"'"', schema_name, false) AS search_path FROM organizations WHERE slug = '"'"'$(ORG)'"'"'" -c "EXPLAIN (ANALYZE, BUFFERS) SELECT monitor_id, count(*), count(outcome) FILTER (WHERE outcome = '"'"'down'"'"'), count(outcome) FILTER (WHERE during_maintenance), count(outcome) FILTER (WHERE during_maintenance AND outcome = '"'"'down'"'"'), percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) FROM checks WHERE monitor_id = $(MONITOR) AND checked_at > now() - make_interval(days => $(DAYS)) GROUP BY monitor_id"'
 
 status: ## Print the state of each monitor on an organization's status page: make status ORG=acme
 	@curl -s localhost:8100/t/$(ORG)/status | python3 -c 'import json, sys; [print(m["state"], m["name"], sep="\t") for m in json.load(sys.stdin)["monitors"]]'
