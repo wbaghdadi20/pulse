@@ -23,12 +23,13 @@ a 500, and a bug. The serializer's generated unique validator is switched off, s
 |---|---|---|
 | Unique among rows | Named `UniqueConstraint` (partial or on an expression if needed) | 409 through a domain error |
 | Over two fields of one row that two requests can change separately (`timeout_s < interval_s`) | Named `CheckConstraint` only. A PATCH writes only the fields it was sent (`update_fields`), so Postgres judges against what the other request stored (amendment 2026-11-22) | 400 on the field |
-| A single-field range or enum | A validator on the field; a `CheckConstraint` too when a migration repairs stored rows or writers skip the serializer (amendment 2026-11-24) | The validator's 400; the constraint firing is a 500 (code that skipped validation) |
+| A rule on one row's own values (a range, an enum) | A validator on the field, or the service, and for a new rule Postgres can express simply a `CheckConstraint` too (ADR 0003, decision of 2026-12-07; repair stored rows first, amendment 2026-11-24). An email format stays a validator | The validator's 400; the constraint firing is a 500 (code that skipped validation) |
 | A reference inside a schema | A foreign key (deferred: SKILL.md rule 5) | Mapped by name where it can race |
 | A reference across schemas | No constraint: writers check, tests check (`pulse-tenancy`) | 400 (`NotAnActiveMember`, `NoActiveMemberWithEmail`) |
 
-ADR 0003's own Decision still says single-row rules are not duplicated as `CHECK` constraints; its amendments and
-later ADRs are what the code follows.
+ADR 0003's amendment of 2026-12-07 lists every single-row rule as it is today: the 18 `CHECK` constraints and the
+rules that are still validators only (an older one gets its constraint when its column next changes or a bad row is
+found).
 
 ## Adding one
 
