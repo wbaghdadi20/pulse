@@ -242,7 +242,7 @@ def in_tenant(request: pytest.FixtureRequest) -> Iterator[None]:
     if request.node.get_closest_marker("starts_in_public") is not None:
         # Not in_public(): from public it would not come back there after a test
         # that left the connection in another schema.
-        with schema_context(PUBLIC_SCHEMA):
+        with schema_context(PUBLIC_SCHEMA):  # noqa: TID251
             yield
         return
     with request.getfixturevalue("acme"):

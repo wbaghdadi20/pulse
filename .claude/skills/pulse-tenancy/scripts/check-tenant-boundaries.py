@@ -6,9 +6,15 @@
 
 - a relation between a tenant app and a shared app that is a real foreign key
   (needs db_constraint=False and on_delete=DO_NOTHING; shared -> tenant never)
-- a schema switch outside orgs/tenancy.py, orgs/middleware.py and tests/
+- a schema switch outside orgs/tenancy.py and orgs/middleware.py, tests and
+  migrations included, unless "# noqa: TID251" is on one of the call's lines
+  (the marker ruff's banned-api check also honours). A switch is a call named
+  schema_context, tenant_context, set_schema, set_schema_to_public or
+  set_tenant, or x.activate() / x.deactivate() with no arguments (an
+  organization's TenantMixin methods) on any x not imported from django.utils.
+  Not seen: a switch reached through getattr() or a method kept in a variable
 - to review: SQL passed to execute() as an f-string, a % format or .format()
-  outside tests/ (fine when it inlines an ORM query from sql_with_params() and
+  outside tests/ and migrations (fine when it inlines an ORM query from sql_with_params() and
   passes its params, as monitors/uptime.py does; never with input or a schema)
 
 Exit status 1 when a problem is listed; review items alone leave it 0.
@@ -28,8 +34,16 @@ import sys
 from pathlib import Path
 
 RELATIONS = {"ForeignKey", "OneToOneField", "ManyToManyField"}
-SWITCHES = {"schema_context", "tenant_context", "set_schema", "set_schema_to_public"}
-SWITCH_ALLOWED = ("orgs/tenancy.py", "orgs/middleware.py", "tests/")
+SWITCHES = {
+    "schema_context",
+    "tenant_context",
+    "set_schema",
+    "set_schema_to_public",
+    "set_tenant",
+}
+INSTANCE_SWITCHES = {"activate", "deactivate"}
+SWITCH_ALLOWED = ("orgs/tenancy.py", "orgs/middleware.py")
+EXEMPT = "# noqa: TID251"
 SKIP_DIRS = {".venv", ".worktrees", "mutants", "node_modules", "__pycache__", ".git"}
 RAW_SQL = re.compile(r"\bexecute(?:many)?\s*\(|\.raw\s*\(|\bRawSQL\b|\.extra\s*\(")
 
@@ -96,13 +110,50 @@ def relations(path: Path, app: str, shared: set[str], tenant: set[str]) -> list[
     return problems
 
 
+def django_utils_names(tree: ast.AST) -> set[str]:
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+            "django.utils"
+        ):
+            names |= {alias.asname or alias.name for alias in node.names}
+        if isinstance(node, ast.Import):
+            names |= {
+                alias.asname
+                for alias in node.names
+                if alias.asname and alias.name.startswith("django.utils")
+            }
+    return names
+
+
+def is_switch(node: ast.Call, name: str, django_utils: set[str]) -> bool:
+    if name in SWITCHES:
+        return True
+    if name not in INSTANCE_SWITCHES or node.args or node.keywords:
+        return False
+    if not isinstance(node.func, ast.Attribute):
+        return False
+    receiver = ast.unparse(node.func.value)
+    return receiver not in django_utils and not receiver.startswith("django.utils.")
+
+
 def code(path: Path, rel: str) -> tuple[list[str], list[str]]:
     problems, review = [], []
-    for node in ast.walk(ast.parse(path.read_text())):
+    source = path.read_text()
+    # AST line numbers count "\n" only; splitlines() also splits on \f, U+2028 and others.
+    lines = source.split("\n")
+    tree = ast.parse(source)
+    django_utils = django_utils_names(tree)
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         name = getattr(node.func, "attr", getattr(node.func, "id", ""))
-        if name in SWITCHES and not rel.startswith(SWITCH_ALLOWED):
+        spanned = lines[node.lineno - 1 : node.end_lineno or node.lineno]
+        if (
+            is_switch(node, name, django_utils)
+            and not rel.startswith(SWITCH_ALLOWED)
+            and not any(EXEMPT in line for line in spanned)
+        ):
             problems.append(
                 f"{rel}:{node.lineno}: {name}() outside orgs.tenancy: use in_schema/in_public"
             )
@@ -200,15 +251,12 @@ def main() -> int:
             problems += relations(models.relative_to(root), app, shared, tenant)
     for path in sorted(root.rglob("*.py")):
         rel = path.relative_to(root)
-        if (
-            SKIP_DIRS & set(rel.parts)
-            or "migrations" in rel.parts
-            or rel.parts[0] in ("shop", "flaky")
-        ):
+        if SKIP_DIRS & set(rel.parts) or rel.parts[0] in ("shop", "flaky"):
             continue
         found, to_review = code(rel, rel.as_posix())
         problems += found
-        review += to_review
+        if "migrations" not in rel.parts:
+            review += to_review
     print("\n".join(problems + review) or "nothing found")
     return 1 if problems else 0
 

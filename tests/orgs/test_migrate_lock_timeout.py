@@ -34,7 +34,7 @@ def autocommit(django_db_setup, django_db_blocker) -> Iterator[None]:
     with django_db_blocker.unblock():
         assert on_test_database(), connection.settings_dict["NAME"]
         before = rows_in_public()
-        with schema_context(PUBLIC_SCHEMA):
+        with schema_context(PUBLIC_SCHEMA):  # noqa: TID251
             yield
         assert clean_public(before) == []
 

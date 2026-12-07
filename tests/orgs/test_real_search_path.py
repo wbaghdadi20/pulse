@@ -37,10 +37,10 @@ def test_a_rolled_back_savepoint_leaves_the_connection_where_it_is_believed(comm
         try:
             with pytest.raises(Boom), transaction.atomic():
                 # Switched inside the savepoint: its SET search_path is rolled back.
-                tenants.set_schema(schema_of("globex"))
+                tenants.set_schema(schema_of("globex"))  # noqa: TID251
                 Monitor.objects.count()
                 raise Boom
 
             assert (current_schema(), postgres_schema()) == (schema_of("globex"),) * 2
         finally:
-            tenants.set_schema(schema_of("acme"))
+            tenants.set_schema(schema_of("acme"))  # noqa: TID251
