@@ -1,7 +1,8 @@
-"""Numbers that are written in two files and have to agree. Each test names the pair."""
+"""Values written in two places that have to agree. Each test names the pair."""
 
 import re
 import runpy
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -43,3 +44,24 @@ def test_ci_lints_with_the_ruff_version_the_pre_commit_hook_runs():
     pins = (ROOT / "requirements-dev.txt").read_text().split()
 
     assert f"ruff=={hook['rev'].removeprefix('v')}" in pins
+
+
+def pyproject() -> Any:
+    return tomllib.loads((ROOT / "pyproject.toml").read_text())
+
+
+def packages() -> set[str]:
+    return {path.parent.name for path in ROOT.glob("*/__init__.py")}
+
+
+def test_mypy_checks_every_package():
+    """Missing from `files`, a package's modules that nothing imports are never checked."""
+    checked = set(pyproject()["tool"]["mypy"]["files"])
+
+    assert packages() - checked == set()
+
+
+def test_ruff_sorts_every_package_as_first_party():
+    first_party = set(pyproject()["tool"]["ruff"]["lint"]["isort"]["known-first-party"])
+
+    assert packages() - first_party == set()
