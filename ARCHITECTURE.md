@@ -225,19 +225,20 @@ foreign key ([ADR 0034](docs/adr/0034-teams.md)).
 ### Deployment: every service, and who talks to whom
 
 Eleven services in two Compose projects. `flaky` and `catcher` are services of the
-`pulse` project for convenience, but Pulse treats them as outsiders. `shop` is a
+`pulse` project for convenience, in its Compose profile `demo`, which development
+starts and a production host never has; Pulse treats them as outsiders. `shop` is a
 separate project, like a service another team operates.
 
 ```mermaid
 flowchart LR
     subgraph pulseproj ["Compose project: pulse (network pulse_default)"]
         beat["<b>beat</b>"]
-        api["<b>api</b><br/>host port 8100"]
+        api["<b>api</b><br/>host port 127.0.0.1:8100"]
         worker["<b>worker</b>"]
-        redis[("<b>redis</b>")]
+        redis[("<b>redis</b><br/>volume redisdata, append-only")]
         postgres[("<b>postgres</b><br/>host port 127.0.0.1:5433")]
-        flaky["<b>flaky</b><br/>host port 8200"]
-        catcher["<b>catcher</b><br/>host port 8400"]
+        flaky["<b>flaky</b><br/>host port 8200, profile demo"]
+        catcher["<b>catcher</b><br/>host port 8400, profile demo"]
         backup["<b>backup</b>"]
     end
 
@@ -282,6 +283,14 @@ unreachable from Pulse by design: it learns about them only through what `shop`
 answers. When Pulse monitors its own `/ready`, `worker` calls `api` like any
 other target.
 
+`api`, `worker`, `beat`, `redis`, `postgres` and `backup` restart unless stopped, and
+each has a health check that gates `up --wait` and shows in `docker compose ps`; a
+health check restarts nothing ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md),
+README _Health and readiness_). Redis keeps the queue in the named volume `redisdata`
+with an append-only file, so a crash loses at most about a second of it. On a
+production host a TLS proxy reaches `api` on the host's loopback (README _Behind a TLS
+proxy_).
+
 ### Build and release
 
 `api`, `worker` and `beat` run one image. A pull request has to pass CI before it
@@ -323,6 +332,10 @@ so they need neither Postgres nor Redis.
 | `api`     | `config/wsgi.py`, as each gunicorn worker loads the app | the worker fails to boot and gunicorn exits, with 3 or 1 |
 | `worker`  | `config/celery.py`, on Celery's `import_modules` signal | logs the message at CRITICAL and exits with 1      |
 | `beat`    | the same signal                                         | the same                                            |
+
+After an exit on an error, Docker starts the container again (`restart: unless-stopped`),
+and it exits again with the same message, until `.env` is fixed: `up --wait` fails as
+soon as Compose sees it unhealthy.
 
 A warning is logged and the process starts. Nothing runs per request or per task.
 In development `api` runs `runserver` (`compose.override.yaml`), which runs every
@@ -1772,9 +1785,11 @@ table after them lists every record.
 | [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built: status codes, causes and outcomes kept per hour for 91 days (measured); the breakdown endpoint, which reads them with `other` and names from `http.HTTPStatus` (measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance` |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
 | [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner (amended 2026-12-10: the transfer of ownership to another admin, revoking the former owner's pending admin invites in its transaction) |
+| [0042](docs/adr/0042-production-defaults-on-one-compose-host.md) | Accepted, built: one Compose host as the production path until where Pulse runs is decided: `restart: unless-stopped`, health checks that gate `up --wait` and restart nothing, Redis kept with an append-only file in a named volume, HTTPS ended at a proxy with one switch (`PULSE_HTTPS`), HSTS without includeSubDomains or preload, the api on loopback, no email backend, the alert receiver required, catcher and flaky in the `demo` profile, a production env template and `make deploy-check` |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
-not on this branch.
+not on this branch. 0041 (releases that stay compatible) and 0043 (the supply chain:
+base images pinned by digest) come with their own pull requests.
 
 ## Known limits
 
@@ -1788,7 +1803,7 @@ not on this branch.
 | p95 over 30 and 90 days is read from latency buckets | within 5% of the real one, and the window starts at the top of an hour | accepted: ADR 0024 |
 | The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |
-| An alert whose `send_alert` message is lost stays `pending` | broker down at commit, or a worker killed mid-task | not scheduled: a periodic sweep of old pending alerts |
+| An alert whose `send_alert` message is lost stays `pending` | broker down at commit, a worker killed mid-task, or a Redis crash, which loses at most about the last second of queue (append-only file, ADR 0042) | not scheduled: a periodic sweep of old pending alerts |
 | One Redis for queue, locks, cache and rate limit counters | losing it stops checks, alerts and the status page, and the API answers 500 | separate instances in production |
 | A stolen access token of a password login can end its owner's other sessions | for what is left of its 5 minutes it counts as a recent password; after that, or from a refresh, it can end only its own session | accepted: the window of every recent-password check (ADR 0030) |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep its ordinary logins waiting, the owner's too, for as long as they go on; open sessions keep working and can still confirm the password; an owner with none left asks the operator for a recovery proof | accepted: slow down, never lock; the operator's proof is the way in (ADR 0016) |
