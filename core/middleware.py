@@ -11,6 +11,7 @@ from typing import Any
 from django.core.signals import request_finished
 from django.http import HttpRequest, HttpResponse
 
+from . import deprecation
 from .deprecation import ATTRIBUTE, Deprecation
 from .logs import api_key, organization, request_id
 
@@ -66,16 +67,21 @@ request_finished.connect(forget_request_id)
 
 
 class DeprecationMiddleware:
-    """Adds a deprecated operation's headers to its answers below 400. Never to an
-    error: a non-member's 404 must stay an unknown slug's, headers included."""
+    """Logs each use of a deprecated operation by an authenticated caller, and adds
+    its headers to its answers below 400. Never to an error: a non-member's 404 must
+    stay an unknown slug's, headers included."""
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         response = self.get_response(request)
-        notice = deprecation_of(request) if response.status_code < 400 else None
-        if notice is not None:
+        notice = deprecation_of(request)
+        # DRF sets the Django request's user when it authenticates the caller.
+        user = getattr(request, "user", None)
+        if notice is not None and user is not None and user.is_authenticated:
+            deprecation.used(request)
+        if notice is not None and response.status_code < 400:
             for name, value in notice.headers().items():
                 if name == "Link" and name in response:
                     value = f"{response[name]}, {value}"

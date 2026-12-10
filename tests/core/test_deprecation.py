@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import User
-from core.deprecation import ATTRIBUTE, Deprecation, deprecated
+from core.deprecation import ATTRIBUTE, Deprecation, deprecated, deprecated_parameters
 from monitors.views import MonitorDetailView
 from orgs.views import MyOrganizationsView
 from tests.conftest import membership_of, token_for
@@ -153,6 +153,11 @@ class Old(APIView):
     def put(self, request: Request) -> Response:
         return Response(status=204)
 
+    @deprecated(since=date(2027, 1, 4), link=LINK)
+    @extend_schema(operation_id="old_no_sunset", responses={204: None})
+    def patch(self, request: Request) -> Response:
+        return Response(status=204)
+
 
 def test_the_schema_marks_it_deprecated_with_its_sunset():
     schema = SchemaGenerator(patterns=[path("old", Old.as_view())]).get_schema(
@@ -165,7 +170,111 @@ def test_the_schema_marks_it_deprecated_with_its_sunset():
         assert operations[method]["deprecated"] is True
         assert operations[method]["x-sunset"] == "2027-06-01"
     assert "deprecated" not in operations["put"]
+    assert operations["patch"]["deprecated"] is True
+    assert "x-sunset" not in operations["patch"]
     assert getattr(Old.get, ATTRIBUTE) == getattr(Old.delete, ATTRIBUTE) == NOTICE
+
+
+def test_before_its_removal_is_decided_there_is_no_sunset(api, monitor, monkeypatch):
+    undecided = Deprecation(since=date(2027, 1, 4), link=LINK)
+    monkeypatch.setattr(MonitorDetailView.get, ATTRIBUTE, undecided, raising=False)
+
+    response = api.get(f"/t/acme/monitors/{monitor.pk}/")
+
+    assert deprecation_headers(response) == {
+        "Deprecation": HEADERS["Deprecation"],
+        "Link": HEADERS["Link"],
+    }
+
+
+# --- measured -------------------------------------------------------------------
+
+
+def use_lines(caplog) -> list[dict[str, object]]:
+    return [
+        {
+            key: r.__dict__.get(key)
+            for key in ("route", "method", "membership_id", "parameter")
+        }
+        | {"message": r.getMessage()}
+        for r in caplog.records
+        if r.name == "core.deprecation"
+    ]
+
+
+def test_each_use_is_logged_with_its_route_and_member(
+    api, monitor, membership, monitor_get_deprecated, caplog
+):
+    caplog.set_level("INFO", logger="core.deprecation")
+
+    api.get(f"/t/acme/monitors/{monitor.pk}/")
+    api.get("/t/acme/monitors/999999/")
+
+    line = {
+        "route": "t/<slug>/monitors/<int:pk>/",
+        "method": "GET",
+        "membership_id": membership.pk,
+        "parameter": None,
+        "message": "deprecated operation used",
+    }
+    assert use_lines(caplog) == [line, line]
+
+
+def test_a_caller_without_a_valid_token_is_not_counted(
+    client, monitor, monitor_get_deprecated, caplog
+):
+    caplog.set_level("INFO", logger="core.deprecation")
+
+    assert client.get(f"/t/acme/monitors/{monitor.pk}/").status_code == 401
+    client.get(
+        f"/t/acme/monitors/{monitor.pk}/", HTTP_AUTHORIZATION="Bearer not-a-token"
+    )
+
+    assert use_lines(caplog) == []
+
+
+def test_an_operation_not_deprecated_logs_nothing(api, monitor, caplog):
+    caplog.set_level("INFO", logger="core.deprecation")
+
+    api.get(f"/t/acme/monitors/{monitor.pk}/")
+
+    assert use_lines(caplog) == []
+
+
+def test_a_deprecated_parameter_sent_is_logged(api, monitor, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="core.deprecation")
+    monkeypatch.setattr(
+        MonitorDetailView,
+        "patch",
+        deprecated_parameters("name", "legacy")(MonitorDetailView.patch),
+    )
+
+    api.patch(f"/t/acme/monitors/{monitor.pk}/", {"name": "x"}, format="json")
+    api.patch(f"/t/acme/monitors/{monitor.pk}/?legacy=1", {}, format="json")
+    api.patch(f"/t/acme/monitors/{monitor.pk}/", {"interval_s": 60}, format="json")
+
+    assert [(line["parameter"], line["message"]) for line in use_lines(caplog)] == [
+        ("name", "deprecated parameter used"),
+        ("legacy", "deprecated parameter used"),
+    ]
+
+
+def test_watching_a_parameter_keeps_the_order_of_answers(api, monkeypatch):
+    """A bad body sent to a monitor that does not exist is still its 404."""
+    monkeypatch.setattr(
+        MonitorDetailView,
+        "patch",
+        deprecated_parameters("name")(MonitorDetailView.patch),
+    )
+
+    response = api.generic(
+        "PATCH",
+        "/t/acme/monitors/999999/",
+        "{not json",
+        content_type="application/json",
+    )
+
+    assert response.status_code == 404
 
 
 def test_a_notice_under_90_days_is_refused():
