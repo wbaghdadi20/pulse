@@ -38,6 +38,7 @@ flowchart TB
     operator["<b>Organization member</b><br/>[Person]<br/>Signs up with an organization, logs in,<br/>reads every monitor, changes those<br/>their roles allow. One login,<br/>a membership in each organization"]
     oncall["<b>On-call engineer</b><br/>[Person]<br/>Reads alerts"]
     visitor["<b>Visitor</b><br/>[Person]<br/>Reads an organization's public status page,<br/>on Pulse or on any other site"]
+    pulseop["<b>Pulse operator</b><br/>[Person]<br/>Runs Pulse's host: migrations, backups<br/>and restores, ending every session,<br/>recovery proofs for people kept out"]
     pulse["<b>Pulse</b><br/>[Software system]<br/>One Postgres schema per organization.<br/>Checks HTTP services on a schedule,<br/>records every result, opens and resolves<br/>incidents, sends signed alerts,<br/>serves a status page per organization"]
     targets["<b>Monitored services</b><br/>[External systems]<br/>flaky and shop today"]
     receiver["<b>Alert receiver</b><br/>[External system]<br/>catcher, standing in for<br/>Slack or PagerDuty"]
@@ -47,11 +48,12 @@ flowchart TB
     pulse -- "checks, public addresses and<br/>allow-listed targets only<br/>[HTTP GET or HEAD]" --> targets
     pulse -- "incident opened or resolved<br/>[signed webhook, HTTP POST]" --> receiver
     oncall -- "reads alerts<br/>[HTTP]" --> receiver
+    pulseop -- "make targets<br/>[shell on the host,<br/>docker compose exec]" --> pulse
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
     classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff
     classDef external fill:#6b6b6b,stroke:#4a4a4a,color:#ffffff
-    class operator,oncall,visitor person
+    class operator,oncall,visitor,pulseop person
     class pulse system
     class targets,receiver external
 ```
@@ -59,7 +61,11 @@ flowchart TB
 Pulse only reaches services over HTTP. It never sees a target's database or cache:
 it learns about them through the target's own deep health check.
 
-Trust boundaries: a person is whoever holds a valid token. Inside `/t/<slug>/`
+Trust boundaries: a person is whoever holds a valid token. The Pulse operator is
+outside that rule: whoever has a shell on the host holds the database and every
+secret, and can end every session or issue a recovery proof that lets one person's
+login, with their password, past a flood on their email (SECURITY.md, _What is
+still open_). Inside `/t/<slug>/`
 they reach an organization only as one of its members, and every query runs in
 that organization's schema, so another organization's rows are not there to be
 read. Inside it, every member reads every monitor, and a change goes through the
