@@ -39,7 +39,7 @@ waited for A's commit, then failed on the constraint (transcript in the README).
 For the second problem, printing `connection.needs_rollback` after the failed
 insert showed `True`.
 
-**How I fixed it.** `services.open_incident_for` catches `IntegrityError`, reads
+**How I fixed it.** `incident_rules.open_incident_for` catches `IntegrityError`, reads
 the constraint name from psycopg's `diag` (`core/db.py::violated_constraint`) and
 raises `IncidentAlreadyOpen`, which `core/exception_handler.py` maps to 409. The
 insert runs inside `transaction.atomic()`, which is a savepoint when a transaction

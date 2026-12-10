@@ -124,7 +124,7 @@ How the breakdown counts codes the standard calls invalid (question Q4, decided)
   fields says that a threshold turns on latency incidents, alerted where the
   monitor's availability incidents are.
 - **The `latency` incident.** `Incident.Kind` gains `latency` (with
-  `ck_incident_kind`). `services.evaluate_incidents` runs two rules over the same
+  `ck_incident_kind`). `incident_rules.evaluate_incidents` runs two rules over the same
   last max(N, M) checks, each with `decide()` unchanged (the table below).
 
 | Kind | "Failing" | Opens | Resolves |
@@ -468,7 +468,7 @@ uptime query reads 111 index pages. From disk each page is one more read.
   takes 5 queries from the task (`tests/monitors/test_latency_incidents.py`).
 - `verdict.judge(observation, monitor, threshold_ms)`: an expected answer slower
   than the threshold is `degraded`, `error_type` null.
-- `services.evaluate_incidents` returns what each rule did, by kind. The open
+- `incident_rules.evaluate_incidents` returns what each rule did, by kind. The open
   incidents of both kinds come with the query that already read the monitor's
   window again; the last max(N, M) checks are read once for both rules. A check
   is 4 queries in `check_monitor`, as before; in a window where no incident of
@@ -534,6 +534,6 @@ the monitor's read; the status page at most seven, its test unchanged.
   in a schema): such monitors are never `degraded`, silently. Answer the team's
   `PATCH` with the monitors it cannot reach, or refuse it.
 - A third incident kind: the tripwire test fails; `_results` and `_cause` in
-  `monitors/services.py` become a table per kind instead of two branches.
+  `monitors/incident_rules.py` become a table per kind instead of two branches.
 - People read the live page's colours only: the state's word is printed next to
   each monitor; a legend when someone asks for one.

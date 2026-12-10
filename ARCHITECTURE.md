@@ -382,7 +382,8 @@ flowchart TB
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
-        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor, evaluate_incidents (one rule<br/>per kind, around maintenance windows too),<br/>uptime, the breakdown, open and resolve"]
+        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor (Check now and the scheduler),<br/>open_incident_by_hand, uptime, the breakdown"]
+        incidentrules["<b>monitors/incident_rules.py</b><br/>The incident rules' I/O: the window and the<br/>open incidents read again, the latest checks,<br/>decide once per kind (around maintenance<br/>windows too), then open or resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; teams_of a person;<br/>create_team, change_team; under the<br/>organization's lock, then the team's row:<br/>delete_team, add_team_member,<br/>change_team_member, remove_team_member"]
         ssrf["<b>monitors/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address, return the one to call"]
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most seven<br/>queries from public monitors, each up,<br/>degraded, maintenance or down; cache it,<br/>invalidate it"]
@@ -462,7 +463,8 @@ flowchart TB
     serializers --> ssrf
     views --> services
     views --> statuspage
-    services -. "raises MonitorNotFound,<br/>MonitorNameTaken, IncidentAlreadyOpen" .-> handler
+    services -. "raises MonitorNotFound,<br/>MonitorNameTaken" .-> handler
+    incidentrules -. "raises IncidentAlreadyOpen" .-> handler
     services -- "require(actor, action, team)" --> policy
     policy -- "a member's team roles" --> teammodels
     policy -. "raises RoleNotAllowed" .-> handler
@@ -476,8 +478,13 @@ flowchart TB
     services --> checks
     services --> thresholds
     services --> verdict
-    services --> incidents
-    services --> alerting
+    services -- "check_monitor, a hand-opened incident" --> incidentrules
+    incidentrules --> thresholds
+    incidentrules --> verdict
+    incidentrules --> incidents
+    incidentrules --> alerting
+    incidentrules --> models
+    incidentrules --> db
     services --> models
     services -- "contact" --> orgmembers
     services -- "team" --> teamservices
@@ -489,6 +496,7 @@ flowchart TB
     breakdown --> models
     breakdown --> db
     services -. "invalidate after commit" .-> statuspage
+    incidentrules -. "invalidate after commit" .-> statuspage
     statuspage --> uptime
     statuspage --> models
     statuspage --> cache
@@ -986,6 +994,7 @@ sequenceDiagram
     actor Operator
     participant V as views.MonitorCheckView
     participant S as services
+    participant I as incident_rules
     participant P as checks.probe
     participant J as verdict
     participant T as Target
@@ -1008,18 +1017,20 @@ sequenceDiagram
     P-->>S: an Observation, never an exception
     S->>J: judge(observation, monitor, its threshold)
     J-->>S: up, degraded or down, and the cause
-    S->>DB: SELECT the monitor's window again, with its open incidents of both kinds
+    S->>I: reread_window(monitor)
+    I->>DB: SELECT the monitor's window again, with its open incidents of both kinds
     Note over S,J: verdict.during_maintenance: in a window, and no availability<br/>incident open since before it, the check is marked
     S->>DB: INSERT check with its outcome and mark
     S->>DB: UPDATE monitor SET last_checked_at
+    S->>I: evaluate(monitor, the open incidents, checked_at, threshold)
     alt in a window, and no incident of either kind open since before it
-        Note over S: nothing opens or resolves
+        Note over I: nothing opens or resolves
     else otherwise
-        S->>DB: SELECT last max(N, M) checks
-        Note over S: once per kind (latency: with a threshold or one open, down checks left out).<br/>None of that kind open: only those after the newest marked one.<br/>incidents.decide returns OPEN, RESOLVE or NOTHING
+        I->>DB: SELECT last max(N, M) checks
+        Note over I: once per kind (latency: with a threshold or one open, down checks left out).<br/>None of that kind open: only those after the newest marked one.<br/>incidents.decide returns OPEN, RESOLVE or NOTHING
         opt decide returned OPEN
-            S->>DB: BEGIN, INSERT incident, INSERT alert, COMMIT
-            S->>R: after commit, queue send_alert(alert_id)
+            I->>DB: BEGIN, INSERT incident, INSERT alert, COMMIT
+            I->>R: after commit, queue send_alert(alert_id)
         end
     end
     S-->>V: CheckResult
@@ -1080,7 +1091,7 @@ loaded fresh when the task runs. Celery kills a `run_check` after 75 s, so a loc
 
 ```mermaid
 sequenceDiagram
-    participant S as services
+    participant S as incident_rules
     participant A as alerting
     participant DB as Postgres
     participant R as Redis
