@@ -210,3 +210,11 @@ in `PUBLIC` of the authentication test. About a day, mostly the browser check.
 
 When to revisit: a developer or client asks for a reading layout (a printable or
 searchable reference), or Swagger UI stops being enough for reading long schemas.
+
+## Amended 2026-12-10: versioned URLs, and what the schema promises ([ADR 0041](0041-releases-that-stay-compatible.md))
+
+"Not done: versioned URLs" is decided: no `/v1/` prefix. The API changes
+additively within a version line, deprecations are marked in this schema
+(`deprecated: true`, `x-sunset`) and in headers, and CI compares
+`docs/openapi.yaml` with the last release's (oasdiff). A second version that must
+coexist with the first, this ADR's own signal to revisit, is ADR 0041's too.
