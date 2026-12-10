@@ -21,7 +21,12 @@ nothing reading would not. A refused change confirms, inside the organization on
 Where a later check would reveal the organization's people, the 403 comes first. Putting someone in a team checks the
 role before the email is looked up (`teams.services.add_team_member` calls `policy.require` before
 `members.active_member_with_email`; `tests/teams/test_team_members.py`), so only those allowed to add can tell "no
-active member has this email" from a success.
+active member has this email" from a success. Setting a monitor's contact by email or id does the same
+(`monitors.services.set_contact`, and `create_monitor` with `contact_id`; `tests/monitors/test_monitor_contact.py`).
+An answer that shows a person's email counts too: a lead whose organization role is member names someone else by
+email only, since by id the 200 would read the member list to them (`NAME_CONTACT_BY_ID`, ADR 0036 amendment
+2026-12-10).
+A transfer of ownership answers one 400 for every wrong target (`orgs.members.transfer_ownership`).
 
 Accepted (SECURITY.md "What is still open"): a monitor's URL is judged before the role, so a member whose role
 refuses can still learn from the 400 that an internal name resolves.
