@@ -11,6 +11,7 @@ from django.db import connection
 from django.db.migrations.loader import MigrationLoader
 from psycopg import sql
 
+from . import releases
 from .errors import TemplateNotReady
 from .models import Organization
 
@@ -37,6 +38,7 @@ def lock_for_clone() -> None:
 def clone_into(org: Organization) -> None:
     org.create_schema(verbosity=0)
     copy_migration_records(org.schema_name)
+    releases.cloned(org.schema_name, TEMPLATE_SCHEMA)
     restore_constraint_names(org.schema_name)
 
 
@@ -66,6 +68,7 @@ def migrate_template(verbosity: int = 0) -> None:
     try:
         with connection.cursor() as cursor:
             cursor.execute(_compose("CREATE SCHEMA IF NOT EXISTS {}", TEMPLATE_SCHEMA))
+        releases.started(TEMPLATE_SCHEMA)
         call_command(
             "migrate_schemas",
             tenant=True,
@@ -73,6 +76,7 @@ def migrate_template(verbosity: int = 0) -> None:
             interactive=False,
             verbosity=verbosity,
         )
+        releases.finished(TEMPLATE_SCHEMA)
     finally:
         # migrate_schemas closes its connection when done, which already let go.
         with connection.cursor() as cursor:
@@ -82,14 +86,28 @@ def migrate_template(verbosity: int = 0) -> None:
 def check_template() -> None:
     """Refuse to clone a template that lacks a tenant-app migration of the code: the
     clone would record it as applied without having its tables. A template ahead,
-    migrated by the next release, is cloned with its records (docs/adr/0041)."""
+    migrated by the next release, is cloned with its records; one whose last run
+    did not finish, or holding migrations this code was never proven to run on,
+    is not (docs/adr/0041)."""
     applied = _template_migrations()
+    recorded = releases.recorded(TEMPLATE_SCHEMA)
     if applied is None:
         problem = f"No {TEMPLATE_SCHEMA} schema: make migrate"
     elif lacking := _tenant_migrations() - applied:
         problem = (
             f"{TEMPLATE_SCHEMA} lacks {sorted(lacking)}: make migrate, with the code "
             "that is deployed"
+        )
+    elif recorded is None or not recorded.ready:
+        problem = (
+            f"{TEMPLATE_SCHEMA}'s last migration did not finish, or is running: "
+            "make migrate, with the code that is deployed"
+        )
+    elif not recorded.runs_on(releases.RELEASE):
+        problem = (
+            f"{TEMPLATE_SCHEMA} holds the migrations of {recorded.newest_release}, "
+            f"proven against {recorded.base_release or 'no earlier release'} only, "
+            f"not this code's {releases.RELEASE}: run {recorded.newest_release}"
         )
     else:
         return

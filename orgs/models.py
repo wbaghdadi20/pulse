@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, TypeAlias
 
 from django.db import models
-from django.db.models.functions import Cast, Concat, Lower
+from django.db.models.functions import Cast, Concat, Lower, Now
 from django_tenants.models import TenantMixin
 
 from accounts.models import User
@@ -207,3 +207,36 @@ class Invite(models.Model):
 
     def __str__(self) -> str:
         return f"invite {self.pk} to {self.organization_id} as {self.role}"
+
+
+class SchemaRelease(models.Model):
+    """Which release last migrated a schema, the newest that ever did, and whether
+    the last run finished (docs/adr/0041). django_migrations stays each schema's
+    record of what is applied; this is the window a clone checks: a template whose
+    newest migrations this code was proven to run on, never one half migrated."""
+
+    class State(models.TextChoices):
+        MIGRATING = "migrating"
+        READY = "ready"
+
+    schema_name = models.CharField(max_length=63, primary_key=True)
+    # info.version of the code that finished the last run; "" before any did.
+    release = models.CharField(max_length=32, db_default="")
+    # The newest release that finished a run: a rollback leaves it.
+    newest_release = models.CharField(max_length=32, db_default="")
+    # The release that ran before newest_release first did.
+    base_release = models.CharField(max_length=32, db_default="")
+    state = models.CharField(max_length=9, choices=State)
+    updated_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = "schema_releases"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(state__in=["migrating", "ready"]),
+                name="ck_schema_release_state",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.schema_name}: {self.release or 'unknown'} ({self.state})"
