@@ -4,6 +4,9 @@ from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
 from rest_framework.settings import api_settings
 
+from orgs.errors import KeyNotAllowed
+from orgs.permissions import current_key
+
 from . import services
 from .authentication import current_access
 
@@ -12,14 +15,17 @@ if TYPE_CHECKING:
 
 
 class RecentPassword(BasePermission):
-    """Every sensitive action: 403 reauth_required without a recent password. Without
-    a token it refuses like IsAuthenticated, a 401, wherever it is listed. A need
+    """Every sensitive action: 403 reauth_required without a recent password, 403
+    key_not_allowed for an API key, which has none. Without a token it refuses like
+    IsAuthenticated, a 401, wherever it is listed. A need
     known only after a lookup calls services.require_recent_password in the
     service."""
 
     def has_permission(self, request: Request, view: APIView) -> bool:
         if not (request.user and request.user.is_authenticated):
             return False
+        if current_key(request) is not None:
+            raise KeyNotAllowed
         services.require_recent_password(current_access(request).claims)
         return True
 

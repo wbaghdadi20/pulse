@@ -1,5 +1,8 @@
 """Bounds on settings are enforced at startup, not buried in the code that uses them."""
 
+import re
+from pathlib import Path
+
 import pytest
 from django.core.checks import run_checks
 
@@ -91,6 +94,7 @@ def test_a_token_secret_of_32_characters_is_long_enough(settings):
         ("PULSE_RATE_LIMIT_PER_MINUTE", "pulse.E007", 0, 6001),
         ("PULSE_AUTH_RATE_LIMIT_PER_MINUTE", "pulse.E008", 0, 61),
         ("PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE", "pulse.E013", 0, 61),
+        ("PULSE_WRONG_KEY_LIMIT_PER_MINUTE", "pulse.E016", 0, 61),
         ("PULSE_SIGNUP_LOCK_TIMEOUT_MS", "pulse.E012", 99, 30_001),
     ],
 )
@@ -219,3 +223,12 @@ def test_a_bad_value_gets_its_range_error_only(settings):
     settings.PULSE_FAIL_THRESHOLD = 3
     settings.PULSE_RAW_CHECK_DAYS = 0
     assert [e.id for e in pulse_errors()] == ["pulse.E011"]
+
+
+def test_every_check_has_an_id_of_its_own():
+    """Two changes can each take the next free id and merge without a conflict."""
+    source = (Path(__file__).parents[2] / "core" / "system_checks.py").read_text()
+    ids = re.findall(r'id="(pulse\.E\d+)"', source)
+
+    assert ids
+    assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)

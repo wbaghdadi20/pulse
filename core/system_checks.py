@@ -122,6 +122,14 @@ def check_bounded_settings(
         "and for one session on /reauth; over it, they wait for the next minute.",
     )
     errors += _in_range(
+        "PULSE_WRONG_KEY_LIMIT_PER_MINUTE",
+        1,
+        MAX_AUTH_RATE_LIMIT_PER_MINUTE,
+        id="pulse.E016",
+        hint="Set it in .env. Well-formed API keys that are no usable key, a minute "
+        "from one address; over it, its keys wait for the next minute.",
+    )
+    errors += _in_range(
         "PULSE_NUM_PROXIES",
         0,
         MAX_NUM_PROXIES,

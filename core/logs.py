@@ -36,9 +36,21 @@ organization: ContextVar[ServedOrganization | None] = ContextVar(
 )
 
 
+@dataclass(frozen=True)
+class LoggedKey:
+    id: int
+    # The 8 characters shown in lists: not a secret (docs/adr/0039).
+    prefix: str
+
+
+# The API key a request is made with, set by its authentication. Cleared with the
+# request id.
+api_key: ContextVar[LoggedKey | None] = ContextVar("api_key", default=None)
+
+
 class ContextFilter(logging.Filter):
-    """Adds the current request's id, its organization, and the running Celery task's
-    id and name to every record, whichever logger made it.
+    """Adds the current request's id, its organization and API key, and the running
+    Celery task's id and name to every record, whichever logger made it.
 
     The request needs a variable of ours because Django keeps no "current request".
     Celery does keep a current task, so that one is read from Celery.
@@ -52,6 +64,10 @@ class ContextFilter(logging.Filter):
         if served is not None:
             record.organization_id = served.public_id
             record.organization = served.slug
+        key = api_key.get()
+        if key is not None:
+            record.api_key_id = key.id
+            record.api_key_prefix = key.prefix
         # A task called as a plain function is "current" too, but has no id.
         if current_task and current_task.request.id:
             record.task_id = current_task.request.id

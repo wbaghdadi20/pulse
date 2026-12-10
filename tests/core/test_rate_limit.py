@@ -8,7 +8,7 @@ import redis
 from django.core.cache.backends.redis import RedisCache
 
 from core import throttling
-from core.ratelimit import Decision, fixed_window, give_back
+from core.ratelimit import Decision, fixed_window, give_back, peek
 from tests.conftest import client_for, membership_of
 
 MINUTE = 1_800_000_000 // 60 * 60  # a timestamp exactly on a minute boundary
@@ -52,6 +52,17 @@ def test_a_fixed_window_lets_twice_the_limit_through_across_a_boundary():
     ]
 
     assert end_of_minute + start_of_next == [True] * 6
+
+
+def test_peek_says_whether_one_more_would_pass_without_counting_it():
+    assert peek("alice", 2, now=MINUTE) == Decision(allowed=True, retry_after=60)
+    fixed_window("alice", 2, now=MINUTE)
+    assert peek("alice", 2, now=MINUTE + 15) == Decision(allowed=True, retry_after=45)
+    fixed_window("alice", 2, now=MINUTE)
+
+    assert peek("alice", 2, now=MINUTE + 15) == Decision(allowed=False, retry_after=45)
+    assert peek("alice", 2, now=MINUTE + 60).allowed
+    assert peek("bob", 2, now=MINUTE).allowed
 
 
 class RecordingCache:
