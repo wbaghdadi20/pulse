@@ -67,7 +67,7 @@ gunicorn.conf.py
 .github/
 backup/
 docs/RESTORE.md
-# The restore targets and their CONFIRM guard, and end-sessions after a leaked secret
+# The restore targets and their CONFIRM guard, end-sessions after a leaked secret, recovery-proof
 Makefile
 # Ruff's banned APIs (Django's on_commit), the private-key hook, .env kept out of git
 pyproject.toml

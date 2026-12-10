@@ -139,7 +139,7 @@ flowchart TB
 
     subgraph pulse ["Pulse"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page"]
-        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC<br/>and delete_old_account_events at 03:05"]
+        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05<br/>and delete_old_recovery_proofs at 03:10"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The tick visits every one;<br/>the session cleanup runs in public"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships<br/>tenant_template, and one schema per<br/>organization: monitors, checks, incidents, alerts")]
@@ -348,6 +348,7 @@ at the top right. Both meet in `services`.
 flowchart TB
     http(["HTTP request"])
     task(["Celery task message"])
+    command(["Operator command<br/>(make recovery-proof)"])
 
     subgraph around ["Around every request: Django middleware"]
         reqid["<b>core/middleware.py</b><br/>[Django middleware]<br/>Picks the request id, returns it in<br/>X-Request-ID, logs one line per request"]
@@ -371,11 +372,13 @@ flowchart TB
         teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/teams/,<br/>GET, PATCH and DELETE<br/>/t/{slug}/teams/{id}/; POST .../members/,<br/>PATCH and DELETE .../members/{membership_id}/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
-        tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions and<br/>delete_old_account_events, in public"]
+        tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public"]
+        recoverycmd["<b>accounts/management/commands/<br/>issue_recovery_proof.py</b><br/>[Django command]<br/>checks --operator and --ran-by,<br/>prints the proof once; --end"]
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
-        accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person<br/>besides those in use, 20 in all), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session, logout and ending<br/>a session, activity, deleting ended<br/>sessions and old events"]
+        accservices["<b>accounts/services.py</b><br/>signup (account, organization and<br/>owner membership, one transaction), login<br/>(a session, at most 10 a person<br/>besides those in use, 20 in all), refresh<br/>(rotation, reuse ends it), reauth and the<br/>recent-password rule, wrong passwords<br/>counted per email and per session (a live<br/>recovery proof skips the email's), logout and<br/>ending a session, activity, deleting ended<br/>sessions and old events"]
+        accrecovery["<b>accounts/recovery.py</b><br/>Recovery proofs: issue and end (the<br/>person's row locked first), claim an<br/>attempt before the password check (one<br/>UPDATE, at most 3), spend it in the<br/>session's transaction, delete old ones"]
         orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template; active_tenants.<br/>orgs/lookup.py: every lookup by slug or public id"]
         orgmembers["<b>orgs/members.py</b><br/>active_membership (the session joined),<br/>memberships_of, add_member,<br/>require_active_member, active_member_with_email;<br/>members_of, lock_organization, read_again<br/>and require_again (the role read again<br/>after the lock), change_role, log_change"]
         orginvites["<b>orgs/invites.py</b><br/>create, list and revoke invites; claim<br/>(a token's invite, once, under the<br/>organization's lock), join, accept_invite"]
@@ -399,7 +402,7 @@ flowchart TB
     end
 
     subgraph infra ["Infrastructure"]
-        accmodels["<b>accounts/models.py</b><br/>[Django ORM, argon2]<br/>User: email and password hash;<br/>Session, RefreshToken, AccountEvent"]
+        accmodels["<b>accounts/models.py</b><br/>[Django ORM, argon2]<br/>User: email and password hash;<br/>Session, RefreshToken, AccountEvent,<br/>RecoveryProof"]
         orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization (objects.active(): those<br/>that can be served), Membership, Invite,<br/>in public"]
         models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, Incident<br/>(availability or latency), Alert,<br/>in each organization's schema"]
         teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team (with its slow-response default),<br/>TeamMember (a membership id and a role),<br/>in each organization's schema"]
@@ -433,6 +436,11 @@ flowchart TB
     accviews --> accservices
     accservices --> tokens
     accservices --> accmodels
+    accservices -- "claim, spend" --> accrecovery
+    command --> recoverycmd
+    recoverycmd -- "issue, end" --> accrecovery
+    accrecovery --> accmodels
+    tasks -- "delete old proofs" --> accrecovery
     accservices --> orgservices
     accservices --> orgmembers
     orgservices --> orgtemplate
@@ -602,8 +610,8 @@ and "Rate limits per person"
 
 ## Data model
 
-`users`, `sessions`, `refresh_tokens`, `account_events`, `organizations`,
-`memberships` and `invites` are in `public`. Every other table is in each organization's schema, and in the template
+`users`, `sessions`, `refresh_tokens`, `account_events`, `recovery_proofs`,
+`organizations`, `memberships` and `invites` are in `public`. Every other table is in each organization's schema, and in the template
 schema new organizations are cloned from. A tenant table may point at a shared
 one, by id and without a foreign key (`monitors.contact_id`,
 `team_members.membership_id`); a shared one never points into a tenant.
@@ -614,6 +622,7 @@ erDiagram
     USER ||--o{ SESSION : "logs in as"
     SESSION ||--o{ REFRESH_TOKEN : "rotates"
     USER ||--o{ ACCOUNT_EVENT : "has"
+    USER ||--o{ RECOVERY_PROOF : "is issued"
     ORGANIZATION ||--o{ MEMBERSHIP : "has"
     ORGANIZATION ||--o{ INVITE : "has"
     USER |o--o{ INVITE : "made"
@@ -653,10 +662,22 @@ erDiagram
     ACCOUNT_EVENT {
         bigint id PK
         bigint user_id FK "cascade"
-        varchar action "login, login_failed, logout, refresh_reused, reauth, reauth_failed"
+        varchar action "login, login_failed, logout, refresh_reused, reauth, reauth_failed, recovery_issued, recovery_login"
         inet address "nullable"
         varchar request_id
         timestamptz at
+    }
+    RECOVERY_PROOF {
+        bigint id PK
+        bigint user_id FK "cascade"
+        char proof_hash UK "sha256 of the proof"
+        varchar issued_by "the operator's name, as given"
+        varchar ran_by "the host login that ran it"
+        timestamptz created_at
+        timestamptz expires_at "created_at plus 15 minutes"
+        smallint attempts "0 to 3, claimed before each password check"
+        timestamptz used_at "nullable"
+        timestamptz ended_at "nullable, a newer proof or --end"
     }
     ORGANIZATION {
         bigint id PK
@@ -775,6 +796,7 @@ erDiagram
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; index on `(session_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
+| `recovery_proofs` | `uq_recovery_proof_hash` unique `(proof_hash)`; `uq_recovery_proof_live_per_user` unique `(user_id)` where `used_at IS NULL AND ended_at IS NULL`; `ck_recovery_proof_attempts` check `attempts` 0 to 3; `ck_recovery_proof_used_or_ended` check not both | a login finds its proof by hash; one live proof per person, also if two operators issue at once; never more than 3 passwords checked with one proof; a proof is used or ended, not both |
 | `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
 | `monitors`  | `ck_monitor_timeout_below_interval` check `timeout_s < interval_s`           | `timeout_s` is below `interval_s`, also when two PATCHes each send one of them |
 | `monitors`  | `ck_monitor_interval_at_most_day` check `interval_s <= 86400`                | no writer stores an interval above a day, the shell and seeds included; the API's validator answers 400 first |
@@ -928,6 +950,57 @@ the 10th: an 11th login ends the session unused longest. A session whose
 every access token is issued as `last_used_at` is set, so it may hold one still in
 use. NO KEY leaves inserts that
 reference the person, such as another session's events, free to go on.
+
+### Login with a recovery proof
+
+The operator issues it: `make recovery-proof EMAIL=<email> OPERATOR=<name>` runs
+`manage.py issue_recovery_proof` in the `api` container, which in one transaction
+locks the person's `users` row (`FOR NO KEY UPDATE`), ends their live proof,
+inserts the new one's sha256 and writes `recovery_issued`, then prints the proof
+once. The person sends it to `/login`:
+
+```mermaid
+sequenceDiagram
+    actor Person
+    participant T as throttles
+    participant S as accounts.services
+    participant R as accounts.recovery
+    participant C as Redis db 1, counters
+    participant DB as Postgres
+
+    Person->>T: POST /login, email, password and recovery_proof
+    T->>C: add rl:auth:address:minute, INCR
+    alt more than 5 this minute
+        T-->>Person: 429: the proof is not looked at
+    else allowed
+        T->>S: login(email, password, recovery_proof)
+        S->>R: claim_attempt(proof, email, now)
+        R->>DB: UPDATE recovery_proofs SET attempts + 1 FROM users WHERE hash, email, live, unexpired, attempts < 3 RETURNING id (autocommit)
+        alt no row: not a live proof of this email
+            Note over S: an ordinary login from here (Login, then a request with the token): the per-email count, the same answers and events
+        else claimed: the per-email count is not taken
+            S->>DB: SELECT user, argon2
+            alt wrong password
+                S->>DB: INSERT login_failed
+                S-->>Person: 401, the attempt stays used
+            else match
+                S->>DB: one transaction: lock the user's row, UPDATE the proof SET used_at WHERE still live, the session and its refresh token, login and recovery_login events
+                alt the proof was spent or ended since the claim
+                    Note over S: rolled back, then an ordinary login: the per-email count (429 during the flood), then a session without recovery_login
+                else spent
+                    S-->>Person: 200, tokens of a password login, Cache-Control no-store
+                    Note over S: after commit: INFO recovery proof used, user, proof and session ids
+                end
+            end
+        end
+    end
+```
+
+The claim is committed before the password is checked: requests sent at once with
+one proof wait on its row's lock, and Postgres checks `attempts < 3` again on the
+row each finds, so at most 3 passwords are checked. Issuing, ending and spending all
+take the person's row first and the proof's after: one lock order, no deadlock
+([ADR 0016](docs/adr/0016-rate-limiting.md), amended 2026-12-10).
 
 ### Refresh: `POST /token/refresh`
 
@@ -1669,7 +1742,7 @@ table after them lists every record.
 | [0013](docs/adr/0013-authentication.md) | Email accounts, a signed token per request, and no Django admin; amended: the token names a session |
 | [0014](docs/adr/0014-ownership.md) | A monitor is looked up together with its owner; amended: with the caller's membership, inside its organization; amended: the assignee renamed `contact`, and a monitor in at most one team; amended: every member reads every monitor, and the check moves into each write service (ADR 0036) |
 | [0015](docs/adr/0015-ssrf-guard.md) | Checks resolve the host themselves and connect only to an address they judged |
-| [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles; amended: wrong passwords counted per email at `/login` and per session at `/reauth`; amended: a counter expiring mid-count, and why a flood on an email still keeps its owner out; a change accepted, planned, ADR 0039 |
+| [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles; amended: wrong passwords counted per email at `/login` and per session at `/reauth`; amended: a counter expiring mid-count, and why a flood on an email still keeps its owner out; amended: an operator-issued recovery proof lets one login skip the per-email count; a change accepted, planned, ADR 0039 |
 | [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker; amended: lines name their organization by public id and slug |
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them |
 | [0019](docs/adr/0019-image-stages-and-requirements.md) | One Dockerfile with a dev and a runtime target, and requirements split the same way |
@@ -1712,7 +1785,7 @@ not on this branch.
 | An alert whose `send_alert` message is lost stays `pending` | broker down at commit, or a worker killed mid-task | not scheduled: a periodic sweep of old pending alerts |
 | One Redis for queue, locks, cache and rate limit counters | losing it stops checks, alerts and the status page, and the API answers 500 | separate instances in production |
 | A stolen access token of a password login can end its owner's other sessions | for what is left of its 5 minutes it counts as a recent password; after that, or from a refresh, it can end only its own session | accepted: the window of every recent-password check (ADR 0030) |
-| Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep its logins waiting, the owner's too, for as long as they go on; open sessions keep working and can still confirm the password | accepted: slow down, never lock (ADR 0016) |
+| Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep its ordinary logins waiting, the owner's too, for as long as they go on; open sessions keep working and can still confirm the password; an owner with none left asks the operator for a recovery proof | accepted: slow down, never lock; the operator's proof is the way in (ADR 0016) |
 | A wrong password on an existing account takes a little longer than on an unknown email | the `login_failed` INSERT, about 2 ms next to argon2's tens; signup's 409 already tells who has an account | accepted |
 | Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause, up to 10 a minute per email, and `reauth_failed`, up to 10 a minute per held session, grow the person's events and `/me/activity`'s count, up to about 1.3 million rows for an email failed at all day for 90 days | accepted: ADR 0030, amendment "Review follow-ups" |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), the owner ends it (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login | accepted: ADR 0030 |

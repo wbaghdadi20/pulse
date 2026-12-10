@@ -1,8 +1,8 @@
 # 16. A fixed-window rate limit, counted in Redis, applied by DRF throttles
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"),
-  2026-11-27 (Password check, guessing limits, activity) and 2026-12-01 (Review
-  follow-ups); a change accepted 2026-12-02, planned (limits read through one
+  2026-11-27 (Password check, guessing limits, activity), 2026-12-01 (Review
+  follow-ups) and 2026-12-10 (Operator-issued recovery); a change accepted 2026-12-02, planned (limits read through one
   function, and API keys counted per key and per organization, ADR 0039)
 - Date: 2026-11-12 (D8)
 
@@ -219,8 +219,8 @@ else's failures (`login_failed` events from addresses not theirs in the same
 minutes). None of these is in the MVP; each has its own trigger:
 
 - an operator command that, after checking who is asking, issues a one-time
-  recovery proof or a session: before the ERP team depends on Pulse for on-call
-  access;
+  recovery proof or a session: built as a proof, "Amended 2026-12-10
+  (Operator-issued recovery)" below;
 - self-service recovery for someone who lost every device: before the API is
   reachable by outside users (signup already exists);
 - a remembered-device credential that skips the per-email count: before public
@@ -243,3 +243,67 @@ Not built yet; until it is, the rules above hold. When ADR 0039 is built:
   organization by id.
 
 When to revisit: when ADR 0039 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
+
+## Amended 2026-12-10 (Operator-issued recovery)
+
+The first step named in "Someone failing on an email keeps its owner out" above:
+during a flood of wrong passwords on an email, a person with no open session left
+had no way in for as long as it lasted. A new password, or emptying the counter,
+does not help: the next login meets the count a minute later.
+
+| A way in during a flood | Gives | Costs |
+| --- | --- | --- |
+| **An operator-issued proof: with it and the password, one login skips the per-email count** | the person gets in through `/login`, password checked, while every ordinary login for the email keeps its 429; no mail, no client change | the operator must verify who is asking; a leaked proof gives 3 guesses past the per-email count, for 15 minutes |
+| A command that prints a session's tokens | the simplest | a session with no password checked: whoever talks the operator into it is in |
+| A reset email that logs in | self-service | outgoing mail, and a second way to obtain a session; Pulse sends no mail |
+| A remembered-device credential | no operator | no help on a new device, which is the case here (a replaced laptop) |
+| Keep it accepted | nothing to build | the person waits for the flood to stop |
+
+Decided:
+
+- `make recovery-proof EMAIL=<email> OPERATOR=<name>` (`manage.py
+  issue_recovery_proof`) prints a proof of 256 random bits once; only its sha256
+  is stored (`recovery_proofs`). It refuses an unknown email and an account whose
+  password is unusable in the same words. A new proof ends the person's live one;
+  `--end` (`make recovery-proof-end`) ends it without a new one. One live proof per
+  person: the person's row is locked first, and a partial unique index holds it.
+- `POST /login` with `recovery_proof`: the per-address limit (`AuthRateThrottle`)
+  runs first as always; a live proof of that email then replaces the per-email
+  count; the password is checked as always. The proof works once, for 15 minutes,
+  for at most 3 passwords. Any other value (made up, another email's, expired,
+  used, ended, used up) makes the request an ordinary login: same answers, counts
+  and events.
+- The proof is spent in the session's transaction, after the person's lock, as
+  `issue` and `end` lock: one lock order, the person's row and then their proofs.
+  A login whose claimed proof was spent or ended since its claim goes on as an
+  ordinary login, so the proof works once.
+- Who issued it is kept in the proof's row (`issued_by`, `ran_by`, `created_at`)
+  until the row's deletion; the person's activity shows `recovery_issued` and
+  `recovery_login`; the api log has an INFO line when it is used. The command's
+  WARNING naming `operator` and `ran_by` goes to the operator's terminal, as
+  `make end-sessions`' does: a command run with `docker compose exec` writes
+  there, not to the api container's log. No record holds the proof or the email.
+- Proofs are deleted a month after their end, daily at 03:10 UTC.
+
+Attempts are claimed before the password is checked, as the per-email count is:
+
+| Bounding a proof's attempts | Gives | Costs |
+| --- | --- | --- |
+| **Claim first: one `UPDATE ... attempts = attempts + 1 WHERE attempts < 3 ... RETURNING`, committed before the check** | at most 3 passwords checked however many requests arrive at once: Postgres checks `attempts < 3` again on the newest row after waiting for another claim's lock | a right password also uses an attempt; one raw statement |
+| Read `attempts`, check, then increment | readable ORM | requests sent at once all read the same count and are all checked: a leaked proof gets as many guesses as requests |
+| A Redis counter per proof | the same shape as the other limits | a second store to keep consistent with the row that says whether the proof is used |
+
+Consequences: whoever can run commands in the `api` container can issue a proof,
+and `issued_by` and `ran_by` are what they typed and the host's login (the host's
+own audit trail is the authority); the row that names them is deleted 30 days after
+the proof's end, until audit recording keeps an entry of its own; a request with the field runs one indexed statement more than one
+without, which tells its sender only that it sent the field.
+
+When to revisit:
+
+- Public signup or outside users: self-service recovery, then the
+  remembered-device credential (the triggers above).
+- More than one `recovery_issued` a month across the installation: floods are
+  common enough that the operator's step costs more than self-service recovery.
+- A proof reported intercepted, or handed over through the channel the request came
+  from: shorten its life, or send it only through a channel tied to the account.

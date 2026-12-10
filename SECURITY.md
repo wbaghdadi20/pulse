@@ -590,6 +590,74 @@ and neither a login flood on the email nor a thief's wrong `/reauth`s stop the
 owner confirming on their own session; the key in the cache holds no email; no
 log line holds an email or a password.
 
+### An owner kept out by a flood
+
+**Attack.** Ten wrong passwords a minute on someone's email, from two addresses,
+keep every login on it at 429, the right password too. Someone with no open
+session left (a replaced laptop) cannot get in for as long as it goes on; a new
+password, or emptying the counter, does not help, as the next login meets the
+count again a minute later.
+
+**What I tried.** Against `manage.py runserver` on the worktree's own Postgres and
+Redis, with `PULSE_NUM_PROXIES=1` so `X-Forwarded-For` played the address: ten wrong
+passwords from two addresses, then the right one from a third.
+
+**What happened before.**
+
+```
+401 401 401 401 401 401 401 401 401 401      <- 5 from each of two addresses
+the right password, a third address: 429
+```
+
+**The fix.** The operator, once they have checked through a channel known before
+the request that it is the person, runs `make recovery-proof EMAIL=<email>
+OPERATOR=<name>`, which prints a one-time proof. Sent as `recovery_proof` with the
+email and the password to `POST /login`, it replaces the per-email count for that
+one login ([ADR 0016](docs/adr/0016-rate-limiting.md), amended 2026-12-10).
+
+- The password is checked as always, and so is the limit of 5 a minute per
+  address, before the proof is looked at.
+- The proof works once, for 15 minutes, for at most 3 passwords. Each attempt is
+  claimed before its password is checked, in one statement that Postgres checks
+  again after a lock wait, so requests sent at once cannot get more than 3
+  passwords checked.
+- Any proof that is not live for that email (made up, another email's, expired,
+  used, ended, used up) makes an ordinary login: the same answers, counts and
+  events. Ordinary logins for the email keep their 429 before and after.
+- Only the proof's sha256 is stored. A new proof ends the person's earlier one, and
+  `make recovery-proof-end` ends it without a new one.
+- Where each record lives: the proof's row keeps `issued_by` (the `OPERATOR`
+  given), `ran_by` (the host login that ran make) and `created_at`, until the
+  daily deletion 30 days after the proof's end; the person's activity shows
+  `recovery_issued` and `recovery_login` for 90 days; the api log has `recovery
+  proof used` with the user, proof and session ids. The command's WARNING `recovery
+  proof issued` goes to the operator's terminal only: a command run with `docker
+  compose exec` writes there, not to the api container's log.
+
+After:
+
+```
+401 401 401 401 401 401 401 401 401 401
+the right password, ordinary, a third address: 429
+{"level": "WARNING", "logger": "accounts.recovery", "message": "recovery proof issued", "operator": "Ops Carol", "ran_by": "carol", "user_id": 1, "proof_id": 1, ...}
+the right password with the proof, a fourth address: 200
+['access_token', 'expires_in', 'refresh_expires_in', 'refresh_token', 'token_type']
+the same proof again: 429
+the right password, ordinary, after: 429
+activity, newest first: recovery_login 192.0.2.4, login 192.0.2.4, recovery_issued None
+0 0 0 0 <- api log lines with the proof, the access token, the refresh token, the email
+```
+
+**The test.** `tests/accounts/test_recovery.py`: during a flood the proof and the
+right password get in while ordinary logins stay at 429; emptying the counter or a
+new password alone do not; the proof works once, and three wrong passwords use it
+up; each kind of unusable proof is an ordinary login, running the same statements
+as the others; the limit per address still holds; no log line holds the proof or a
+token. `tests/accounts/test_recovery_race.py`: five wrong passwords at once check
+at most three past the count; two right logins at once make one recovery login;
+issuing while a recovery login commits does not deadlock; two operators at once
+leave one live proof. `tests/accounts/test_issue_recovery_proof.py`: the command.
+
 ## 5. Setting the owner from the body (mass assignment)
 
 **Attack.** Send a field the server should decide, hoping it is copied onto the row.
@@ -918,7 +986,9 @@ The logs are JSON on stdout and are read by whoever operates Pulse, so they must
 not become a second place where secrets live. Never logged: query strings,
 request headers (the `Authorization` token among them) and request bodies (the
 password on `/login`, `/reauth` and `/signup`, the refresh token on
-`/token/refresh`, an invite's token on `/signup` and `/invites/accept`). The
+`/token/refresh`, an invite's token on `/signup` and `/invites/accept`, a recovery
+proof on `/login`). A recovery proof is printed once, by the command that issues it,
+to the operator's terminal, and stored only as its sha256. The
 line per request has the path only;
 monitors are logged by id; httpx's line per outgoing request, which has the full
 URL, is off. `tests/core/test_request_id.py` checks that a password, a token and a
@@ -1016,7 +1086,8 @@ A restore must not hand an organization's data or access to someone else
 | ----- | ------ |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
-| Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password; an owner with no open session left cannot log in while it goes on. Letting an address with no failures past the count would let every attacker address past it too, and a password reset alone would not help: the new password meets the same count at `/login`. The way out is a recovery path that hands over a session (a reset link that logs in, or an operator command), then a device token; none is in the MVP, and [ADR 0016](docs/adr/0016-rate-limiting.md), amendment "Review follow-ups", says when each is due |
+| Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). There is no self-service recovery and no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
+| Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Audit recording, when built, makes issuing an entry that outlives the row |
 | Any valid token can read its owner's activity | someone holding a stolen session, refreshed or not, sees the addresses the owner logged in from until that session ends |
 | Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause on a known email, up to 10 a minute (14,400 a day), and `reauth_failed`, up to 10 a minute per session a thief holds, pile up in the owner's activity until the daily deletion takes them at 90 days |
 | An event's `request_id` is the client's if it sent one | it helps find the request in the logs; it proves nothing about who sent it |
@@ -1064,4 +1135,6 @@ that minute refused, and nothing kept past it
 your logins waiting for as long as they go on, and you get in a minute after
 they stop; your open sessions are not touched and can still confirm your
 password. A growing delay or a second factor would slow a patient attacker
-further; neither is built.
+further; neither is built. If you have no open session left, the operator can
+verify you and issue a recovery proof that lets one login with your password past
+the count.
