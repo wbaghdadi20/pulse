@@ -245,7 +245,7 @@ the released images, and leave `shop` alone.
 | `make down` | Stops Pulse and `shop`. Database and Redis data are kept |
 | `make deploy-check` | On a production host, after editing `.env` and before `make up`: Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
-| `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none. Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
+| `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none, and ends with `this version needs a planned stop` when a migration of it cannot run under the version before (_A planned stop_). Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
 | `make migrate-orgs-back TO=0005` | With every process stopped (`make down` first), `manage.py migrate orgs <TO>` in a one-off `api` container: undoes the migrations of `orgs` after `TO`. Only for going back to before schemas were named after ids (_Troubleshooting_). Undo: `make up` |
 | `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`), and in `acme` one account per kind of role, to try each by hand: `admin@acme.test` (admin), `lead@acme.test` (lead of team `ERP`), `dev@acme.test` (member of `ERP`) and `member@acme.test` (in no team); it prints every password. In `acme` too: the `shop` and `shop deep` monitors, public and in no team, and `flaky` (`http://flaky:8000/`), private, in `ERP`, with `dev@acme.test` as its contact. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
@@ -2685,8 +2685,8 @@ proxy does not send `X-Forwarded-Proto`.
   `SystemCheckError` traceback and keeps running without serving: it shows as `Up`.
   `docker compose logs {api|worker|beat}` prints the message. Fix the value in
   `.env`, then start again: `make up` in development, where it stops earlier, at
-  `migrate_all`, with the same line; for a release, the same `up -d --build --wait`
-  as in _Running one_.
+  `migrate_all`, with the same line; for a release too, `make up` with `PULSE_VERSION`
+  set (_Running one_).
 - **`make up` stops at `migrate_all` with `(pulse.E014)`**: a threshold is more
   than `PULSE_RAW_CHECK_DAYS`, so a monitor checked once a day might never reach it
   (_Choosing N and M_). Follow the hint: lower the threshold in `.env`, or raise
@@ -2733,7 +2733,7 @@ proxy does not send `X-Forwarded-Proto`.
   keeps the URL's scheme (`([a-z]+://)`, given back as `\1`) and drops what
   follows it up to the last `@` before the first `/`, `?` or `#` (`[^/?#]*@`;
   `'i'`: a scheme in any case). `\q` leaves. Undo: none; the old URL is gone, as intended. Then `make preflight`
-  (for a release, the preflight line of _Running one_) until it prints
+  (for a release, step 2 of _Running one_) until it prints
   `Nothing to refuse`, and carry on.
 
   For `an expected status outside 200 to 599`: the monitor expects a code from
@@ -2864,6 +2864,10 @@ and `docker pull` ignores it.
 
 ### Cutting one
 
+CI's `compat` job has compared every pull request with the last release: its API
+(oasdiff), its migrations, and its images running on the new schema (_Continuous
+integration_). A release whose API breaks needs the number _Which number_ gives.
+
 1. On a branch, set the version in `config/settings.py`, without the `v`:
    `SPECTACULAR_SETTINGS["VERSION"] = "0.2.0"` (a pre-release too:
    `"0.2.0-rc.1"`). Then write the schema again, which puts it in
@@ -2916,6 +2920,14 @@ under its own name and `latest` does not move.
 
 ### Running one
 
+A release migrates first and changes the code after: the version that runs keeps
+serving and checking while the new version's `migrate_all` moves every schema, and
+only then are `api`, `worker` and `beat` replaced. Every release's migrations work
+with the version before it ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md));
+CI's `compat` job runs the previous release on the new schema to prove it. A
+release whose migration cannot work that way says so in its preflight, and runs as
+_A planned stop_, below.
+
 `compose.release.yaml` replaces the `build:` of `api`, `worker` and `beat` with the
 published image. `backup` is still built locally, from `backup/` in the same
 checkout: `--build` builds it again from there, and never `api`, `worker` or `beat`.
@@ -2924,7 +2936,7 @@ does not have: they are neither built nor started.
 So the checkout is the tag `PULSE_VERSION` names (`git checkout v0.2.0`), or newer.
 `PULSE_VERSION` can be in `.env` instead of exported; there the make targets that
 run Pulse and restore it see it too, from any shell, and use these same files
-(_Shortcuts_).
+(_Shortcuts_). Type each step in the checkout's directory, on the host.
 
 A production host's `.env` starts from the production template
 (`cp .env.production.example .env`, then every blank value filled in, and
@@ -2933,219 +2945,92 @@ a TLS proxy_). Always name the files with `-f`, as below, or use `make` with
 `PULSE_VERSION` set: a bare `docker compose up` merges `compose.override.yaml`, the
 development build under `runserver`.
 
-```bash
-export PULSE_VERSION=v0.2.0   # the version to run
-docker compose -f compose.yaml -f compose.release.yaml pull api worker beat
-docker compose -f compose.yaml -f compose.release.yaml run --rm --no-deps api python manage.py check --deploy --fail-level WARNING
-docker compose -f compose.yaml -f compose.release.yaml run --rm api python manage.py migrate_all --preflight
-docker compose -f compose.yaml -f compose.release.yaml up -d --build --wait --wait-timeout 180
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_all
-docker compose -f compose.yaml -f compose.release.yaml images api   # which version is running
-```
+1. `export PULSE_VERSION=v0.3.0`: the version to run (`v0.3.0` stands for it).
+   Every `make` target below then uses `compose.release.yaml` and that image.
+   Undo: `export PULSE_VERSION=<the version that runs>`.
+2. `make deploy-check`: Django's deployment checklist, in a one-off container of
+   the new image (`--no-deps`, so nothing else starts). It prints
+   `System check identified no issues (2 silenced).` when `.env` is fit for
+   production. Nothing to undo.
+3. `make preflight`: in a one-off container of the new image (`run --rm`), while
+   the running version stays up, `migrate_all --preflight` reads every
+   organization and changes nothing. It prints
+   `Nothing to refuse in <n> organizations.`; or it lists each monitor a
+   migration of the new version would refuse and ends with an error (stop there:
+   _Troubleshooting_ says what to do with each monitor); or it ends with
+   `this version needs a planned stop` and the migrations that need it (stop
+   there: _A planned stop_). Nothing to undo.
+4. `make up`: `migrate_all` in a one-off container of the new image migrates
+   `public`, the template and every organization while the running version serves
+   them, then `up -d --build --wait` replaces `api`, `worker` and `beat` with the
+   new image, one by one, and waits for each to be healthy. Undo: _Rolling back_.
+5. `docker compose -f compose.yaml -f compose.release.yaml images api`: which image
+   `api` runs (`-f` names both files, as `make` does). Nothing to undo.
 
-The third line is Django's deployment checklist (`make deploy-check` with
-`PULSE_VERSION` set): it prints `System check identified no issues (2 silenced).`
-when `.env` is fit for production, and changes nothing. The fourth is the preflight (`make preflight` does the same with
-`PULSE_VERSION` set): `run --rm` starts a one-off container of the new image, while the
-running version stays up, and removes it afterwards. It migrates nothing. It
-lists every monitor of every organization that a migration of the new version
-would refuse, one line each, and ends with an error; or it prints
-`Nothing to refuse in <n> organizations.` With a list, stop there: the running
-version is untouched, and _Troubleshooting_ says what to do with each monitor.
-`migrate_all`, two lines later, runs the same checks first and migrates nothing
-while one fails, so a skipped preflight leaves the new code running against
-schemas it cannot migrate yet, the template included: until they are fixed and
-`migrate_all` runs again, signups answer 503 (the template is behind the code).
+`migrate_all` runs the preflight's checks again before it moves any schema, so a
+skipped preflight changes nothing either: `make up` stops at the same list. A
+`migrate_all` that stops halfway (a lock it waited more than 5 s for, an error)
+prints which schema failed, and `make up` stops before replacing anything: the
+running version keeps serving the schemas migrated so far, which it supports. Fix
+the cause and run `make up` again.
+
+If `make up` fails after migrating because `api`, `worker` or `beat` exited, a
+setting in `.env` is probably out of its bounds: read the message with
+`docker compose -f compose.yaml -f compose.release.yaml logs {api|worker|beat}`
+(one of the three), fix `.env`, and run `make up` again (_Troubleshooting_); or
+roll back.
 
 A database's first version with organizations, a new one included, takes other
 steps: _First install, or upgrading from v0.1.0_, below.
-
-Between `up -d --build --wait` and the end of `migrate_all`, the new code runs
-against schemas not migrated yet. A release that adds a column to `monitors`, as the one
-that brings teams does (`team_id`, and `assignee_id` renamed `contact_id`), makes
-an organization's monitor routes answer 500 and its scheduled checks fail,
-recording nothing, until its schema is migrated: run `migrate_all` straight after
-`up` ([ADR 0034](docs/adr/0034-teams.md), its amendment of 2026-12-02). The release
-that brings a check's outcome (`monitors.0018` to `0020`) does the same to
-`checks` and `monitors`: until a schema has `0018`, its monitor routes, uptime
-and status page answer 500, and its checks fail and record nothing. `0018` then holds that organization's `checks`
-while it fills `outcome` from `ok`, about 0.6 s per million raw checks: checks
-wait to be saved and uptime reads wait meanwhile. The index swap after it builds
-concurrently and holds nothing back. A window open at the release starts at the
-migration: an incident already open then counts as from before it, even one
-opened by hand during it, so it resolves once checks pass
-([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md), its amendment of
-2026-12-02). The release that brings expected status classes and codes
-(`monitors.0023`) does the same to `monitors`: until a schema has it, its
-monitor routes and uptime answer 500, and its checks fail and record nothing;
-its status page reads no column it changes and keeps answering. `0023` then holds that organization's `monitors` about 0.1 s per
-10,000 monitors while it turns each monitor's code into a list (its amendment of
-2026-12-03).
-
-If `up -d --build --wait` fails because `api`, `worker` or `beat` exited, a setting in
-`.env` is probably out of its bounds: read the message with
-`docker compose -f compose.yaml -f compose.release.yaml logs {api|worker|beat}`,
-fix `.env`, and run the same `up -d --build --wait` again (_Troubleshooting_).
-
-To roll back, set `PULSE_VERSION` to the previous tag and run `up -d` again. That
-changes the code, not the database: migrations the newer version applied stay
-applied. A version with organizations cannot go back to one without them: their
-monitors are in `public`. Restore a dump from before
-([docs/RESTORE.md](docs/RESTORE.md)), or recreate the database (_Troubleshooting_).
-
-Only between versions without organizations: going back to one without
-`monitors.0013` (the rule that `timeout_s` is below `interval_s`) needs one step
-first, while the newer version still runs. Never run it on a database with
-organizations: it would undo `monitors.0015`, then fail on `monitors.0014` in the
-first organization with a monitor (`owner_id` cannot be filled back): that schema
-is left without the interval constraint, and those before it at `0012`.
-
-```bash
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate monitors 0012
-```
-
-It drops the constraint; the raised intervals stay. Without it the older code
-answers 500 to such a pair, and that error's log line carries Postgres's "Failing
-row contains" detail: the monitor's name, URL and assertions, which the logs
-otherwise never hold (SECURITY.md).
-
-Between versions with organizations: going back to one without `monitors.0015`
-(`interval_s` at most 86,400) needs two steps first, while the newer version still runs, in this order. The first
-unapplies it in the template new organizations are cloned from; from then on until
-the older version runs, signups answer 503, as the template is behind the code. The
-second unapplies it in every organization (and in `public`, where it only changes
-the record); it does not reach the template.
-
-```bash
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0014 --schema=tenant_template
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0014
-```
-
-They drop `ck_monitor_interval_at_most_day`; the lowered intervals stay. In the other
-order, an organization signed up between the two keeps the constraint. Without the
-second, the older code answers 500 to an `interval_s` above 86,400, with the same
-"Failing row contains" log line. Without the first, every signup answers 503 on the
-older version: the template would hold a migration it does not have.
-
-Going back several versions at once: take each version's steps below, the newest
-first.
-
-Between versions with organizations: going back to one without teams
-(`teams.0001` and `monitors.0016`, which adds `team_id` and renames `assignee_id`
-to `contact_id`) needs two steps first, while the newer version still runs, in
-this order, for the same reasons:
-
-```bash
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas teams zero --schema=tenant_template
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0015
-```
-
-The first unapplies both from the template, which has no rows, and drops its
-`teams` and `team_members` tables: an organization the older version signs up
-must not get them, since it would not record their migration, and the next
-`migrate_all` would stop there, trying to create them again. The second renames
-`contact_id` back to `assignee_id` in every organization, the column the older
-code reads, and drops `team_id`: every monitor leaves its team, and nothing
-brings that back. Their `teams` and `team_members` tables stay, with their rows
-and their migration recorded; the older code never reads them, and the next
-`migrate_all` leaves them as they are. Without the second, the older code answers
-500 to every request that reads a monitor.
-
-Between versions with organizations: going back to one without a check's outcome
-(`monitors.0018` to `0020`) needs two steps first, while the newer version still
-runs, in this order, for the same reasons:
-
-```bash
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0017 --schema=tenant_template
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0017
-```
-
-The first unapplies them from the template. The second, in every organization,
-gives each raw check its `ok` back from its outcome (`degraded` counts as `ok`),
-builds the old index concurrently, and drops `outcome`, the maintenance marks,
-the windows' starts and the hourly counts of `degraded` and maintenance checks:
-nothing brings those back, so uptime counts the windows' checks again. It
-writes `ok` into every raw check and holds each organization's `checks` while it
-does: about 6 s per million. From the second
-step until the older version runs, the newer code's checks fail and record
-nothing.
-
-Between versions with organizations: going back to one without status codes and
-causes per hour (`monitors.0022`) needs one step first, while the newer version
-still runs:
-
-```bash
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0021 --schema=tenant_template
-```
-
-It unapplies it from the template, which has no rows: without it, every signup on
-the older version answers 503, since the template would hold a migration it does
-not have. The organizations keep their three columns and the counts in them; the
-older code neither reads nor writes them, so the hours it rolls up get `{}`, like
-hours from before. The next `migrate_all` adds the columns where they are missing.
-
-To go back later past that older version as well (past `monitors.0021`), first
-unapply it in every organization too, with this version's image, which has the
-migration:
-
-```bash
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0021
-```
-
-It drops the three columns and the counts in them: nothing brings those back. The
-older images cannot unapply a migration they do not have, so without this step
-it stays recorded above the ones they unapply, and the next `migrate_all` of a
-newer version stops in the first organization with `InconsistentMigrationHistory`.
-Postgres keeps the dropped bytes in each hourly row until the row is deleted, at
-most 91 days later.
-
-Between versions with organizations: going back to one without expected status
-classes and codes (`monitors.0023`) needs two steps first, while the newer version
-still runs, in this order, for the same reasons as for teams:
-
-```bash
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0022 --schema=tenant_template
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas monitors 0022
-```
-
-The first unapplies it from the template. The second, in every organization,
-gives each monitor one expected code again and drops the two lists: a monitor
-from before the newer version gets its own code back; one created or changed
-since gets the smallest code it expects, a class counting as its first code
-(`2xx` as 200), so one that expected `2xx` and is answered 204 fails on the older
-version until its code is changed. Each organization's `monitors` is held about
-0.1 s per 10,000 monitors. From the second step until the older version runs,
-the newer code's monitor routes and uptime answer 500, and its checks fail and
-record nothing. Without the second, the older code answers 500 to every request
-that reads a monitor.
-
-Between versions with organizations: going back to one without slow responses
-(`monitors.0024` and `teams.0002`) needs three steps first, in this order:
-
-```bash
-docker compose -f compose.yaml -f compose.release.yaml stop worker
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas teams 0001 --schema=tenant_template
-docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_schemas teams 0001
-```
-
-The first stops the checks, waiting for those under way (up to 80 s): a check of
-the newer code that ends after the third step could open a latency incident
-again. The second and third unapply both migrations (`monitors.0024` depends on
-`teams.0002`, so Django undoes it first), in the template for the reasons given
-for teams, then in every organization. There it resolves the open latency
-incidents, which the older code would never judge and would show as `down` on
-the status page for good, without a `resolved` alert, then drops the thresholds
-of monitors and teams, which nothing brings back. The incidents keep their kind,
-and the checks their `degraded` outcome, which the older code reads. From the
-third step until the older version runs, the newer api answers 500 to every
-request that reads a monitor; `up -d` with the older version starts the worker
-again. Without the third, the older code answers 500 to a `PATCH` that lowers
-`timeout_s` under a threshold.
 
 A new package on ghcr.io is private, even when the repository is public. Until
 its visibility is changed (the package's page on GitHub, _Package settings_,
 _Change visibility_), pulling needs `docker login ghcr.io` with a token that has
 the `read:packages` scope.
+
+### A planned stop
+
+A migration that cannot work with the version before it (a table rewritten, a
+column dropped in one release) is listed in `PLANNED_STOPS`
+(`orgs/management/commands/migrate_all.py`) with its reason, and its release
+notes say so. Its preflight ends with
+`migrate_all would migrate nothing: this version needs a planned stop` and one
+line per migration. Announce the stop to clients first: for its length, no check
+runs, and the API and the status pages do not answer.
+
+1. `export PULSE_VERSION=v0.3.0`: the version to run. Undo:
+   `export PULSE_VERSION=<the version that runs>`.
+2. `make preflight`: lists the migrations that need the stop, with their reasons,
+   and changes nothing. Nothing to undo.
+3. `make down`: stops every container; the data stays. Undo, before the next step:
+   `export PULSE_VERSION=<the version that ran>`, then `make up`.
+4. `make up`: `migrate_all` checks that no other client is connected to the
+   database (it names any it finds, and changes nothing), prints
+   `Planned stop: <migration>: <reason>` for each, migrates, and the new version
+   starts. Undo: that migration's own steps in its release's notes, or a restore
+   from before (docs/RESTORE.md).
+
+`migrate_all` sees only processes that hold a connection at that moment: a process
+between two requests holds none. `make down` is what stops them; the check only
+backs it up.
+
+### Rolling back
+
+The version before runs on the newer schema, so going back is running it again.
+
+1. `export PULSE_VERSION=<the previous release>`: its `migrate_all` finds nothing
+   to apply (Django ignores the newer migrations it does not know). Undo:
+   `export PULSE_VERSION=<the newer release>`.
+2. `make up`: replaces `api`, `worker` and `beat` with the previous image. Data
+   the newer version wrote stays, and the previous version reads what it knows of
+   it. Signups keep working: a template a newer release migrated is cloned with
+   its records ([ADR 0026](docs/adr/0026-schema-per-tenant.md), amended
+   2026-12-10). Undo: `export PULSE_VERSION=<the newer release>`, then `make up`.
+
+One release back at a time, newest first: a release's schema is promised to work
+with the release before it, not older ones. Past that, restore a dump from before
+(docs/RESTORE.md). A version with organizations cannot go back to v0.1.0: its
+monitors are in `public`.
 
 ### First install, or upgrading from v0.1.0
 
@@ -3303,8 +3188,9 @@ every Monday at 05:23 UTC on `main`, and on demand (_Actions_ tab, _CI_, _Run
 workflow_): new advisories arrive against pins that did not change
 ([ADR 0020](docs/adr/0020-ci-and-releases.md),
 [ADR 0043](docs/adr/0043-supply-chain-checks.md)). GitHub e-mails a scheduled
-run's failure to whoever last changed its `cron` line. One job, in this order,
-stopping at the first failure:
+run's failure to whoever last changed its `cron` line.
+Five jobs run side by side: `ci`, `compose`, `compat`, `catcher` and `backup`.
+The job `ci`, in this order, stopping at the first failure:
 
 | Step                         | Runs                                                                 |
 | ---------------------------- | -------------------------------------------------------------------- |
@@ -3325,12 +3211,12 @@ stopping at the first failure:
 
 Postgres and Redis run as service containers. The steps run on the runner itself,
 where those are on `localhost` and not under their Compose names; the workflow sets
-`POSTGRES_HOST`, `CELERY_BROKER_URL` and `PULSE_REDIS_URL` accordingly. A second
-job runs the catcher's tests, and a third the backup service's, in its own image
-against a Postgres service container, then scans that image as above. When the
-audit or a scan fails: DEBUGGING.md, _When a supply-chain check fails_.
+`POSTGRES_HOST`, `CELERY_BROKER_URL` and `PULSE_REDIS_URL` accordingly. The job
+`catcher` runs the catcher's tests, and `backup` the backup service's, in its own
+image against a Postgres service container, then scans that image as above. When
+the audit or a scan fails: DEBUGGING.md, _When a supply-chain check fails_.
 
-A fourth job, `compose`, runs the production stack as a host does
+The job `compose` runs the production stack as a host does
 ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)):
 `docker compose -f compose.yaml` with an `.env` made from `.env.production.example`
 and secrets generated for the run, never printed.
@@ -3344,7 +3230,28 @@ and secrets generated for the run, never printed.
 | A stopped process comes back | `kill -TERM 1` in `worker`, `beat`, then `api`: each is started again and healthy |
 | Redis keeps its data | a key survives `kill redis`, then `down` and `up` |
 
-GitHub enforces no check: `main` has no branch
+
+The job `compat` compares the commit with the last release
+([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)): the newest tag
+`vX.Y.Z` the commit contains, other than its own, from `v0.2.0` on (v0.1.0 has no
+organizations). Until such a tag exists, it says
+`No release since v0.2.0 to stay compatible with: nothing to compare.` and skips the
+rest:
+
+| Step | Runs |
+| --- | --- |
+| The last release (baseline) | `python .github/compat_baseline.py`: the tag, and whether the version allows a breaking change (a new minor below 1.0, a new major from 1.0) |
+| API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field or an operation removed before its `x-sunset`, unless the version allows it |
+| New migrations keep the previous release working (script) | `check-migrations.py --since <tag>`: in each migration the tag lacks, a drop, a rename, a removed `uq_` constraint or a `NOT NULL` column without a database default fails unless marked `# contract:` |
+| Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, log in, teams, monitors, check now, uptime, status page, a scheduled check). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
+
+To run the drill on a machine, build both images, write an env file whose database
+is empty, and run
+`.github/compat_drill.sh <previous image> <new image> <env file>`, with port 8000
+free. Where the host's network does not reach the host's own ports (Docker
+Desktop), set `COMPAT_NETWORK` to a Docker network that has the Postgres and Redis,
+with `PULSE_ALLOWED_PRIVATE_HOSTS=api` in the env file (the script's header says
+more). GitHub enforces no check: `main` has no branch
 protection, which GitHub offers a private repository only on a paid plan. A pull
 request is merged only when `ci` is green on its head, by the project's rule
 ([AGENTS.md](AGENTS.md), _Git and pull requests_), and nothing stops a merge that breaks it.

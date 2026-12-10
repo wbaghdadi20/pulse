@@ -1122,7 +1122,12 @@ Redis that exist for one run. Its `compose` job makes an `.env` from
 `.env.production.example` with secrets generated for the run, and never prints it
 or `docker compose config`, which would. The release logs in to ghcr.io with the workflow's
 own `GITHUB_TOKEN`, and only the publishing job has `packages: write`. Every
-action is pinned by commit, so a moved tag cannot run in that job.
+action is pinned by commit, so a moved tag cannot run in that job. The `compat`
+job, and the release's `ci` job that calls it, have `packages: read`, to pull the
+last release's image for the release drill; the drill's env file is written on the
+runner from those same values and never printed. The oasdiff binary it downloads
+is checked against a pinned SHA-256 before it runs
+([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)).
 
 ### Rotating DJANGO_SECRET_KEY
 
