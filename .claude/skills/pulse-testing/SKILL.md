@@ -3,7 +3,7 @@ name: pulse-testing
 description: How Pulse is tested - running the suite in the dev stack or on the host from a second checkout (a worktree) against your own Postgres and Redis, the kept test database with acme, globex and the template, the autouse fixtures and helpers, recipes for an endpoint, roles, a query count, a race on two connections, a migration, a task, SSRF, a setting, logs and properties, and what a failure usually means. Use when writing or reviewing tests, choosing which tests to run, running them from a worktree, or reading a failure ("run the tests", "which fixture", "test a race", "passes alone, fails in parallel"). Not for which tests a new route or task must add (pulse-django for routes, pulse-celery for tasks).
 metadata:
   sources: [pyproject.toml, Makefile, compose.yaml, .github/workflows/ci.yml, tests/conftest.py, tests/orgs/conftest.py, tests/core/conftest.py]
-  verified-at: 4b6314430c9520fbcb218547dfc57ec537f83e19
+  verified-at: 479bc394fc24e58367888a85b93e11bcf3f33354
 ---
 
 # Testing in Pulse

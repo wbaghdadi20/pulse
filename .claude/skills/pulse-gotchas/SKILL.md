@@ -3,7 +3,7 @@ name: pulse-gotchas
 description: The traps Pulse changes most often get wrong - migrations, tenancy, locks, roles, the order of answers, OpenAPI, tests, Celery, Redis and Python 3.14 typing - one line each with the rule, what catches it and where the how lives. Use first on every Pulse task, before planning, implementing or reviewing, and as the checklist a diff must pass ("what could go wrong", "what am I missing"). Not the how - each line points to the domain skill that holds it.
 metadata:
   sources: [compose.yaml, pyproject.toml, .pre-commit-config.yaml, core/db.py, core/system_checks.py, orgs/tenancy.py, orgs/policy.py, orgs/models.py, orgs/template.py, monitors/ssrf.py, tests/conftest.py, tests/orgs/test_every_route.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0036-visibility-inside-an-organization.md]
-  verified-at: 4b6314430c9520fbcb218547dfc57ec537f83e19
+  verified-at: 479bc394fc24e58367888a85b93e11bcf3f33354
 ---
 
 # Pulse gotchas
@@ -36,6 +36,9 @@ holds the how.
 | pre-commit's mypy hook is `language: system` with `pass_filenames: false` | Commit with the project venv on PATH. It checks every file in `[tool.mypy] files`, staged or not: move untracked Python files in those folders aside before a partial commit | Commit fails | `.pre-commit-config.yaml` |
 | The django-stubs plugin caches what it read from the settings | After changing `config/settings.py`, delete that checkout's `.mypy_cache` when mypy reports errors the code no longer has | Stale mypy errors | `pyproject.toml` |
 | An app module imports a dev-only package | The runtime image has `requirements.txt` only | CI "Image works" | ADR 0019 |
+| `pip-audit --disable-pip -r requirements-dev.txt` alone | With `--disable-pip` the nested `-r requirements.txt` is not followed: name both files | `tests/test_supply_chain.py` | ADR 0043 |
+| Bumping ruff in one place | Its pin in `requirements-dev.txt` equals the ruff-pre-commit rev; Dependabot ignores ruff, so bump both by hand | `tests/test_project_files.py` | ADR 0043 |
+| An action by tag, a base image without its digest | `owner/repo@<commit> # vX.Y.Z`; `name:tag@sha256:<index digest>` (`docker buildx imagetools inspect`) | `tests/test_supply_chain.py` | ADR 0043; DEBUGGING.md |
 | A new shared model that points at a user or an organization | `backup/backup.py` restores it or lists it as left out | `tests/orgs/test_backup_shared_tables.py` | ADR 0029 |
 | A new tenant route or method without its route tests | The list in `pulse-django`, "Add or change an endpoint", step 6 | `test_every_route.py`, `test_route_actions.py`, `tests/core/test_openapi.py` fail, naming it | ADR 0036; `pulse-django` |
 | `transaction=True` tests | Use the `committed` fixture; the transactional cleanup empties the shared tables | Review | `pulse-testing` |

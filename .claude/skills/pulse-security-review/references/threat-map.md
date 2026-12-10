@@ -142,9 +142,19 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
 - **Look for**: CORS headers on a non-public route; `Allow-Credentials`; a template that marks input safe; a CDN
   script; a cookie on a public page; an example with a real-looking token or host.
 
-## 11. Infrastructure and supply chain (ADRs 0019, 0020, 0032)
+## 11. Infrastructure and supply chain (ADRs 0019, 0020, 0032, 0043; SECURITY.md "Dependencies and images")
 
-- **Look for**: a new or bumped dependency (needed, maintained, pinned like the rest, the runtime/dev split kept); a
+- **Held by**: `tests/test_supply_chain.py` (actions by commit, base images by digest, Dependabot covers every
+  manifest, dated exceptions, the audit reads both files, the release's attestations), CI's pip-audit and Grype steps.
+- **Look for**: an action by tag, or a commit whose `# vX.Y.Z` comment is not that release; a `FROM` or compose
+  `image:` without its digest, or a digest from a platform rather than the index; a `.grype.yaml` entry or
+  `--ignore-vuln` line (dated at most 30 days ahead, with a reason, after the ways back in DEBUGGING.md); the scan's
+  `only-fixed`/`severity-cutoff` loosened, `fail-build: false`, `continue-on-error`, an `if:`, a `||` after the
+  audit, or the step moved off a job; a Dependabot entry without its `cooldown`; the audit given one
+  requirements file; `insecure-external-code-execution: allow`; a Dependabot ignore that hides more than a deliberate
+  major; `sbom` or `provenance` dropped from the release, or a build arg or secret that `mode=max` would publish; a new
+  use of `DJANGO_SECRET_KEY` without SECURITY.md's rotation steps changing (`tests/accounts/test_secret_key_rotation.py`).
+- **Look for** also: a new or bumped dependency (needed, maintained, pinned like the rest, the runtime/dev split kept); a
   Dockerfile that runs as root or copies secrets (`.dockerignore` keeps the root `.env` out); a compose port on `0.0.0.0`
   that should be `127.0.0.1` (the api's above all: with `PULSE_HTTPS` it believes `X-Forwarded-Proto`, with
   `PULSE_NUM_PROXIES` above 0 `X-Forwarded-For`); a production floor below Docker Engine 28.3.3 (loopback publishes
