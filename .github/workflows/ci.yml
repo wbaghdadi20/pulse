@@ -369,13 +369,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" oasdiff
           git show "$TAG:docs/openapi.yaml" > "$RUNNER_TEMP/base.yaml"
-          oasdiff="$RUNNER_TEMP/bin/oasdiff breaking $RUNNER_TEMP/base.yaml docs/openapi.yaml --deprecation-days-stable 90"
+          # Both files are ours; no $ref is fetched from anywhere.
+          oasdiff="$RUNNER_TEMP/bin/oasdiff breaking $RUNNER_TEMP/base.yaml docs/openapi.yaml --deprecation-days-stable 90 --allow-external-refs=false"
           $oasdiff --format text
+          # A new version line lets a break through; the notice below holds anyway.
           if [ "$BREAKING_ALLOWED" = true ]; then
             $oasdiff --format githubactions
           else
             $oasdiff --format githubactions --fail-on ERR
           fi
+          python .github/compat_removals.py "$RUNNER_TEMP/base.yaml" docs/openapi.yaml
 
       - name: New migrations keep the previous release working (script)
         if: steps.baseline.outputs.tag != ''
