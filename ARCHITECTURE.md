@@ -85,17 +85,19 @@ with a user name or password is refused, since every member reads it. The owner
 and admins create and delete teams and move monitors between them, or to
 organization level; a lead renames their team. A team's lead puts members in it
 by email and takes them out; the owner and admins do that for anyone and alone
-make or unmake leads; anyone leaves a team. A team may have no lead.
+make or unmake leads; anyone leaves a team. A team may have no lead. The lead of a
+monitor's team, admins and the owner set its contact; the contact steps down. The
+owner hands the organization to an admin, and becomes one.
 
 In the diagram below, what each person does today is plain text and what is
 planned is marked.
 
 ```mermaid
 flowchart TB
-    admins["<b>Owner and admins</b><br/>[Person]<br/>Every monitor of the organization;<br/>create and delete teams, move monitors,<br/>make leads, put anyone in a team;<br/>invite people, only the owner makes admins"]
-    lead["<b>Team lead</b><br/>[Person]<br/>Publishes and deletes the team's monitors,<br/>maintenance beyond 24 hours, renames<br/>the team and sets its slow-response<br/>default, puts members in it and takes<br/>them out. Planned: monitors' contact<br/>and destinations"]
+    admins["<b>Owner and admins</b><br/>[Person]<br/>Every monitor of the organization;<br/>create and delete teams, move monitors,<br/>make leads, put anyone in a team;<br/>invite people, only the owner makes admins<br/>and hands the organization to one"]
+    lead["<b>Team lead</b><br/>[Person]<br/>Publishes and deletes the team's monitors,<br/>maintenance beyond 24 hours, renames<br/>the team and sets its slow-response<br/>default, puts members in it and takes<br/>them out, sets the monitors' contact.<br/>Planned: destinations"]
     member["<b>Team member</b><br/>[Person]<br/>Creates and changes the team's monitors,<br/>checks now, maintenance up to<br/>24 hours from the window's start;<br/>leaves the team"]
-    reader["<b>Member in no team</b><br/>[Person]<br/>Reads every monitor<br/>of the organization, changes none"]
+    reader["<b>Member in no team</b><br/>[Person]<br/>Reads every monitor<br/>of the organization, changes none;<br/>steps down as a monitor's contact"]
     visitor["<b>Visitor</b><br/>[Person]<br/>Reads the public status page"]
     pulse["<b>Pulse</b><br/>[Software system]<br/>Teams own monitors. Each check judged<br/>and stored up, degraded (slower than its<br/>threshold) or down, maintenance left out<br/>of uptime; a run of failures opens an availability<br/>incident, a run of slow answers a latency one;<br/>status codes and causes counted per hour<br/>and read back by outcome, class, code and cause"]
     targets["<b>Monitored services</b><br/>[External systems]"]
@@ -517,7 +519,7 @@ flowchart TB
 | Rules that two requests could break at once live in Postgres | named constraints; `violated_constraint` reads which one fired |
 | Every endpoint needs a token unless it says otherwise       | `IsAuthenticated` is DRF's default; only a `PublicAPIView` subclass is open, and a test holds the list |
 | A request sees one organization's rows, and only as its member | the middleware sets the schema from `/t/<slug>/`; `IsMember` answers 404 to anyone without an active membership there |
-| Inside it, a request reaches a monitor only as its contact | `services.get_monitor(pk, caller)`: the caller's membership is a required argument and part of the query |
+| Inside it, every member reads every monitor, and a change is allowed by the caller's roles only | `services._monitors(caller)` is the one read; each write service checks its own action against the monitor's team with `orgs.policy` (ADR 0036); being a monitor's contact allows only stepping down |
 | A monitor's team is one of its organization's, and a team with monitors is never deleted | `monitors.team_id` is a foreign key inside the schema (`PROTECT`); `create_monitor`, `move_monitor` and `delete_team` set it `IMMEDIATE` by name, so a team deleted after it was read fails the INSERT or the UPDATE as a 400 on `team_id`, and a team that a monitor was written into while it was being deleted fails the DELETE as a 409 |
 | A membership id stored in a tenant row is one of this organization's | no foreign key crosses schemas, so `orgs.members.require_active_member` is called by every service that sets one |
 | A task runs in the schema it was queued from                | `tenant-schemas-celery` puts the schema in each message; without one a task runs in `public`, where tenant tables do not exist, and fails. A schema no organization has: `orgs/worker.py` fails the task before it runs, where the library alone would run it in `public` |
@@ -1002,10 +1004,12 @@ sequenceDiagram
     participant R as Redis
 
     Operator->>V: POST /t/acme/monitors/5/check/ with a token
-    V->>S: get_monitor(5, the caller's membership)
-    S->>DB: SELECT monitor WHERE id = 5 AND contact_id = membership, in org_17
-    Note over V,S: no such id, or its contact is someone else: MonitorNotFound, mapped to 404
-    V->>S: check_monitor(monitor)
+    V->>S: get_monitor(5, the caller)
+    S->>DB: SELECT monitor WHERE id = 5, in org_17
+    Note over V,S: no such id: MonitorNotFound, mapped to 404
+    V->>S: check_monitor_now(caller, monitor)
+    S->>S: require(caller, CHECK_MONITOR, its team): 403 otherwise
+    S->>S: check_monitor(monitor)
     S->>P: probe(monitor)
     P->>P: ssrf.safe_address: resolve the host once, judge every address
     alt an address is internal and the host is not allow-listed
@@ -1267,6 +1271,54 @@ A second use of the token waits for the organization's lock, then finds the
 invite used: the 400. A demotion takes the same lock before it revokes the demoted
 admin's pending invites, so it never interleaves with a join.
 
+### Transfer of ownership (ADR 0040)
+
+Alice, owner of Acme, hands it to Bob, an admin. One transaction, its locks in the
+order every change to people takes them: the organization's row, invites, then
+memberships by ascending id.
+
+```mermaid
+sequenceDiagram
+    actor Alice as Alice, owner of Acme
+    participant V as OwnershipView.post
+    participant M as orgs.members
+    participant DB as Postgres
+
+    Alice->>V: POST /t/acme/ownership/ membership_id bob
+    Note over V: Allows(TRANSFER_OWNERSHIP): 403 role_not_allowed, then RecentPassword: 403 reauth_required, then the body: 400
+    V->>M: transfer_ownership(caller, bob)
+    M->>DB: SELECT organization FOR UPDATE
+    M->>M: require_again: Alice's membership read again, TRANSFER_OWNERSHIP checked: 403 if she is no longer the owner
+    M->>DB: UPDATE invites SET revoked_at: Alice's pending admin invites
+    M->>DB: SELECT Alice's and Bob's memberships FOR UPDATE, by id
+    alt Bob is not another active admin of Acme
+        V-->>Alice: 400 membership_id, one message for every case; the transaction rolls back
+    else
+        M->>DB: UPDATE Alice to admin, then UPDATE Bob to owner
+        M->>M: log_change ownership_transferred, with the number of invites revoked
+        V-->>Alice: 200 with Bob's member entry, role owner
+    end
+```
+
+Demoting first keeps `uq_membership_one_owner`, checked at each statement, from
+ever seeing two owners; the single transaction keeps it from seeing none. A second
+transfer by Alice waits for the organization's row, then reads her as an admin:
+403. An admin invite of hers accepted meanwhile waits for the same row and finds
+it revoked: the one 400 of a token that does not work. Her memberships are locked
+too because an account deleted from the shell empties `user_id` without the
+organization's lock.
+
+### A monitor's contact (ADRs 0035 and 0036)
+
+`PUT` and `DELETE /t/<slug>/monitors/<id>/contact/` lock the monitor's row `FOR NO
+KEY UPDATE` and read its team and contact again under the lock, so the role is
+checked on the team the monitor is in now and the previous contact logged is the
+one replaced. Only `contact_id` is written. The new contact is looked up after the
+role's 403 (`require_active_member`, or `active_member_with_email` by email); the
+contact themselves may clear it without `SET_CONTACT`. No organization lock is
+taken: removing that person from the organization ("Remove, leave, rejoin,
+deactivate") will take its locks before the monitor's row.
+
 ### A team's people (ADRs 0034 and 0035)
 
 Erin leads ERP (team 3) and adds Dan, an active member of Acme in no team, by his
@@ -1294,7 +1346,7 @@ sequenceDiagram
     S->>DB: SELECT team 3 FOR NO KEY UPDATE: 404 if deleted meanwhile
     S->>P: require again on what was read under the locks
     P->>DB: Erin's team roles, read again
-    S->>M: active_member_with_email(acme, dan): 400 if no active member has it
+    S->>M: active_member_with_email(dan), in acme's schema: 400 if no active member has it
     S->>DB: INSERT team_members in a savepoint: uq_team_member is the 409
     S->>M: log_change team_member_added, with team_id and membership_id
     V-->>Erin: 201 with the roster entry
@@ -1635,12 +1687,12 @@ table after them lists every record.
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
 | [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams; amended 2026-12-03: creating, renaming and deleting teams, moving monitors; then a team's people, adding by email, leaving, the lock order and the caller's teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
-| [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; amended 2026-12-03: the owner's own actions on people, inviting an admin, promoting and demoting; then the team actions of creating, renaming and deleting teams and moving monitors, checked in their services; then the actions each route of a team's people needs, leaving needing none): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
+| [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; amended 2026-12-03: the owner's own actions on people, inviting an admin, promoting and demoting; then the team actions of creating, renaming and deleting teams and moving monitors, checked in their services; then the actions each route of a team's people needs, leaving needing none; amended 2026-12-10: setting a monitor's contact, stepping down needing none, and transferring ownership, the owner's): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight; then every member reading every monitor, and every change held to its action; amended 2026-12-03: changes to teams and moving a monitor answer 404 and 400 before the 403; then putting someone in a team answers the 403 before the 400 of an email that is no member's): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
 | [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window; amended 2026-12-03: the expected status as classes and codes): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime; what makes a check `degraded` is ADR 0038's |
 | [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built: status codes, causes and outcomes kept per hour for 91 days (measured); the breakdown endpoint, which reads them with `other` and names from `http.HTTPStatus` (measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance` |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
-| [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner |
+| [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner (amended 2026-12-10: the transfer of ownership to another admin, revoking the former owner's pending admin invites in its transaction) |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch.

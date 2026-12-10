@@ -345,7 +345,12 @@ Accepted 2026-12-02 as planned, built by "Teams and the monitors they own"
   by email and finds them among the organization's active members after that
   lock, `members.active_member_with_email`; [ADR 0034](0034-teams.md).)
   `tests/conftest.py::team_member_problems` checks every organization, next to
-  `contact_problems` (formerly `assignee_problems`).
+  `contact_problems` (formerly `assignee_problems`). (2026-12-10: `monitors.contact_id`
+  gains writers, `monitors.services.create_monitor` with a `contact_id` and
+  `set_contact` by id or email; each checks the person with `require_active_member`
+  or `active_member_with_email`, which both now read the organization from the
+  schema the connection is in, as an API key, which has no membership, needs;
+  [ADR 0035](0035-roles-in-two-scopes.md), amended 2026-12-10.)
 - **A foreign key inside a schema, made immediate by name.** `monitors.team_id`
   references `teams`; Django creates it `DEFERRABLE INITIALLY DEFERRED`, checked at
   the commit. `create_monitor` sets that one constraint `IMMEDIATE` by its name,

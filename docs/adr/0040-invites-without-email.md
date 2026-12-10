@@ -188,3 +188,38 @@ says; sending either with the token is a 400 on that field.
   the transaction.
 - **A later role must invite but not revoke, or promote but not demote**: split
   the action.
+
+## Amended 2026-12-10: the transfer of ownership, built
+
+`POST /t/<slug>/ownership/` (`orgs.members.transfer_ownership`) hands the
+organization to another active admin in one transaction, with the locks of the
+Decision in their order:
+
+1. the organization's row `FOR UPDATE`, then the caller read again and
+   `TRANSFER_OWNERSHIP` checked (`require_again`): the second of two transfers at
+   once finds its caller an admin and gets 403;
+2. the former owner's pending admin invites revoked (`UPDATE invites`), as a
+   demotion revokes a demoted admin's: they were made with a power the person no
+   longer has. Their member invites stay pending; the log line counts what was
+   revoked;
+3. both memberships `FOR UPDATE`, by ascending id. The organization's lock
+   already orders changes to people, but deleting an account from the shell
+   empties `user_id` without it, so the rows checked are the rows written;
+4. the target checked on its locked row: another active admin of this
+   organization, otherwise one 400 on `membership_id` for every reason, so the
+   answer tells nothing about who else exists;
+5. the owner made an admin, then the target made the owner: the partial unique
+   index `uq_membership_one_owner` is checked at each statement, and never sees
+   two owners; the one transaction never leaves none.
+
+Options weighed: checking the target before revoking the invites (two reads on
+the error path, and the invites still taken after the memberships if done the
+other way, against this ADR's order); revoking every pending invite of the
+former owner (their member invites are a power admins keep). Only another admin
+may receive the organization: they already hold every power but the owner's,
+so the step is the smallest. A member is made an admin first.
+
+**When to revisit**: an owner who wants to hand over to a member in one step
+(requests for it, or transfers following a promotion within minutes in the logs);
+a handover the receiver must accept; "Rate limits per person" applying its limit
+on organizations one person owns to a transfer.

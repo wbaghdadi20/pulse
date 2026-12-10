@@ -479,3 +479,31 @@ cannot read; elsewhere a 404 and a 400 come first.
 then come before the 403, as on every other change. A per-team "members only" switch (above) makes rosters
 unreadable to some, and the 404 for a membership not in the team is then decided
 again for them.
+
+## Amended 2026-12-10: how a lead names a monitor's contact
+
+The contact routes ([ADR 0035](0035-roles-in-two-scopes.md), its amendment of this
+date) let a team's lead set a monitor's contact. The answer is the monitor, with
+the contact's email. Accepting any membership id from a lead would let a lead whose
+organization role is member step through ids and read every active member's email,
+the member list this ADR keeps for the owner and admins.
+
+Options:
+- **(a) A lead names others by email only.** By id, only themselves or `null`; any
+  other id takes the organization role (new action `NAME_CONTACT_BY_ID`, owner and
+  admin). Gives: a lead learns what adding someone to a team already tells them,
+  whether an email is a member's. Costs: a lead who knows a membership id sends the
+  email instead.
+- **(b) Accept it** and say leads read the member list. Costs: `SEE_MEMBERS` no
+  longer means what it says, and an API key with a lead's role inherits it.
+- **(c) By id, only people the lead can already read** (a roster, a current
+  contact). Costs: a new rule and its queries for little more than (a).
+
+Chosen: (a), by the coordinator on 2026-12-10 after the security review. It holds on
+`PUT /t/<slug>/monitors/<id>/contact/` and on `POST /t/<slug>/monitors/`. The 403 for
+such an id comes before the id is looked up, so it says nothing about who is a
+member.
+
+**When to revisit**: the member list opened to every member, or a client that must
+name contacts by id under a lead's role (a key used for provisioning). Then (b) or
+(c) is decided again.
