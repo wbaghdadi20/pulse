@@ -87,12 +87,18 @@ define confirmed
 @case $(call quote,$(CONFIRM)) in ''|yes) ;; *) echo "CONFIRM=yes makes the change, and nothing else does"; exit 1;; esac
 endef
 
+# EMAIL and OPERATOR count only when typed on the command line: a shell's EMAIL would
+# name another account.
+define typed_here
+@test "$(origin $(1))" = "command line" || { echo "Type $(1)=<...> on the command line: one from the environment or .env does not count"; exit 1; }
+endef
+
 define pulse_stopped
 @test -z "$$($(STACK) ps --quiet api worker beat)" || { echo "api, worker or beat is running: make down first"; exit 1; }
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down migrate preflight migrate-orgs-back seed test openapi release-check end-sessions logs psql explain status rollup \
+.PHONY: help up down migrate preflight migrate-orgs-back seed test openapi release-check end-sessions recovery-proof recovery-proof-end logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
@@ -140,6 +146,16 @@ release-check: ## Before tagging: is TAG the API version in docs/openapi.yaml? m
 
 end-sessions: ## End every session, everyone logs in again: after changing a leaked PULSE_JWT_SECRET, or a theft
 	$(STACK) exec api python manage.py end_sessions
+
+recovery-proof: ## For someone kept out by wrong passwords on their email, once verified: make recovery-proof EMAIL=<email> OPERATOR=<your name>. Undo: make recovery-proof-end
+	$(call typed_here,EMAIL)
+	$(call typed_here,OPERATOR)
+	$(STACK) exec api python manage.py issue_recovery_proof $(call quote,$(EMAIL)) --operator $(call quote,$(OPERATOR)) --ran-by "$$(id -un)"
+
+recovery-proof-end: ## End an account's live recovery proof: make recovery-proof-end EMAIL=<email> OPERATOR=<your name>
+	$(call typed_here,EMAIL)
+	$(call typed_here,OPERATOR)
+	$(STACK) exec api python manage.py issue_recovery_proof $(call quote,$(EMAIL)) --operator $(call quote,$(OPERATOR)) --ran-by "$$(id -un)" --end
 
 logs: ## Follow one service's log: make logs SERVICE=worker
 	$(STACK) logs -f $(SERVICE)
