@@ -4,7 +4,6 @@ minute ends, even with the right password. A wrong password on /login for an
 existing account is a `login_failed` event."""
 
 import threading
-from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -14,30 +13,10 @@ from django.core.cache import caches
 from accounts import services
 from accounts.models import AccountEvent, User
 from core.errors import TooManyAttemptsError
+from tests.accounts.conftest import MINUTE, PASSWORD
 from tests.conftest import TenantClient, session_id_of
 
 pytestmark = pytest.mark.django_db
-
-PASSWORD = "a long passphrase only Bob knows"
-# 30 s into a clock minute.
-MINUTE = 1_800_000_000 - 1_800_000_000 % 60
-T = MINUTE + 30
-
-
-@pytest.fixture
-def bob() -> User:
-    return User.objects.create_user("bob@example.com", PASSWORD)
-
-
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
-    """Pins the per-email limit's clock at T; call it to move it."""
-
-    def at(moment: float) -> None:
-        monkeypatch.setattr(services, "attempts_clock", lambda: moment)
-
-    at(T)
-    return at
 
 
 def log_in(email: str, password: str, n: int = 0, **extra):
