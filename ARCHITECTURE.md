@@ -296,7 +296,9 @@ proxy_).
 ### Build and release
 
 `api`, `worker` and `beat` run one image. A pull request has to pass CI before it
-can be merged, and a version tag on `main` publishes that image.
+can be merged, and a version tag on `main` publishes that image. CI also compares
+every commit with the last release: its API, its new migrations, and its image
+running on the commit's schema, before and after a rollback (ADR 0041).
 
 ```mermaid
 flowchart LR
@@ -310,8 +312,14 @@ flowchart LR
     dependabot["<b>Dependabot</b><br/>[GitHub]<br/>PRs for packages, base images,<br/>compose images and actions"]
 
     dependabot -- "opens" --> pr
+
+    compat["<b>compat</b><br/>[GitHub Actions: ci.yml]<br/>the last release's API (oasdiff),<br/>new migrations, and its image<br/>on this schema, then a rollback"]
+
     pr --> ci
+    pr --> compat
+    registry -- "the last release" --> compat
     ci -- "green: may be merged" --> tag
+    compat -- "green" --> tag
     tag --> release
     release -- "docker push" --> registry
     registry -- "docker pull" --> run
@@ -1874,13 +1882,13 @@ table after them lists every record.
 | [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker; amended: lines name their organization by public id and slug |
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them |
 | [0019](docs/adr/0019-image-stages-and-requirements.md) | One Dockerfile with a dev and a runtime target, and requirements split the same way |
-| [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image |
+| [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image; amended: the `compat` job, and rolling back is running the previous tag (ADR 0041) |
 | [0021](docs/adr/0021-early-ack-and-grace-period.md) | Tasks are acknowledged when taken; stopping waits for them instead |
 | [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index; amended: the index carries the outcome and the maintenance mark, swapped concurrently (ADR 0037) |
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code |
 | [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; amended: an hour counts outcomes and checks run during maintenance (ADR 0037); amended: each deletion is one statement; amended: an hour keeps status codes, causes and the latencies of correct answers (ADR 0038) |
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed; amended: `degraded` amber and `maintenance` blue, and a first line that counts each state (ADR 0038) |
-| [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034) |
+| [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034); amended: a template ahead of the code is cloned with its migration records (ADR 0041) |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 | [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone; amended 2026-12-03: an organization restored alone comes back without its invites |
@@ -1894,6 +1902,7 @@ table after them lists every record.
 | [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built: status codes, causes and outcomes kept per hour for 91 days (measured); the breakdown endpoint, which reads them with `other` and names from `http.HTTPStatus` (measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance` |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted; API keys and `limits_of()` with defaults built 2026-12-10, values per organization and people per person not yet: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, two counting points (a key's at its authentication, before permissions; everyone else's at the throttle); API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
 | [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner (amended 2026-12-10: the transfer of ownership to another admin, revoking the former owner's pending admin invites in its transaction) |
+| [0041](docs/adr/0041-releases-that-stay-compatible.md) | Accepted, built: releases migrate first and roll the code after; every migration works with the previous release (expand, then contract), checked by a release drill in CI; a planned stop for one that cannot; the API is additive within a version line, deprecations carry `Deprecation` and `Sunset` and at least 90 days and one release of notice; oasdiff against the last release; no `/v1/` |
 | [0042](docs/adr/0042-production-defaults-on-one-compose-host.md) | Accepted, built: one Compose host as the production path until where Pulse runs is decided: `restart: unless-stopped`, health checks that gate `up --wait` and restart nothing, Redis kept with an append-only file in a named volume, HTTPS ended at a proxy with one switch (`PULSE_HTTPS`), HSTS without includeSubDomains or preload, the api on loopback, no email backend, the alert receiver required, catcher and flaky in the `demo` profile, a production env template and `make deploy-check` |
 | [0043](docs/adr/0043-supply-chain-checks.md) | Accepted, built: supply-chain checks: Dependabot for pip, Dockerfiles, compose images and actions; pip-audit and a Grype scan of the runtime and backup images in CI, weekly too; actions pinned by commit, base images by digest; SBOM and provenance on released images; rotating DJANGO_SECRET_KEY |
 
@@ -1940,6 +1949,9 @@ request.
 | No web UI for the data | rows are read with `manage.py shell` or `psql` | accepted: ADR 0013 says how to bring the admin back |
 | Pulse cannot alert about its own Postgres | with it down nothing is queued or recorded, so a monitor on its own `/ready` stays silent. Redis carries the queue, so the same is expected there; only Postgres was measured | not scheduled: an outside watcher or a heartbeat, ADR 0018 |
 | `/schema` builds the schema on every call | about 20 ms per answer, and the docs are public | accepted: the per-address rate limit bounds it (ADR 0028) |
+| A planned stop's check sees only connected processes | a process between two requests or tasks holds no connection, so `migrate_all` can run a planned stop with it still up; `make down` is the real guard | accepted: ADR 0041 |
+| The alert webhook payload is promised stable but not checked | it is not in the OpenAPI schema, so oasdiff does not see a change to it; review alone does | not scheduled: a JSON schema of the payload with a CI diff, ADR 0041 |
+| The release drill exercises what its smoke calls | a route or task it does not call could still break under the previous release | accepted: ADR 0041; the smoke grows when the floor release moves |
 | A release is rebuilt from the tag, not promoted from the CI build | the published image could differ from the one that was tested | not scheduled: ADR 0020 |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |
