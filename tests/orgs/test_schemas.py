@@ -3,6 +3,7 @@
 import pytest
 from django.db import connection
 
+from apikeys.models import API_KEY_TEAM_FOREIGN_KEY
 from orgs import services
 from orgs.template import TEMPLATE_SCHEMA, restore_constraint_names
 
@@ -52,6 +53,10 @@ def test_a_new_organizations_schema_matches_the_template():
         "uq_team_member",
         "ck_team_name_trimmed",
         "ck_team_member_role",
+        "uq_api_key_prefix",
+        "uq_api_key_hash",
+        "ck_api_key_role",
+        API_KEY_TEAM_FOREIGN_KEY,
     } <= names
     indexes = {name for _, name, _ in cloned["indexes"]}
     assert {"uq_team_name", "monitors_team_id_idx"} <= indexes
