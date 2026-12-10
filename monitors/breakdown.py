@@ -113,7 +113,11 @@ def read(monitor: Monitor, days: int, per_day: bool, now: datetime) -> dict[str,
         None
         if p95_all is None
         else uptime.Totals(
-            whole.checks, whole.down, whole.maintenance, whole.maintenance_down, p95_all
+            checks=whole.checks,
+            failures=whole.down,
+            maintenance_checks=whole.maintenance,
+            maintenance_failures=whole.maintenance_down,
+            p95_latency_ms=p95_all,
         )
     )
     correct = whole.up + whole.degraded
