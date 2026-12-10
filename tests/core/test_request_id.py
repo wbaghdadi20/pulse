@@ -10,7 +10,7 @@ from hypothesis import strategies as st
 
 from core.logs import request_id
 from core.middleware import ACCEPTABLE, id_for
-from tests.conftest import token_for
+from tests.conftest import create_api_key, token_for
 
 # --- choosing the id ----------------------------------------------------------------
 
@@ -134,7 +134,7 @@ def test_the_request_line_says_what_was_asked_and_how_it_went(anon, logged):
 
 
 @pytest.mark.django_db
-def test_no_password_token_or_query_string_reaches_the_logs(anon, user, logged):
+def test_no_password_token_key_or_query_string_reaches_the_logs(anon, user, logged):
     token = token_for(user)
 
     anon.post(
@@ -142,9 +142,13 @@ def test_no_password_token_or_query_string_reaches_the_logs(anon, user, logged):
         {"email": "alice@example.com", "password": "SECRET-PASSWORD"},
     )
     anon.get("/monitors/?after=SECRET-IN-QUERY", HTTP_AUTHORIZATION=f"Bearer {token}")
+    _, key = create_api_key()
+    anon.get("/monitors/", HTTP_AUTHORIZATION=f"Bearer {key}")
+    anon.get("/monitors/", HTTP_AUTHORIZATION=f"Bearer {key[:-1]}0")
 
     text = json.dumps(logged())
-    assert text.count("request finished") == 2
+    assert text.count("request finished") == 4
     assert "SECRET-PASSWORD" not in text
     assert "SECRET-IN-QUERY" not in text
     assert token not in text
+    assert key[18:-6] not in text

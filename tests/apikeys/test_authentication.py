@@ -14,6 +14,7 @@ from accounts.permissions import RecentPassword
 from apikeys import keys
 from apikeys.authentication import APIKeyAuthentication, KeyAccess, KeyUser
 from apikeys.models import ApiKey
+from apikeys.services import usable_key
 from core import ratelimit
 from orgs.errors import KeyNotAllowed
 from tests.apikeys.conftest import failures_counted
@@ -282,6 +283,17 @@ def test_last_used_at_is_written_at_most_once_a_minute(acme):
     ApiKey.objects.filter(pk=stored.pk).update(last_used_at=a_minute_ago)
     client.get("/monitors/")
     assert last_used(stored) > a_minute_ago
+
+
+def test_a_key_used_within_the_minute_costs_no_write(acme):
+    _, secret = create_api_key("member")
+    with CaptureQueriesContext(connection) as first:
+        usable_key(secret, "127.0.0.1")
+    with CaptureQueriesContext(connection) as again:
+        usable_key(secret, "127.0.0.1")
+
+    assert [q.split()[0] for q in statements(first)] == ["SELECT", "SELECT", "UPDATE"]
+    assert [q.split()[0] for q in statements(again)] == ["SELECT", "SELECT"]
 
 
 def test_a_key_is_never_asked_for_a_recent_password(acme):

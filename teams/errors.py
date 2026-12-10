@@ -29,6 +29,14 @@ class TeamHasMonitors(ConflictError):
         self.count = count
 
 
+class TeamHasKeys(ConflictError):
+    def __init__(self, count: int) -> None:
+        them = "it" if count == 1 else "them"
+        keys = "API key" if count == 1 else "API keys"
+        super().__init__(f"This team has {count} {keys} in use. Revoke {them} first.")
+        self.count = count
+
+
 class TeamMemberNotFound(NotFoundError):
     def __init__(self, team_pk: int, membership_pk: int) -> None:
         super().__init__(f"Membership {membership_pk} is not in team {team_pk}.")

@@ -5,20 +5,23 @@ how Allows orders a role's 403."""
 
 import dataclasses
 from datetime import timedelta
+from typing import Any
 
 import pytest
+from django.conf import settings as django_settings
+from django.urls import URLResolver, get_resolver
 from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
 
 from accounts.models import User
-from accounts.permissions import sensitive
+from accounts.permissions import RecentPassword, sensitive
 from orgs import policy
 from orgs.errors import KeyNotAllowed, RoleNotAllowed
 from orgs.limits import Limits
 from orgs.models import Membership
-from orgs.permissions import Allows
+from orgs.permissions import Allows, _Allows
 from orgs.policy import Action, Actor, KeyKind, Scope
 from teams.models import TeamRole
 from tests.conftest import (
@@ -401,3 +404,43 @@ def test_a_team_key_holds_its_role_in_its_team_only(acme):
         None,
         {erp.pk: "lead"},
     )
+
+
+def sensitive_routes() -> dict[str, set[Action]]:
+    """Every tenant route and method whose permissions ask for a recent password,
+    with the actions they check first."""
+    found: dict[str, set[Action]] = {}
+
+    def walk(patterns: list[Any]) -> None:
+        for entry in patterns:
+            if isinstance(entry, URLResolver):
+                walk(entry.url_patterns)
+                continue
+            view = getattr(entry.callback, "cls", None)
+            if view is None:
+                continue
+            for method in ("get", "post", "put", "patch", "delete"):
+                if not hasattr(view, method):
+                    continue
+                instance = view()
+                instance.request = APIRequestFactory().generic(method.upper(), "/")
+                classes = [type(p) for p in instance.get_permissions()]
+                if RecentPassword in classes:
+                    found[f"{entry.name} {method}"] = {
+                        c.action for c in classes if issubclass(c, _Allows)
+                    }
+
+    walk(get_resolver(django_settings.ROOT_URLCONF).url_patterns)
+    return found
+
+
+def test_every_route_that_asks_for_a_recent_password_checks_an_action_no_key_does():
+    """A key has no password: such a route answers it key_not_allowed from the role
+    table, before RecentPassword would."""
+    routes = sensitive_routes()
+
+    assert routes == {
+        "member-detail patch": {Action.SET_ADMIN},
+        "ownership post": {Action.TRANSFER_OWNERSHIP},
+    }
+    assert all(actions and actions <= policy.KEY_NEVER for actions in routes.values())

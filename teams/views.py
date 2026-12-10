@@ -27,7 +27,9 @@ class TeamListView(APIView):
     def get(self, request: Request) -> Response:
         paginator = DefaultPagination()
         page = paginator.paginate_queryset(services.list_teams(), request, view=self)
-        return paginator.get_paginated_response(TeamSerializer(page, many=True).data)
+        return paginator.get_paginated_response(
+            TeamSerializer(page, many=True, context={"request": request}).data
+        )
 
     @openapi.teams_create
     def post(self, request: Request) -> Response:
@@ -37,7 +39,9 @@ class TeamListView(APIView):
             current_actor(request), serializer.validated_data["name"]
         )
         return Response(
-            TeamDetailSerializer(services.get_team(team.pk)).data,
+            TeamDetailSerializer(
+                services.get_team(team.pk), context={"request": request}
+            ).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -47,7 +51,11 @@ class TeamDetailView(APIView):
 
     @openapi.teams_retrieve
     def get(self, request: Request, pk: int) -> Response:
-        return Response(TeamDetailSerializer(services.get_team(pk)).data)
+        return Response(
+            TeamDetailSerializer(
+                services.get_team(pk), context={"request": request}
+            ).data
+        )
 
     @openapi.teams_partial_update
     def patch(self, request: Request, pk: int) -> Response:
@@ -55,11 +63,15 @@ class TeamDetailView(APIView):
         serializer = TeamChangeSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         services.change_team(current_actor(request), team, serializer.validated_data)
-        return Response(TeamDetailSerializer(services.get_team(pk)).data)
+        return Response(
+            TeamDetailSerializer(
+                services.get_team(pk), context={"request": request}
+            ).data
+        )
 
     @openapi.teams_destroy
     def delete(self, request: Request, pk: int) -> Response:
-        services.delete_team(current_membership(request), pk)
+        services.delete_team(current_actor(request), pk)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -78,7 +90,8 @@ class TeamMemberListView(APIView):
             serializer.validated_data["role"],
         )
         return Response(
-            RosterEntrySerializer(entry).data, status=status.HTTP_201_CREATED
+            RosterEntrySerializer(entry, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
         )
 
 
@@ -96,7 +109,7 @@ class TeamMemberDetailView(APIView):
         entry = services.change_team_member(
             current_membership(request), entry, serializer.validated_data["role"]
         )
-        return Response(RosterEntrySerializer(entry).data)
+        return Response(RosterEntrySerializer(entry, context={"request": request}).data)
 
     @openapi.team_members_destroy
     def delete(self, request: Request, pk: int, membership_id: int) -> Response:

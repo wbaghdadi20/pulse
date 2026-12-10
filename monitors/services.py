@@ -30,7 +30,7 @@ from django.db.models.functions import JSONObject
 from django.db.models.lookups import GreaterThan
 from django.utils import timezone
 
-from core.db import check_at_each_statement, violated_constraint
+from core.db import check_at_each_statement, database_clock, violated_constraint
 from orgs import policy
 from orgs.members import active_member_with_email, require_active_member
 from orgs.policy import Action, Actor
@@ -166,7 +166,7 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
             setattr(monitor, field, value)
         fields = list(changes)
         if monitor.is_public != was_public:
-            monitor.public_since = _database_clock() if monitor.is_public else None
+            monitor.public_since = database_clock() if monitor.is_public else None
             fields.append("public_since")
         _save(monitor, update_fields=fields)
     # A monitor made private must leave the page now, not when the cache expires.
@@ -337,7 +337,7 @@ def open_incident_by_hand(
         if monitor.is_public:
             policy.require(actor, Action.PUBLISH_MONITOR, monitor.team_id)
         return incident_rules.open_incident_for(
-            monitor, cause=cause, kind=kind, opened_at=_database_clock()
+            monitor, cause=cause, kind=kind, opened_at=database_clock()
         )
 
 
@@ -349,16 +349,6 @@ _GUARDED = (
     "maintenance_until",
     "maintenance_started_at",
 )
-
-
-def _database_clock() -> datetime:
-    """The database's clock now (clock_timestamp(), not now(), which is when the
-    transaction began): the one clock `public_since` and an incident opened by hand
-    are compared on, whatever process each was written by."""
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT clock_timestamp()")
-        now: datetime = cursor.fetchone()[0]
-    return now
 
 
 def _read_again_locked(monitor: Monitor) -> None:

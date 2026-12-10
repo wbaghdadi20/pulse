@@ -20,6 +20,8 @@ info:
     1. A slug that does not exist: `404`, for everyone, with a token or without.
     2. The status API, `GET /t/<slug>/status`: `200`, no token needed.
     3. Any other endpoint without a token, or with an invalid or expired one: `401`.
+       An API key of another organization, or one that is revoked, expired or
+       mistyped, answers the same `401`.
     4. A valid token of someone who is not a member of the organization: `404`.
 
     The 404s of rows 1 and 4 are the same answer, status, body and headers: an
@@ -36,7 +38,8 @@ info:
     `403` comes first, before the body or the id is read. Putting someone in a team
     names them by email, and whether an email is a member's is theirs and the team's
     lead's to learn: the `400` of an email no active member has comes after the
-    `403`.
+    `403`. The organization's API keys are the owner's and admins' too, with the same
+    `403` first.
 
     ## Logging in
 
@@ -69,6 +72,23 @@ info:
     On `/docs`: press **Authorize**, paste the `access_token` alone (without
     `Bearer`), and the calls you try from here send it. The page forgets it on reload.
 
+    ## API keys
+
+    A script calls an organization's API with an API key instead of a person's token.
+    The owner and admins make one with `POST /t/<slug>/api-keys/`, for the whole
+    organization (role `admin` or `member`) or for one team (role `lead` or `member`
+    there), and it is shown in that answer only. Send it as the access token is sent:
+    `Authorization: Bearer pulse_key_...`. It works under `/t/<slug>/` only; anywhere
+    else it is a `401`.
+
+    A key may do what a person with its role may, except act on people (the member
+    list, invites, roles, the people of teams, naming a monitor's contact by id), on
+    keys or on ownership, or anything that needs a recent password: those answer `403` `{"detail": "An API key cannot do this.",
+    "code": "key_not_allowed"}`. Where an answer names people, a team's leads and
+    roster or a monitor's contact, a key gets each by membership id with `email`
+    null, in membership id order; a key still names a contact by email. A key works until it is revoked
+    (`DELETE /t/<slug>/api-keys/<id>/`) or expires; then it answers `401`.
+
     ## Requests
 
     Request bodies are JSON, sent with `Content-Type: application/json`. An endpoint
@@ -88,8 +108,13 @@ info:
       A JSON body that does not parse is the one 400 in the other shape:
       `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
     - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
-      password with `POST /reauth`), `invalid_password`, or `role_not_allowed` (your
-      roles do not allow this change).
+      password with `POST /reauth`), `invalid_password`, `role_not_allowed` (your
+      roles do not allow this change), or `key_not_allowed` (no API key may do this;
+      a person may).
+    - A `409` that says a limit of the organization is reached also has its `code`,
+      `limit_reached`, the limit's name and its value: `{"detail": "This organization
+      has reached its limit of 50 for max_api_keys.", "code": "limit_reached",
+      "limit": "max_api_keys", "value": 50}`.
     - Every other error: `{"detail": "<message>"}`.
 
     Each operation lists the errors it can answer. Three can come from any of them and
@@ -116,6 +141,13 @@ info:
     `429`
     `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
     `Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
+
+    An API key's requests are counted per key, 120 a minute, and all the keys of an
+    organization together, 600 a minute, not per address, whatever the answer: a
+    refused request counts as an accepted one, and a key over a limit gets `429` before
+    any other answer. Its `429` names the limit reached in `limit`:
+    `api_key_requests_per_minute` or `organization_requests_per_minute`. After 10 well-formed keys that are no usable key
+    in a minute from one address, every key from there waits for the next minute.
 
     ## Request ids
 
@@ -1161,7 +1193,8 @@ paths:
         when it was created, and the teams you are in with your role in each. A script
         that keeps a slug can compare `organization_id` with the one it stored before
         acting: a slug may be given to another organization once its organization
-        is gone.'
+        is gone. With an API key: the key''s role here, null for a team key, and `teams`
+        its one team with its role there, or `[]`.'
       summary: Get the organization
       parameters:
       - in: path
@@ -1184,6 +1217,7 @@ paths:
       - organizations
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -1225,8 +1259,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '404':
           content:
             application/json:
@@ -1248,20 +1283,33 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/invites/:
     get:
       operationId: invites_list
       description: 'The invites of this organization that still work: not used, revoked
         or expired. Newest first. Never their tokens: those were shown once, to whoever
-        made each invite. For the owner and admins.'
+        made each invite. For the owner and admins. An API key gets 403 `key_not_allowed`.'
       summary: List the pending invites
       parameters:
       - in: path
@@ -1297,6 +1345,7 @@ paths:
       - organizations
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           headers:
@@ -1342,8 +1391,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -1355,7 +1405,13 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: Your role here does not allow this.
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: your role here does not allow this. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -1377,20 +1433,33 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     post:
       operationId: invites_create
       description: |-
         Makes a one-time invite for this email and role, and answers its `token`, this once: Pulse sends no email and keeps only a hash. Hand the token to the invitee yourself. Someone new signs up with it (`POST /signup` with `invite_token`); someone with an account accepts it (`POST /invites/accept`). It works once, for 7 days, and only for an account with this email.
 
-        The answer is the same whether or not the email has an account. Inviting a `member`: the owner and admins. Inviting an `admin`: the owner only, with the password typed in the last 5 minutes. An email that is an active member here already: `409`. Several invites for one email may be pending; the first one used joins, the others then answer `409`. A new member is in no team: a lead or an admin adds them to one.
+        The answer is the same whether or not the email has an account. Inviting a `member`: the owner and admins. Inviting an `admin`: the owner only, with the password typed in the last 5 minutes. An email that is an active member here already: `409`. Several invites for one email may be pending; the first one used joins, the others then answer `409`. A new member is in no team: a lead or an admin adds them to one. An API key gets 403 `key_not_allowed`.
       summary: Invite someone
       parameters:
       - in: path
@@ -1425,6 +1494,7 @@ paths:
         required: true
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '201':
           headers:
@@ -1484,8 +1554,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -1502,11 +1573,17 @@ paths:
                     detail: Confirm your password.
                     code: reauth_required
                   summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
             which answers a token that does. A token from `POST /token/refresh` never
-            does. Confirm, then send the action again with the new token.'
+            does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -1539,20 +1616,34 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/invites/{id}/:
     delete:
       operationId: invites_destroy
       description: 'The invite stops working at once. An invite to be a member: the
         owner and admins. An invite to be an admin: the owner only. An invite that
-        is used, revoked, expired, unknown or of another organization: `404`. No body.'
+        is used, revoked, expired, unknown or of another organization: `404`. No body.
+        An API key gets 403 `key_not_allowed`.'
       summary: Revoke an invite
       parameters:
       - in: path
@@ -1584,6 +1675,7 @@ paths:
       - organizations
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '204':
           description: Revoked. No body.
@@ -1606,8 +1698,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -1619,7 +1712,13 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: Your role here does not allow this.
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: your role here does not allow this. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -1647,20 +1746,34 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/members/:
     get:
       operationId: members_list
       description: Everyone in this organization, with their role, when they joined
         and who invited them. By id. For the owner and admins; every member reads
-        the people of each team in `GET /t/<slug>/teams/<id>/`.
+        the people of each team in `GET /t/<slug>/teams/<id>/`. An API key gets 403
+        `key_not_allowed`.
       summary: List the members
       parameters:
       - in: path
@@ -1696,6 +1809,7 @@ paths:
       - organizations
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           headers:
@@ -1745,8 +1859,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -1758,7 +1873,13 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: Your role here does not allow this.
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: your role here does not allow this. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -1780,21 +1901,34 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/members/{id}/:
     patch:
       operationId: members_partial_update
       description: |-
         `admin` makes a member an admin; `member` makes an admin a member. The role they have already: `200`, nothing changes. The owner's role changes only by a transfer of ownership: `owner`, or the owner's own entry, is a `400`. Their teams and their roles in them do not change.
 
-        A demoted admin has a member's access from their next request, and the invites they made that are still pending are revoked. For the owner only, with the password typed in the last 5 minutes.
+        A demoted admin has a member's access from their next request, and the invites they made that are still pending are revoked. For the owner only, with the password typed in the last 5 minutes. An API key gets 403 `key_not_allowed`.
       summary: Promote or demote a member
       parameters:
       - in: path
@@ -1837,6 +1971,7 @@ paths:
         required: true
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -1889,8 +2024,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -1907,11 +2043,17 @@ paths:
                     detail: Confirm your password.
                     code: reauth_required
                   summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
             which answers a token that does. A token from `POST /token/refresh` never
-            does. Confirm, then send the action again with the new token.'
+            does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -1938,21 +2080,34 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/ownership/:
     post:
       operationId: ownership_create
       description: |-
         Hands the organization to another active admin, who becomes its owner; you become an admin, from your next request. There is always exactly one owner. You keep your teams, your roles in them and the monitors you are the contact of. The invites to be an admin that you made and that are still pending are revoked with it; your invites to be a member still work.
 
-        For the owner only, with the password typed in the last 5 minutes. To hand it to a member, make them an admin first (`PATCH /t/<slug>/members/<id>/`).
+        For the owner only, with the password typed in the last 5 minutes. To hand it to a member, make them an admin first (`PATCH /t/<slug>/members/<id>/`). An API key gets 403 `key_not_allowed`.
       summary: Transfer ownership
       parameters:
       - in: path
@@ -1986,6 +2141,7 @@ paths:
         required: true
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -2040,8 +2196,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -2058,11 +2215,17 @@ paths:
                     detail: Confirm your password.
                     code: reauth_required
                   summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
             which answers a token that does. A token from `POST /token/refresh` never
-            does. Confirm, then send the action again with the new token.'
+            does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -2084,14 +2247,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/status:
     get:
       operationId: status_retrieve
@@ -2297,6 +2473,7 @@ paths:
       - monitors
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -2434,8 +2611,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '404':
           content:
             application/json:
@@ -2457,14 +2635,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     post:
       operationId: monitors_create
       description: 'Pulse checks it within about 10 seconds, then every `interval_s`.
@@ -2472,14 +2663,15 @@ paths:
         nobody: that is for whoever may set its contact, the lead of its team, an
         admin or the owner. Another member''s id is for an admin or the owner only:
         a lead whose organization role is member sets it by email afterwards. A key''s
-        monitor has no contact unless it names one. `team_id` is required: the id
-        of one of the organization''s teams (`GET /t/<slug>/teams/`), or `null` for
-        a monitor of the organization''s own, in no team. In a team, its lead and
-        members may create it, and admins and the owner; in no team, admins and the
-        owner only; created public, or in maintenance more than 24 hours ahead, a
-        lead of its team, an admin or the owner. Its URL holds no user name or password,
-        since every member of the organization can read it, and its host must not
-        be on a private or internal address; a host that does not resolve yet is accepted.'
+        monitor has no contact; a key names one afterwards, by email (`PUT /t/<slug>/monitors/<id>/contact/`):
+        no key names anyone by id. `team_id` is required: the id of one of the organization''s
+        teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the organization''s
+        own, in no team. In a team, its lead and members may create it, and admins
+        and the owner; in no team, admins and the owner only; created public, or in
+        maintenance more than 24 hours ahead, a lead of its team, an admin or the
+        owner. Its URL holds no user name or password, since every member of the organization
+        can read it, and its host must not be on a private or internal address; a
+        host that does not resolve yet is accepted.'
       summary: Create a monitor
       parameters:
       - in: path
@@ -2532,6 +2724,7 @@ paths:
         required: true
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '201':
           content:
@@ -2700,8 +2893,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -2713,12 +2907,19 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: 'Your role may not create a monitor there, not a public one,
-            or not with this contact. The role is checked before `contact_id`: a member
-            of the team naming anyone else gets this 403 whether or not they are a
-            member. The body is checked first: an invalid one is a 400, except `timeout_s`
-            against `interval_s` and `degraded_latency_ms` against `timeout_s`, compared
-            as the monitor is saved, after the role.'
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: your role may not create a monitor there,
+            not a public one, or not with this contact. The role is checked before
+            `contact_id`: a member of the team naming anyone else gets this 403 whether
+            or not they are a member. The body is checked first: an invalid one is
+            a 400, except `timeout_s` against `interval_s` and `degraded_latency_ms`
+            against `timeout_s`, compared as the monitor is saved, after the role.
+            `key_not_allowed`: an API key whose role allows the rest named a contact
+            by `contact_id`.'
         '404':
           content:
             application/json:
@@ -2752,14 +2953,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/monitors/{id}/:
     get:
       operationId: monitors_retrieve
@@ -2796,6 +3010,7 @@ paths:
       - monitors
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -2858,8 +3073,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '404':
           content:
             application/json:
@@ -2886,14 +3102,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     patch:
       operationId: monitors_partial_update
       description: |-
@@ -2963,6 +3192,7 @@ paths:
                 summary: slow above 1.5 s
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -3088,8 +3318,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -3143,14 +3374,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     delete:
       operationId: monitors_destroy
       description: 'The monitor, its checks, incidents and alerts. It cannot be undone.
@@ -3187,6 +3431,7 @@ paths:
       - monitors
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '204':
           description: Deleted. No body.
@@ -3209,8 +3454,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -3249,14 +3495,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/monitors/{id}/team/:
     put:
       operationId: monitors_team_update
@@ -3311,6 +3570,7 @@ paths:
         required: true
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -3398,8 +3658,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -3439,14 +3700,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/monitors/{id}/contact/:
     put:
       operationId: monitors_contact_update
@@ -3503,6 +3777,7 @@ paths:
                 summary: nobody
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -3594,8 +3869,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -3607,8 +3883,14 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: 'Your role may not set this monitor''s contact. The body is
-            checked first: an invalid one is a 400.'
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: your role may not set this monitor''s
+            contact. The body is checked first: an invalid one is a 400. `key_not_allowed`:
+            an API key named someone by `contact_id`; a key names a contact by `email`.'
         '404':
           content:
             application/json:
@@ -3635,14 +3917,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     delete:
       operationId: monitors_contact_destroy
       description: 'The monitor has no contact afterwards, and is still checked. Its
@@ -3681,6 +3976,7 @@ paths:
       - monitors
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '204':
           description: No contact now. No body.
@@ -3703,8 +3999,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -3743,14 +4040,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/monitors/{id}/check/:
     post:
       operationId: monitors_check
@@ -3791,6 +4101,7 @@ paths:
       - monitors
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -3842,8 +4153,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -3882,14 +4194,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/monitors/{id}/uptime/:
     get:
       operationId: monitors_uptime
@@ -3940,6 +4265,7 @@ paths:
       - monitors
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -3987,8 +4313,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '404':
           content:
             application/json:
@@ -4015,14 +4342,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/monitors/{id}/breakdown/:
     get:
       operationId: monitors_breakdown
@@ -4083,6 +4423,7 @@ paths:
       - monitors
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -4338,8 +4679,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '404':
           content:
             application/json:
@@ -4366,14 +4708,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/monitors/{id}/incidents/:
     post:
       operationId: monitors_incidents_create
@@ -4427,6 +4782,7 @@ paths:
                 summary: slow on purpose
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '201':
           content:
@@ -4481,8 +4837,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -4533,14 +4890,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/teams/:
     get:
       operationId: teams_list
@@ -4581,6 +4951,7 @@ paths:
       - teams
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -4622,8 +4993,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '404':
           content:
             application/json:
@@ -4645,14 +5017,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     post:
       operationId: teams_create
       description: 'A team of this organization, with nobody in it, no monitor and
@@ -4691,6 +5076,7 @@ paths:
         required: true
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '201':
           content:
@@ -4749,8 +5135,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -4796,14 +5183,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/teams/{id}/:
     get:
       operationId: teams_retrieve
@@ -4840,6 +5240,7 @@ paths:
       - teams
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -4886,8 +5287,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '404':
           content:
             application/json:
@@ -4913,14 +5315,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     patch:
       operationId: teams_partial_update
       description: 'Changes the fields sent, the others stay: its `name`, unique in
@@ -4974,6 +5389,7 @@ paths:
                 summary: slow above 800 ms
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -5044,8 +5460,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -5095,20 +5512,35 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     delete:
       operationId: teams_destroy
       description: 'The team and everyone''s place in it; their memberships of the
         organization stay. A team that still has monitors is not deleted: move them
         first, to another team or to organization level, so none moves without someone
-        deciding where. Who may: an admin or the owner.'
+        deciding where. Nor one with API keys neither revoked nor expired: revoke
+        them first; its ended keys go with it. Who may: an admin or the owner, or
+        an organization `admin` key.'
       summary: Delete a team
       parameters:
       - in: path
@@ -5140,6 +5572,7 @@ paths:
       - teams
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '204':
           description: Deleted. No body.
@@ -5162,8 +5595,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -5198,12 +5632,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
               examples:
+                HasKeys:
+                  value:
+                    detail: This team has 2 API keys in use. Revoke them first.
+                  summary: has keys
                 HasMonitors:
                   value:
                     detail: This team has 4 monitors. Move them to another team or
                       to organization level first.
                   summary: has monitors
-          description: The team still has monitors; `detail` says how many.
+          description: The team still has API keys in use, or monitors; `detail` says
+            how many. Keys are answered first.
         '429':
           headers:
             Retry-After:
@@ -5213,14 +5652,27 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/teams/{id}/members/:
     post:
       operationId: team_members_create
@@ -5230,7 +5682,7 @@ paths:
         a role in each. In this order: a team that is not there is a 404, an invalid
         body a 400, a role that may not add a 403, and only then an email that is
         no active member''s a 400: whether an email is a member''s is for those who
-        may add to learn.'
+        may add to learn. An API key gets 403 `key_not_allowed`.'
       summary: Put someone in a team
       parameters:
       - in: path
@@ -5274,6 +5726,7 @@ paths:
         required: true
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '201':
           content:
@@ -5337,8 +5790,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -5350,8 +5804,14 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: The team's lead, an admin or the owner puts someone in it as
-            `member`; only an admin or the owner as `lead`.
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: 'The team''s lead, an admin or the owner puts someone in it
+            as `member`; only an admin or the owner as `lead`. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -5389,20 +5849,34 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/teams/{id}/members/{membership_id}/:
     patch:
       operationId: team_members_partial_update
       description: 'Makes a member of the team its lead, or a lead a member; the same
         role again changes nothing. A team may have several leads, or none: the owner
-        and admins do a lead''s work for it. Who may: an admin or the owner.'
+        and admins do a lead''s work for it. Who may: an admin or the owner. An API
+        key gets 403 `key_not_allowed`.'
       summary: Change someone's role in a team
       parameters:
       - in: path
@@ -5454,6 +5928,7 @@ paths:
         required: true
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           content:
@@ -5505,8 +5980,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -5518,8 +5994,14 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
           description: 'Only an admin or the owner makes or unmakes a lead. The body
-            is checked first: an invalid one is a 400.'
+            is checked first: an invalid one is a 400. `key_not_allowed`: an API key
+            never does this.'
         '404':
           content:
             application/json:
@@ -5550,21 +6032,34 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     delete:
       operationId: team_members_destroy
       description: 'Their place in the team ends; their membership of the organization,
         and their other teams, stay. Who may: anyone, for themselves (leaving); the
         team''s lead, for a `member`; an admin or the owner, for anyone. The last
         lead may leave or be taken out: the owner and admins do a lead''s work for
-        a team with none.'
+        a team with none. An API key gets 403 `key_not_allowed`.'
       summary: Take someone out of a team, or leave it
       parameters:
       - in: path
@@ -5605,6 +6100,7 @@ paths:
       - teams
       security:
       - bearerAuth: []
+      - apiKeyAuth: []
       responses:
         '204':
           description: Done. No body.
@@ -5627,8 +6123,9 @@ paths:
                   value:
                     detail: Invalid or expired token.
                   summary: bad token
-          description: No token, an invalid or expired one, or one whose session has
-            ended.
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
         '403':
           content:
             application/json:
@@ -5640,9 +6137,14 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
           description: 'Someone else, and the caller''s roles do not allow it: only
             an admin or the owner takes a lead out, and only they or the team''s lead
-            a member.'
+            a member. `key_not_allowed`: an API key never does this.'
         '404':
           content:
             application/json:
@@ -5673,14 +6175,521 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Throttled'
               examples:
                 Throttled:
                   value:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
-          description: Over the rate limit. `Retry-After` says in how many seconds
-            to try again.
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/api-keys/:
+    get:
+      operationId: api_keys_list
+      description: 'The organization''s keys, newest first, expired ones included;
+        revoked ones only with `?revoked=true`. Never the keys themselves: each was
+        shown once, when it was made. For the owner and admins. An API key gets 403
+        `key_not_allowed`.'
+      summary: List the API keys
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: revoked
+        schema:
+          type: boolean
+          default: false
+        description: '`true` lists the revoked keys too.'
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Keys per page, 20 unless given. Above 100 counts as 100; 0, a
+          negative number or not a number counts as 20.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+        description: How many to skip, newest first. Not a number counts as 0.
+      tags:
+      - api keys
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the answer.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyPage'
+              examples:
+                OneTeamKey:
+                  value:
+                    count: 1
+                    next: null
+                    previous: null
+                    results:
+                    - id: 9
+                      name: ERP deploy pipeline
+                      prefix: MCRgbcPB
+                      team:
+                        id: 3
+                        name: ERP
+                      role: member
+                      created_at: '2026-12-10T09:00:00Z'
+                      expires_at: '2027-03-10T09:00:00Z'
+                      created_by:
+                        id: 1
+                        email: owner@acme.example
+                      last_used_at: '2026-12-10T09:14:00Z'
+                      revoked_at: null
+                  summary: One team key
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                NotABoolean:
+                  value:
+                    revoked:
+                    - Must be a valid boolean.
+                  summary: not a boolean
+          description: '`revoked` is not a boolean.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    post:
+      operationId: api_keys_create
+      description: |-
+        Makes a key for the whole organization (`team_id` null, role `admin` or `member`) or for one team (role `lead` or `member` there), and answers it in `key`, this once: Pulse keeps only its hash. A script sends it as `Authorization: Bearer <key>`, under `/t/<slug>/` only. A key is allowed what a person with its role is, except managing people and keys, and what needs a recent password: those answer 403 `key_not_allowed`.
+
+        For the owner and admins; the role is checked before the body. An organization has at most 50 keys not revoked. An API key gets 403 `key_not_allowed`.
+      summary: Make an API key
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - api keys
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyCreateRequest'
+            examples:
+              AKeyForERP'sPipeline:
+                value:
+                  name: ERP deploy pipeline
+                  team_id: 3
+                  role: member
+                  expires_in_days: 90
+                summary: A key for ERP's pipeline
+        required: true
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '201':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the answer.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewApiKey'
+              examples:
+                AKeyForERP'sPipeline:
+                  value:
+                    id: 9
+                    name: ERP deploy pipeline
+                    prefix: MCRgbcPB
+                    team:
+                      id: 3
+                      name: ERP
+                    role: member
+                    created_at: '2026-12-10T09:00:00Z'
+                    expires_at: '2027-03-10T09:00:00Z'
+                    key: pulse_key_MCRgbcPBlAgxc5HFZDU0u7WI5LNicdXlGwXENwYz1UpO2k
+                  summary: A key for ERP's pipeline
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                RoleOfAnotherScope:
+                  value:
+                    role:
+                    - A team key's role is lead or member.
+                  summary: role of another scope
+                UnknownTeam:
+                  value:
+                    team_id:
+                    - No team of this organization has this id.
+                  summary: unknown team
+                TooLong:
+                  value:
+                    expires_in_days:
+                    - Ensure this value is less than or equal to 365.
+                  summary: too long
+          description: A field is missing or refused; the role is not one of its scope;
+            or `team_id` is no team of this organization.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LimitReached'
+              examples:
+                LimitReached:
+                  value:
+                    detail: This organization has reached its limit of 50 for max_api_keys.
+                    code: limit_reached
+                    limit: max_api_keys
+                    value: 50
+                  summary: limit reached
+          description: 'The organization has as many keys not revoked as it may: revoke
+            one first.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/api-keys/{id}/:
+    delete:
+      operationId: api_keys_destroy
+      description: The key is refused from its next request on. Revoking a revoked
+        key changes nothing and answers the same. For the owner and admins; the role
+        is checked before the key is looked up. No body. An API key gets 403 `key_not_allowed`.
+      summary: Revoke an API key
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The key's `id`, from `GET /t/<slug>/api-keys/`.
+        required: true
+        examples:
+          '9':
+            value: 9
+      tags:
+      - api keys
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: Revoked. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoKey:
+                  value:
+                    detail: API key 9 not found.
+                  summary: no key
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no key of this organization
+            has this id.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
 components:
   schemas:
     AccessToken:
@@ -5774,6 +6783,132 @@ components:
       - admin
       - member
       type: string
+    ApiKey:
+      type: object
+      description: 'A key, never the key itself: it was shown once, when it was made.'
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: 'Revokes it: `DELETE /t/<slug>/api-keys/<id>/`.'
+        name:
+          type: string
+          readOnly: true
+        prefix:
+          type: string
+          readOnly: true
+          description: 'The 8 characters after `pulse_key_`: they tell keys apart
+            in lists and logs, and are not a secret.'
+        team:
+          allOf:
+          - $ref: '#/components/schemas/TeamSummary'
+          readOnly: true
+          nullable: true
+          description: Its team; null for an organization key.
+        role:
+          allOf:
+          - $ref: '#/components/schemas/KeyRoleEnum'
+          readOnly: true
+          description: Its role in the organization, or in its team.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        expires_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: 'null: it never expires.'
+        created_by:
+          allOf:
+          - $ref: '#/components/schemas/Member'
+          readOnly: true
+          nullable: true
+          description: Who made it; null if that membership is gone. The key works
+            whoever made it.
+        last_used_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: 'When a request last used it, to the minute; null: never.'
+        revoked_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: null while it is not revoked.
+      required:
+      - created_at
+      - created_by
+      - expires_at
+      - id
+      - last_used_at
+      - name
+      - prefix
+      - revoked_at
+      - role
+      - team
+    ApiKeyCreateRequest:
+      type: object
+      description: |-
+        The key to make: for the organization or one team, with a role of that
+        scope.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: What it is for, so you can tell keys apart. Need not be unique.
+          maxLength: 100
+        team_id:
+          type: integer
+          nullable: true
+          description: A team of this organization, for a team key; null for a key
+            of the whole organization.
+        role:
+          allOf:
+          - $ref: '#/components/schemas/KeyRoleEnum'
+          description: 'An organization key (`team_id` null): `admin`, which changes
+            everything in every team, or `member`, which reads everything. A team
+            key: `lead` or `member` of that team, as a person with that role there.
+            No key manages people or keys, whatever its role.'
+        expires_in_days:
+          type: integer
+          maximum: 365
+          minimum: 1
+          nullable: true
+          description: 'It stops working this many days from now, 1 to 365; null:
+            never.'
+      required:
+      - expires_in_days
+      - name
+      - role
+      - team_id
+    ApiKeyPage:
+      type: object
+      description: A page of keys, newest first.
+      properties:
+        count:
+          type: integer
+          description: How many there are in all.
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKey'
+      required:
+      - count
+      - next
+      - previous
+      - results
     Breakdown:
       type: object
       description: The monitor's checks over the last `days` days, broken down.
@@ -6259,6 +7394,12 @@ components:
           maxLength: 128
       required:
       - token
+    KeyRoleEnum:
+      enum:
+      - admin
+      - lead
+      - member
+      type: string
     KindEnum:
       enum:
       - availability
@@ -6313,6 +7454,39 @@ components:
       - ok
       - outcome
       - status_code
+    LimitReached:
+      type: object
+      description: 'A limit of the organization is reached: which, and its value.'
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+          description: '`limit_reached`.'
+        limit:
+          type: string
+          description: The limit's name.
+        value:
+          type: integer
+          description: The organization's limit.
+      required:
+      - code
+      - detail
+      - limit
+      - value
+    LimitThrottled:
+      type: object
+      description: 'Over a limit of the organization''s: which one.'
+      properties:
+        detail:
+          type: string
+        limit:
+          type: string
+          description: '`api_key_requests_per_minute`: this key''s own; `organization_requests_per_minute`:
+            every key of the organization''s together.'
+      required:
+      - detail
+      - limit
     LoginRequest:
       type: object
       description: |-
@@ -6353,7 +7527,7 @@ components:
           type: string
           nullable: true
           readOnly: true
-          description: null once their account is gone.
+          description: null to an API key, and once their account is gone.
       required:
       - email
       - id
@@ -6722,6 +7896,57 @@ components:
             null for organization level, in no team.
       required:
       - team_id
+    NewApiKey:
+      type: object
+      description: 'The key just made, and the key itself: shown in this answer only.'
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: 'Revokes it: `DELETE /t/<slug>/api-keys/<id>/`.'
+        name:
+          type: string
+          readOnly: true
+        prefix:
+          type: string
+          readOnly: true
+          description: 'The 8 characters after `pulse_key_`: they tell keys apart
+            in lists and logs, and are not a secret.'
+        team:
+          allOf:
+          - $ref: '#/components/schemas/TeamSummary'
+          readOnly: true
+          nullable: true
+          description: Its team; null for an organization key.
+        role:
+          allOf:
+          - $ref: '#/components/schemas/KeyRoleEnum'
+          readOnly: true
+          description: Its role in the organization, or in its team.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        expires_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: 'null: it never expires.'
+        key:
+          type: string
+          readOnly: true
+          description: 'Send it as `Authorization: Bearer <key>`. Pulse keeps only
+            its hash, so it cannot be shown again: store it now.'
+      required:
+      - created_at
+      - expires_at
+      - id
+      - key
+      - name
+      - prefix
+      - role
+      - team
     NewInvite:
       type: object
       description: 'The invite just made, and its token: shown in this answer only.'
@@ -6780,21 +8005,26 @@ components:
         organization_id:
           type: string
           format: uuid
+          readOnly: true
           description: 'The organization''s public id: it never changes and is never
             given to another organization. A slug may be, once its organization is
             gone, so a script that stores one should store this too and compare it
             before acting.'
         slug:
           type: string
+          readOnly: true
         name:
           type: string
+          readOnly: true
         role:
           allOf:
           - $ref: '#/components/schemas/RoleEnum'
           readOnly: true
+          nullable: true
           description: 'Yours there. `owner`, one per organization, and `admin`: every
             monitor and team. `member`: reads everything, and changes the monitors
-            of the teams they are in, by their role in each (`GET /t/<slug>/teams/<id>/`).'
+            of the teams they are in, by their role in each (`GET /t/<slug>/teams/<id>/`).
+            An API key''s role here; null for a team key, whose role is in `teams`.'
         created_at:
           type: string
           format: date-time
@@ -7082,7 +8312,7 @@ components:
           type: string
           nullable: true
           readOnly: true
-          description: null once their account is gone.
+          description: null to an API key, and once their account is gone.
         role:
           allOf:
           - $ref: '#/components/schemas/TeamRoleEnum'
@@ -7370,7 +8600,9 @@ components:
           items:
             $ref: '#/components/schemas/Member'
           readOnly: true
-          description: Its leads, by email. `[]` for none.
+          description: 'Its leads: their membership ids, and their emails to a person.
+            In email order to a person, in membership id order to an API key. `[]`
+            for none.'
         created_at:
           type: string
           format: date-time
@@ -7411,7 +8643,9 @@ components:
           items:
             $ref: '#/components/schemas/Member'
           readOnly: true
-          description: Its leads, by email. `[]` for none.
+          description: 'Its leads: their membership ids, and their emails to a person.
+            In email order to a person, in membership id order to an API key. `[]`
+            for none.'
         created_at:
           type: string
           format: date-time
@@ -7421,7 +8655,9 @@ components:
           items:
             $ref: '#/components/schemas/RosterEntry'
           readOnly: true
-          description: Everyone in the team, by email.
+          description: 'Everyone in the team: their membership ids, and their emails
+            to a person. In email order to a person, in membership id order to an
+            API key.'
       required:
       - created_at
       - degraded_latency_ms
@@ -7502,6 +8738,10 @@ components:
       - monitor
       - team
       type: string
+    Throttled:
+      anyOf:
+      - $ref: '#/components/schemas/Error'
+      - $ref: '#/components/schemas/LimitThrottled'
     Token:
       type: object
       description: |-
@@ -7585,6 +8825,11 @@ components:
       - name
       - role
   securitySchemes:
+    apiKeyAuth:
+      type: http
+      scheme: bearer
+      description: An API key from `POST /t/<slug>/api-keys/`. Accepted under `/t/<slug>/`
+        only.
     bearerAuth:
       type: http
       scheme: bearer
@@ -7599,6 +8844,8 @@ tags:
   description: What Pulse checks, and the results.
 - name: teams
   description: The teams of an organization, and who is in them.
+- name: api keys
+  description: Keys that scripts use instead of a person's token.
 - name: status
   description: The public status API.
 - name: health

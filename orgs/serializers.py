@@ -1,21 +1,33 @@
-from typing import Any
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from core.serializers import WholeOnPatch
 from teams.models import TeamMember
 
-from .models import INVITE_ROLES, Invite, Membership
+from .models import INVITE_ROLES, Invite, Membership, MembershipRole, Organization
+from .permissions import current_key
 from .tenancy import current_schema
 
 # An invite's token is 43 characters; anything far longer is not one.
 MAX_TOKEN_LENGTH = 128
 
 
-def shown_email(membership: Membership) -> str | None:
-    """The member's email; None once their account is gone, and for a membership of
-    another organization, which a tenant row could hold by mistake (docs/adr/0026)."""
+def for_a_person(context: Mapping[str, Any]) -> bool:
+    """Whether the answer is a person's. Not to an API key, which never reads people
+    (docs/adr/0039), and not without a request in `context`."""
+    request = context.get("request")
+    return request is not None and current_key(request) is None
+
+
+def shown_email(membership: Membership, context: Mapping[str, Any]) -> str | None:
+    """The member's email, to a person (`for_a_person`); None once their account is
+    gone, and for a membership of another organization, which a tenant row could
+    hold by mistake (docs/adr/0026)."""
+    if not for_a_person(context):
+        return None
     if membership.user is None or (
         membership.organization.schema_name != current_schema()
     ):
@@ -27,7 +39,7 @@ class MemberSerializer(serializers.ModelSerializer[Membership]):
     """A member of this organization."""
 
     email = serializers.SerializerMethodField(
-        help_text="null once their account is gone."
+        help_text="null to an API key, and once their account is gone."
     )
 
     class Meta:
@@ -37,18 +49,26 @@ class MemberSerializer(serializers.ModelSerializer[Membership]):
         extra_kwargs = {"id": {"help_text": "Their membership in this organization."}}
 
     def get_email(self, membership: Membership) -> str | None:
-        return shown_email(membership)
+        return shown_email(membership, self.context)
+
+
+ORGANIZATION_ID_HELP = (
+    "The organization's public id: it never changes and is never given to another "
+    "organization. A slug may be, once its organization is gone, so a script that "
+    "stores one should store this too and compare it before acting."
+)
+ROLE_HELP = (
+    "Yours there. `owner`, one per organization, and `admin`: every monitor and team. "
+    "`member`: reads everything, and changes the monitors of the teams they are in, "
+    "by their role in each (`GET /t/<slug>/teams/<id>/`)."
+)
 
 
 class MembershipSerializer(serializers.ModelSerializer[Membership]):
     """An organization you are a member of, and your role there."""
 
     organization_id = serializers.UUIDField(
-        source="organization.public_id",
-        help_text="The organization's public id: it never changes and is never "
-        "given to another organization. A slug may be, once its organization is "
-        "gone, so a script that stores one should store this too and compare it "
-        "before acting.",
+        source="organization.public_id", help_text=ORGANIZATION_ID_HELP
     )
     slug = serializers.CharField(source="organization.slug")
     name = serializers.CharField(source="organization.name")
@@ -57,14 +77,7 @@ class MembershipSerializer(serializers.ModelSerializer[Membership]):
         model = Membership
         fields = ["organization_id", "slug", "name", "role"]
         read_only_fields: list[Any] = fields
-        extra_kwargs = {
-            "role": {
-                "help_text": "Yours there. `owner`, one per organization, and "
-                "`admin`: every monitor and team. `member`: reads everything, and "
-                "changes the monitors of the teams they are in, by their role in "
-                "each (`GET /t/<slug>/teams/<id>/`)."
-            }
-        }
+        extra_kwargs = {"role": {"help_text": ROLE_HELP}}
 
 
 class YourTeamSerializer(serializers.ModelSerializer[TeamMember]):
@@ -86,26 +99,57 @@ class YourTeamSerializer(serializers.ModelSerializer[TeamMember]):
         }
 
 
-# Its context holds `teams`: teams.services.teams_of() the membership.
-class OrganizationSerializer(MembershipSerializer):
+if TYPE_CHECKING:
+    from apikeys.models import ApiKey
+
+
+@dataclass(frozen=True)
+class AsSeen:
+    """The organization as its caller sees it: their role there, none for a team
+    key, and their places in teams."""
+
+    organization: Organization
+    role: str | None
+    teams: Sequence[TeamMember]
+
+    @classmethod
+    def by_member(cls, membership: Membership, teams: Iterable[TeamMember]) -> AsSeen:
+        """`teams`: teams.services.teams_of() the membership."""
+        return cls(membership.organization, membership.role, list(teams))
+
+    @classmethod
+    def by_key(cls, organization: Organization, key: ApiKey) -> AsSeen:
+        if key.team is None:
+            return cls(organization, key.role, [])
+        # The key's one place, as a team member's would read: never saved.
+        return cls(organization, None, [TeamMember(team=key.team, role=key.role)])
+
+
+class OrganizationSerializer(serializers.Serializer[AsSeen]):
     """The organization as you see it: its public id, slug and name, your role and
     your teams, and when it was created."""
 
+    organization_id = serializers.UUIDField(
+        source="organization.public_id", read_only=True, help_text=ORGANIZATION_ID_HELP
+    )
+    slug = serializers.CharField(source="organization.slug", read_only=True)
+    name = serializers.CharField(source="organization.name", read_only=True)
+    role = serializers.ChoiceField(
+        choices=MembershipRole.choices,
+        allow_null=True,
+        read_only=True,
+        help_text=ROLE_HELP
+        + " An API key's role here; null for a team key, whose role is in `teams`.",
+    )
     created_at = serializers.DateTimeField(
         source="organization.created_at", read_only=True
     )
-    teams = serializers.SerializerMethodField(
+    teams = YourTeamSerializer(
+        many=True,
+        read_only=True,
         help_text="The teams you are in, by name, with your role in each. `[]` for "
-        "none."
+        "none.",
     )
-
-    class Meta(MembershipSerializer.Meta):
-        fields = [*MembershipSerializer.Meta.fields, "created_at", "teams"]
-        read_only_fields: list[Any] = fields
-
-    @extend_schema_field(YourTeamSerializer(many=True))
-    def get_teams(self, membership: Membership) -> Any:
-        return YourTeamSerializer(self.context["teams"], many=True).data
 
 
 INVITE_ROLE_HELP = (

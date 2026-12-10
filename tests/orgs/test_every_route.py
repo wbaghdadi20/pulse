@@ -11,7 +11,8 @@ another website, and only the status API answers it with CORS headers.
 The routes come from the URL configuration and the methods from what the member is
 not refused (405), so a route or method without a case below fails the test, naming
 it. A new endpoint follows the response contract (tests/orgs/test_response_contract.py)
-and gets its case here."""
+and gets its case here. A fifth caller, an `admin` API key of globex, gets the bad
+token's 401 on every acme route but the status API's."""
 
 import uuid
 from collections.abc import Callable, Iterator
@@ -30,6 +31,7 @@ from rest_framework.views import APIView
 
 from accounts import services as accounts
 from accounts.models import Session, User
+from apikeys.models import ApiKey
 from monitors.models import Incident, Monitor
 from orgs import invites, middleware
 from orgs.models import Invite, Membership, Organization
@@ -38,6 +40,7 @@ from orgs.tenancy import current_schema, request_schema
 from teams.models import Team, TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
+    create_api_key,
     create_monitor,
     create_team,
     membership_of,
@@ -61,9 +64,13 @@ READER_MAY_NOT_READ = {
     ("invite-list", "head"),
     ("member-list", "get"),
     ("member-list", "head"),
+    ("api-key-list", "get"),
+    ("api-key-list", "head"),
 }
 REFUSED = {"detail": "Your role does not allow this.", "code": "role_not_allowed"}
 NOT_FOUND = {"detail": "Not found."}
+INVALID = {"detail": "Invalid or expired token."}
+OTHER_KEY = "globex key"
 PASSWORD = "a long passphrase for the tenancy test"
 # Every caller sends it, as a script on another website would.
 ORIGIN = "https://elsewhere.example"
@@ -146,6 +153,17 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("team-member-detail", "options"): Case(200),
     ("team-member-detail", "patch"): Case(200, {"role": "lead"}),
     ("team-member-detail", "delete"): Case(204),
+    ("api-key-list", "get"): Case(200),
+    ("api-key-list", "head"): Case(200),
+    ("api-key-list", "options"): Case(200),
+    (
+        "api-key-list",
+        "post",
+    ): Case(
+        201, {"name": "deploy", "team_id": None, "role": "member", "expires_in_days": 1}
+    ),
+    ("api-key-detail", "delete"): Case(204),
+    ("api-key-detail", "options"): Case(200),
     ("status-page", "get"): Case(200, public=True),
     ("status-page", "head"): Case(200, public=True),
     ("status-page", "options"): Case(204, public=True),
@@ -212,6 +230,7 @@ class Rows:
     incident: Incident
     team: Team
     invite: Invite
+    key: ApiKey
     colleague: Membership
     # An admin, whom the organization can be handed to.
     admin: Membership
@@ -235,6 +254,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "membership_id": lambda rows: rows.teammate.pk,
     "invite-detail pk": lambda rows: rows.invite.pk,
     "member-detail pk": lambda rows: rows.colleague.pk,
+    "api-key-detail pk": lambda rows: rows.key.pk,
     "session_id": lambda rows: rows.member_session,
 }
 
@@ -305,6 +325,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         acme,
         Membership.Role.ADMIN,
     )
+    key, _ = create_api_key("member", name="acme-deploy", created_by=member)
     with globex:
         theirs = Membership.objects.get(organization=globex)
         create_team("globex-payroll", {theirs: TeamRole.LEAD})
@@ -328,6 +349,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         incident,
         team,
         invite,
+        key,
         colleague,
         admin,
         teammate,
@@ -345,6 +367,8 @@ def rows(callers, acme, globex, fake_check) -> Rows:
                 "acme-colleague@example.com",
                 "acme-teammate@example.com",
                 "acme-admin@example.com",
+                "acme-deploy",
+                key.prefix,
             },
             "globex": {
                 "globex",
@@ -359,9 +383,11 @@ def rows(callers, acme, globex, fake_check) -> Rows:
 
 @pytest.fixture(autouse=True)
 def no_rate_limits(settings) -> None:
-    """Over a hundred requests from one address, a few to /signup and /login."""
+    """Over a hundred requests from one address, a few to /signup and /login, and
+    as many with another organization's key."""
     settings.PULSE_RATE_LIMIT_PER_MINUTE = 100_000
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 100_000
+    settings.PULSE_WRONG_KEY_LIMIT_PER_MINUTE = 100_000
 
 
 Seen = list[tuple[str, str | None, str, str]]
@@ -469,7 +495,7 @@ def filled(
     values = {
         "caller": caller.name,
         "refresh": caller.refresh_token,
-        "invite": rows.invite_tokens[caller.name],
+        "invite": rows.invite_tokens.get(caller.name, ""),
         "admin": rows.admin.pk,
     }
     return {k: v.format(**values) if isinstance(v, str) else v for k, v in body.items()}
@@ -480,7 +506,9 @@ def tokens_in(response: Any) -> list[str]:
     data = response.json() if is_json and response.content else None
     if not isinstance(data, dict):
         return []
-    return [data[key] for key in ("access_token", "refresh_token") if key in data]
+    return [
+        data[key] for key in ("access_token", "refresh_token", "key") if key in data
+    ]
 
 
 def cors_headers(response: Any) -> list[str]:
@@ -503,6 +531,8 @@ def expected_by(
 ) -> int:
     if case.public or caller.name == "member":
         return case.member
+    if caller.name == OTHER_KEY:
+        return 401
     if caller.name != "reader" or slug is None:
         return 404
     if method in UNSAFE and (name, method) not in READER_MAY_CHANGE:
@@ -555,6 +585,8 @@ def problems_with(
                 problems.append(f"{gets}: {response.json()}, not {REFUSED}")
             elif expected == 404 and method != "head" and response.json() != NOT_FOUND:
                 problems.append(f"{gets}: {response.json()}, not {NOT_FOUND}")
+            elif expected == 401 and method != "head" and response.json() != INVALID:
+                problems.append(f"{gets}: {response.json()}, not {INVALID}")
             elif expected == 404 and slug:
                 nowhere = paths[name].replace(f"/t/{slug}/", "/t/nosuch/", 1)
                 unknown = call(
@@ -583,10 +615,15 @@ def problems_with(
 def test_every_tenant_route_and_method_follows_the_contract(
     callers, rows, globex, schemas_seen
 ):
+    with globex:
+        _, secret = create_api_key("admin", created_by=None)
+    other_key = APIClient()
+    other_key.credentials(HTTP_AUTHORIZATION=f"Bearer {secret}", HTTP_ORIGIN=ORIGIN)
+    with_key = [*callers, Caller(OTHER_KEY, other_key, "", {"globex"})]
     # Called from globex: a request that did not enter acme would see globex's rows.
     with globex:
         problems = problems_with(
-            django_settings.ROOT_URLCONF, TENANT_CASES, callers, rows, slug="acme"
+            django_settings.ROOT_URLCONF, TENANT_CASES, with_key, rows, slug="acme"
         )
 
     assert problems == []

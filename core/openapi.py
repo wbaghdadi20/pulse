@@ -14,6 +14,7 @@ from drf_spectacular.utils import (
     OpenApiExample,
     OpenApiParameter,
     OpenApiResponse,
+    PolymorphicProxySerializer,
     extend_schema,
 )
 from rest_framework import serializers
@@ -43,6 +44,26 @@ class CodedErrorSerializer(serializers.Serializer[Any]):
 
     detail = serializers.CharField()
     code = serializers.CharField(help_text="What to do about it, for a program.")
+
+
+class LimitReachedSerializer(serializers.Serializer[Any]):
+    """A limit of the organization is reached: which, and its value."""
+
+    detail = serializers.CharField()
+    code = serializers.CharField(help_text="`limit_reached`.")
+    limit = serializers.CharField(help_text="The limit's name.")
+    value = serializers.IntegerField(help_text="The organization's limit.")
+
+
+class LimitThrottledSerializer(serializers.Serializer[Any]):
+    """Over a limit of the organization's: which one."""
+
+    detail = serializers.CharField()
+    limit = serializers.CharField(
+        help_text="`api_key_requests_per_minute`: this key's own; "
+        "`organization_requests_per_minute`: every key of the organization's "
+        "together."
+    )
 
 
 class FieldErrorsSerializer(serializers.Serializer[Any]):
@@ -181,6 +202,38 @@ THROTTLED = error(
     "Over the rate limit. `Retry-After` says in how many seconds to try again.",
     throttled="Request was throttled. Expected available in 42 seconds.",
 )
+THROTTLED_TEXT = "Request was throttled. Expected available in 42 seconds."
+# Inside an organization an API key is counted per key and per organization, and its
+# 429 names the limit; a person's, and a key's from an address over its failures,
+# do not.
+TENANT_THROTTLED = OpenApiResponse(
+    PolymorphicProxySerializer(
+        component_name="Throttled",
+        serializers=[ErrorSerializer, LimitThrottledSerializer],
+        resource_type_field_name=None,
+    ),
+    "Over a rate limit. `Retry-After` says in how many seconds to try again. A "
+    "person is counted per address. An API key is counted per key and per "
+    "organization, and `limit` names the one reached; an address that sent more "
+    "than 10 wrong keys this minute gets this answer without `limit` for any key.",
+    examples(
+        throttled={"detail": THROTTLED_TEXT},
+        key_over_its_limit={
+            "detail": THROTTLED_TEXT,
+            "limit": "api_key_requests_per_minute",
+        },
+        organization_over_its_limit={
+            "detail": THROTTLED_TEXT,
+            "limit": "organization_requests_per_minute",
+        },
+    ),
+)
+TENANT_UNAUTHORIZED = error(
+    "No token, an invalid or expired one, or one whose session has ended; or an API "
+    "key that is unknown here, revoked, expired or mistyped: each answers the same.",
+    no_token="Authentication credentials were not provided.",
+    bad_token="Invalid or expired token.",
+)
 
 
 def response_header(name: str, description: str, *statuses: int) -> OpenApiParameter:
@@ -233,6 +286,8 @@ def offset_parameter(order: str) -> OpenApiParameter:
 # the 404 of every /t/<slug>/ operation.
 TOKEN_PARAMETERS = [WWW_AUTHENTICATE, RETRY_AFTER]
 TOKEN_ERRORS = {401: UNAUTHORIZED, 429: THROTTLED}
+# Under /t/<slug>/, where an API key is taken too.
+TENANT_TOKEN_ERRORS = {401: TENANT_UNAUTHORIZED, 429: TENANT_THROTTLED}
 
 # The two 403s an action can answer: the caller's roles do not allow it, or it needs
 # a password typed recently.
@@ -248,6 +303,29 @@ REAUTH_REQUIRED_TEXT = (
 
 def role_refused(description: str) -> OpenApiResponse:
     return coded_error(description, role_not_allowed=ROLE_NOT_ALLOWED)
+
+
+KEY_NOT_ALLOWED = ("An API key cannot do this.", "key_not_allowed")
+KEY_REFUSED_TEXT = "An API key gets 403 `key_not_allowed`."
+
+
+def key_refused(description: str, **values: tuple[str, str]) -> OpenApiResponse:
+    """The 403 of an action no API key may do, whatever its role, with the action's
+    own refusals: `role_not_allowed` unless `values` says otherwise."""
+    refusals = values or {"role_not_allowed": ROLE_NOT_ALLOWED}
+    return coded_error(
+        f"{description} `key_not_allowed`: an API key never does this.",
+        **refusals,
+        key_not_allowed=KEY_NOT_ALLOWED,
+    )
+
+
+def limit_reached(description: str, limit: str, value: int) -> OpenApiResponse:
+    detail = f"This organization has reached its limit of {value} for {limit}."
+    body = {"detail": detail, "code": "limit_reached", "limit": limit, "value": value}
+    return OpenApiResponse(
+        LimitReachedSerializer, description, examples(limit_reached=body)
+    )
 
 
 # /health and /ready, the two endpoints of core itself.

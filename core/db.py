@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any
 
 from django.db import IntegrityError, connection
@@ -29,6 +30,16 @@ class PercentileCont(Aggregate):
             raise ValueError("fraction must be between 0 and 1")
         # float() guarantees only a number ever reaches the SQL template.
         super().__init__(expression, fraction=float(fraction), **extra)
+
+
+def database_clock() -> datetime:
+    """The database's clock now (clock_timestamp(), not now(), which is when the
+    transaction began): the one clock that times written by different processes are
+    compared on."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT clock_timestamp()")
+        now: datetime = cursor.fetchone()[0]
+    return now
 
 
 def violated_constraint(exc: IntegrityError) -> str | None:

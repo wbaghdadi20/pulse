@@ -50,7 +50,7 @@ SLUG = OpenApiParameter(
 
 # What every /t/<slug>/ operation that needs a token adds.
 TENANT_PARAMETERS = [SLUG, *openapi.TOKEN_PARAMETERS]
-TENANT_ERRORS = {**openapi.TOKEN_ERRORS, 404: NOT_FOUND}
+TENANT_ERRORS = {**openapi.TENANT_TOKEN_ERRORS, 404: NOT_FOUND}
 
 
 ACME_ID = "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07"
@@ -100,7 +100,8 @@ organization_retrieve = extend_schema(
         "was created, and the teams you are in with your role in each. A script "
         "that keeps a slug can compare `organization_id` with the one it stored "
         "before acting: a slug may be given to another organization once its "
-        "organization is gone."
+        "organization is gone. With an API key: the key's role here, null for a "
+        "team key, and `teams` its one team with its role there, or `[]`."
     ),
     tags=["organizations"],
     parameters=TENANT_PARAMETERS,
@@ -109,12 +110,12 @@ organization_retrieve = extend_schema(
 )
 
 
-ROLE_NOT_ALLOWED = openapi.coded_error(
-    "Your role here does not allow this.",
-    role_not_allowed=openapi.ROLE_NOT_ALLOWED,
+# The organization's people: no API key acts on them.
+ROLE_NOT_ALLOWED = openapi.key_refused(
+    "`role_not_allowed`: your role here does not allow this."
 )
 # An action that checks a role, then asks for the password.
-ROLE_OR_REAUTH = openapi.coded_error(
+ROLE_OR_REAUTH = openapi.key_refused(
     "`role_not_allowed`: your role here does not allow this; confirming the "
     "password would not help. `reauth_required`: " + openapi.REAUTH_REQUIRED_TEXT,
     role_not_allowed=openapi.ROLE_NOT_ALLOWED,
@@ -147,7 +148,8 @@ invites_list = extend_schema(
     description=(
         "The invites of this organization that still work: not used, revoked or "
         "expired. Newest first. Never their tokens: those were shown once, to "
-        "whoever made each invite. For the owner and admins."
+        "whoever made each invite. For the owner and admins. "
+        f"{openapi.KEY_REFUSED_TEXT}"
     ),
     tags=["organizations"],
     parameters=[
@@ -186,7 +188,8 @@ invites_create = extend_schema(
         "the password typed in the last 5 minutes. An email that is an active "
         "member here already: `409`. Several invites for one email may be pending; "
         "the first one used joins, the others then answer `409`. A new member is in "
-        "no team: a lead or an admin adds them to one."
+        "no team: a lead or an admin adds them to one. "
+        f"{openapi.KEY_REFUSED_TEXT}"
     ),
     tags=["organizations"],
     parameters=[
@@ -232,7 +235,8 @@ invites_destroy = extend_schema(
     description=(
         "The invite stops working at once. An invite to be a member: the owner and "
         "admins. An invite to be an admin: the owner only. An invite that is used, "
-        "revoked, expired, unknown or of another organization: `404`. No body."
+        "revoked, expired, unknown or of another organization: `404`. No body. "
+        f"{openapi.KEY_REFUSED_TEXT}"
     ),
     tags=["organizations"],
     parameters=[*TENANT_PARAMETERS, INVITE_ID],
@@ -240,7 +244,7 @@ invites_destroy = extend_schema(
     responses={
         204: OpenApiResponse(description="Revoked. No body."),
         403: ROLE_NOT_ALLOWED,
-        **openapi.TOKEN_ERRORS,
+        **openapi.TENANT_TOKEN_ERRORS,
         404: openapi.error(
             f"{SAME_404} Or no invite of this organization with this id is pending: "
             "used, revoked, expired and unknown answer the same.",
@@ -323,7 +327,8 @@ members_list = extend_schema(
     description=(
         "Everyone in this organization, with their role, when they joined and who "
         "invited them. By id. For the owner and admins; every member reads the "
-        "people of each team in `GET /t/<slug>/teams/<id>/`."
+        "people of each team in `GET /t/<slug>/teams/<id>/`. "
+        f"{openapi.KEY_REFUSED_TEXT}"
     ),
     tags=["organizations"],
     parameters=[
@@ -361,7 +366,8 @@ members_partial_update = extend_schema(
         "Their teams and their roles in them do not change.\n\n"
         "A demoted admin has a member's access from their next request, and the "
         "invites they made that are still pending are revoked. For the owner only, "
-        "with the password typed in the last 5 minutes."
+        "with the password typed in the last 5 minutes. "
+        f"{openapi.KEY_REFUSED_TEXT}"
     ),
     tags=["organizations"],
     parameters=[*TENANT_PARAMETERS, MEMBER_ID],
@@ -376,7 +382,7 @@ members_partial_update = extend_schema(
             },
         ),
         403: ROLE_OR_REAUTH,
-        **openapi.TOKEN_ERRORS,
+        **openapi.TENANT_TOKEN_ERRORS,
         404: openapi.error(
             f"{SAME_404} Or no active member of this organization has this id.",
             no_organization="Not found.",
@@ -407,7 +413,8 @@ ownership_create = extend_schema(
         "work.\n\n"
         "For the owner only, with the password typed in the last 5 minutes. To hand "
         "it to a member, make them an admin first (`PATCH "
-        "/t/<slug>/members/<id>/`)."
+        "/t/<slug>/members/<id>/`). "
+        f"{openapi.KEY_REFUSED_TEXT}"
     ),
     tags=["organizations"],
     parameters=TENANT_PARAMETERS,

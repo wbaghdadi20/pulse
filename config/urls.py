@@ -7,6 +7,7 @@ urlpatterns = [
     path("", include("orgs.tenant_urls")),
     path("", include("monitors.urls")),
     path("", include("teams.urls")),
+    path("", include("apikeys.urls")),
 ]
 
 # JSON, not Django's HTML pages, for errors outside DRF's views (core/views.py).

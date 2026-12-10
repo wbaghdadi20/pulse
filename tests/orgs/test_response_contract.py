@@ -3,19 +3,28 @@ description, config/api_description.py):
 
 1. an unknown slug: 404 for everyone, token or not;
 2. the status API of an existing organization: 200 without a token;
-3. anything else with no token or an invalid one: 401;
+3. anything else with no token or an invalid one, an API key's included: 401;
 4. a valid token that is not an active member there: 404;
 5. inside, a member whose roles do not allow a change: 403 role_not_allowed, after
    the 404 of what is not there and the 400 of an invalid body.
 
 Every route against these rows: tests/orgs/test_every_route.py."""
 
+from datetime import timedelta
+
 import pytest
+from django.db.models.functions import Now
 from rest_framework.test import APIClient
 
 from accounts.models import User
 from orgs.models import Membership
-from tests.conftest import create_monitor, create_team, membership_of, token_for
+from tests.conftest import (
+    create_api_key,
+    create_monitor,
+    create_team,
+    membership_of,
+    token_for,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -113,6 +122,34 @@ def test_the_token_of_an_account_deleted_since_login_is_a_401_inside_and_outside
     for path in ("/t/acme/monitors/", "/me/organizations"):
         response = caller(member_token).get(path)
         assert (response.status_code, response.json()) == (401, BAD_TOKEN), path
+
+
+def answer(response) -> tuple[int, bytes, dict[str, str]]:
+    headers = {k: v for k, v in response.headers.items() if k != "X-Request-ID"}
+    return response.status_code, response.content, headers
+
+
+@pytest.mark.parametrize("which", ["revoked", "expired", "mistyped", "globex's"])
+@pytest.mark.parametrize("path", ["/t/acme/monitors/", "/me/organizations"])
+def test_a_key_that_does_not_work_here_is_a_bad_tokens_401(acme, globex, which, path):
+    """Status, body and headers, WWW-Authenticate included: which of these a key is
+    cannot be told, nor a key from a token."""
+    _, revoked = create_api_key(revoked_at=Now())
+    _, expired = create_api_key(
+        created_at=Now() - timedelta(days=2), expires_at=Now() - timedelta(days=1)
+    )
+    _, valid = create_api_key()
+    with globex:
+        _, theirs = create_api_key(created_by=None)
+    secret = {
+        "revoked": revoked,
+        "expired": expired,
+        "mistyped": valid[:-1] + ("A" if valid[-1] != "A" else "B"),
+        "globex's": theirs,
+    }[which]
+
+    assert answer(caller(secret).get(path)) == answer(caller("x.y.z").get(path))
+    assert caller(valid).get("/t/acme/monitors/").status_code == 200
 
 
 # Row 4: a valid token, not a member

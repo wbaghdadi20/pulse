@@ -32,7 +32,8 @@ class KeyAccess:
 class APIKeyAuthentication(BaseAuthentication):
     """`Authorization: Bearer pulse_key_...` becomes request.user, a KeyUser, and
     request.auth, a KeyAccess, under /t/<slug>/ only. Any other Bearer token is the
-    JWT class's. A key that is not usable answers as a bad token does."""
+    JWT class's. A key that is not usable answers as a bad token does. A usable key's
+    request is counted here, before permissions, so a refused one counts too."""
 
     def authenticate(self, request: Request) -> tuple[KeyUser, KeyAccess] | None:
         parts = get_authorization_header(request).split()
@@ -52,6 +53,7 @@ class APIKeyAuthentication(BaseAuthentication):
             raise InvalidKey
         key, organization = services.usable_key(value, client_address(request))
         logs.api_key.set(logs.LoggedKey(id=key.pk, prefix=key.prefix))
+        services.count_request(key, organization)
         return KeyUser(key.pk), KeyAccess(key, organization)
 
     def authenticate_header(self, request: Request) -> str:

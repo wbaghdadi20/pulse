@@ -49,7 +49,7 @@ MONITOR_ID = OpenApiParameter(
 )
 # What every /t/<slug>/monitors/<id>/ operation adds.
 MONITOR_PARAMETERS = [*TENANT_PARAMETERS, MONITOR_ID]
-MONITOR_ERRORS = {**openapi.TOKEN_ERRORS, 404: MONITOR_NOT_FOUND}
+MONITOR_ERRORS = {**openapi.TENANT_TOKEN_ERRORS, 404: MONITOR_NOT_FOUND}
 
 SHOP = {
     "id": 5,
@@ -284,7 +284,8 @@ monitors_create = extend_schema(
         "nobody: that is for whoever may set its contact, the lead of its team, an "
         "admin or the owner. Another member's id is for an admin or the owner only: "
         "a lead whose organization role is member sets it by email afterwards. "
-        "A key's monitor has no contact unless it names one. "
+        "A key's monitor has no contact; a key names one afterwards, by email "
+        "(`PUT /t/<slug>/monitors/<id>/contact/`): no key names anyone by id. "
         "`team_id` is required: the id of one of the organization's "
         "teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the "
         "organization's own, in no team. In a team, its lead and members may "
@@ -301,13 +302,17 @@ monitors_create = extend_schema(
     responses={
         201: MonitorSerializer,
         400: CREATE_ERRORS,
-        403: openapi.role_refused(
-            "Your role may not create a monitor there, not a public one, or not "
-            "with this contact. The role is checked before `contact_id`: a member "
-            "of the team naming anyone else gets this 403 whether or not they are "
-            "a member. The body is checked first: an invalid one is a 400, except `timeout_s` "
-            "against `interval_s` and `degraded_latency_ms` against `timeout_s`, "
-            "compared as the monitor is saved, after the role."
+        403: openapi.coded_error(
+            "`role_not_allowed`: your role may not create a monitor there, not a "
+            "public one, or not with this contact. The role is checked before "
+            "`contact_id`: a member of the team naming anyone else gets this 403 "
+            "whether or not they are a member. The body is checked first: an invalid "
+            "one is a 400, except `timeout_s` against `interval_s` and "
+            "`degraded_latency_ms` against `timeout_s`, compared as the monitor is "
+            "saved, after the role. `key_not_allowed`: an API key whose role allows "
+            "the rest named a contact by `contact_id`.",
+            role_not_allowed=openapi.ROLE_NOT_ALLOWED,
+            key_not_allowed=openapi.KEY_NOT_ALLOWED,
         ),
         409: NAME_TAKEN,
         **TENANT_ERRORS,
@@ -527,9 +532,13 @@ monitors_contact_update = extend_schema(
             not_a_member={"contact_id": [NOT_A_MEMBER]},
             no_member_with_email={"email": [NO_MEMBER_WITH_EMAIL]},
         ),
-        403: openapi.role_refused(
-            "Your role may not set this monitor's contact. The body is checked "
-            "first: an invalid one is a 400."
+        403: openapi.coded_error(
+            "`role_not_allowed`: your role may not set this monitor's contact. The "
+            "body is checked first: an invalid one is a 400. `key_not_allowed`: an "
+            "API key named someone by `contact_id`; a key names a contact by "
+            "`email`.",
+            role_not_allowed=openapi.ROLE_NOT_ALLOWED,
+            key_not_allowed=openapi.KEY_NOT_ALLOWED,
         ),
         **MONITOR_ERRORS,
     },
