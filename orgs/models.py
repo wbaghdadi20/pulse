@@ -220,11 +220,8 @@ class SchemaRelease(models.Model):
         READY = "ready"
 
     schema_name = models.CharField(max_length=63, primary_key=True)
-    # info.version of the code that finished the last run; "" before any did.
     release = models.CharField(max_length=32, db_default="")
-    # The newest release that finished a run: a rollback leaves it.
     newest_release = models.CharField(max_length=32, db_default="")
-    # The release that ran before newest_release first did.
     base_release = models.CharField(max_length=32, db_default="")
     state = models.CharField(max_length=9, choices=State)
     updated_at = models.DateTimeField(db_default=Now())

@@ -2920,7 +2920,11 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
 
 1. On a branch, set the version in `config/settings.py`, without the `v`:
    `SPECTACULAR_SETTINGS["VERSION"] = "0.2.0"` (a pre-release too:
-   `"0.2.0-rc.1"`). Then write the schema again, which puts it in
+   `"0.2.0-rc.1"`). In `orgs/releases.py`, set `PREVIOUS_RELEASE` to the release
+   this one follows, the last one not withdrawn, without the `v`
+   (`PREVIOUS_RELEASE = "0.1.0"` for v0.2.0): `migrate_all` refuses a database
+   that never ran it, and the `compat` job fails a version bump that names
+   another. Then write the schema again, which puts the version in
    `info.version`:
 
    ```bash
@@ -2930,8 +2934,8 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
 
    `make release-check` runs the release workflow's check early
    (`.github/release_version.py`, in the `api` container): it prints
-   `v0.2.0 is the API version in docs/openapi.yaml.` Commit both files and open
-   a pull request. Undo: close the pull request.
+   `v0.2.0 is the API version in docs/openapi.yaml.` Commit the three files and
+   open a pull request. Undo: close the pull request.
 2. After it is merged, tag `main` and push the tag:
 
    ```bash
@@ -2990,6 +2994,18 @@ CI's `compat` job runs the previous release on the new schema to prove it. A
 release whose migration cannot work that way says so in its preflight, and runs as
 _A planned stop_, below.
 
+Install releases in turn, none skipped, planned stops included: CI proves each
+release against the one before it only, so going from v0.2.0 straight to v0.4.0
+would run v0.4.0's migrations under v0.2.0, untested. `migrate_all` (so `make
+preflight` and `make up`) refuses it before changing anything, when a schema's
+newest release (`public`, the template, an organization) is older than the one
+this release was proven against:
+`A schema of this database holds release 0.2.0's migrations at most, and 0.4.0 was proven against 0.3.0 only: install 0.3.0 first, or run it again if it stopped partway`.
+So a v0.3.0 whose `migrate_all` stopped partway is finished by running v0.3.0
+again, not by going on to v0.4.0.
+A release withdrawn after a rollback (_Rolling back_) is not one to install: the
+release after it is proven against the one that runs.
+
 `compose.release.yaml` replaces the `build:` of `api`, `worker` and `beat` with the
 published image. `backup` is still built locally, from `backup/` in the same
 checkout: `--build` builds it again from there, and never `api`, `worker` or `beat`.
@@ -3035,12 +3051,34 @@ development build under `runserver`.
 skipped preflight changes nothing either: `make up` stops at the same list. A
 `migrate_all` that stops halfway (a lock it waited more than 5 s for, an error)
 prints which schema failed, logs it at ERROR (`schema not migrated`, with the
-schema), and `make up` stops before replacing anything: the running version keeps
+organization's slug and public id, or the schema for `public` and the template), and `make up` stops before replacing anything: the running version keeps
 serving the schemas migrated so far, which it supports. That schema stays
 `migrating` in `make releases`. Fix the cause and run `make up` again: it applies
 what is left. One `migrate_all` runs at a time from the template on: a second one
 started meanwhile stops before the template with
 `Another migrate_all is running on this database`.
+
+If every run says so but none is running (its host or container went away without
+closing its connection, and Postgres keeps the lock until TCP gives up on it), end
+the session that holds the lock. Type each step on the host, in the checkout the
+stack runs from; steps 2 and 3 at the psql prompt step 1 opens:
+
+1. `make psql` opens psql on Pulse's database in the `postgres` container. Undo:
+   `\q`.
+2. `SELECT l.pid, a.datname, l.granted, a.client_addr, a.application_name, now() - a.backend_start AS connected_for FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND l.classid = 0 AND l.objid = 7011986 AND l.objsubid = 1 AND l.granted;`
+   lists the session holding the run lock in this database only: `7011986` is
+   `MIGRATE_ALL_LOCK` in `orgs/management/commands/migrate_all.py`, held as one key
+   (`classid = 0`, `objsubid = 1`), and `granted` leaves out a run waiting for it.
+   It shows the process id, the database, the client's address and name, and how
+   long the session has been connected; a run connects it just before taking the
+   lock, so that is about how long the lock has been held. Check that no
+   `migrate_all` from that address is still running. Changes nothing.
+3. `SELECT pg_terminate_backend(pid) FROM pg_locks WHERE pid = <pid> AND locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND classid = 0 AND objid = 7011986 AND objsubid = 1 AND granted;`
+   with `<pid>` the number step 2 printed: it ends that session only, and only if
+   it still holds the run lock here; it prints `t`. No row means that session no
+   longer holds it: run step 2 again. No undo: the session belonged to a run that
+   had already stopped (a run whose session is ended stops before marking anything
+   more `ready`). Then `\q`, and `make up` again.
 
 Signups go on during a release. A new organization is a copy of the template, and
 Pulse copies one that its own release, or the release after it, finished
@@ -3370,7 +3408,7 @@ and the actions (weekly). Updates that are not security fixes wait 7 days. It
 never offers Python 3.15 or a new Postgres or Redis major (each a deliberate move:
 CI and the type checker, the data directory, Redis 8's licence), nor `ruff`, whose
 pin must equal the pre-commit hook's rev: bump both by hand. Its PRs carry its own
-description, not the template, and are merged like any other once `ci` is green.
+description, not the template, and are merged like any other once `ci` and `compat` are green.
 
 To reproduce a CI failure, read the failing step's log in the pull request's
 _Checks_ tab. When it passes locally and fails there, the difference is nearly

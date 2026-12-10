@@ -11,6 +11,9 @@ from packaging.version import Version
 
 # The code's own release: what /docs shows and what the release tag names.
 RELEASE = str(settings.SPECTACULAR_SETTINGS["VERSION"])
+# The release CI proved this code's migrations against: set with each version bump,
+# checked by the compat job (README, Releases, Cutting one).
+PREVIOUS_RELEASE = "0.1.0"
 TABLE = "public.schema_releases"
 TEMPLATE_SCHEMA: str = settings.TENANT_BASE_SCHEMA
 
@@ -70,6 +73,30 @@ def finished(schema: str) -> None:
             " base_release = EXCLUDED.base_release, state = 'ready', updated_at = now()",
             [schema, RELEASE, newest, base],
         )
+
+
+def oldest_held() -> str | None:
+    """The oldest release among the newest each schema was fully migrated by: a run
+    that stopped partway leaves the schemas after it at the release before."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT to_regclass(%s)", [TABLE])
+        if cursor.fetchone() == (None,):
+            return None
+    held = [
+        recorded.newest_release
+        for _, _, recorded in every_schema()
+        if recorded is not None and recorded.newest_release
+    ]
+    return min(held, key=Version) if held else None
+
+
+def skipped() -> str | None:
+    """That oldest release, when it is older than the one this code was proven
+    against: then this release would skip one."""
+    oldest = oldest_held()
+    if oldest and Version(oldest) < Version(PREVIOUS_RELEASE):
+        return oldest
+    return None
 
 
 def recorded(schema: str) -> Recorded | None:

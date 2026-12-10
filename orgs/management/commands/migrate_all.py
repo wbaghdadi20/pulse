@@ -5,7 +5,7 @@ from typing import Any
 
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError, CommandParser
-from django.db import DEFAULT_DB_ALIAS, connection, connections
+from django.db import DEFAULT_DB_ALIAS, DatabaseError, connection, connections
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.signals import connection_created
 from django_tenants.signals import schema_migrated, schema_pre_migration
@@ -60,6 +60,14 @@ class Command(BaseCommand):
                 "organization. migrate_all changed nothing. Keep v0.1.0 on it, or recreate "
                 "it (README, Releases, First install, or upgrading from v0.1.0)."
             )
+        if oldest := releases.skipped():
+            first = releases.PREVIOUS_RELEASE
+            raise CommandError(
+                f"A schema of this database holds release {oldest}'s migrations at "
+                f"most, and {releases.RELEASE} was proven against {first} only: "
+                f"install {first} first, or run it again if it stopped partway "
+                "(README, Releases, Running one). migrate_all changed nothing."
+            )
         verbosity = options["verbosity"]
         connection_created.connect(time_out_migration_lock_waits, weak=False)
         if connection.connection is not None:
@@ -104,6 +112,7 @@ class Command(BaseCommand):
         started: list[str] = []
         # Filled once public is migrated: before, the table may lack public_id.
         named: dict[str, tuple[str, str]] = {}
+        lock: RunLock | None = None
 
         def note(schema_name: str, **kwargs: Any) -> None:
             started.append(schema_name)
@@ -113,6 +122,8 @@ class Command(BaseCommand):
                 self.stdout.write(f"{schema_name}: {slug} ({public_id})")
 
         def done(schema_name: str, **kwargs: Any) -> None:
+            if lock is not None:
+                lock.still_held()
             releases.finished(schema_name)
 
         schema_pre_migration.connect(note, weak=False)
@@ -126,7 +137,7 @@ class Command(BaseCommand):
                 verbosity=verbosity,
             )
             # Not before public: orgs.0006 refuses while any other client is connected.
-            run.enter_context(one_run_at_a_time())
+            lock = run.enter_context(one_run_at_a_time())
             named.update(
                 (org.schema_name, (org.slug, str(org.public_id)))
                 for org in services.active_tenants()
@@ -158,6 +169,10 @@ class Command(BaseCommand):
                 f"Migrating {failed} failed; the schemas after it were not migrated: "
                 f"{problem_of(exc, holder='a backup or a long transaction')}"
             ) from exc
+        else:
+            # Outside the handler above: no schema failed.
+            if lock is not None:
+                lock.still_held(after_every_schema=True)
         finally:
             run.close()
             schema_pre_migration.disconnect(note)
@@ -211,8 +226,40 @@ class AnotherRun(CommandError):
     pass
 
 
+class RunLock:
+    def __init__(self, holder: BaseDatabaseWrapper) -> None:
+        self.holder = holder
+
+    def still_held(self, *, after_every_schema: bool = False) -> None:
+        """Before each `ready`, and at the end: a session ended by hand would let a
+        second run in."""
+        try:
+            with self.holder.cursor() as cursor:
+                cursor.execute(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+                    " AND pid = pg_backend_pid() AND classid = 0 AND objid = %s"
+                    " AND objsubid = 1 AND granted",
+                    [MIGRATE_ALL_LOCK],
+                )
+                (held,) = cursor.fetchone()
+        except DatabaseError:
+            held = 0
+        if not held and after_every_schema:
+            raise CommandError(
+                "This run lost its lock after every schema was migrated and marked "
+                "ready, so another run may have started since: run make releases to "
+                "see that every schema is ready."
+            )
+        if not held:
+            raise CommandError(
+                "This run's lock was lost (its database session ended), so another "
+                "run may have started: it marks nothing more ready. Run make migrate "
+                "again once no other runs; it finishes what is left."
+            )
+
+
 @contextmanager
-def one_run_at_a_time() -> Iterator[None]:
+def one_run_at_a_time() -> Iterator[RunLock]:
     """On a connection of its own: migrate_schemas closes the command's after each
     schema, which would let a second run in before this one marks it."""
     holder = connections.create_connection(DEFAULT_DB_ALIAS)
@@ -226,6 +273,6 @@ def one_run_at_a_time() -> Iterator[None]:
                 "after public, before the template and the organizations. Let it "
                 "finish, then run make migrate again if it failed."
             )
-        yield
+        yield RunLock(holder)
     finally:
         holder.close()
