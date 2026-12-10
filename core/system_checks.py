@@ -43,6 +43,8 @@ MAX_RAW_CHECK_DAYS = 365
 # A signup waiting longer than gunicorn's 30 s worker timeout is killed anyway.
 MIN_SIGNUP_LOCK_TIMEOUT_MS = 100
 MAX_SIGNUP_LOCK_TIMEOUT_MS = 30_000
+# Two years: the most the browsers' HSTS preload list asks for.
+MAX_HSTS_SECONDS = 63_072_000
 # PULSE_RAW_CHECK_DAYS in seconds, to compare with threshold x MAX_INTERVAL_S.
 DAY_S = 86_400
 
@@ -146,6 +148,13 @@ def check_bounded_settings(
         MAX_SIGNUP_LOCK_TIMEOUT_MS,
         id="pulse.E012",
         hint="Set it in .env. A signup waiting longer for a lock answers 503.",
+    )
+    errors += _in_range(
+        "PULSE_HSTS_SECONDS",
+        0,
+        MAX_HSTS_SECONDS,
+        id="pulse.E015",
+        hint="Set it in .env. Seconds browsers keep to HTTPS for this host; 0 sends no HSTS.",
     )
     errors += _fits_raw_checks("PULSE_FAIL_THRESHOLD", never="open an incident")
     errors += _fits_raw_checks("PULSE_OK_THRESHOLD", never="resolve its incident")

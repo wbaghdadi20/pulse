@@ -108,6 +108,24 @@ def test_out_of_range_proxy_count_is_reported(settings, value):
     assert [e.id for e in pulse_errors()] == ["pulse.E009"]
 
 
+@pytest.mark.parametrize("value", [-1, 63_072_001])
+def test_out_of_range_hsts_seconds_is_reported(settings, value):
+    settings.PULSE_HSTS_SECONDS = value
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E015"
+    assert error.msg == f"PULSE_HSTS_SECONDS={value} must be between 0 and 63072000."
+    assert error.hint == (
+        "Set it in .env. Seconds browsers keep to HTTPS for this host; 0 sends no HSTS."
+    )
+
+
+@pytest.mark.parametrize("value", [0, 63_072_000])
+def test_hsts_seconds_bounds_are_inclusive(settings, value):
+    settings.PULSE_HSTS_SECONDS = value
+    assert pulse_errors() == []
+
+
 @pytest.mark.parametrize("value", [0, 11])
 def test_out_of_range_dependency_timeout_is_reported(settings, value):
     settings.PULSE_DEPENDENCY_TIMEOUT_S = value

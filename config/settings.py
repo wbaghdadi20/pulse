@@ -34,6 +34,23 @@ DEBUG = env_bool("DJANGO_DEBUG", default=False)
 ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", default=[])
 
 
+# HTTPS, behind a proxy (docs/adr/0042)
+# Pulse never ends TLS itself: a proxy in front of it does, and says so with
+# X-Forwarded-Proto. Without the proxy (development, CI) Django's defaults stay.
+
+PULSE_HTTPS = env_bool("PULSE_HTTPS", default=False)
+PULSE_HSTS_SECONDS = env_int("PULSE_HSTS_SECONDS", default=31_536_000)
+if PULSE_HTTPS:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = True
+    # Docker's health check and monitors of /ready call the api directly, over HTTP.
+    SECURE_REDIRECT_EXEMPT = [r"^(health|ready)$"]
+    SECURE_HSTS_SECONDS = PULSE_HSTS_SECONDS
+    CSRF_COOKIE_SECURE = True
+# includeSubDomains and preload: not before Pulse has a host name of its own.
+SILENCED_SYSTEM_CHECKS = ["security.W005", "security.W021"]
+
+
 # Application definition
 
 # No admin, sessions or messages: Pulse is an API, and every caller proves who
@@ -182,16 +199,6 @@ STATIC_URL = "static/"
 STATIC_ROOT = Path("/static")
 # Not readable by scripts on other sites: only the docs pages load these files.
 WHITENOISE_ALLOW_ALL_ORIGINS = False
-
-
-# Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
-
-MAILERS = {
-    "default": {
-        "BACKEND": "django.core.mail.backends.console.EmailBackend",
-    },
-}
 
 
 # Logging
