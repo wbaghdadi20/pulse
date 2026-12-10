@@ -8,7 +8,14 @@ on:
   workflow_call:
   schedule:
     - cron: "23 5 * * 1"
+  # On demand too: the compat job against a baseline of your choice (README,
+  # Continuous integration).
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: "A tag or commit for the compat job to compare with; a commit is built from source"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -354,6 +361,8 @@ jobs:
 
       - name: The last release (baseline)
         id: baseline
+        env:
+          COMPAT_BASELINE: ${{ inputs.baseline }}
         run: python .github/compat_baseline.py >> "$GITHUB_OUTPUT"
 
       - name: API changes break no client (oasdiff)
@@ -387,7 +396,7 @@ jobs:
         run: python .claude/skills/pulse-data/scripts/check-migrations.py --since "$TAG"
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: steps.baseline.outputs.tag != ''
+        if: steps.baseline.outputs.tag != '' && steps.baseline.outputs.build != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -397,12 +406,18 @@ jobs:
         if: steps.baseline.outputs.tag != ''
         env:
           TAG: ${{ steps.baseline.outputs.tag }}
+          BUILD: ${{ steps.baseline.outputs.build }}
         # The drill prints its containers' logs when a phase fails.
         run: |
           docker build --tag pulse:head .
-          env | grep -E '^(DJANGO|POSTGRES|CELERY|PULSE)_' > compat.env
           # Image names are lower case; release.yml publishes under this one.
-          .github/compat_drill.sh "ghcr.io/${GITHUB_REPOSITORY,,}:$TAG" pulse:head compat.env
+          base="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
+          if [ "$BUILD" = true ]; then
+            base=pulse:base
+            git archive --format=tar "$TAG" | docker build --tag "$base" -
+          fi
+          env | grep -E '^(DJANGO|POSTGRES|CELERY|PULSE)_' > compat.env
+          .github/compat_drill.sh "$base" pulse:head compat.env
 
   catcher:
     runs-on: ubuntu-latest
