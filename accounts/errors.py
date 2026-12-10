@@ -48,3 +48,10 @@ class InvalidPassword(ForbiddenError):
 class ReauthRequired(ForbiddenError):
     def __init__(self) -> None:
         super().__init__("Confirm your password.", "reauth_required")
+
+
+class NoAccountToRecover(NotFoundError):
+    """Unknown, or nobody can log in to it: one message for both."""
+
+    def __init__(self) -> None:
+        super().__init__("No account that can log in has this email.")
