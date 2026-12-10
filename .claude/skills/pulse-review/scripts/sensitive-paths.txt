@@ -65,6 +65,8 @@ gunicorn.conf.py
 .env*.example
 .dockerignore
 .github/
+# The image scan's exceptions: an entry here lets a known vulnerability ship
+.grype.yaml
 backup/
 docs/RESTORE.md
 # The restore targets and their CONFIRM guard, end-sessions after a leaked secret, recovery-proof
@@ -76,6 +78,7 @@ pyproject.toml
 
 # Guard tests: weakening one removes a security property
 tests/orgs/test_every_route.py
+tests/test_supply_chain.py
 tests/orgs/test_response_contract.py
 tests/orgs/test_route_actions.py
 tests/orgs/test_policy.py

@@ -1,0 +1,12 @@
+# Exceptions to CI's image scan (Grype, fixable High and Critical fail; docs/adr/0043).
+# Each entry has, on the line above it, `# until YYYY-MM-DD: <reason>`, at most 30
+# days ahead; tests/test_supply_chain.py fails on a missing date, a past one, or
+# one more than 30 days ahead. Try the ways back to green first: DEBUGGING.md,
+# "When a supply-chain check fails".
+#
+#   # until 2027-01-09: fix only in Python 3.15; renew or remove
+#   - vulnerability: CVE-2026-00000
+#     package:
+#       name: python
+#       type: binary
+ignore: []

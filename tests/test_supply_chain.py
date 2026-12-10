@@ -159,3 +159,34 @@ def test_the_audit_reads_both_requirement_files():
     for number, line in enumerate(lines):
         if line.startswith("ignore+="):
             assert_dated(line, lines[number - 1] if number else "")
+
+
+def test_every_grype_exception_has_a_reason_and_a_date():
+    path = ROOT / ".grype.yaml"
+    rules = yaml.safe_load(path.read_text())["ignore"]
+    lines = path.read_text().splitlines()
+    starts = [number for number, line in enumerate(lines) if re.match(r"\s*- ", line)]
+
+    assert isinstance(rules, list)
+    assert len(starts) == len(rules), "one `- ` line per rule, comments above each"
+    for number in starts:
+        assert_dated(lines[number].strip(), lines[number - 1])
+
+
+def test_ci_scans_the_runtime_and_backup_images_for_fixable_high_vulnerabilities():
+    for job, image in [("ci", "pulse:ci"), ("backup", "backup:ci")]:
+        step = ci_step(
+            job, "Image has no fixable high or critical vulnerability (grype)"
+        )
+
+        assert step.keys() == {"name", "uses", "with"}, (
+            f"{job}: no continue-on-error or if: the scan always gates"
+        )
+        assert step["uses"].startswith("anchore/scan-action@")
+        assert step["with"] == {
+            "image": image,
+            "config": ".grype.yaml",
+            "only-fixed": True,
+            "severity-cutoff": "high",
+            "output-format": "table",
+        }
