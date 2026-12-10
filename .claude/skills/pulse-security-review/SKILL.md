@@ -3,7 +3,7 @@ name: pulse-security-review
 description: Independent security review of a Pulse change at one exact commit, separate from code review - every threat area of SECURITY.md checked or marked not applicable, the attacker's paths (anonymous, another organization's member, a member in no team, a worker message), what each answer reveals and the order of errors, with the tests that hold each property. Use when a diff touches tenancy, roles or object access, authentication or sessions, outbound requests, secrets, Redis or Celery, migrations, dependencies, compose, CI or backups, or when review-delta says DELTA+SECURITY ("security review", "can another organization see this", "does this leak"). Not for design, style or ordinary bugs (pulse-review).
 metadata:
   sources: [SECURITY.md, docs/adr/0015-ssrf-guard.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0030-sessions.md, docs/adr/0036-visibility-inside-an-organization.md, docs/adr/0040-invites-without-email.md, orgs/policy.py, orgs/middleware.py, orgs/worker.py, accounts/tokens.py, monitors/ssrf.py, monitors/clients.py, core/exception_handler.py, core/logs.py, tests/orgs/test_every_route.py, tests/orgs/test_response_contract.py, apikeys/authentication.py, orgs/throttling.py, .gitleaks.toml]
-  verified-at: 479bc394fc24e58367888a85b93e11bcf3f33354
+  verified-at: 49f82286c2c491da2355a63b2edcbb0b61f27416
 ---
 
 # Pulse security review
@@ -18,8 +18,8 @@ the finding classes and evidence (`../pulse-review/references/classification.md`
 1. **Every area gets a line.** For each area of `references/threat-map.md`, write "checked", with what you read and
    tried, or "not applicable", with why. An area skipped silently is an area nobody reviewed.
 2. **Follow the attacker's path**, not the diff's order, as three callers: anonymous; a member of another organization
-   (globex against acme); the weakest role that reaches the code (a member in no team). Then the worker reading a
-   message from Redis.
+   (globex against acme); the weakest role that reaches the code (a member in no team); an API key (another organization's, and a team or `member` key of this
+   one). Then the worker reading a message from Redis.
 3. **Check what each answer reveals**, as well as what it allows: statuses, bodies, headers, timing, order
    (`references/disclosure-order.md`).
 4. **A vulnerability needs a concrete path**: who, from where, what they gain. Anything weaker is a plausible but

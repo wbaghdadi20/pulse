@@ -3,7 +3,7 @@ name: pulse-django
 description: How Pulse builds an endpoint - service, serializer, view, route, extend_schema and docs/openapi.yaml, the tests every route needs, which domain error gives which status, the order of 404, 400 and 403, and where a role check goes through orgs.policy. Use when adding or changing an endpoint, a serializer, a service, an error or a role action ("add a route", "new endpoint", "which status", "who may do this", "regenerate the schema"). Not for locks, constraints or migrations (pulse-data), tasks (pulse-celery) or test fixtures (pulse-testing).
 metadata:
   sources: [core/exception_handler.py, core/openapi.py, core/serializers.py, config/api_description.py, config/settings.py, config/urls.py, config/urls_public.py, orgs/policy.py, orgs/permissions.py, orgs/views.py, orgs/openapi.py, accounts/permissions.py, teams/views.py, teams/services.py, docs/adr/0002-layering.md, docs/adr/0028-api-documentation.md, docs/adr/0035-roles-in-two-scopes.md, docs/adr/0036-visibility-inside-an-organization.md, docs/adr/0041-releases-that-stay-compatible.md, core/deprecation.py, core/middleware.py]
-  verified-at: 4b6314430c9520fbcb218547dfc57ec537f83e19
+  verified-at: 49f82286c2c491da2355a63b2edcbb0b61f27416
 ---
 
 # Endpoints in Pulse
@@ -32,14 +32,16 @@ purpose.
    serializer = TeamChangeSerializer(data=request.data, partial=True)
    serializer.is_valid(raise_exception=True)
    services.change_team(current_actor(request), team, serializer.validated_data)
-   return Response(TeamDetailSerializer(services.get_team(pk)).data)
+   return Response(
+       TeamDetailSerializer(services.get_team(pk), context={"request": request}).data
+   )
    ```
 
    The lookup first gives 404 before 400; the service's `require` gives 400 before 403. The answer re-reads through
    the read function, so it is what a `GET` returns. Actions on the organization's people are decided before the
    body, in `permission_classes`. Endpoints without a token subclass `core.views.PublicAPIView`.
 4. **Route.** Where its URL is served, not where its app's tables live. Under `/t/<slug>/`: `monitors/urls.py`,
-   `teams/urls.py` or `orgs/tenant_urls.py`, which `config/urls.py` includes. Outside it: `accounts/urls.py` or
+   `teams/urls.py`, `apikeys/urls.py` or `orgs/tenant_urls.py`, which `config/urls.py` includes. Outside it: `accounts/urls.py` or
    `orgs/urls.py`, which `config/urls_public.py` includes. `orgs` is a shared app with tenant routes (members,
    invites): those go in `orgs/tenant_urls.py`. `core` has no `urls.py`: its public routes (`health`, `ready`,
    `schema`, `docs`) are declared in `config/urls_public.py` itself. A new app's file joins one of those two lists.
@@ -63,7 +65,7 @@ Within a version line only add. To remove an operation, field or request paramet
 days and one release before, whatever the version number.
 - An operation: `@deprecated(since=date(...), link="<notice>")` from `core.deprecation` on the view's method, above
   or below its `extend_schema`; `sunset=date(...)` only once removal is decided from the logged use (at least 90 days
-  after `since`, or it fails at import). `DeprecationMiddleware` adds the headers below 400 and logs each use.
+  after `since`, or it fails at import). `DeprecationMiddleware` adds the headers below 400 and logs each use by an authenticated caller (membership id, or the key's id and prefix).
 - A field: `extend_schema_serializer(deprecate_fields=[...])`. A request parameter: also
   `@deprecated_parameters("<name>")` on the method, which logs each request that sends it.
 - The release notes' "Deprecated" section names it. CI's `compat` job fails a removal before its `x-sunset`.

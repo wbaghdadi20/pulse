@@ -20,8 +20,9 @@ Assert the status and the whole body where it is small. The route tests every en
 
 ## Roles
 
-- Per role against the table: a `Use(...)` in `tests/orgs/test_route_actions.py` drives admin, lead, team member and
-  another team's lead.
+- Per role against the table: a `Use(...)` in `tests/orgs/test_route_actions.py` drives admin, lead, team member,
+  another team's lead and five API keys (`KEY_CALLERS`), which get a person's answer for their roles except 403
+  `key_not_allowed` on `KEY_NEVER` actions; set `key_actions=` where a key needs different actions.
 - People routes: `alice`/`bob`/`carol`, and `logged_in(membership, minutes_since_login=6)` for a password that is not
   recent (403 `reauth_required`).
 - Outsiders: `test_every_route.py` covers every route; add a focused test only for a new rule.

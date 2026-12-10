@@ -24,6 +24,7 @@ In `tests/conftest.py` unless named otherwise. Read a fixture's docstring there 
 | `published` | Records each Celery message instead of sending it; `.task`, `.args`, `.schema`, `.options` |
 | `as_the_worker(task, schema, *args)` | Runs one message as the worker does, header included |
 | `one_clock_minute` | Every request lands in the same rate-limit window |
+| `create_api_key(role="admin", team=None, **fields)`, `client_with_key(secret, slug="acme")` | A saved key and its secret, without the services' checks, created by the default owner unless `created_by=` names one; a client that sends it as Bearer |
 
 ## Database state
 
@@ -33,7 +34,8 @@ In `tests/conftest.py` unless named otherwise. Read a fixture's docstring there 
 | `committed` | No test transaction, acme only; acme's tables emptied around it; a row left in or removed from public fails the test |
 | `template_being_migrated` | Holds the template's lock in another thread; signup gives up after 200 ms here |
 | `schemas_migrated` | The schemas `migrate_all` migrated, in order |
-| `contact_problems()`, `team_member_problems()`, `owner_problems()` | Cross-schema references and the one-owner rule over every organization; assert `== []` |
+| `template_ahead` | The template holds a migration record of a newer release, as during a release or after a rollback; gone with the test's transaction |
+| `contact_problems()`, `team_member_problems()`, `api_key_creator_problems()`, `owner_problems()` | Cross-schema references and the one-owner rule over every organization; assert `== []` |
 | `use_public()` | Moves the connection to public for the rest of the test |
 
 Hypothesis profiles: `dev` by default, `ci` (more examples, no deadline) with `HYPOTHESIS_PROFILE=ci`.

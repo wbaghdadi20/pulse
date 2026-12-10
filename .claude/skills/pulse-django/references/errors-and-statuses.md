@@ -26,7 +26,8 @@ Published in `config/api_description.py`; held by `tests/orgs/test_response_cont
 
 1. Unknown slug: 404 (the middleware, before DRF).
 2. `GET /t/<slug>/status`: 200 without a token.
-3. No, invalid or expired token: 401.
+3. No, invalid or expired token, or an API key that is another organization's, revoked, expired or mistyped: 401,
+   identical to a bad token's.
 4. Valid token, not a member: 404, identical to 1 (status, body, headers).
 5. Inside: 404 for the object in the URL, then 400 for the body, then the role's 403.
 
@@ -36,4 +37,5 @@ Where a later answer would tell the caller about the organization's people, the 
 - `POST /teams/<id>/members/`: 404 team, 400 body form, 403, 400 for an email that is no active member's, 409
   already in the team. Whether an email belongs to a member is only for those allowed to add.
 
-DRF runs authentication, then permissions, then throttles: a non-member's 404 is not rate-limited.
+DRF runs authentication, then permissions, then throttles: a person's non-member 404 is not rate-limited. An API key is
+counted when it is authenticated: its 429, which names `limit`, comes before any other answer, refused requests included.

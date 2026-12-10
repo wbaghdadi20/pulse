@@ -8,7 +8,8 @@
 - Tenant routes: `parameters=[*TENANT_PARAMETERS, ...]` and `**TENANT_ERRORS` from `orgs/openapi.py` (slug, token
   errors, the shared 404). Role refusals: `ROLE_NOT_ALLOWED`, or `ROLE_OR_REAUTH` with `sensitive(...)`.
 - Errors through `core/openapi.py`: `field_errors(...)` for a 400, `error(...)` for `{"detail"}`, `coded_error(...)`
-  for a 403 with `code`. Examples import the real message constants, so a changed message changes the schema.
+  for a 403 with `code`, `limit_reached(...)` for an organization limit's 409. A tenant operation that does not use
+  `TENANT_ERRORS` takes `**openapi.TENANT_TOKEN_ERRORS`, not `TOKEN_ERRORS`. Examples import the real message constants, so a changed message changes the schema.
 - Don't list 405, 415 or 500: `config/api_description.py` describes them once.
 - An answer a view builds as a dict gets a serializer that only documents it (`core/serializers.py`
   `HealthSerializer`).
@@ -34,6 +35,7 @@ Commit the file in the same PR; CI regenerates it and fails on a diff.
   `SPECTACULAR_SETTINGS["ENUM_NAME_OVERRIDES"]`, or the enum names change (and every client's generated types).
 - drf-spectacular documents every PATCH body as partial. A PATCH whose body must be whole mixes in
   `core.serializers.WholeOnPatch`.
-- The hooks in `core/openapi.py` reorder answers, turn `oneOf` into `anyOf`, mark answer fields required and drop
+- The hooks in `core/openapi.py`, and `apikeys/openapi.py`'s `key_auth_in_organizations_only` (adds `apiKeyAuth`
+  under `/t/<slug>/`), reorder answers, turn `oneOf` into `anyOf`, mark answer fields required and drop
   unused components: a surprising diff in `docs/openapi.yaml` often comes from them.
 - `SPECTACULAR_SETTINGS["VERSION"]` is the next release; `make release-check TAG=vX.Y.Z` compares it with the tag.

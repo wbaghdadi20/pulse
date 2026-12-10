@@ -7,7 +7,8 @@ contract", ADR 0036 amended 2026-12-03). This file is what to check against them
 ## Outside an organization
 
 A non-member's 404 and an unknown slug's must not differ in status, body or headers: `core/exception_handler.py` drops
-DRF's `Allow` on every 404, and the tenant middleware sits inside every middleware that adds headers. Accepted: that a
+DRF's `Allow` on every 404, and the tenant middleware sits inside every middleware that adds headers except `DeprecationMiddleware`, which adds them only
+below 400 (`tests/core/test_deprecation.py`). Accepted: that a
 slug exists can be learnt (its status page, the 401, the slash redirect, timing); slugs are not secret.
 
 **Look for**: a middleware or decorator that answers before the tenant middleware, or adds a header to one 404 only;
@@ -17,6 +18,8 @@ a view raising `Http404` with its own message; a 403 for non-members, which conf
 
 404, then 400, then 403 is safe because every member reads everything (ADR 0036): the 404 and 400 tell a member
 nothing reading would not. A refused change confirms, inside the organization only, that a monitor exists: accepted.
+An API key reads people only as membership ids, `email` null and in id order (`shown_email`, which needs the request in
+the serializer context); accepted: a lead or admin key can test an email by naming it as a contact.
 
 Where a later check would reveal the organization's people, the 403 comes first. Putting someone in a team checks the
 role before the email is looked up (`teams.services.add_team_member` calls `policy.require` before

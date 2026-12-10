@@ -3,13 +3,13 @@ name: pulse-tenancy
 description: Pulse's schema-per-organization model (ADRs 0026, 0033) - where a new model goes, entering a schema only through orgs.tenancy, membership ids stored across schemas without a foreign key, ids and keys outside the schema, identity and the template, and the tests each kind of change must add to prove one organization cannot see or change another's data, with a script that lists boundary problems. Use when a change adds a model or app, stores a membership or organization id, switches schema, runs raw SQL, or touches signup, routing or lookups ("shared or tenant app", "which schema", "isolation test", "another organization's data"). Not for writing a task, cache entry or Redis key (pulse-celery), nor a migration (pulse-data).
 metadata:
   sources: [config/settings.py, orgs/tenancy.py, orgs/lookup.py, orgs/members.py, orgs/template.py, backup/backup.py, tests/conftest.py, tests/orgs/test_every_route.py, tests/orgs/test_route_actions.py, docs/adr/0026-schema-per-tenant.md, docs/adr/0033-organization-identity-and-slug-lifecycle.md, apikeys/models.py]
-  verified-at: 4b6314430c9520fbcb218547dfc57ec537f83e19
+  verified-at: 49f82286c2c491da2355a63b2edcbb0b61f27416
 ---
 
 # Tenancy in Pulse
 
 One database: `public` holds the shared apps (`core`, `accounts`, `orgs`: users, organizations, memberships,
-invites); each organization has a schema `org_<id>` with the tenant apps (`monitors`, `teams`); `tenant_template` is
+invites); each organization has a schema `org_<id>` with the tenant apps (`monitors`, `teams`, `apikeys`); `tenant_template` is
 the schema every new organization is cloned from (ADR 0026).
 
 ## Before review
@@ -56,8 +56,11 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    connection is in. The exception: the contact services (`set_contact`, `create_monitor`) lock only the monitor
    row (ADR 0035, amendment 2026-12-10), so code that ends a membership locks the organization before any monitor. Code that ends a membership
    (none yet) must clear it as contact and delete its team rows in the same transaction (ADR 0026, amendment
-   2026-12-02). A new such column gets a checker next to `contact_problems()` and `team_member_problems()` in
-   `tests/conftest.py`, and a line in that amendment's SQL query.
+   2026-12-02). `ApiKey.created_by` is the third such column: nullable, written only by `apikeys.services.create_key`
+   with the caller's membership read again after the organization lock, and it may name a membership that has ended
+   (a key outlives its creator). A new such column gets a checker next to `contact_problems()`,
+   `team_member_problems()` and `api_key_creator_problems()` in `tests/conftest.py`, and a line in that amendment's
+   SQL query.
 3. **Reverse accessors from a shared model** (`membership.monitors`, `membership.team_memberships`) query whatever
    schema the connection is in: read them only inside that organization.
 4. **Enter a schema only through `orgs.tenancy`** (`in_schema`, `in_public`, `with org:`, `in_each_organization`) and
@@ -73,7 +76,7 @@ SQL constant the diff changes, grep for its name to find the calls in other file
 7. **Identity (ADR 0033).** The integer id stays in the database and in schema names; clients see `public_id` as
    `organization_id`, next to the slug. Slug, public id and schema name never change. Lookups by slug or public id
    live only in `orgs/lookup.py`: `routable` (URLs, active only), `slug_is_held` (signup), `find` (operators, any
-   state).
+   state), `serving` (the active organization of a schema, read fresh, for an API key's request).
 8. **The template must not be behind the code, nor hold migrations the code was not proven against, nor be half
    migrated** (`check_template`, reading `public.schema_releases` through `orgs.releases`: the code's release must be
    the template's `newest_release` or `base_release`); otherwise every signup is 503.
