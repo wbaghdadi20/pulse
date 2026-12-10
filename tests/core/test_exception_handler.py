@@ -1,6 +1,6 @@
 """Domain errors become HTTP answers in one place: core/exception_handler.py."""
 
-from core.errors import InvalidInputError, UnavailableError
+from core.errors import InvalidInputError, TooManyAttemptsError, UnavailableError
 from core.exception_handler import exception_handler
 
 
@@ -18,3 +18,28 @@ def test_unavailable_is_a_503_that_says_when_to_try_again():
     assert response.status_code == 503
     assert response.data == {"detail": "Try again shortly."}
     assert response.headers["Retry-After"] == "30"
+
+
+def test_too_many_attempts_is_a_429_that_says_when_to_try_again():
+    response = exception_handler(TooManyAttemptsError(42), {})
+
+    assert response is not None
+    assert response.status_code == 429
+    assert response.data == {
+        "detail": "Request was throttled. Expected available in 42 seconds."
+    }
+    assert response.headers["Retry-After"] == "42"
+
+
+def test_a_429_names_the_limit_it_reached_when_there_is_one():
+    response = exception_handler(
+        TooManyAttemptsError(42, limit="api_key_requests_per_minute"), {}
+    )
+
+    assert response is not None
+    assert response.status_code == 429
+    assert response.data == {
+        "detail": "Request was throttled. Expected available in 42 seconds.",
+        "limit": "api_key_requests_per_minute",
+    }
+    assert response.headers["Retry-After"] == "42"

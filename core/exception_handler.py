@@ -9,6 +9,7 @@ from core.errors import (
     ConflictError,
     ForbiddenError,
     InvalidInputError,
+    LimitReached,
     NotFoundError,
     TooManyAttemptsError,
     UnavailableError,
@@ -33,7 +34,12 @@ class Unavailable(exceptions.APIException):
 
 def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | None:
     """Map domain errors to HTTP errors in one place, then let DRF build the response."""
-    if isinstance(exc, NotFoundError):
+    # Added to the body DRF builds: a value it would turn into a string.
+    extra: dict[str, Any] = {}
+    if isinstance(exc, LimitReached):
+        extra = {"code": "limit_reached", "limit": exc.limit, "value": exc.value}
+        exc = Conflict(str(exc))
+    elif isinstance(exc, NotFoundError):
         exc = exceptions.NotFound(str(exc))
     elif isinstance(exc, ConflictError):
         exc = Conflict(str(exc))
@@ -49,10 +55,14 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
         # The shape of a serializer's 400: {"<field>": ["<message>"]}.
         exc = exceptions.ValidationError({exc.field: [str(exc)]})
     elif isinstance(exc, TooManyAttemptsError):
+        if exc.limit is not None:
+            extra = {"limit": exc.limit}
         exc = exceptions.Throttled(wait=exc.retry_after)
     elif isinstance(exc, UnavailableError):
         exc = Unavailable(str(exc), wait=exc.retry_after)
     response = drf_exception_handler(exc, context)
+    if response is not None:
+        response.data.update(extra)
     if response is not None and response.status_code == 404 and "view" in context:
         # DRF would add Allow from the view's methods: a non-member's 404 would then
         # differ from an unknown slug's, which has no view.
