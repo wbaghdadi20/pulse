@@ -3,7 +3,7 @@ name: pulse-security-review
 description: Independent security review of a Pulse change at one exact commit, separate from code review - every threat area of SECURITY.md checked or marked not applicable, the attacker's paths (anonymous, another organization's member, a member in no team, a worker message), what each answer reveals and the order of errors, with the tests that hold each property. Use when a diff touches tenancy, roles or object access, authentication or sessions, outbound requests, secrets, Redis or Celery, migrations, dependencies, compose, CI or backups, or when review-delta says DELTA+SECURITY ("security review", "can another organization see this", "does this leak"). Not for design, style or ordinary bugs (pulse-review).
 metadata:
   sources: [SECURITY.md, docs/adr/0015-ssrf-guard.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0030-sessions.md, docs/adr/0036-visibility-inside-an-organization.md, docs/adr/0040-invites-without-email.md, orgs/policy.py, orgs/middleware.py, orgs/worker.py, accounts/tokens.py, monitors/ssrf.py, monitors/clients.py, core/exception_handler.py, core/logs.py, tests/orgs/test_every_route.py, tests/orgs/test_response_contract.py]
-  verified-at: d1d336fb32543369da46939ef419f206b263063f
+  verified-at: 4b6314430c9520fbcb218547dfc57ec537f83e19
 ---
 
 # Pulse security review
