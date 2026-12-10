@@ -497,8 +497,9 @@ parameter, `OpenApiParameter(deprecated=True)` or `deprecate_fields`, and
 the release notes' _Deprecated_ section either way; then `make openapi`.
 
 Each use is logged at INFO, `deprecated operation used` or
-`deprecated parameter used`, with the route, the method, the caller's membership
-id and the parameter; the organization is on every line. Their count over a
+`deprecated parameter used`, with the route, the method, a person's membership
+id or an API key's id and prefix (never the key), and the parameter; the
+organization is on every line. Their count over a
 release decides the sunset. A deprecated field in an answer cannot be counted: Pulse cannot tell whether a
 client reads it.
 

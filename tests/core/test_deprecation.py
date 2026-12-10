@@ -15,7 +15,7 @@ from accounts.models import User
 from core.deprecation import ATTRIBUTE, Deprecation, deprecated, deprecated_parameters
 from monitors.views import MonitorDetailView
 from orgs.views import MyOrganizationsView
-from tests.conftest import membership_of, token_for
+from tests.conftest import client_with_key, create_api_key, membership_of, token_for
 from tests.orgs.test_response_contract import caller, comparable
 
 pytestmark = pytest.mark.django_db
@@ -218,6 +218,21 @@ def test_each_use_is_logged_with_its_route_and_member(
         "message": "deprecated operation used",
     }
     assert use_lines(caplog) == [line, line]
+
+
+def test_a_use_with_an_api_key_names_the_key_never_its_secret(
+    monitor, monitor_get_deprecated, caplog
+):
+    stored, secret = create_api_key("member")
+    caplog.set_level("INFO", logger="core.deprecation")
+
+    response = client_with_key(secret).get(f"/monitors/{monitor.pk}/")
+
+    assert response.status_code == 200
+    (line,) = [r for r in caplog.records if r.name == "core.deprecation"]
+    assert (line.api_key_id, line.api_key_prefix) == (stored.pk, stored.prefix)
+    assert line.__dict__.get("membership_id") is None
+    assert secret not in repr(line.__dict__)
 
 
 def test_a_caller_without_a_valid_token_is_not_counted(

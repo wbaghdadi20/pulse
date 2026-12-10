@@ -87,7 +87,8 @@ def deprecated_parameters[F: Callable[..., Any]](*names: str) -> Callable[[F], F
 
 
 def used(request: HttpRequest, *, parameter: str | None = None) -> None:
-    """One line per use. The organization is on every line of a request already."""
+    """One line per use. The organization, and an API key's id and prefix, are on
+    every line of a request already (core.logs.ContextFilter)."""
     match = request.resolver_match
     membership = getattr(getattr(request, "auth", None), "membership", None)
     log.info(
