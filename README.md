@@ -17,7 +17,10 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
 ## Prerequisites
 
 - [Git](https://git-scm.com/)
-- [Docker](https://docs.docker.com/get-docker/) with Docker Compose v2 (`docker compose version`)
+- [Docker](https://docs.docker.com/get-docker/) Engine 25 or later with Docker Compose v2 (`docker version`,
+  `docker compose version`). Older engines ignore the health checks' `start_interval`, so `up --wait` takes longer.
+  A production host needs Engine 28.3.3 or later: on older engines, other machines can reach the ports Pulse
+  publishes on the host's loopback (_Behind a TLS proxy_)
 - Python 3 (only to generate a secret key; the app itself runs in Docker)
 - `make`, optional: shortcuts for the commands below (_Everyday commands_)
 
@@ -181,18 +184,27 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
 
 | Service    | Description           | URL / port on your machine                 |
 | ---------- | --------------------- | ------------------------------------------ |
-| `api`      | Django app            | http://localhost:8100                      |
+| `api`      | Django app            | http://localhost:8100 (bound to 127.0.0.1 only) |
 | `postgres` | PostgreSQL 16         | `localhost:5433` (bound to 127.0.0.1 only) |
-| `flaky`    | test target (FastAPI) | http://localhost:8200                      |
-| `redis`    | Celery's queue (db 0), status page cache, check locks and rate limit counters (db 1) | not published |
+| `flaky`    | test target (FastAPI); profile `demo`, development only | http://localhost:8200 |
+| `redis`    | Celery's queue (db 0), status page cache, check locks and rate limit counters (db 1); kept in the `redisdata` volume | not published |
 | `worker`   | Celery worker: runs the scheduled checks and sends alerts | no port |
 | `beat`     | Celery beat: the clock that queues due checks every 10 s  | no port |
-| `catcher`  | alert inbox (FastAPI) | http://localhost:8400                      |
+| `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
 | `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
 
 Host ports 8100 / 8200 / 8400 / 5433 are used instead of 8000 / 5432 so Pulse can run
 alongside other local stacks. The `shop` target is a separate Compose project
 (`shop/compose.yaml`) on http://localhost:8300.
+
+`catcher` and `flaky` are in the Compose profile `demo`: they start only when it is
+asked for. `.env.example` asks for it (`COMPOSE_PROFILES=demo`), and so does every
+`make` target of the development stack, whatever `.env` says. A production `.env`
+never has it, so a production host neither builds nor starts them.
+
+Every Pulse service (`api`, `worker`, `beat`, `redis`, `postgres`, `backup`) has
+`restart: unless-stopped`: Docker starts it again after a crash or a reboot, and
+leaves it stopped after `docker compose stop` or `make down` (_Health and readiness_).
 
 ## Everyday commands
 
@@ -201,7 +213,7 @@ name, without the braces. `<...>` is something you fill in.
 
 | Command                                              | What it does                                     |
 | ---------------------------------------------------- | ------------------------------------------------ |
-| `docker compose up --build -d --wait`                | Build and start everything in the background     |
+| `docker compose up --build -d --wait --wait-timeout 180` | Build and start everything in the background, and return once every service is healthy; fail if one is not within 180 s |
 | `docker compose ps`                                  | Show running services and their health           |
 | `docker compose logs -f {api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run |
 | `docker compose exec {api\|worker\|beat} python manage.py <command>` | Run a Django management command inside a running container. The three run the same code, so any of them works |
@@ -229,8 +241,9 @@ the released images, and leave `shop` alone.
 
 | Shortcut | What it does |
 | --- | --- |
-| `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`. Needs `.env` (Quick start, steps 2 and 3) |
-| `make down` | Stops Pulse and `shop`. Database data is kept |
+| `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`, and waits up to 180 s for every service to be healthy. In development it starts `catcher` and `flaky` too (profile `demo`). Needs `.env` (Quick start, steps 2 and 3) |
+| `make down` | Stops Pulse and `shop`. Database and Redis data are kept |
+| `make deploy-check` | On a production host, after editing `.env` and before `make up`: Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
 | `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none. Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
 | `make migrate-orgs-back TO=0005` | With every process stopped (`make down` first), `manage.py migrate orgs <TO>` in a one-off `api` container: undoes the migrations of `orgs` after `TO`. Only for going back to before schemas were named after ids (_Troubleshooting_). Undo: `make up` |
@@ -2077,10 +2090,30 @@ paused container, 4 s for a stopped one (the name lookup is slow to fail), 8 s
 with both stopped. The reason for a failure is in the log, with its traceback and
 the request id, and not in the response: `/ready` is public.
 
+Each Pulse container has a Docker health check, shown in `docker compose ps` and
+waited for by `up --wait` and `depends_on`
+([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)):
+
+| Service | Probe | Unhealthy means |
+| --- | --- | --- |
+| `api` | `GET http://localhost:8000/health` every 30 s | gunicorn does not answer. It stays healthy while Postgres is down (measured: 2 minutes, `/ready` 503 meanwhile) |
+| `worker` | `celery inspect ping` to its own node, through Redis, every 60 s | this worker does not answer within 10 s, or Redis is down |
+| `beat` | the newest of `/tmp/celerybeat-schedule*` is under 300 s old, every 60 s | beat's loop stopped. Celery writes the schedule at least every 180 s whether or not its sends reach Redis, so a healthy beat does not mean checks are queued. The schedule is SQLite in WAL mode: the writes land in `celerybeat-schedule-wal`, and the main file can stay old |
+| `redis` | `redis-cli ping` | Redis does not answer |
+| `postgres` | `pg_isready` | Postgres does not accept connections |
+| `backup` | `backup.py health` | the last dump failed, or the schedule stopped (_Backups_) |
+
+**A health check restarts nothing.** Docker restarts a container whose process
+exits (`restart: unless-stopped`), never one that is only unhealthy: an api that
+hangs without exiting stays up, shown `unhealthy`. Each probe of `api` is one
+request line in its log, 2,880 a day.
+
 ### Pulse watches itself
 
-`api` is in `PULSE_ALLOWED_PRIVATE_HOSTS` and in `DJANGO_ALLOWED_HOSTS`
-(`.env.example`), so a monitor can point at Pulse's own readiness:
+In development, `api` is in `PULSE_ALLOWED_PRIVATE_HOSTS` and in
+`DJANGO_ALLOWED_HOSTS` (`.env.example`), so a monitor can point at Pulse's own
+readiness. The production template leaves both without it: the allow-list is shared
+by every organization. In development:
 
 ```bash
 curl -X POST localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" \
@@ -2350,11 +2383,21 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |
 | `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
 | `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login`, `/token/refresh` or `/reauth`. 60–86400, default `900`. The session itself lasts 30 days, fixed. A session used within this time is spared by the limit of 10 sessions a person (up to 20). |
-| `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api`). Default: none. |
+| `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api` in development). Default: none. Empty in production (`.env.production.example`): every organization shares this list, so a client could probe whatever is on it ([SECURITY.md](SECURITY.md), _3_). |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
 | `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together. 1–60, default `5`. |
 | `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE` | Wrong passwords a minute on `/login` for one email, from every address together, and on `/reauth` for one session. Over it, even the right password waits for the next minute. 1–60, default `10`. |
-| `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. |
+| `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. `1` behind one TLS proxy; `2` with a load balancer or CDN in front of that proxy (_Behind a TLS proxy_). |
+| `PULSE_HTTPS`          | `true` only behind a TLS proxy that sets `X-Forwarded-Proto` (_Behind a TLS proxy_): plain HTTP is then redirected to HTTPS, except `/health` and `/ready`, and answers carry HSTS. Default `false`. |
+| `PULSE_HSTS_SECONDS`   | With `PULSE_HTTPS`, seconds browsers keep to HTTPS for this host once they saw it. 0–63,072,000, default `31536000` (a year); `0` sends no HSTS. Without `includeSubDomains` or `preload` ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)). |
+| `COMPOSE_PROFILES`     | Read by Docker Compose, not Pulse. `demo` (in `.env.example`) also starts `catcher` and `flaky`. Never on a production host. |
+
+A production host starts from `.env.production.example` instead
+(`cp .env.production.example .env`): the same variables, with `DEBUG` off, an empty
+private-host allow-list, `PULSE_HTTPS=true`, one proxy, and the secrets and
+`PULSE_WEBHOOK_URL` blank. Until each blank one is set, `api`, `worker` and `beat`
+stop at start, naming it. `make deploy-check` then says whether `.env` is fit for
+production.
 
 Parsing is done by the typed readers in `config/env.py` (`env_str`, `env_bool`,
 `env_int`, `env_list`): a blank value counts as unset, a boolean accepts only
@@ -2363,12 +2406,120 @@ variable's name. `tests/config/` covers them with Hypothesis. A value that parse
 but is outside the range in the table stops `api`, `worker` and `beat` as they
 start, with its `pulse.E0xx` line (_Troubleshooting_).
 
+## Behind a TLS proxy
+
+Pulse never ends TLS itself. On a production host a proxy in front of it does
+(which one is the host's choice; none is shipped), and `PULSE_HTTPS=true` tells
+Pulse to trust it ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)).
+
+What the proxy must do:
+
+- end TLS for Pulse's host name, and answer plain HTTP on port 80 with a redirect to HTTPS;
+- pass the `Host` header as the client sent it;
+- set `X-Forwarded-Proto` to `https`, replacing any the client sent;
+- add the client's address to `X-Forwarded-For`;
+- reach the api at `127.0.0.1:8100` from the host, or at `api:8000` from a container on
+  Pulse's own network, `pulse_default`. The api is published on the host's loopback only.
+
+Only the proxy may reach the api. With `PULSE_HTTPS=true` Pulse believes the
+`X-Forwarded-Proto` it receives, and with `PULSE_NUM_PROXIES` above 0 the
+`X-Forwarded-For`. So whoever else reaches gunicorn directly can claim HTTPS, and any
+client address, which escapes the rate limits per address (SECURITY.md, _4_). Three
+things keep it that way on a production host:
+
+- Never publish the api on another address.
+- Docker Engine 28.3.3 or later (`docker version --format '{{.Server.Version}}'`).
+  Before 28.0.0, machines on the same network segment as the host (behind the same
+  switch) can reach ports published on `127.0.0.1`
+  ([Docker's note](https://docs.docker.com/engine/network/port-publishing/)). From
+  28.2.0 to 28.3.2, a firewalld reload opens them again
+  ([CVE-2025-54388](https://github.com/advisories/GHSA-x4rx-4gw3-53p4)). On an older
+  engine that cannot be upgraded yet, drop packets to the loopback that arrive on any
+  other interface. Typed on the host as root:
+  `iptables -t raw -I PREROUTING ! -i lo -d 127.0.0.0/8 -j DROP` (`-t raw`: before
+  Docker's rules; `-I`: first in the chain; `! -i lo`: not from the host itself;
+  `-d 127.0.0.0/8`: to a loopback address). Check: `iptables -t raw -S PREROUTING`
+  prints `-A PREROUTING -d 127.0.0.0/8 ! -i lo -j DROP`. Undo: the same line with `-D`
+  in place of `-I`. It lasts until the next reboot unless the host's firewall tool saves
+  it; upgrading is the lasting fix. The rule and its undo were tried in a container's own
+  network, not on a host with an older engine.
+- Nothing but the proxy joins Pulse's networks. A proxy in a container joins
+  `pulse_default`. `pulse-targets`, which `api` and `worker` also join, is for
+  monitored containers on private addresses (_Networking_). A production host monitors
+  none (its `PULSE_ALLOWED_PRIVATE_HOSTS` is empty), so nothing else joins it there:
+  every container on it reaches `api:8000`.
+
+What `PULSE_HTTPS=true` does in Pulse: a request that did not come through HTTPS
+(no `X-Forwarded-Proto: https`) is answered `301` to the same URL in `https://`,
+before anything else, except `/health` and `/ready`, which Docker's health check and
+monitors call directly over HTTP. Answers over HTTPS carry
+`Strict-Transport-Security: max-age=<PULSE_HSTS_SECONDS>`, the links Pulse builds
+(pagination's `next` and `previous`) start with `https://`, and the CSRF cookie is
+sent over HTTPS only.
+
+The first time, on the production host, in the repository's root folder:
+
+1. In `.env`: `PULSE_HTTPS=true`, `PULSE_HSTS_SECONDS=3600` (an hour, while you
+   check), `PULSE_NUM_PROXIES=1` (`2` with a load balancer or CDN in front of the
+   proxy), and the host name in `DJANGO_ALLOWED_HOSTS`, next to `localhost`
+   (`DJANGO_ALLOWED_HOSTS=pulse.example.com,localhost`).
+   **Undo: `PULSE_HTTPS=false` in `.env`, then `make up`.**
+2. `make deploy-check`: prints `System check identified no issues (2 silenced).`
+3. `make up`. **Undo: as in step 1.**
+4. The checks below. Then `PULSE_HSTS_SECONDS=31536000` in `.env`, and `make up`.
+   **Undo: set it back and `make up`; a browser that saw the longer value keeps to
+   HTTPS until it runs out.** That is why it starts at an hour: HSTS cannot be taken
+   back from browsers that saw it.
+
+The checks, typed on the production host, with your host name in place of
+`pulse.example.com` and an organization's slug in place of `acme`. They talk to the
+api directly and send what the proxy would:
+
+```bash
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: pulse.example.com' http://localhost:8100/t/acme/status
+curl -sI -H 'Host: pulse.example.com' -H 'X-Forwarded-Proto: https' http://localhost:8100/health | grep -i strict-transport-security
+```
+
+The first prints `301 https://pulse.example.com/t/acme/status`: Pulse redirects what
+did not come through HTTPS. The second prints
+`Strict-Transport-Security: max-age=3600` (the value of `PULSE_HSTS_SECONDS`).
+
+Then the same through the proxy, from any machine:
+
+```bash
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://pulse.example.com/t/acme/status
+curl -sI https://pulse.example.com/health | grep -i strict-transport-security
+curl -s -H "Authorization: Bearer $TOKEN" 'https://pulse.example.com/t/acme/monitors/?limit=1' | python3 -c 'import json, sys; print(json.load(sys.stdin)["next"])'
+```
+
+The first prints `301 https://pulse.example.com/t/acme/status` (from the proxy or
+from Pulse). The second prints the HSTS line. The third, with an access token
+(`TOKEN`, from `/login`) of a member of an organization with two monitors or more,
+prints a `next` link that starts with `https://`. An `http://` link there means the
+proxy does not send `X-Forwarded-Proto`.
+
 ## Troubleshooting
 
 - **`port is already allocated`**: another program (often another Compose stack) is using
   8100 or 5433. Stop it, or change the host port in `compose.yaml`.
 - **The app container keeps restarting or exits**: check `docker compose logs api`.
   A `KeyError` means a variable is missing from `.env`.
+- **`up --wait` fails with `container pulse-api-1 is unhealthy`** (or `worker`, `beat`),
+  within seconds, and `docker compose ps` shows it `Restarting`: the process exits at
+  start and Docker starts it again, in a loop (`restart: unless-stopped`). Measured
+  with `PULSE_FAIL_THRESHOLD=8`: `up -d --wait` exited with 1 after 8 s. The reason is
+  in `docker compose logs api`, on every try: a `(pulse.E0nn)` line for a setting out
+  of its bounds, or `<NAME> is not set` for a missing one. Fix `.env` and run the same
+  `up` again.
+- **`PULSE_WEBHOOK_URL is not set`**: the alert receiver has no default since 0.2.0.
+  In development, copy `PULSE_WEBHOOK_URL=http://catcher:8000/webhook` from
+  `.env.example` into `.env`; in production, set your receiver's URL.
+- **Behind the proxy, every page redirects to itself until the browser gives up**
+  (`ERR_TOO_MANY_REDIRECTS`): `PULSE_HTTPS` is `true` but the proxy does not send
+  `X-Forwarded-Proto: https`, so Pulse sees plain HTTP every time. Make the proxy set
+  it (_Behind a TLS proxy_), or set `PULSE_HTTPS=false` and `make up` until it does.
+- **`https://localhost/...` after a redirect, in development**: `PULSE_HTTPS=true` in a
+  development `.env`. It belongs behind a TLS proxy only: set it to `false` and `make up`.
 - **`migrate` fails after pulling D8** (`InconsistentMigrationHistory`, or
   `column "owner_id" ... contains null values`): the user model changed and
   monitors now need an owner, so a database from before D8 cannot be migrated.
@@ -2650,24 +2801,35 @@ under its own name and `latest` does not move.
 ### Running one
 
 `compose.release.yaml` replaces the `build:` of `api`, `worker` and `beat` with the
-published image. `catcher` and `flaky` are test tools, not part of a release, and
-are still built locally, as `backup` is, from `backup/` in the same checkout:
-`--build` builds those three again from it, and never `api`, `worker` or `beat`.
+published image. `backup` is still built locally, from `backup/` in the same
+checkout: `--build` builds it again from there, and never `api`, `worker` or `beat`.
+`catcher` and `flaky` are test tools in the `demo` profile, which a production `.env`
+does not have: they are neither built nor started.
 So the checkout is the tag `PULSE_VERSION` names (`git checkout v0.2.0`), or newer.
 `PULSE_VERSION` can be in `.env` instead of exported; there the make targets that
 run Pulse and restore it see it too, from any shell, and use these same files
 (_Shortcuts_).
 
+A production host's `.env` starts from the production template
+(`cp .env.production.example .env`, then every blank value filled in, and
+`PULSE_VERSION` set to the tag), and Pulse is reached through a TLS proxy (_Behind
+a TLS proxy_). Always name the files with `-f`, as below, or use `make` with
+`PULSE_VERSION` set: a bare `docker compose up` merges `compose.override.yaml`, the
+development build under `runserver`.
+
 ```bash
 export PULSE_VERSION=v0.2.0   # the version to run
 docker compose -f compose.yaml -f compose.release.yaml pull api worker beat
+docker compose -f compose.yaml -f compose.release.yaml run --rm --no-deps api python manage.py check --deploy --fail-level WARNING
 docker compose -f compose.yaml -f compose.release.yaml run --rm api python manage.py migrate_all --preflight
-docker compose -f compose.yaml -f compose.release.yaml up -d --build --wait
+docker compose -f compose.yaml -f compose.release.yaml up -d --build --wait --wait-timeout 180
 docker compose -f compose.yaml -f compose.release.yaml exec api python manage.py migrate_all
 docker compose -f compose.yaml -f compose.release.yaml images api   # which version is running
 ```
 
-The third line is the preflight (`make preflight` does the same with
+The third line is Django's deployment checklist (`make deploy-check` with
+`PULSE_VERSION` set): it prints `System check identified no issues (2 silenced).`
+when `.env` is fit for production, and changes nothing. The fourth is the preflight (`make preflight` does the same with
 `PULSE_VERSION` set): `run --rm` starts a one-off container of the new image, while the
 running version stays up, and removes it afterwards. It migrates nothing. It
 lists every monitor of every organization that a migration of the new version
@@ -2902,6 +3064,28 @@ have no `sid` and answer 401. A `.env` copied from an older `.env.example` sets
 `PULSE_JWT_TTL_SECONDS=3600`; set it to `900`, or delete the line, for access
 tokens of 15 minutes.
 
+Upgrading to v0.2.0 from a host set up before the production defaults
+([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)):
+
+- `.env` needs `PULSE_WEBHOOK_URL`, your alert receiver: without it nothing starts.
+  Compare `.env` with `.env.production.example` for the other new lines
+  (`PULSE_HTTPS`, `PULSE_HSTS_SECONDS`).
+- Redis moves to the named volume `redisdata`. The first `up` starts it empty: the
+  alerts queued or retrying at that moment stay `pending`. Upgrade with no incident
+  open, or look at pending alerts afterwards.
+- The api answers on `127.0.0.1:8100` only. Anything that reached it from another
+  machine goes through the TLS proxy now (_Behind a TLS proxy_).
+- `catcher` and `flaky` from before keep running, outside the `demo` profile. Remove
+  them once, on the host, in the repository's root folder:
+
+  ```bash
+  docker compose -f compose.yaml -f compose.release.yaml --profile demo rm --stop --force catcher flaky
+  ```
+
+  `--profile demo` lets Compose see the two services, `rm --stop --force` stops and
+  removes their containers without asking. Nothing else is touched. Undo: none
+  needed; a production host does not run them.
+
 ## Development
 
 Install the git hooks once after cloning (requires [pre-commit](https://pre-commit.com/)):
@@ -3002,7 +3186,23 @@ Postgres and Redis run as service containers. The steps run on the runner itself
 where those are on `localhost` and not under their Compose names; the workflow sets
 `POSTGRES_HOST`, `CELERY_BROKER_URL` and `PULSE_REDIS_URL` accordingly. A second
 job runs the catcher's tests, and a third the backup service's, in its own image
-against a Postgres service container. GitHub enforces no check: `main` has no branch
+against a Postgres service container.
+
+A fourth job, `compose`, runs the production stack as a host does
+([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)):
+`docker compose -f compose.yaml` with an `.env` made from `.env.production.example`
+and secrets generated for the run, never printed.
+
+| Step | Checks |
+| --- | --- |
+| Only Pulse's services | the template starts `api backup beat postgres redis worker`, no `catcher` or `flaky` |
+| Starts healthy | `up -d --build --wait --wait-timeout 300` |
+| Deploy checks | `manage.py check --deploy --fail-level WARNING` in `api` |
+| HTTPS behind the proxy | with `Host` and `X-Forwarded-Proto` sent by hand: plain HTTP answers `301` to `https://`, HTTPS answers carry `Strict-Transport-Security: max-age=31536000`, `/health` and `/ready` answer 200 over HTTP |
+| A stopped process comes back | `kill -TERM 1` in `worker`, `beat`, then `api`: each is started again and healthy |
+| Redis keeps its data | a key survives `kill redis`, then `down` and `up` |
+
+GitHub enforces no check: `main` has no branch
 protection, which GitHub offers a private repository only on a paid plan. A pull
 request is merged only when `ci` is green on its head, by the project's rule
 ([AGENTS.md](AGENTS.md), _Git and pull requests_), and nothing stops a merge that breaks it.

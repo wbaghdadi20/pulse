@@ -127,9 +127,10 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    It starts Redis (and Postgres) if they are not running, and leaves `api`,
    `worker` and `beat` stopped. A release from before backups (in `PULSE_VERSION`
    after A0) has no `flush_redis`: run this step alone with a release that has it,
-   `make restore-clear-redis PULSE_VERSION=<that release>`. The
-   development stack's Redis keeps nothing once A1 removed its container; a Redis
-   that keeps its data, as in production, still holds all of it here.
+   `make restore-clear-redis PULSE_VERSION=<that release>`. Redis keeps
+   its data in the `redisdata` volume in every stack, development included
+   ([ADR 0042](adr/0042-production-defaults-on-one-compose-host.md)): A1 removed its
+   container, not the volume, so it still holds all of it here.
    Undo: none, and none needed: what it removes belongs to after the dump. After
    A5's undo, the tasks queued before A1 are gone too: an alert whose delivery was
    queued stays `pending`, since nothing sends pending alerts again yet.

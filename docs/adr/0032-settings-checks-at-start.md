@@ -126,3 +126,10 @@ which runs only the checks tagged `pulse_settings`.**
   ```bash
   docker compose exec api python manage.py shell -c "import logging, timeit; logging.disable(); from core.startup import check_settings_at_start; print(timeit.timeit(check_settings_at_start, number=1000))"
   ```
+
+## Amended 2026-12-10: restart policies ([ADR 0042](0042-production-defaults-on-one-compose-host.md))
+
+`api`, `worker` and `beat` now have `restart: unless-stopped`. A setting out of its bounds no longer leaves the
+container `Exited`: Docker starts it again and it exits again, with the same message each time, until `.env` is
+fixed. `up --wait` fails as soon as Compose sees the container unhealthy (measured: 8 s with
+`PULSE_FAIL_THRESHOLD=8`). The checks themselves are unchanged.

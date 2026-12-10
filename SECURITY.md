@@ -438,9 +438,10 @@ How it decides:
 2. Every address is judged. It is forbidden if it is private, loopback,
    link-local, reserved or multicast (the ticket's five), or not globally routable.
 3. If any address is forbidden, the host is refused, unless its name is in
-   `PULSE_ALLOWED_PRIVATE_HOSTS` (`flaky,shop`, and since D9 `api`, so Pulse can
-   monitor its own `/ready`). That list comes from the environment; nothing in
-   the API can add to it.
+   `PULSE_ALLOWED_PRIVATE_HOSTS` (in development `flaky,shop`, and since D9 `api`,
+   so Pulse can monitor its own `/ready`; empty in `.env.production.example`, since
+   every organization shares the list). That list comes from the environment;
+   nothing in the API can add to it.
 4. The check connects to the address that was judged, not to the name, so a
    second DNS answer cannot differ from the first (DNS rebinding). The name still
    goes in the `Host` header and the TLS handshake.
@@ -499,7 +500,10 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   login never reaches the password check.
 - `X-Forwarded-For` is ignored unless `PULSE_NUM_PROXIES` says a proxy is in front.
   DRF's default believes the header, which lets a client claim a new address on
-  every request.
+  every request. Believing it is safe only when nothing but the proxy reaches the
+  api: `compose.yaml` publishes it on the host's loopback (`127.0.0.1:8100`), which
+  holds only on Docker Engine 28.3.3 or later, and nothing but the proxy may join
+  Pulse's networks (README, _Behind a TLS proxy_).
 - `/health`, `/ready` and `/t/<slug>/status` are not limited.
 
 After:
@@ -1000,7 +1004,9 @@ its integer id or its schema name.
 
 `.github/workflows/ci.yml` contains values named like secrets
 (`DJANGO_SECRET_KEY: ci-only-not-a-secret`). They configure a database and a
-Redis that exist for one run. The release logs in to ghcr.io with the workflow's
+Redis that exist for one run. Its `compose` job makes an `.env` from
+`.env.production.example` with secrets generated for the run, and never prints it
+or `docker compose config`, which would. The release logs in to ghcr.io with the workflow's
 own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
 
 ### In a monitor's URL
@@ -1110,7 +1116,8 @@ A restore must not hand an organization's data or access to someone else
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve; the body is judged before the role, so a member whose role refuses the change learns it too, from a `POST` or a `PATCH` |
 | An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go |
-| `api` is allow-listed, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. See [ADR 0015](docs/adr/0015-ssrf-guard.md) |
+| The allow-list is shared by every organization | a host on it can be probed by any organization's members; per-organization grants are not built. Production leaves it empty (`.env.production.example`) |
+| `api` is allow-listed in development, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. See [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | The API's docs are public | anyone can list every route, its fields and its errors, as the repository already shows; building the schema costs CPU, bounded by the rate limit ([ADR 0028](docs/adr/0028-api-documentation.md)) |
 | `/ready` is public | anyone can learn that Postgres or Redis is down, and each call opens a connection to both. The reason for a failure is logged, not returned |
 | A caller chooses its own request id | two requests can share one, and a caller can make its lines look like part of another request's. Only ids of 1 to 64 characters from `[A-Za-z0-9._-]` are accepted |
@@ -1118,6 +1125,9 @@ A restore must not hand an organization's data or access to someone else
 | Limits are per address, and wrong passwords per email and per session | users behind one NAT share a count; an attacker with many addresses gets many counts on the API, but 10 wrong passwords a minute at `/login` on any one email, plus 10 a minute at `/reauth` on each session they hold |
 | No lockout per account | see below |
 | The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
+| HTTPS is the proxy's job | with `PULSE_HTTPS` on, Pulse believes `X-Forwarded-Proto`, and with `PULSE_NUM_PROXIES` above 0, `X-Forwarded-For`, from whoever reaches the api. Only the proxy should: the api is published on the host's loopback (`127.0.0.1:8100`). A different publish, any container on `pulse_default` or `pulse-targets` other than the proxy and Pulse's own, or a machine on the host's network segment while Docker Engine is older than 28.3.3 (before 28.0.0 by design; 28.2.0 to 28.3.2 after a firewalld reload, CVE-2025-54388) can claim HTTPS and any client address, and so escape the rate limits per address. The README, _Behind a TLS proxy_, gives the engine floor and a firewall rule for older engines ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)) |
+| HSTS without `includeSubDomains` or `preload` | a first visit over plain HTTP to another subdomain is not covered, and Pulse is not on browsers' preload list. Both wait for Pulse's own host name ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md), _When to revisit_) |
+| Redis keeps its queue on disk | the `redisdata` volume holds queued and retrying tasks (ids, not data), the locks and the cache, which holds public status pages; whoever reads the host's volumes reads them, as `pgdata` is read |
 | Dumps are not encrypted by Pulse | whoever reads the `backups` volume, or the copy kept elsewhere, reads every organization's data and password hashes; encryption at rest is the storage's job |
 | A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed: up to one interval longer, since the newest dump at least that old is kept |
 | A dump is accepted by its name, `<POSTGRES_DB>-<time>.dump` | a dump of another stack with the same `POSTGRES_DB` brought in with `make backup-import` would be restored, with that stack's data and accounts; `make restore-check` names its organizations first (ADR 0029, amended 2026-12-01) |
