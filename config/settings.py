@@ -222,6 +222,11 @@ PULSE_AUTH_RATE_LIMIT_PER_MINUTE = env_int(
 PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE = env_int(
     "PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE", default=10
 )
+# Well-formed API keys that are no usable key, per minute from one client address;
+# over it, every key from there is refused before its lookup.
+PULSE_WRONG_KEY_LIMIT_PER_MINUTE = env_int(
+    "PULSE_WRONG_KEY_LIMIT_PER_MINUTE", default=10
+)
 # How many proxies in front of Pulse add to X-Forwarded-For. 0: the header is
 # ignored and the connection's own address identifies the client. DRF's default
 # believes the header, which lets a client pick a new identity per request.
@@ -230,13 +235,17 @@ PULSE_NUM_PROXIES = env_int("PULSE_NUM_PROXIES", default=0)
 REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "core.exception_handler.exception_handler",
     # Closed by default: a view is public only by subclassing core.views.PublicAPIView.
-    "DEFAULT_AUTHENTICATION_CLASSES": ["accounts.authentication.JWTAuthentication"],
+    # An API key (pulse_key_...) under /t/<slug>/, or a person's access token.
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "apikeys.authentication.APIKeyAuthentication",
+        "accounts.authentication.JWTAuthentication",
+    ],
     # Inside /t/<slug>/, a valid token that is not a member there gets 404.
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
         "orgs.permissions.IsMember",
     ],
-    "DEFAULT_THROTTLE_CLASSES": ["core.throttling.RateLimitThrottle"],
+    "DEFAULT_THROTTLE_CLASSES": ["orgs.throttling.RequestThrottle"],
     # JSON only. The browsable API answered browsers in HTML, errors included, and
     # it cannot send a Bearer token anyway.
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],

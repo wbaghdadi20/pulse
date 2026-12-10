@@ -10,7 +10,7 @@ from typing import Any
 from django.core.signals import request_finished
 from django.http import HttpRequest, HttpResponse
 
-from .logs import organization, request_id
+from .logs import api_key, organization, request_id
 
 log = logging.getLogger(__name__)
 
@@ -54,9 +54,10 @@ class RequestIDMiddleware:
 def forget_request_id(**kwargs: Any) -> None:
     """This process serves the next request too. Not done when the middleware
     returns: Django logs its own line for a 4xx or 5xx after that. The
-    organization goes with it."""
+    organization and the API key go with it."""
     request_id.set(None)
     organization.set(None)
+    api_key.set(None)
 
 
 request_finished.connect(forget_request_id)
