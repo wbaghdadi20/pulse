@@ -10,7 +10,7 @@ import pytest
 from django.utils import timezone
 
 from accounts.models import User
-from monitors import clients, services, status_page, tasks
+from monitors import clients, incident_rules, services, status_page, tasks
 from monitors.incidents import Action
 from monitors.models import Alert, Check, CheckOutcome, Incident, Monitor
 from monitors.thresholds import Threshold, ThresholdSource, degraded_latency
@@ -333,7 +333,7 @@ def test_evaluating_says_what_each_rule_did(erp_login, fake_check):
     check(erp_login, fake_check, 3, **SLOW)
     Incident.objects.filter(monitor=erp_login).delete()
 
-    assert services.evaluate_incidents(erp_login) == {
+    assert incident_rules.evaluate_incidents(erp_login) == {
         Incident.Kind.AVAILABILITY: Action.NOTHING,
         Incident.Kind.LATENCY: Action.OPEN,
     }
@@ -364,7 +364,10 @@ def test_with_no_threshold_old_degraded_checks_open_nothing(monitor):
             latency_ms=1200,
         )
 
-    assert services.evaluate_incidents(monitor)[Incident.Kind.LATENCY] is Action.NOTHING
+    assert (
+        incident_rules.evaluate_incidents(monitor)[Incident.Kind.LATENCY]
+        is Action.NOTHING
+    )
     assert not Incident.objects.exists()
 
 
@@ -449,7 +452,7 @@ def test_one_opened_before_the_window_resolves_in_it_after_two_fast_checks(
 
 def test_one_opened_by_hand_in_the_window_waits_for_its_end(erp_login, fake_check):
     in_maintenance(erp_login)
-    planned = services.open_incident_for(
+    planned = incident_rules.open_incident_for(
         erp_login, cause="slow while we migrate", kind=Incident.Kind.LATENCY
     )
 

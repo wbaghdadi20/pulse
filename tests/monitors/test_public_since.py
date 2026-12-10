@@ -12,7 +12,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from accounts.models import User
-from monitors import services
+from monitors import incident_rules, services
 from monitors.models import Incident, Monitor
 from orgs.errors import RoleNotAllowed
 from orgs.models import Membership, Organization
@@ -31,11 +31,11 @@ def listed(client, monitor: Monitor) -> tuple[str, list[str]]:
 @pytest.mark.django_db
 def test_an_incident_opened_while_private_is_not_listed_once_published(api, anon):
     monitor = create_monitor()
-    private = services.open_incident_for(monitor, cause="typed while private")
-    services.resolve_incident(private)
+    private = incident_rules.open_incident_for(monitor, cause="typed while private")
+    incident_rules.resolve_incident(private)
 
     assert api.patch(f"/monitors/{monitor.pk}/", {"is_public": True}).status_code == 200
-    services.open_incident_for(monitor, cause="since published")
+    incident_rules.open_incident_for(monitor, cause="since published")
 
     assert listed(anon, monitor) == ("down", ["since published"])
 
@@ -43,7 +43,7 @@ def test_an_incident_opened_while_private_is_not_listed_once_published(api, anon
 @pytest.mark.django_db
 def test_one_opened_while_private_and_still_open_still_sets_the_state(api, anon):
     monitor = create_monitor()
-    services.open_incident_for(monitor, cause="typed while private")
+    incident_rules.open_incident_for(monitor, cause="typed while private")
 
     api.patch(f"/monitors/{monitor.pk}/", {"is_public": True})
 

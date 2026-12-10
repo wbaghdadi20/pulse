@@ -6,14 +6,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from monitors import retention, services
+from monitors import incident_rules, retention
 from monitors.incidents import Action
 from monitors.models import Check, Incident, Monitor
 from tests.conftest import create_monitor
 
 
 def availability(monitor: Monitor) -> Action:
-    return services.evaluate_incidents(monitor)[Incident.Kind.AVAILABILITY]
+    return incident_rules.evaluate_incidents(monitor)[Incident.Kind.AVAILABILITY]
 
 
 pytestmark = pytest.mark.django_db
@@ -103,7 +103,7 @@ def test_an_ok_threshold_above_the_days_kept_can_leave_the_incident_open(
     settings, daily
 ):
     settings.PULSE_OK_THRESHOLD = 8
-    services.open_incident_for(daily, cause="by hand")
+    incident_rules.open_incident_for(daily, cause="by hand")
     late = checks(daily, 8, outcome="up", newest_late=timedelta(minutes=45))
     hourly_job(last_run_before(late))
 
@@ -113,7 +113,7 @@ def test_an_ok_threshold_above_the_days_kept_can_leave_the_incident_open(
 
 def test_an_ok_threshold_equal_to_the_days_kept_resolves_it(settings, daily):
     settings.PULSE_OK_THRESHOLD = 7
-    services.open_incident_for(daily, cause="by hand")
+    incident_rules.open_incident_for(daily, cause="by hand")
     late = checks(daily, 7, outcome="up", newest_late=timedelta(hours=23))
     hourly_job(last_run_before(late))
 

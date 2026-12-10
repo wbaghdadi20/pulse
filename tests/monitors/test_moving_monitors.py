@@ -11,7 +11,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from accounts.models import User
-from monitors import services
+from monitors import incident_rules, services
 from monitors.models import Alert, Check, CheckHour, Incident, Monitor
 from orgs.models import Membership
 from teams.models import Team, TeamRole
@@ -85,9 +85,9 @@ def test_moving_keeps_every_check_hour_incident_and_alert(api, team, membership)
     CheckHour.objects.create(
         monitor=monitor, hour=hour, checks=60, failures=3, latency_buckets={"48": 60}
     )
-    resolved = services.open_incident_for(monitor, cause="earlier")
-    services.resolve_incident(resolved)
-    still_open = services.open_incident_for(monitor, cause="now")
+    resolved = incident_rules.open_incident_for(monitor, cause="earlier")
+    incident_rules.resolve_incident(resolved)
+    still_open = incident_rules.open_incident_for(monitor, cause="now")
     uptime = api.get(f"/monitors/{monitor.pk}/uptime/?days=90").json()
 
     def counts() -> dict[str, int]:
@@ -229,7 +229,7 @@ def test_moving_takes_the_same_queries_however_long_its_history(
         Check(monitor=monitor, outcome="up", latency_ms=10) for _ in range(count)
     )
     for _ in range(count):
-        services.resolve_incident(services.open_incident_for(monitor))
+        incident_rules.resolve_incident(incident_rules.open_incident_for(monitor))
 
     with django_assert_num_queries(11):
         assert move(admin, monitor, team.pk).status_code == 200
