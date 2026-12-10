@@ -550,7 +550,8 @@ together: `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE`, default 10. Wrong passwords o
 - An email without an account is counted and refused the same way, so the 429
   does not tell who has an account.
 - The counter's key is an HMAC of the email with `DJANGO_SECRET_KEY`: Redis holds
-  no email, and a guessed email cannot be confirmed against a copy of it.
+  no email, and a guessed email cannot be confirmed against a copy of it. It is
+  the key's only use (_Secrets_, _Rotating DJANGO_SECRET_KEY_).
 - **Slow down, never lock**: nothing outlives the minute, so the owner gets in a
   minute after the failures stop. As long as someone keeps failing on the email,
   every login on it waits, the owner's too; the owner's open sessions keep
@@ -975,6 +976,39 @@ and with an invalid one, set no cookie, run no inline script, load only files un
 `.example` hosts. Checked by hand in Chrome: no request leaves Pulse's origin on
 `/docs`.
 
+## Dependencies and images
+
+What runs in Pulse and builds it is pinned, watched and scanned
+([ADR 0043](docs/adr/0043-supply-chain-checks.md)):
+
+- **Pinned.** Every Python package by version (`requirements*.txt`), every base
+  image by tag and digest (`python:3.14-slim@sha256:...`), every GitHub Action by
+  commit with its version in a comment. `tests/test_supply_chain.py` fails on an
+  action or a base image pinned any other way.
+- **Watched.** Dependabot (`.github/dependabot.yml`) opens PRs for new versions of
+  the packages, the base images (daily), the compose images and the actions.
+  Non-security updates wait 7 days, so a hijacked release is usually pulled
+  before it is offered; Dependabot never runs a package's build code
+  (`insecure-external-code-execution: deny`). Its PRs run CI with the read-only
+  token and no secret, like any PR.
+- **Audited.** Every CI run, and every Monday, `pip-audit` checks both
+  requirements files against PyPI's and OSV's advisories; any known
+  vulnerability fails.
+- **Scanned.** The runtime image and the backup image (which holds every dump
+  and the database login) are scanned with Grype; a High or Critical with a fix
+  fails. The backup image installs Debian's security updates at build time, as
+  the official Postgres image lags them.
+- **Described.** Each released image carries an SPDX SBOM and SLSA provenance
+  (README, _Releases_).
+
+An exception is a review decision, never a quick fix: a dated entry in
+`.grype.yaml`, or a dated `--ignore-vuln` line in CI's audit step, each with a
+reason and a date at most 30 days ahead, after the ways back to green in
+DEBUGGING.md, _When a supply-chain check fails_. A test fails on a missing date, a
+past one or one more than 30 days ahead, and on a step made unable to fail
+(`continue-on-error`, `if:`, `||`); both files need a security review
+(`sensitive-paths.txt`).
+
 ## Secrets
 
 `.env` has never been committed. `git log -p --all | grep -iE "password|secret|token"`
@@ -1007,7 +1041,40 @@ its integer id or its schema name.
 Redis that exist for one run. Its `compose` job makes an `.env` from
 `.env.production.example` with secrets generated for the run, and never prints it
 or `docker compose config`, which would. The release logs in to ghcr.io with the workflow's
-own `GITHUB_TOKEN`, and only the publishing job has `packages: write`.
+own `GITHUB_TOKEN`, and only the publishing job has `packages: write`. Every
+action is pinned by commit, so a moved tag cannot run in that job.
+
+### Rotating DJANGO_SECRET_KEY
+
+`DJANGO_SECRET_KEY` keys one thing: the HMAC that names an email's
+wrong-password count in Redis (section 4). Nothing handed out or stored is signed
+with it: no sessions, messages or admin are installed, access tokens use
+`PULSE_JWT_SECRET`, refresh tokens and invite tokens are stored as hashes, alerts
+use `PULSE_WEBHOOK_SECRET`. So rotating it logs no one out and breaks no token,
+refresh token, invite or alert; the per-email counts start again, and each lives a
+minute. `tests/accounts/test_secret_key_rotation.py` holds both, and fails the day
+something new uses the key (then this section changes, with
+`SECRET_KEY_FALLBACKS`).
+
+| Key in `.env` | Protects | Changing it | Steps |
+| --- | --- | --- | --- |
+| `PULSE_JWT_SECRET` | access tokens' signature | every access token fails; refresh tokens keep working | section 8, _After a leaked `PULSE_JWT_SECRET`_ |
+| `DJANGO_SECRET_KEY` | the per-email wrong-password count's Redis key | the counts start again; nothing else | below |
+| `PULSE_WEBHOOK_SECRET` | alerts' `X-Pulse-Signature` | one secret, no overlap: the receiver at `PULSE_WEBHOOK_URL` rejects alerts signed with the new value until it has it, so change both together. In development the catcher (profile `demo`) gets the same `.env` value through compose, so `make up` changes both sides | change it in `.env`, then `make up` |
+
+When: after `.env` or the host leaks (then rotate all three, the JWT secret
+first), or by policy. On the host, in the checkout the stack runs from:
+
+1. Print a new key. Changes nothing:
+   `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`
+   (`secrets.token_urlsafe(50)`: 50 random bytes, about 67 characters).
+2. In `.env`, replace the value after `DJANGO_SECRET_KEY=` with it. It must
+   differ from `PULSE_JWT_SECRET`. Undo: put the old value back (nothing depends
+   on it, so another new key works as well).
+3. `make up` (for a release, `PULSE_VERSION=<tag> make up`): compose recreates
+   `api`, `worker` and `beat`, whose environment changed, and they read the new
+   key. It returns once every service passes its health check, and fails naming
+   the one that does not. Undo: step 2's undo, then `make up` again.
 
 ### In a monitor's URL
 
@@ -1131,6 +1198,12 @@ A restore must not hand an organization's data or access to someone else
 | Dumps are not encrypted by Pulse | whoever reads the `backups` volume, or the copy kept elsewhere, reads every organization's data and password hashes; encryption at rest is the storage's job |
 | A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed: up to one interval longer, since the newest dump at least that old is kept |
 | A dump is accepted by its name, `<POSTGRES_DB>-<time>.dump` | a dump of another stack with the same `POSTGRES_DB` brought in with `make backup-import` would be restored, with that stack's data and accounts; `make restore-check` names its organizations first (ADR 0029, amended 2026-12-01) |
+| The release's SBOM and provenance are not signed | they say what is in the image and how it was built, but anyone who can push to the package can replace them with the image; signing comes with the registry move or acksession's requirements ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
+| Only fixable High and Critical fail the image scan | a High with no fix yet, and everything Medium and below, ships; Dependabot's digest PRs bring fixes when the base image has them, a week after the new digest (sooner by hand) |
+| Some images are not scanned | the catcher, flaky and shop images (local targets), and the upstream Postgres and Redis images compose runs: on 2026-12-10 `postgres:16` had 35 High vulnerabilities fixed in Debian. Production Postgres and Redis are decided with the deployment artefact |
+| CI's service containers and the pre-commit hooks are pinned by tag | Dependabot does not update a workflow's service images; they run for one CI run. The hooks run on developers' machines |
+| The scanner itself is fetched by tag | `anchore/scan-action` is pinned by commit, but downloads Grype v0.122.1 from GitHub when it runs; a tampered release could pass an image falsely. It runs with a read-only token and no secret, never in the publishing job ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
+| Dependabot alerts and GitHub's refusal of unpinned actions are off | they are repository settings, the owner's; the tests and the weekly run hold the same rules without them |
 | GitHub enforces no check on `main` | a pull request with a red or unfinished `ci`, or with no review, can be merged; only the rule in [AGENTS.md](AGENTS.md), _Git and pull requests_, stops it. Branch protection needs a paid plan or a public repository ([ADR 0020](docs/adr/0020-ci-and-releases.md), amended 2026-12-07) |
 
 ## Account lockout

@@ -90,3 +90,12 @@ CI's "Image works" checks that ReDoc's bundle answers 404.
 
 When to revisit: ReDoc added back (drop the `--ignore`), or a sidecar release that
 ships each UI as its own package.
+
+## Amended 2026-12-10 (supply-chain checks)
+
+[ADR 0043](0043-supply-chain-checks.md): every `FROM` is now
+`python:3.14-slim@sha256:<multi-platform index digest>`, so the base image is
+pinned beyond the tag, and Dependabot opens a PR when the digest moves (checked
+daily, offered once the new digest is 7 days old).
+`requirements-dev.txt` gains pip-audit and its dependencies; the runtime image
+still installs `requirements.txt` only.

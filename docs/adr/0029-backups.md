@@ -444,3 +444,13 @@ sequences (counted in `pg_class`, against the 21 measured above), so a dump need
   which `make restore-tenant` does not bring back, and the restore would fail on
   the foreign key at commit. Bring back those accounts too, or empty the column
   for accounts the database lacks.
+
+## Amended 2026-12-10: supply-chain checks
+
+The backup image starts from `postgres:16@sha256:<digest>` and runs
+`apt-get upgrade` before installing Python: the official image lags Debian's
+security fixes (35 fixable High on 2026-12-10), and this image holds every dump
+and the database login. The upgrade may move the `postgresql-16` client to a
+newer minor; pg_dump only needs the server's major, which Dependabot never moves
+(its ignore rules). CI scans the image and fails on a fixable High or Critical
+([ADR 0043](0043-supply-chain-checks.md)).

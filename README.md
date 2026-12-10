@@ -2357,7 +2357,7 @@ All settings come from environment variables in `.env` (never committed).
 
 | Variable               | Description                                                           |
 | ---------------------- | --------------------------------------------------------------------- |
-| `DJANGO_SECRET_KEY`    | Secret used by Django for signing. Required.                          |
+| `DJANGO_SECRET_KEY`    | Keys the HMAC that names an email's wrong-password count in Redis; nothing else is signed with it. Required. Rotating it: [SECURITY.md](SECURITY.md), _Secrets_, _Rotating DJANGO_SECRET_KEY_. |
 | `DJANGO_DEBUG`         | `true` for local development, `false` otherwise. Defaults to `false`. |
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames Django will serve. Include `api` if Pulse monitors itself. |
 | `WEB_CONCURRENCY`      | gunicorn worker processes in `api`. Defaults to `2`.                  |
@@ -2746,6 +2746,27 @@ check that the tag is the API version the docs show; then the image is built and
 pushed to GitHub's registry as `ghcr.io/wbaghdadi20/pulse:<tag>` and `:latest`
 ([ADR 0020](docs/adr/0020-ci-and-releases.md)).
 
+Each published image carries an SPDX SBOM (every package in it, with its version)
+and SLSA provenance (the commit, the Dockerfile and the workflow that built it),
+stored next to it in the registry; they are not signed
+([ADR 0043](docs/adr/0043-supply-chain-checks.md)). To read them, from any shell
+with Docker:
+
+```bash
+docker login ghcr.io
+docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --format '{{ json .Provenance }}'
+```
+
+`docker login ghcr.io` asks for your GitHub user name and, as the password, a
+token with `read:packages`: the package is private. `imagetools inspect` reads
+the image's index from the registry without pulling it; `--format` picks one part
+of it, printed as JSON: `.SBOM` gives `{"SPDX": {...}}`, whose `packages` list
+holds Django and every other package, and `.Provenance` gives `{"SLSA": {...}}`,
+whose `buildDefinition` names the Dockerfile and the git commit. The registry also
+lists an `unknown/unknown` platform per tag: that entry holds these two documents,
+and `docker pull` ignores it.
+
 ### Cutting one
 
 1. On a branch, set the version in `config/settings.py`, without the `v`:
@@ -3121,6 +3142,21 @@ WhiteNoise serves at `/static/` (outside `/app`, which the development container
 mount over). Both run as the user `app`, not root (`docker compose exec api whoami`), and `api`, `worker` and
 `beat` are the same image started with different commands.
 
+Every base image is pinned by tag and digest
+(`FROM python:3.14-slim@sha256:...`; the backup image's `postgres:16`, compose's
+`postgres:16` and `redis:7` the same way), so CI and the release start from the
+same bytes. The digest is the multi-platform one, so an arm64 machine builds too.
+Dependabot opens a PR when it moves; to move it by hand, print the new one, on the
+host:
+
+```bash
+docker buildx imagetools inspect python:3.14-slim
+```
+
+and copy the `Digest:` line's `sha256:...` (the index, the first one printed, not
+a platform's) into every `FROM` that names the image, then build and test as for
+any PR ([ADR 0043](docs/adr/0043-supply-chain-checks.md)).
+
 When the stages were introduced (D9):
 
 | `docker images`                         | On disk | Compressed |
@@ -3160,16 +3196,22 @@ pip freeze            # copy the new lines into the file they belong to
 `requirements.txt` if the app imports it, `requirements-dev.txt` (which starts
 with `-r requirements.txt`) if only tests or tools do. The tests cannot notice a
 package on the wrong side, because they run with both installed; CI's last steps
-run the built image for that reason.
+run the built image for that reason. CI also audits both files for known
+vulnerabilities (pip-audit), so a new pin with an advisory fails its own PR.
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request and every push to `main`
-([ADR 0020](docs/adr/0020-ci-and-releases.md)). One job, in this order, stopping
-at the first failure:
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`,
+every Monday at 05:23 UTC on `main`, and on demand (_Actions_ tab, _CI_, _Run
+workflow_): new advisories arrive against pins that did not change
+([ADR 0020](docs/adr/0020-ci-and-releases.md),
+[ADR 0043](docs/adr/0043-supply-chain-checks.md)). GitHub e-mails a scheduled
+run's failure to whoever last changed its `cron` line. One job, in this order,
+stopping at the first failure:
 
 | Step                         | Runs                                                                 |
 | ---------------------------- | -------------------------------------------------------------------- |
+| Known vulnerabilities in the packages (pip-audit) | `pip-audit --strict --no-deps --disable-pip --progress-spinner off -r requirements.txt -r requirements-dev.txt`: fails on any known vulnerability in a pinned package. Both files by name: with `--disable-pip` the `-r` inside `requirements-dev.txt` is not followed |
 | Lint (ruff)                  | `ruff check .` and `ruff format --check .`                           |
 | Tenant boundaries (script)   | `python .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py`: fails on a foreign key across schemas, or a schema switch outside `orgs/tenancy.py` and `orgs/middleware.py` (tests and migrations included) without `# noqa: TID251` on one of its lines; prints SQL built in Python for review |
 | Migration rules (script)     | `python .claude/skills/pulse-data/scripts/check-migrations.py --all`: every migration of the root apps; the two released before their rule print as `known` |
@@ -3181,12 +3223,14 @@ at the first failure:
 | Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, sign up with an organization, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
 | A task sent from the command line runs (celery call) | `celery -A config call monitors.tasks.roll_up_checks` from a new container of the image, then wait up to 30 s for the worker's `rolled up` line with the printed task id |
 | Image refuses a bad setting (API, worker, beat) | the image's `CMD`, `celery -A config --quiet worker` and `celery -A config --quiet beat --schedule /tmp/celerybeat-schedule`, each with `PULSE_FAIL_THRESHOLD=8` and no network: each must exit non-zero with the `(pulse.E014)` line |
+| Image has no fixable high or critical vulnerability (grype) | `anchore/scan-action` runs Grype on `pulse:ci` with `.grype.yaml`: fails on a High or Critical that has a fix, printing the table. Last, so a new advisory does not hide whether the image works |
 
 Postgres and Redis run as service containers. The steps run on the runner itself,
 where those are on `localhost` and not under their Compose names; the workflow sets
 `POSTGRES_HOST`, `CELERY_BROKER_URL` and `PULSE_REDIS_URL` accordingly. A second
 job runs the catcher's tests, and a third the backup service's, in its own image
-against a Postgres service container.
+against a Postgres service container, then scans that image as above. When the
+audit or a scan fails: DEBUGGING.md, _When a supply-chain check fails_.
 
 A fourth job, `compose`, runs the production stack as a host does
 ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)):
@@ -3211,6 +3255,17 @@ request is merged only when `ci` is green on its head, by the project's rule
 issue (`BGERP-<number>`), unless it has the label `no-jira` (dependency bumps, pure
 chores). Like `ci`, its check `jira` is not enforced by GitHub. A pull request opened in
 the browser starts from `.github/pull_request_template.md`, which begins with that link.
+
+Every action in the workflows is pinned by commit, with its version in a comment
+(`actions/checkout@<40 hex> # v7.0.1`); `tests/test_supply_chain.py` fails on any
+other form. Dependabot (`.github/dependabot.yml`) opens PRs, labelled `no-jira`,
+for new versions of the Python packages (weekly, minor and patch together), the
+base images (daily, one PR per image across every Dockerfile), the compose images
+and the actions (weekly). Updates that are not security fixes wait 7 days. It
+never offers Python 3.15 or a new Postgres or Redis major (each a deliberate move:
+CI and the type checker, the data directory, Redis 8's licence), nor `ruff`, whose
+pin must equal the pre-commit hook's rev: bump both by hand. Its PRs carry its own
+description, not the template, and are merged like any other once `ci` is green.
 
 To reproduce a CI failure, read the failing step's log in the pull request's
 _Checks_ tab. When it passes locally and fails there, the difference is nearly
