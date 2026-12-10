@@ -102,6 +102,8 @@ MIDDLEWARE = [
     # Before anything that may query: it sets the schema.
     "orgs.middleware.TenantMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
+    # Reads the view the URL resolved to, so after the tenant middleware's urlconf.
+    "core.middleware.DeprecationMiddleware",
 ]
 
 # The tenant URLs, served under /t/<slug>/. Everything else is in the public ones.
