@@ -299,18 +299,25 @@ can be merged, and a version tag on `main` publishes that image.
 ```mermaid
 flowchart LR
     pr["<b>Pull request</b><br/>or push to main"]
-    ci["<b>CI</b><br/>[GitHub Actions: ci.yml]<br/>ruff, mypy, migrations check,<br/>API schema current,<br/>pytest with Postgres and Redis<br/>as service containers,<br/>build the image and run it"]
+    ci["<b>CI</b><br/>[GitHub Actions: ci.yml]<br/>pip-audit, ruff, mypy, migrations check,<br/>API schema current,<br/>pytest with Postgres and Redis<br/>as service containers,<br/>build the image and run it,<br/>Grype on the image and the backup image;<br/>also every Monday"]
     tag["<b>Tag vX.Y.Z</b><br/>on main"]
-    release["<b>Release</b><br/>[GitHub Actions: release.yml]<br/>CI again on the tagged commit,<br/>the tag is the API version,<br/>then build and push"]
+    release["<b>Release</b><br/>[GitHub Actions: release.yml]<br/>CI again on the tagged commit,<br/>the tag is the API version,<br/>then build and push<br/>with an SBOM and provenance"]
     registry[("<b>ghcr.io/wbaghdadi20/pulse</b><br/>[Container registry]<br/>:vX.Y.Z and :latest")]
     run["<b>compose.release.yaml</b><br/>api, worker and beat<br/>from a published version"]
 
+    dependabot["<b>Dependabot</b><br/>[GitHub]<br/>PRs for packages, base images,<br/>compose images and actions"]
+
+    dependabot -- "opens" --> pr
     pr --> ci
     ci -- "green: may be merged" --> tag
     tag --> release
     release -- "docker push" --> registry
     registry -- "docker pull" --> run
 ```
+
+Every action is pinned by commit and every base image by digest, so CI and the
+release start from the same bytes, and Dependabot moves them in reviewed PRs
+([ADR 0043](docs/adr/0043-supply-chain-checks.md)).
 
 The `Dockerfile` has two targets: `runtime`, the published one, with only what
 runs, and `dev`, with the test and lint tools and the whole repository, which
@@ -1786,10 +1793,11 @@ table after them lists every record.
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
 | [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner (amended 2026-12-10: the transfer of ownership to another admin, revoking the former owner's pending admin invites in its transaction) |
 | [0042](docs/adr/0042-production-defaults-on-one-compose-host.md) | Accepted, built: one Compose host as the production path until where Pulse runs is decided: `restart: unless-stopped`, health checks that gate `up --wait` and restart nothing, Redis kept with an append-only file in a named volume, HTTPS ended at a proxy with one switch (`PULSE_HTTPS`), HSTS without includeSubDomains or preload, the api on loopback, no email backend, the alert receiver required, catcher and flaky in the `demo` profile, a production env template and `make deploy-check` |
+| [0043](docs/adr/0043-supply-chain-checks.md) | Accepted, built: supply-chain checks: Dependabot for pip, Dockerfiles, compose images and actions; pip-audit and a Grype scan of the runtime and backup images in CI, weekly too; actions pinned by commit, base images by digest; SBOM and provenance on released images; rotating DJANGO_SECRET_KEY |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
-not on this branch. 0041 (releases that stay compatible) and 0043 (the supply chain:
-base images pinned by digest) come with their own pull requests.
+not on this branch. 0041 (releases that stay compatible) comes with its own pull
+request.
 
 ## Known limits
 

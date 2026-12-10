@@ -167,3 +167,90 @@ and renders JSON as one key per check using `repr(check)`, which is why the keys
 look like `Database(alias='default')`. The Redis check in `health_check/contrib/redis.py`
 just calls `ping()` and maps connection errors to `ServiceUnavailable`. Kubernetes'
 probe docs are the clearest statement of the liveness/readiness split.
+
+## When a supply-chain check fails
+
+CI audits the pinned packages and scans the runtime and backup images
+([ADR 0043](docs/adr/0043-supply-chain-checks.md)). A failure there is about a
+dependency, not the change itself, unless the change added or moved a pin. The
+same failure turns every open PR red, and the weekly run on `main` e-mails it.
+
+**Reading pip-audit.** The step "Known vulnerabilities in the packages
+(pip-audit)" prints one line per finding: package, installed version, advisory
+id, and the versions that fix it. It also fails, with an error and no table, when
+PyPI or OSV cannot be reached: run the job again. Locally, in any checkout, with
+the project's venv:
+
+```bash
+pip-audit --strict --no-deps --disable-pip --progress-spinner off -r requirements.txt -r requirements-dev.txt
+```
+
+`--no-deps --disable-pip` reads the pins as written, without installing anything,
+`--strict` fails on a line it cannot audit instead of skipping it, and the two
+`-r` name both files: with `--disable-pip`, the `-r requirements.txt` inside
+`requirements-dev.txt` is not followed, and Django would go unchecked.
+
+**Reading Grype.** The step "Image has no fixable high or critical vulnerability
+(grype)" prints a table: package, installed version, the version that fixes it,
+its type (`deb` for Debian packages, `python` for a wheel, `binary` for CPython
+itself), the advisory and its severity. Only a High or Critical with something in
+_FIXED IN_ fails. It also fails when Grype's database cannot be downloaded: run
+the job again. Locally, from the checkout, on the host:
+
+```bash
+docker build --tag pulse:scan .
+docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock --volume "$PWD/.grype.yaml:/grype.yaml:ro" anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c pulse:scan --config /grype.yaml --only-fixed --fail-on high
+docker image rm pulse:scan
+```
+
+The first builds the runtime image as CI does (`docker build --tag backup:scan
+backup` for the backup image). The second runs Grype in a container: the Docker
+socket lets it read the image you just built, the second `--volume` hands it the
+exceptions file read-only, `v0.122.1` is the version CI's log prints in its
+"Grype" line, pinned by its digest: the socket makes the container root on the
+host, so it runs only those exact bytes. When CI's version changes, print the
+new digest with `docker buildx imagetools inspect anchore/grype:<version>` (the
+first `Digest:` line). `--only-fixed` drops findings with no fix and
+`--fail-on high` exits 2 on a High or Critical, as CI does. The last removes the
+image.
+
+**The way back to green, in this order:**
+
+1. A Python package: bump its pin to a fixed version in the file that has it,
+   `pip install <package>==<version>`, and run the tests.
+2. A base image: merge Dependabot's digest PR. It checks daily but offers a new
+   digest only once it is 7 days old. If there is none yet, print the current
+   digest with `docker buildx imagetools inspect
+   python:3.14-slim` (or `postgres:16`), copy the first `Digest:` line's
+   `sha256:...` into every `FROM` naming the image, and open a PR.
+3. The backup image: run the job again. It installs Debian's updates at build
+   time, so a fix Debian has published is picked up by the next build.
+4. No fix for the version Pulse uses. Grype counts a fix in a later Python minor as
+   a fix: `python ... 3.14.11 ... 3.16.0 ... binary` at High fails although no
+   3.14 release has it. Only then add an exception, reviewed as a security
+   change, with a reason and a date at most 30 days ahead:
+   - Grype: in `.grype.yaml`, replace `ignore: []` with a list, one entry per
+     advisory, each under its comment:
+
+     ```yaml
+     ignore:
+       # until 2027-01-09: fixed only in Python 3.16; renew or remove
+       - vulnerability: CVE-2026-00000
+         package:
+           name: python
+           type: binary
+     ```
+
+   - pip-audit: in `ci.yml`'s audit step, a line `ignore+=(--ignore-vuln <id>)`
+     after `ignore=()`, under `# until YYYY-MM-DD: <reason>`.
+
+   `tests/test_supply_chain.py` fails on an exception without that comment, or
+   once its date has passed: then look again, and remove it or renew it with a
+   new reason.
+
+**A pin test fails.** `test_every_action_is_pinned_to_a_commit_with_its_version`
+names the file and line of a `uses:` that is not `owner/repo@<40 hex> # vX.Y.Z`;
+`test_every_base_image_is_pinned_by_digest` names a `FROM` or compose `image:`
+without `@sha256:`; `test_dependabot_watches_every_manifest` names a directory
+that gained a requirements file, Dockerfile or compose file Dependabot does not
+watch: add it to `.github/dependabot.yml`.

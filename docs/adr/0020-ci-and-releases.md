@@ -170,3 +170,25 @@ When to revisit:
 - a third released migration would need the list: check a rule's migrations at
   the release that adds the rule instead;
 - either script takes more than a few seconds in CI.
+
+## Amended 2026-12-10 (supply-chain checks)
+
+[ADR 0043](0043-supply-chain-checks.md) replaces two of the consequences above:
+
+- The actions are pinned to commits (`actions/checkout@<40 hex> # v7.0.1`), kept
+  current by Dependabot; `tests/test_supply_chain.py` fails on any other form. A
+  moved tag no longer runs in the job with `packages: write`.
+- With base images pinned by digest and every package pinned, the release's
+  rebuild starts from what CI scanned; it can still differ in timestamps and in
+  the backup image's Debian packages. Promoting the tested image (option 3)
+  stays the next move.
+
+And adds:
+
+- `ci` audits the pinned packages (pip-audit) after installing them, and scans
+  `pulse:ci` and `backup:ci` with Grype as each job's last check. A finding fails
+  the release too, since `publish` needs `ci`.
+- `ci.yml` also runs every Monday at 05:23 UTC on `main` (`schedule`) and on
+  demand (`workflow_dispatch`): new advisories arrive against pins that did not
+  change.
+- The release attaches an SPDX SBOM and max-mode SLSA provenance to the image.
