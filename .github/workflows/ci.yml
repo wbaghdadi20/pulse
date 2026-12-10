@@ -179,6 +179,18 @@ jobs:
             echo "$output" | grep -F "(pulse.E014) PULSE_FAIL_THRESHOLD=8 is more checks"
           done
 
+      # Last, so that a new advisory against the base image does not hide whether
+      # the image works. The way back to green: DEBUGGING.md, When a supply-chain
+      # check fails.
+      - name: Image has no fixable high or critical vulnerability (grype)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: pulse:ci
+          config: .grype.yaml
+          only-fixed: true
+          severity-cutoff: high
+          output-format: table
+
       - name: Container logs
         if: always()
         run: |
@@ -295,3 +307,12 @@ jobs:
           docker run --rm --network host
           --env PGHOST=localhost --env PGUSER=postgres --env PGPASSWORD=postgres
           backup:ci python3 -m pytest -q
+
+      - name: Image has no fixable high or critical vulnerability (grype)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: backup:ci
+          config: .grype.yaml
+          only-fixed: true
+          severity-cutoff: high
+          output-format: table
