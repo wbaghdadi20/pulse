@@ -9,6 +9,11 @@ repos:
         exclude: ^compose\.release\.yaml$
       - id: check-added-large-files
       - id: detect-private-key
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-dependabot
+      - id: check-github-workflows
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.3
     hooks:

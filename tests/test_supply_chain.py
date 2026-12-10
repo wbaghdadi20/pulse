@@ -190,3 +190,50 @@ def test_ci_scans_the_runtime_and_backup_images_for_fixable_high_vulnerabilities
             "severity-cutoff": "high",
             "output-format": "table",
         }
+
+
+def directories(paths: list[Path]) -> set[str]:
+    return {
+        "/" + str(path.parent.relative_to(ROOT)).removeprefix(".") for path in paths
+    }
+
+
+def ignored(entry: dict[str, Any]) -> dict[str, set[str]]:
+    return {
+        rule["dependency-name"]: set(rule.get("update-types", ["all"]))
+        for rule in entry.get("ignore", [])
+    }
+
+
+def test_dependabot_watches_every_manifest():
+    config = {
+        entry["package-ecosystem"]: entry
+        for entry in load(".github/dependabot.yml")["updates"]
+    }
+    requirements = [*ROOT.glob("requirements*.txt"), *ROOT.glob("*/requirements*.txt")]
+    composes = [compose for compose in COMPOSE_FILES if compose_images(compose)]
+    major = "version-update:semver-major"
+    minor = "version-update:semver-minor"
+
+    for ecosystem, manifests in [
+        ("pip", requirements),
+        ("docker", DOCKERFILES),
+        ("docker-compose", composes),
+    ]:
+        missing = directories(manifests) - set(config[ecosystem]["directories"])
+        assert not missing, (
+            f"{ecosystem}: add {sorted(missing)} to .github/dependabot.yml"
+        )
+    assert config["github-actions"]["directory"] == "/"
+    for ecosystem, entry in config.items():
+        assert "no-jira" in entry["labels"], (
+            f"{ecosystem}: jira.yml fails a PR without no-jira"
+        )
+        assert entry.get("cooldown") == {"default-days": 7}, (
+            f"{ecosystem}: a release is offered after 7 days, unless it fixes a vulnerability"
+        )
+    assert config["pip"]["insecure-external-code-execution"] == "deny"
+    assert ignored(config["pip"])["ruff"] == {"all"}
+    assert ignored(config["docker"])["python"] == {major, minor}
+    assert ignored(config["docker"])["postgres"] == {major}
+    assert ignored(config["docker-compose"]) == {"postgres": {major}, "redis": {major}}
