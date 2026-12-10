@@ -15,8 +15,10 @@ from .models import AccountEvent, Session, User
 
 # Hashing cost grows with the input, so a password has a ceiling as well as a floor.
 MAX_PASSWORD_LENGTH = 128
-# A refresh token is 43 characters; anything far longer is not one.
+# A refresh token, or a recovery proof, is 43 characters; anything far longer is not
+# one.
 MAX_REFRESH_TOKEN_LENGTH = 128
+MAX_RECOVERY_PROOF_LENGTH = 128
 
 
 # No password rules on /login: they would describe the policy to whoever guesses.
@@ -26,6 +28,22 @@ class CredentialsSerializer(serializers.Serializer[Any]):
     email = serializers.EmailField(max_length=254)
     password = serializers.CharField(
         write_only=True, max_length=MAX_PASSWORD_LENGTH, trim_whitespace=False
+    )
+
+
+class LoginSerializer(CredentialsSerializer):
+    """An account's email and password, and the recovery proof the operator gave if
+    wrong passwords on the email keep you out."""
+
+    recovery_proof = serializers.CharField(
+        required=False,
+        write_only=True,
+        max_length=MAX_RECOVERY_PROOF_LENGTH,
+        trim_whitespace=False,
+        help_text="Only if the server's operator gave you one: during a flood of "
+        "wrong passwords on your email, with it and your password the login skips "
+        "the email's count. It works once, for 15 minutes, for at most 3 "
+        "passwords; any other value makes this an ordinary login.",
     )
 
 
@@ -181,8 +199,10 @@ class AccountEventSerializer(serializers.ModelSerializer[AccountEvent]):
                 "help_text": "`login`, `login_failed` (a wrong password on "
                 "`/login`), `logout` (one session or all), `refresh_reused` (a "
                 "refresh token sent twice: the session was ended), `reauth` (the "
-                "password confirmed) or `reauth_failed` (a wrong password on "
-                "`/reauth`, from one of your sessions)."
+                "password confirmed), `reauth_failed` (a wrong password on "
+                "`/reauth`, from one of your sessions), `recovery_issued` (the "
+                "server's operator gave someone a recovery proof for your email) or "
+                "`recovery_login` (a login with that proof, after its `login`)."
             },
             "address": {
                 "help_text": "The address it came from, as Pulse saw it (behind a "

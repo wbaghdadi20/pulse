@@ -17,8 +17,8 @@ from .authentication import KEYWORD, Access, current_access, current_user
 from .permissions import sensitive
 from .serializers import (
     AccountEventSerializer,
-    CredentialsSerializer,
     InviteSignupSerializer,
+    LoginSerializer,
     PasswordSerializer,
     RefreshSerializer,
     SessionSerializer,
@@ -53,7 +53,7 @@ class LoginView(PublicAPIView):
 
     @openapi.login
     def post(self, request: Request) -> Response:
-        serializer = CredentialsSerializer(data=request.data)
+        serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         issued = services.login(
             **serializer.validated_data,
