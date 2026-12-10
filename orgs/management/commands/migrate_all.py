@@ -7,15 +7,17 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.signals import connection_created
 from django_tenants.signals import schema_pre_migration
 
-from core.db import lock_not_granted, time_out_lock_waits
+from core.db import lock_not_granted, other_sessions, time_out_lock_waits
 from monitors.preflight import CREDENTIALS_IN_URLS, EXPECTED_STATUS_OUT_OF_RANGE
 from orgs import preflight, services, template
 from orgs.errors import PreflightFailed
-from orgs.preflight import Refusal
+from orgs.preflight import PlannedStop, Refusal
 
 MIGRATE_LOCK_TIMEOUT_MS = 5000
 # A migration that refuses rows brings its check here (orgs/preflight.py).
 PREFLIGHT_CHECKS = (CREDENTIALS_IN_URLS, EXPECTED_STATUS_OUT_OF_RANGE)
+# A migration that does not work with the previous release, with why (docs/adr/0041).
+PLANNED_STOPS: tuple[PlannedStop, ...] = ()
 
 
 def time_out_migration_lock_waits(
@@ -70,6 +72,7 @@ class Command(BaseCommand):
     def run_preflight(self, verbosity: int, *, alone: bool) -> None:
         try:
             report = preflight.run(PREFLIGHT_CHECKS)
+            due = [] if report.refusals else preflight.due(PLANNED_STOPS)
         except PreflightFailed as exc:
             problem = problem_of(
                 exc.__cause__, holder="a migration or a schema being dropped"
@@ -80,6 +83,12 @@ class Command(BaseCommand):
             ) from exc
         if report.refusals:
             raise CommandError(refusal_message(report.refusals, migrating=not alone))
+        if due:
+            others = [] if alone else other_sessions()
+            if alone or others:
+                raise CommandError(planned_stop_message(due, others))
+            for stop in due:
+                self.stdout.write(f"Planned stop: {stop}")
         if verbosity or alone:
             organizations = plural(report.organizations, "organization")
             self.stdout.write(f"Nothing to refuse in {organizations}.")
@@ -146,6 +155,23 @@ def refusal_message(refusals: list[Refusal], *, migrating: bool) -> str:
             *(f"  {refusal}" for refusal in refusals),
         ]
     )
+
+
+def planned_stop_message(due: list[PlannedStop], others: list[str]) -> str:
+    """With no other session: what the preflight says. With some: why migrate_all
+    did not start."""
+    if others:
+        first = (
+            "migrate_all changed nothing: this version needs a planned stop (README, "
+            f"Releases, A planned stop), and {', '.join(others)} connected to this "
+            "database. Stop api, worker and beat first:"
+        )
+    else:
+        first = (
+            "migrate_all would migrate nothing: this version needs a planned stop "
+            "(README, Releases, A planned stop):"
+        )
+    return "\n".join([first, *(f"  {stop}" for stop in due)])
 
 
 def plural(count: int, noun: str) -> str:

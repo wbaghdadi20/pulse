@@ -104,3 +104,24 @@ def lock_not_granted(exc: BaseException) -> bool:
             return True
         cause = cause.__cause__
     return False
+
+
+# Only sessions that hold a connection now: a process between two requests or
+# tasks holds none, so this backs up "every process stopped" without proving it.
+# A copy of orgs/migrations/0006_schema_name_is_id.py's, which keeps its own.
+_OTHER_SESSIONS = """
+SELECT coalesce(nullif(application_name, ''), 'a client') || ' from '
+    || coalesce(client_addr::text, 'the local socket')
+FROM pg_stat_activity
+WHERE datname = current_database() AND pid <> pg_backend_pid()
+    AND backend_type = 'client backend'
+"""
+
+
+def other_sessions() -> list[str]:
+    """Each other client connected to this database, as `<application> from <address>`."""
+    with connection.cursor() as cursor:
+        # Postgres keeps what pg_stat_activity showed for the rest of the transaction.
+        cursor.execute("SELECT pg_stat_clear_snapshot()")
+        cursor.execute(_OTHER_SESSIONS)
+        return [row[0] for row in cursor.fetchall()]

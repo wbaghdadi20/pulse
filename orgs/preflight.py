@@ -1,5 +1,5 @@
 """What migrate_all checks in every organization before it migrates any schema
-(docs/adr/0036, amended 2026-12-02)."""
+(docs/adr/0036, amended 2026-12-02), and which planned stops are due (docs/adr/0041)."""
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -8,7 +8,7 @@ from django.db import DatabaseError, connection
 from django.db.backends.utils import CursorWrapper
 
 from .errors import PreflightFailed
-from .template import _compose
+from .template import TEMPLATE_SCHEMA, _compose, _tenant_app_labels
 from .tenancy import PUBLIC_SCHEMA, in_schema
 
 
@@ -32,6 +32,19 @@ class Refusal:
 
     def __str__(self) -> str:
         return f"{self.organization}, monitor {self.monitor}: {self.problem}"
+
+
+@dataclass(frozen=True)
+class PlannedStop:
+    """A migration that does not work with the previous release: it runs only with
+    every process stopped (README, Releases, A planned stop)."""
+
+    migration: tuple[str, str]
+    reason: str
+
+    def __str__(self) -> str:
+        app, name = self.migration
+        return f"{app}.{name}: {self.reason}"
 
 
 @dataclass(frozen=True)
@@ -61,14 +74,48 @@ def run(checks: Iterable[Check]) -> Report:
     return Report(organizations, refusals)
 
 
-def _due(checks: list[Check], applied: set[tuple[str, str]]) -> list[Check]:
+def due(stops: Iterable[PlannedStop]) -> list[PlannedStop]:
+    """Those not applied yet in a schema that has their app's tables: public for a
+    shared app, the template or an organization for a tenant app."""
+    stops = list(stops)
+    pending = list(stops)
+    if not pending:
+        return []
+    tenant = _tenant_app_labels()
+    schemas = [
+        (PUBLIC_SCHEMA, PUBLIC_SCHEMA),
+        (TEMPLATE_SCHEMA, TEMPLATE_SCHEMA),
+        *_organizations(),
+    ]
+    found: list[PlannedStop] = []
+    for schema, name in schemas:
+        try:
+            applied = _applied_migrations(schema)
+        except DatabaseError as exc:
+            raise PreflightFailed(name) from exc
+        if applied is None:
+            continue
+        here = [
+            stop
+            for stop in pending
+            if (stop.migration[0] in tenant) == (schema != PUBLIC_SCHEMA)
+        ]
+        for stop in _due(here, applied):
+            found.append(stop)
+            pending.remove(stop)
+    return [stop for stop in stops if stop in found]
+
+
+def _due[T: (Check, PlannedStop)](
+    items: list[T], applied: set[tuple[str, str]]
+) -> list[T]:
     """Those whose migration is not applied, in a schema that has its app's tables:
     before the app's first migration, it has none."""
     apps = {app for app, _ in applied}
     return [
-        check
-        for check in checks
-        if check.migration not in applied and check.migration[0] in apps
+        item
+        for item in items
+        if item.migration not in applied and item.migration[0] in apps
     ]
 
 
