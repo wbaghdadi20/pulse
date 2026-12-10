@@ -351,6 +351,15 @@ Accepted 2026-12-02 as planned, built by "Teams and the monitors they own"
   or `active_member_with_email`, which both now read the organization from the
   schema the connection is in, as an API key, which has no membership, needs;
   [ADR 0035](0035-roles-in-two-scopes.md), amended 2026-12-10.)
+- **A third reference across schemas (2026-12-10)**: `api_keys.created_by_id`, the
+  `public.memberships` id of whoever created the key ([ADR 0039](0039-limits-as-data-and-api-keys.md)),
+  `DO_NOTHING` with no database constraint, like the two above. Only
+  `apikeys.services.create_key` writes it, with the caller's membership read again
+  after the organization's row lock. Unlike the two above it may name a
+  membership that has ended: a key outlives its creator, so the list reads it with
+  a LEFT JOIN and the column is nullable. `tests/conftest.py::api_key_creator_problems`
+  checks that it is empty or a membership of the key's organization, active or
+  not.
 - **A foreign key inside a schema, made immediate by name.** `monitors.team_id`
   references `teams`; Django creates it `DEFERRABLE INITIALLY DEFERRED`, checked at
   the commit. `create_monitor` sets that one constraint `IMMEDIATE` by its name,
@@ -381,7 +390,11 @@ WHERE NOT EXISTS (SELECT FROM public.memberships m JOIN public.organizations o O
 UNION ALL
 SELECT 'monitors', contact_id FROM monitors c
 WHERE contact_id IS NOT NULL AND NOT EXISTS (SELECT FROM public.memberships m JOIN public.organizations o ON o.id = m.organization_id
-                  WHERE m.id = c.contact_id AND m.user_id IS NOT NULL AND o.schema_name = current_schema());
+                  WHERE m.id = c.contact_id AND m.user_id IS NOT NULL AND o.schema_name = current_schema())
+UNION ALL
+SELECT 'api_keys', created_by_id FROM api_keys k
+WHERE created_by_id IS NOT NULL AND NOT EXISTS (SELECT FROM public.memberships m JOIN public.organizations o ON o.id = m.organization_id
+                  WHERE m.id = k.created_by_id AND o.schema_name = current_schema());
 ```
 
 ## Amended 2026-12-02: a preflight before any schema is migrated ([ADR 0036](0036-visibility-inside-an-organization.md))

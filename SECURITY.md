@@ -4,15 +4,16 @@ Eight attacks on Pulse, each one tried against the running stack before it was f
 The outputs are copied from those runs. Decisions and their alternatives are in
 ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiting.md),
 [0027](docs/adr/0027-cors-for-the-status-api.md),
-[0028](docs/adr/0028-api-documentation.md), [0030](docs/adr/0030-sessions.md) and,
-for invites, [0040](docs/adr/0040-invites-without-email.md).
+[0028](docs/adr/0028-api-documentation.md), [0030](docs/adr/0030-sessions.md),
+for API keys [0039](docs/adr/0039-limits-as-data-and-api-keys.md) and, for invites,
+[0040](docs/adr/0040-invites-without-email.md).
 
 | # | Attack | Fixed by |
 | - | ------ | -------- |
-| 1 | [Using the API without logging in](#1-using-the-api-without-logging-in) | a token on every endpoint |
+| 1 | [Using the API without logging in](#1-using-the-api-without-logging-in) | a token on every endpoint; a script's API key, under `/t/<slug>/` only |
 | 2 | [Reading and changing someone else's monitor (IDOR)](#2-reading-and-changing-someone-elses-monitor-idor) | every lookup filtered by owner |
 | 3 | [Making Pulse call internal addresses (SSRF)](#3-making-pulse-call-internal-addresses-ssrf) | resolve, judge the address, connect to it |
-| 4 | [Guessing passwords](#4-guessing-passwords) | 5 attempts a minute per address; 10 wrong passwords a minute per email, and per session on `/reauth` |
+| 4 | [Guessing passwords](#4-guessing-passwords) | 5 attempts a minute per address; 10 wrong passwords a minute per email, and per session on `/reauth`; 10 wrong API keys a minute per address |
 | 5 | [Setting the owner from the body (mass assignment)](#5-setting-the-owner-from-the-body-mass-assignment) | nothing to fix; pinned by a test |
 | 6 | [SQL injection](#6-sql-injection) | bound parameters |
 | 7 | [Reading Pulse from another site (CORS)](#7-reading-pulse-from-another-site-cors) | nothing to fix; CORS on the public status API only, never credentials |
@@ -79,6 +80,19 @@ credentials at all.
   after the password is checked: nobody without it can make anyone wait. Ended
   sessions and their refresh tokens are deleted 30 days after they end.
 - A stolen token, or a leaked `PULSE_JWT_SECRET`: _8. Using a stolen token_.
+- **A script uses an API key, not a person's login** (since 2026-12-10,
+  [ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)). The owner and admins
+  make one with `POST /t/<slug>/api-keys/`; it is sent as a token is,
+  `Authorization: Bearer pulse_key_...`, and never read from a query string or a
+  body. `apikeys.authentication.APIKeyAuthentication` is asked before the JWT
+  class and answers only for a value that starts with `pulse_key_`. A key works
+  under `/t/<slug>/` only, in the organization whose schema holds it; anywhere
+  else it is a 401 before any query. A key that is unknown, revoked, expired,
+  mistyped or another organization's answers exactly as a bad token does: the
+  same 401, body and `WWW-Authenticate` (`tests/orgs/test_response_contract.py`),
+  so none can be told from another. A revoked key answers 401 from its next
+  request, in every process: each request looks the key up
+  (`tests/apikeys/test_key_races.py` revokes it on another connection).
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
   `/t/<slug>/status`, `/signup`, `/login`, `/token/refresh` (the refresh token is
@@ -404,6 +418,36 @@ themselves or `null`. Any other id gets the role's 403 before it is looked up, s
 made-up id and a member's id answer alike
 (`tests/monitors/test_monitor_contact.py`, ADR 0036, amendment 2026-12-10).
 
+**Since API keys (2026-12-10): what a key may do.**
+[ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md). A key holds one role, of
+the organization (`admin` or `member`) or of one team (`lead` or `member`), and
+goes through the same role table as a person (`orgs.policy.Actor.of_key`).
+
+- It is allowed at most what a person with the same roles is: `allows()` refuses
+  to a key every action of `KEY_NEVER` before it reads any role, and `require()`
+  answers 403 `key_not_allowed` for them, even to an `admin` key. `KEY_NEVER` is
+  the organization's people (the member list, invites, roles, the people of
+  teams, naming a monitor's contact by membership id), managing keys, transferring
+  ownership, and every action that asks for a recent password, since a key has
+  none. A lead key may still name a contact by email, as a lead may. A leaked key cannot make another key or a member, and so cannot
+  widen its own access or outlive its revocation.
+- A team key acts only in its team; another team's monitors answer it 403
+  `role_not_allowed`, as they would a person. An organization `member` key reads
+  everything and changes nothing.
+- A key of another organization is unknown here (401): keys live in their
+  organization's schema, so there is nothing to find.
+- Only the owner and admins make, list and revoke keys, and their 403 comes before
+  the body and the id: whether a key or a team id exists is theirs to learn. At
+  most 50 keys not revoked per organization (409 `limit_reached`).
+- A team with keys neither revoked nor expired is not deleted (409): a pipeline
+  never stops because a team was deleted without anyone choosing it.
+
+`tests/orgs/test_policy.py` checks each cell of the table for five kinds of key;
+`tests/orgs/test_route_actions.py` calls every route that changes something with
+them; `tests/orgs/test_every_route.py` calls every route with another
+organization's `admin` key and gets 401; `tests/apikeys/test_keys_through_the_api.py`
+holds the ticket's examples.
+
 ## 3. Making Pulse call internal addresses (SSRF)
 
 **Attack.** Pulse's job is to request URLs users give it, and it does so from
@@ -594,6 +638,29 @@ once let exactly 10 through; the eleventh wrong `/reauth` on a session is a 429,
 and neither a login flood on the email nor a thief's wrong `/reauth`s stop the
 owner confirming on their own session; the key in the cache holds no email; no
 log line holds an email or a password.
+
+**Since API keys (2026-12-10): guessing a key.** A key's 32 random characters are
+about 190 bits: guessing one is not a real attack, but each guess must not cost
+Pulse a query.
+
+- Its last 6 characters are a CRC32 of the rest. A value that fails it, a typo or
+  a made-up key, answers 401 with no query and nothing counted.
+- Anyone can compute a CRC32, so a well-formed key that matches no usable key
+  (unknown, revoked, expired) counts one failure for the client address, under
+  `badkey:<address>`, against `PULSE_WRONG_KEY_LIMIT_PER_MINUTE` (10, bounded 1 to
+  60 at start-up). This is per address, not per email or per key: there is no
+  account to name. Over it, every key from that address answers 429 with
+  `Retry-After` before any lookup, until the minute ends; a working key from
+  another address is not touched. The count is read with `peek` before the
+  lookup and added to after it, so failures sent at once can pass 10 by the
+  requests in flight; each costs one lookup by a unique index.
+- The lookup is by the key's sha256, through a unique index: no secret is
+  compared in Python, so its timing tells nothing.
+
+`tests/apikeys/test_authentication.py`: a bad checksum costs no query and no call
+to the rate-limit cache; ten unknown keys from one address answer 401, the
+eleventh 429 with no query, a valid key from there 429 until the minute ends and
+from another address 200.
 
 ### An owner kept out by a flood
 
@@ -901,37 +968,35 @@ A person who thinks one of their own tokens was taken ends it themselves: from a
 fresh login, `DELETE /me/sessions/<id>` for that session, or `POST /logout/all`.
 `make end-sessions` alone is for a theft whose victims are not known.
 
-**Planned: API keys for scripts** ([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md),
-decided 2026-12-02, not built). A key is a credential that does not expire with
-a person, so it is built to be recognised, refused cheaply and leaked as little
-as possible:
+**A stolen API key** (since 2026-12-10,
+[ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)). A key does not expire
+with a person or a session, so it is built to be recognised, refused cheaply,
+leaked as little as possible and ended at once:
 
 - Format `pulse_key_` + 46 letters and digits: 8 shown in the list of keys
-  (safe to show, unique in the organization), 32 random (about 190 bits), and 6
-  a CRC32 checksum of everything before them. A key whose checksum does not
-  match is refused (401) before any database read, so guessing or a typo costs
-  no query.
-- Stored only as the sha256 of the whole key, looked up by that hash, and shown
-  once, in the answer that creates it. Never logged, never in an error or a
-  later answer; log lines of a request made with a key carry its id and prefix.
-- A key lives in its organization's schema: on another organization's URL it is
-  unknown (401).
-- It holds one role (organization `admin` or `member`, team `lead` or
-  `member`) and goes through the same role table as a person; it can never act
-  on people, keys or ownership, nor on anything that asks for a recent password,
-  so a leaked key cannot widen its own access.
-- Counted per key and per organization, never per address, so a leaked key
-  cannot take more than its organization's share of the servers. Failures are
-  the exception: authentication runs before the throttle, and anyone can
-  compute a CRC32, so a key with a valid checksum that matches no usable key
-  (unknown, revoked, expired) counts one of 10 attempts a minute for the
-  client address, and over it every key request from that address answers 429
-  before any lookup.
-- A gitleaks rule for `pulse_key_` and its 46 characters runs in pre-commit and
-  CI, so a key pasted into a commit is caught before it is pushed. A leaked key
-  is revoked (`DELETE /t/<slug>/api-keys/<id>/`, 401 from its next request);
-  rotating one is documented: create a new key, deploy it, wait until the old
-  key's `last_used_at` stops moving, revoke the old one.
+  (unique in the organization), 32 random, and 6 a checksum.
+- Stored only as the sha256 of the whole key, shown once, in the answer that
+  makes it (`Cache-Control: no-store`), never in a later answer, an error or a
+  log line (`tests/apikeys/test_never_shown.py`).
+- **Revoke it**: `DELETE /t/<slug>/api-keys/<id>/`, by the owner or an admin. It
+  answers 401 from its next request, in every process. The list
+  (`GET /t/<slug>/api-keys/`) shows each key's 8 characters and `last_used_at`,
+  written at most once a minute: the key in a leaked file is found by its
+  characters, and whether it is still used by its `last_used_at`.
+- **What it did**: every log line of a request made with a key carries
+  `api_key_id` and `api_key_prefix`, the line of each change it made among them,
+  so the operator can list its requests and changes.
+- **What it can take**: its role, never people or keys, and 120 requests a minute
+  of its own and its organization's 600, never more, from any number of
+  addresses; refused requests count too. People reach a key only as membership
+  ids: a team's leads and roster and a monitor's contact come with `email` null
+  (`orgs.serializers.shown_email`), in membership id order, never the emails'
+  order, so a leaked key cannot list who is in the organization by email. A lead or admin key can still test whether an email is
+  a member's by naming it as a contact, as a person with that role can.
+- **Rotation** is documented, with no endpoint: create a new key, deploy it, wait
+  until the old key's `last_used_at` stops moving, revoke the old one.
+- A key need not expire (`expires_in_days: null`); one chosen expires after at
+  most 365 days. Ended keys are deleted 90 days after they end.
 
 **The test.** `tests/accounts/test_refresh.py` and `test_refresh_race.py`: a reuse
 after one and several rotations ends the session and writes one `refresh_reused`;
@@ -1035,6 +1100,21 @@ query string sent to the API appear in no line, and
 through a login, a refresh and a reuse. A line written for an organization
 names it by its public id and its slug, as in its URLs, never by a member's email,
 its integer id or its schema name.
+
+An API key and its hash are never logged and never returned after the answer that
+makes it; a request made with a key logs its id and its 8 shown characters
+(`tests/core/test_request_id.py`, `tests/apikeys/test_never_shown.py`). A key that
+reaches the repository is caught by gitleaks: `.gitleaks.toml` adds a rule for
+`pulse_key_` and its 46 characters to gitleaks' own, and allows only the one
+example key of the API's documentation and, in `.env.production.example` only,
+the empty `PULSE_JWT_SECRET=` followed by `PULSE_JWT_TTL_SECONDS=<digits>`, the
+pair gitleaks' generic rule reads as a secret. In the scans Pulse runs (`gitleaks
+git` in CI and, with `--staged`, in the hook) a value set there, or any other next
+line, is still found; `gitleaks dir` applies the path alone and skips that whole
+file. The pre-commit hook refuses a commit that
+stages one; CI downloads the same gitleaks release, checks its sha256, and scans
+every commit of the branch (`tests/apikeys/test_gitleaks_rule.py` holds the rule
+and the versions together).
 
 `.github/workflows/ci.yml` contains values named like secrets
 (`DJANGO_SECRET_KEY: ci-only-not-a-secret`). They configure a database and a
@@ -1152,6 +1232,11 @@ A restore must not hand an organization's data or access to someone else
   included, and a refresh token used since works once more: `make end-sessions`,
   run right after the restored Pulse starts, ends them all. An account a restore of
   one organization brings back comes without its sessions and account events.
+- **Revoked API keys come back.** A key lives in its organization's schema, so a
+  restore of that organization, or a full one, brings its keys back as they were
+  at the dump: a key revoked since works again. [docs/RESTORE.md](docs/RESTORE.md)
+  says how to find them (the `api_key_revoked` log lines since the dump) and
+  revoke them again, right after the restore.
 
 ## What is still open
 
@@ -1191,6 +1276,10 @@ A restore must not hand an organization's data or access to someone else
 | The fixed window resets on the minute | 5 attempts at :59 and 5 at :00 are all allowed: twice the limit across a boundary |
 | Limits are per address, and wrong passwords per email and per session | users behind one NAT share a count; an attacker with many addresses gets many counts on the API, but 10 wrong passwords a minute at `/login` on any one email, plus 10 a minute at `/reauth` on each session they hold |
 | No lockout per account | see below |
+| An API key is not bound to an address and need not expire | a leaked key works from anywhere until it is revoked; `expires_in_days: null` makes one that never ends. Binding keys to addresses, and requiring an expiry, are later ([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)) |
+| No rotation endpoint, and no scoped keys | rotating a key is four steps a person follows (README); a key holds a whole role, not a list of actions. Both are in ADR 0039's "When to revisit" |
+| Wrong API keys are counted per address | a runner that shares its address with someone sending bad keys gets 429 on its own keys for as long as that goes on; an attacker with many addresses gets 10 lookups a minute from each |
+| A restore brings back API keys revoked since the dump | until they are revoked again; docs/RESTORE.md says how |
 | The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
 | HTTPS is the proxy's job | with `PULSE_HTTPS` on, Pulse believes `X-Forwarded-Proto`, and with `PULSE_NUM_PROXIES` above 0, `X-Forwarded-For`, from whoever reaches the api. Only the proxy should: the api is published on the host's loopback (`127.0.0.1:8100`). A different publish, any container on `pulse_default` or `pulse-targets` other than the proxy and Pulse's own, or a machine on the host's network segment while Docker Engine is older than 28.3.3 (before 28.0.0 by design; 28.2.0 to 28.3.2 after a firewalld reload, CVE-2025-54388) can claim HTTPS and any client address, and so escape the rate limits per address. The README, _Behind a TLS proxy_, gives the engine floor and a firewall rule for older engines ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)) |
 | HSTS without `includeSubDomains` or `preload` | a first visit over plain HTTP to another subdomain is not covered, and Pulse is not on browsers' preload list. Both wait for Pulse's own host name ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md), _When to revisit_) |

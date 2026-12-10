@@ -357,7 +357,8 @@ monitor, reads the status page and logs out.
 the status API and the docs need no token. Everything else needs
 `Authorization: Bearer <token>`, with the `access_token` that `POST /login`
 answers, valid for 15 minutes; without it, or with an expired one, or one whose
-session has ended, the answer is 401. In DRF terms, FastAPI's `get_current_user`
+session has ended, the answer is 401. A script uses an API key in its place,
+under `/t/<slug>/` only (_API keys_, below). In DRF terms, FastAPI's `get_current_user`
 dependency is an authentication class (`accounts.authentication.JWTAuthentication`)
 plus `IsAuthenticated` as the default permission
 ([ADR 0013](docs/adr/0013-authentication.md)).
@@ -879,6 +880,70 @@ your own `"role": "admin"`. Sending the first again answers 403
 no longer the owner. To undo it, the colleague, logged in as themselves, hands it
 back with your `id` from `GET /t/my-team/members/`.
 
+### API keys
+
+A script, a CI pipeline or a deploy tool calls one organization's API with an API
+key instead of a person's token
+([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)). The owner and admins make,
+list and revoke them; nobody else, and no key.
+
+- **Making one.** `POST /t/<slug>/api-keys/` with `{"name", "team_id", "role",
+  "expires_in_days"}`. With `team_id` null the key is the organization's, with the
+  role `admin` or `member`; with a team's id it is that team's, with the role
+  `lead` or `member` there. `expires_in_days` is 1 to 365, or null for a key that
+  never expires. The answer (201) holds the key in its `key` field, this once:
+  Pulse keeps only its hash and its first 8 characters after `pulse_key_`, the
+  `prefix` shown in lists and logs. An organization has at most 50 keys not
+  revoked; the 51st is a 409 `limit_reached`.
+- **Using one.** `Authorization: Bearer <key>`, as a token is sent, on any URL
+  under `/t/<slug>/` of its organization. A key may do what a person with its roles
+  may (_Roles_), except act on people (the member list, invites, roles, the people
+  of teams, naming a monitor's contact by id), on keys, transfer ownership, or
+  anything that needs a recent password: those answer 403
+  `{"detail": "An API key cannot do this.", "code": "key_not_allowed"}`. Outside
+  `/t/<slug>/`, or in another organization, a key is a 401, as a bad token is.
+  Where an answer names people (a team's `leads` and `roster`, a monitor's
+  `contact`), a key gets each by membership id with `email` null, in id order; it
+  still names a contact by email.
+  `GET /t/<slug>/` answers a key with its role there, or with `role` null and its
+  one team in `teams`. A monitor made with a key has no contact.
+- **Listing and revoking.** `GET /t/<slug>/api-keys/` lists the keys not revoked,
+  newest first, expired ones included, with their `prefix`, who made each, and
+  `last_used_at` (written at most once a minute); `?revoked=true` adds the revoked
+  ones. `DELETE /t/<slug>/api-keys/<id>/` revokes one: its next request is a 401.
+  Never the key itself. Each make and revoke writes one log line
+  (`api_key_created`, `api_key_revoked`) with the key's id and prefix.
+- **Limits.** 120 requests a minute per key, and 600 a minute for all the keys of
+  an organization together, not per address, refused requests included; the 429
+  comes before any other answer and names the limit reached in `limit`. 10
+  well-formed keys a minute that are no usable key, from one address
+  (`PULSE_WRONG_KEY_LIMIT_PER_MINUTE`), and every key from there waits for the
+  next minute.
+- **Rotating one.** Make the new key, deploy it where the old one is used, wait
+  until the old key's `last_used_at` stops moving, then revoke the old one.
+
+As the owner of `my-team`, with `$TOKEN` (_Quick start_, step 8), make a key for
+the organization that may read everything and change nothing, and keep it:
+
+```bash
+KEY=$(curl -s -X POST localhost:8100/t/my-team/api-keys/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "status script", "team_id": null, "role": "member", "expires_in_days": 30}' \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["key"])')
+curl -s localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $KEY" | python3 -m json.tool
+```
+
+The first command keeps only the key, in `KEY`; the second lists the monitors with
+it. List the keys and revoke this one with its `id` from the list in place of `1`;
+`-i` prints the status line, `204 No Content`:
+
+```bash
+curl -s localhost:8100/t/my-team/api-keys/ -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+curl -i -X DELETE localhost:8100/t/my-team/api-keys/1/ -H "Authorization: Bearer $TOKEN"
+```
+
+The same monitor list with `$KEY` now answers 401.
+
 ### The expected status
 
 A check passes when the status code of its answer is expected. A monitor's
@@ -1183,7 +1248,7 @@ Dynatrace baselining) learn *metric* baselines and need weeks of history. Source
 
 Idempotent means calling it twice leaves the system in the same state as calling it once.
 
-Monitor, team, invite and member paths are under `/t/<slug>/`.
+Monitor, team, invite, member and API key paths are under `/t/<slug>/`.
 
 | Endpoint                                      | Idempotent?    | Why                                                                                                                                                                        |
 | --------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1202,6 +1267,8 @@ Monitor, team, invite and member paths are under `/t/<slug>/`.
 | `POST /teams/<id>/members/`                   | yes, in effect | the person is in the team after the first call; a second answers 409 and changes nothing, even with another role (`PATCH` changes a role)                                  |
 | `PATCH /teams/<id>/members/<membership id>/`  | yes            | it sets the role; the same role again changes nothing                                                                                                                      |
 | `DELETE /teams/<id>/members/<membership id>/` | yes            | after the first call they are out of the team; a second answers 404 and changes nothing                                                                                    |
+| `POST /api-keys/`                             | no             | each call makes a new key, and each works until revoked or expired: after a lost answer, revoke the extra one, found by its name in the list                               |
+| `DELETE /api-keys/<id>/`                      | yes            | after the first call the key is revoked; a second answers 204 and changes nothing: `revoked_at` keeps the first time                                                       |
 
 ## Database
 
@@ -1990,6 +2057,28 @@ docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delet
 
 Run twice, the second deletes nothing.
 
+### Ended API keys
+
+An API key revoked or expired more than 90 days ago is deleted. Beat queues the
+job every day at 03:15 UTC (`apikeys.tasks.delete_ended_keys`), after the three
+above, and a worker runs it in each organization; one organization that fails
+does not stop the others, and the task fails at the end, naming it. Its one line
+per run, in the worker's log:
+
+```bash
+docker compose logs worker | grep "ended API keys"
+```
+
+It prints lines such as `deleted 2 ended API keys`. To run it now, as above, from
+any of `{api|worker|beat}` (type one of them); it visits every organization from
+`public`:
+
+```bash
+docker compose exec {api|worker|beat} celery -A config call apikeys.tasks.delete_ended_keys
+```
+
+Run twice, the second deletes nothing.
+
 ### Invites
 
 Invites are not deleted: a used, revoked or expired one stays in `invites`, with
@@ -2019,6 +2108,7 @@ start-up banner in development.
 | `task_id`, `task`                           | every line written inside a Celery task                   |
 | `method`, `path`, `status`, `duration_ms`   | `request finished`, one per request                       |
 | `exc_info`                                  | a line that logs an exception: the traceback, as one string |
+| `api_key_id`, `api_key_prefix`              | every line written while a request made with an API key is served: the key's id and its 8 shown characters. `api_key_created` and `api_key_revoked` carry `api_key_id` too, for the key they changed |
 
 `PULSE_LOG_LEVEL` sets the level for all three.
 
@@ -2056,10 +2146,14 @@ is gone can hand its slug to a new one, and a search by slug would mix the two.
 
 Query strings, request headers and request bodies: that is where tokens,
 passwords, recovery proofs and keys travel. A recovery proof is printed once, in
-the operator's terminal, and stored only as its sha256. The request line has the path only. Monitors are
+the operator's terminal, and stored only as its sha256. The request line has the path
+only. An API key is never logged, nor its hash: a line names a key by its id and
+prefix. Monitors are
 logged by id, and httpx's own line per outgoing request, which has the full URL,
 is turned off. `tests/core/test_request_id.py` logs in and makes a request with a
-token and a query string, then checks none of the three is in any line.
+token and a query string, then checks none of the three is in any line, and
+`tests/apikeys/test_never_shown.py` makes, uses and revokes a key and checks it is
+in no line and in no later answer.
 
 ## Health and readiness
 
@@ -2386,6 +2480,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api` in development). Default: none. Empty in production (`.env.production.example`): every organization shares this list, so a client could probe whatever is on it ([SECURITY.md](SECURITY.md), _3_). |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
 | `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together. 1–60, default `5`. |
+| `PULSE_WRONG_KEY_LIMIT_PER_MINUTE` | Well-formed API keys a minute from one address that are no usable key (unknown, revoked, expired). Over it, every key from that address, a valid one too, gets 429 until the next minute. 1–60, default `10`. |
 | `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE` | Wrong passwords a minute on `/login` for one email, from every address together, and on `/reauth` for one session. Over it, even the right password waits for the next minute. 1–60, default `10`. |
 | `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. `1` behind one TLS proxy; `2` with a load balancer or CDN in front of that proxy (_Behind a TLS proxy_). |
 | `PULSE_HTTPS`          | `true` only behind a TLS proxy that sets `X-Forwarded-Proto` (_Behind a TLS proxy_): plain HTTP is then redirected to HTTPS, except `/health` and `/ready`, and answers carry HSTS. Default `false`. |
@@ -3114,7 +3209,9 @@ Install the git hooks once after cloning (requires [pre-commit](https://pre-comm
     pre-commit install
 
 Run all checks manually with `pre-commit run --all-files`.
-The hooks run ruff and mypy (strict, with django-stubs). Run the type checker alone with `mypy`.
+The hooks run gitleaks on what is staged, ruff and mypy (strict, with
+django-stubs). Run the type checker alone with `mypy`. pre-commit downloads Go to
+build gitleaks the first time, which takes a minute; no Go install is needed.
 
 `compose.override.yaml` is merged automatically by Docker Compose. It builds the
 image's `dev` stage, mounts the code into the `api` container and runs Django's
@@ -3211,6 +3308,7 @@ stopping at the first failure:
 
 | Step                         | Runs                                                                 |
 | ---------------------------- | -------------------------------------------------------------------- |
+| Secrets (gitleaks)           | downloads gitleaks 8.30.1, checks its sha256 against the value in the workflow, then `gitleaks git --config .gitleaks.toml --redact --exit-code 1 --log-opts=HEAD .` on every commit (the checkout has `fetch-depth: 0`). `.gitleaks.toml` adds a rule for Pulse API keys to gitleaks' own and allows only the example key of the API docs and the production template's empty `PULSE_JWT_SECRET=`. |
 | Known vulnerabilities in the packages (pip-audit) | `pip-audit --strict --no-deps --disable-pip --progress-spinner off -r requirements.txt -r requirements-dev.txt`: fails on any known vulnerability in a pinned package. Both files by name: with `--disable-pip` the `-r` inside `requirements-dev.txt` is not followed |
 | Lint (ruff)                  | `ruff check .` and `ruff format --check .`                           |
 | Tenant boundaries (script)   | `python .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py`: fails on a foreign key across schemas, or a schema switch outside `orgs/tenancy.py` and `orgs/middleware.py` (tests and migrations included) without `# noqa: TID251` on one of its lines; prints SQL built in Python for review |

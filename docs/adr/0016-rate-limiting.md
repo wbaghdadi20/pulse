@@ -2,8 +2,9 @@
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"),
   2026-11-27 (Password check, guessing limits, activity), 2026-12-01 (Review
-  follow-ups) and 2026-12-10 (Operator-issued recovery); a change accepted 2026-12-02, planned (limits read through one
-  function, and API keys counted per key and per organization, ADR 0039)
+  follow-ups) and 2026-12-10 (Operator-issued recovery); a change accepted
+  2026-12-02 (limits read through one function, and API keys counted per key and
+  per organization, ADR 0039), built 2026-12-10 ("API keys for scripts")
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -228,21 +229,55 @@ minutes). None of these is in the MVP; each has its own trigger:
 - a login address's history as a risk signal: only together with that
   credential, never as a way past the count on its own.
 
-## Accepted 2026-12-02, planned: limits read through one function, and key requests counted per key and per organization ([ADR 0039](0039-limits-as-data-and-api-keys.md))
+## Accepted 2026-12-02, built 2026-12-10: limits read through one function, and key requests counted per key and per organization ([ADR 0039](0039-limits-as-data-and-api-keys.md))
 
-Not built yet; until it is, the rules above hold. When ADR 0039 is built:
+Built by "API keys for scripts". What holds now:
 
-- Every limit is read through `orgs.limits.limits_of(organization)`, with
-  defaults in code and, from "Quotas per organization", values per
-  organization; the throttle passes it to `fixed_window`, which does not change.
-- A request made with an API key is counted per key, under
-  `apikey:<organization id>:<key id>`, and per organization, and not per
-  client address. An organization's people and keys share one ceiling, 600 a
-  minute by default.
-- The counters keep no schema prefix, so every key in them names its
-  organization by id.
+- **The default throttle is `orgs.throttling.RequestThrottle`.** A person's
+  request is counted as before: per client address, `PULSE_RATE_LIMIT_PER_MINUTE`.
+  A request made with an API key is counted when the key is authenticated (below),
+  per key, under
+  `apikey:<organization id>:<key id>` against `api_key_requests_per_minute`
+  (120), then per organization, under `org:<organization id>` against
+  `organization_requests_per_minute` (600), and never per address. Both values
+  come from `orgs.limits.limits_of(organization)`, defaults in code until
+  "Quotas per organization"; `fixed_window` takes them as it took the settings.
+- **A key over its own limit costs its organization nothing**: the organization's
+  counter is counted only once the key's has passed. A key under its limit whose
+  organization is over gets the 429 and has counted one request of its own.
+- **The 429 of a key request names the limit reached** in `limit`
+  (`api_key_requests_per_minute` or `organization_requests_per_minute`), next to
+  `detail`, with `Retry-After` as every 429.
+- **Failed keys are counted per address**, under `badkey:<address>`, against
+  `PULSE_WRONG_KEY_LIMIT_PER_MINUTE` (10, bounded 1 to 60 by `pulse.E016`). A
+  key that fails its checksum costs nothing and counts nothing. A well-formed
+  key is first checked with `core.ratelimit.peek`, which reads the minute's
+  count without adding to it: at the limit, a 429 before any lookup. Only a
+  lookup that finds no usable key counts one failure. A working key never
+  counts here.
+- **The counters keep no schema prefix**: `apikey:` and `org:` name the
+  organization by its integer id, unique across organizations and never shown
+  to a client; `badkey:` is per address, across organizations.
+- **People are not yet counted against the organization's ceiling**: "Rate
+  limits per person and limits on new organizations" adds them to the same
+  `org:` counter.
 
-When to revisit: when ADR 0039 is built (its pull request amends this note with what was built) or reopened; this note makes no choice of its own.
+| Checking a limit on failures before the attempt | Gives | Costs |
+| --- | --- | --- |
+| Count, then give back on success (`/login`'s pattern) | no new function | two writes on every key request; more than 10 valid requests in flight from one runner read briefly as failures and get a 429 |
+| **`peek()`, then count only a failure** (chosen) | one read per key request; a working key is never refused for its address | failures sent at once can pass 10 by the requests in flight between the read and the count |
+
+A usable key's request is counted when the key is authenticated
+(`apikeys.services.count_request`), before permissions: its 403s, 404s and 400s
+count against the key and the organization as its 200s do, and a key over a limit
+gets 429 before any other answer. Counting it in the throttle, after permissions
+(DRF's order), was the first version: a key looping on a refused route then had no
+ceiling. A refused key (401) is counted only as a failure of its address.
+
+When to revisit: as ADR 0039 says; and if failures sent in parallel are seen
+well past the limit for one address (more than 20 `badkey` failures in one
+minute in the logs), count before the lookup, with a script that counts and
+compares in one step.
 
 ## Amended 2026-12-10 (Operator-issued recovery)
 

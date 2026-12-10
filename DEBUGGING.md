@@ -254,3 +254,51 @@ names the file and line of a `uses:` that is not `owner/repo@<40 hex> # vX.Y.Z`;
 without `@sha256:`; `test_dependabot_watches_every_manifest` names a directory
 that gained a requirements file, Dockerfile or compose file Dependabot does not
 watch: add it to `.github/dependabot.yml`.
+
+## A script gets 401 or 429 with its key
+
+A key's 401 is the same answer, body and headers, whether the key is mistyped,
+unknown, revoked, expired or another organization's: the caller cannot tell them
+apart, on purpose. The log and the key list can.
+
+**Read the request's lines.** Ask the script for the answer's `X-Request-ID`, or
+send one (`-H 'X-Request-ID: deploy-check-1'`), then:
+
+```bash
+docker compose logs --no-log-prefix api | jq -R -c 'fromjson? | select(.request_id == "deploy-check-1")'
+```
+
+`status` is on the `request finished` line. A request let in with a key carries
+`api_key_id` and `api_key_prefix` on every line; a refused one carries neither.
+
+**Which 401 or 429 it is:**
+
+| Answer | Lines carry the key? | What happened |
+| --- | --- | --- |
+| 401, `Invalid or expired token.` | no | Mistyped, cut short, or a bad checksum: refused before any lookup and not counted. Or any key sent outside `/t/<slug>/` |
+| 401, `Invalid or expired token.` | no | Well formed but no usable key of this organization: unknown, revoked, expired, or another organization's. Counted against the address (below) |
+| 429 without `limit` | no | The address sent 10 well-formed keys that were no usable key in this minute (`PULSE_WRONG_KEY_LIMIT_PER_MINUTE`). Every key from it, a valid one too, gets 429 before any lookup until the minute ends; `Retry-After` says when |
+| 429 with `"limit": "api_key_requests_per_minute"` | yes | This key sent more than 120 requests this minute, refused ones (403, 404, 400) included |
+| 429 with `"limit": "organization_requests_per_minute"` | yes | All the organization's keys together sent more than 600 this minute |
+
+The two 401s differ only in the counter. The failures an address has this minute
+are in Redis database 1, one counter per address and minute:
+
+```bash
+docker compose exec redis redis-cli -n 1 --scan --pattern ':1:rl:badkey:*'
+```
+
+It prints names such as `:1:rl:badkey:203.0.113.9:29948778`; `redis-cli -n 1 get`
+with one of them prints the count.
+
+**Which key it is.** The script's key starts with `pulse_key_` and its next 8
+characters are its `prefix`. The owner or an admin lists every key, revoked ones
+too, with `revoked_at`, `expires_at` and `last_used_at`:
+
+```bash
+curl -s 'localhost:8100/t/my-team/api-keys/?revoked=true' -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+No entry with that prefix: the key is another organization's, or was deleted 90
+days after it ended (README, _Ended API keys_). `revoked_at` or a past `expires_at`:
+make a new key. `last_used_at` moves at most once a minute.

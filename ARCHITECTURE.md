@@ -12,8 +12,8 @@ Box notation: **name**, [type: technology], what it does. Arrow labels: what
 travels, [protocol].
 
 Sections headed **Planned** show a design that is decided and not built: roles
-in two scopes, managing teams and their people, and limits read through one
-function with API keys ([ADRs 0034 to 0039](docs/adr/),
+in two scopes, managing teams and their people, and limits stored per
+organization and counted per person ([ADRs 0034 to 0039](docs/adr/),
 accepted on 2026-12-02; the whole design in
 [docs/design/teams-roles-and-signals.md](docs/design/teams-roles-and-signals.md)).
 In their diagrams a dashed border marks what is new. Everything outside them
@@ -27,7 +27,9 @@ and codes (ADR 0037), slow answers judged `degraded` against a threshold, the
 states and the counts per code and cause (ADR 0038), the three
 organization roles, the role table of `orgs/policy.py`, every member reading
 every monitor and every change to a monitor held to the caller's roles (ADRs
-0035 and 0036), with the maintenance limits.
+0035 and 0036), with the maintenance limits, and API keys for scripts, counted
+per key and per organization against limits read through `orgs/limits.py`
+(ADR 0039).
 
 ## Level 1: system context
 
@@ -144,24 +146,24 @@ flowchart TB
     visitor["<b>Visitor</b><br/>[Person]"]
 
     subgraph pulse ["Pulse"]
-        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page"]
-        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05<br/>and delete_old_recovery_proofs at 03:10"]
+        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page, API keys"]
+        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10<br/>and delete_ended_keys at 03:15"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The tick visits every one;<br/>the session cleanup runs in public"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
-        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships<br/>tenant_template, and one schema per<br/>organization: monitors, checks, incidents, alerts")]
+        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships<br/>tenant_template, and one schema per<br/>organization: monitors, teams, API keys,<br/>checks, incidents, alerts")]
         backup["<b>backup</b><br/>[Container: Python, pg_dump 16]<br/>Dumps the whole database at 02:00 UTC,<br/>keeps a week of dumps in its own volume;<br/>the restores run in it"]
     end
 
     targets["<b>flaky, shop</b><br/>[External systems: FastAPI, Django]<br/>Monitored services"]
     catcher["<b>catcher</b><br/>[External system: FastAPI]<br/>Alert inbox, verifies signatures"]
 
-    operator -- "REST calls with a bearer token<br/>[JSON over HTTP, host port 8100]" --> api
+    operator -- "REST calls with a bearer token<br/>or an API key<br/>[JSON over HTTP, host port 8100]" --> api
     visitor -- "GET /t/{slug}/status, CORS for every website<br/>[JSON over HTTP]" --> api
-    api -- "reads and fills the status page cache,<br/>counts requests per client address<br/>[Redis protocol]" --> redis
+    api -- "reads and fills the status page cache,<br/>counts requests per client address,<br/>per API key and per organization<br/>[Redis protocol]" --> redis
     api -- "public, then SET search_path to the<br/>organization's schema [SQL, psycopg]" --> postgres
     api -- "queues send_alert, the schema<br/>in a header [Redis protocol]" --> redis
     api -- "check now<br/>[HTTP]" --> targets
-    beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>the two daily deletions<br/>[Redis protocol]" --> redis
+    beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>the three daily deletions<br/>[Redis protocol]" --> redis
     worker -- "takes tasks, queues run_check and send_alert,<br/>locks a monitor while checking it,<br/>drops the cached page [Redis protocol]" --> redis
     worker -- "the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     worker -- "scheduled checks<br/>[HTTP]" --> targets
@@ -203,8 +205,8 @@ flowchart TB
     people["<b>Owner, admins, leads, members</b><br/>[Person]"]
 
     subgraph pulse ["Pulse: the planned changes only"]
-        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: API keys counted per key and per<br/>organization, limits read from limits_of"]
-        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>Planned: public: memberships with the roles<br/>owner, admin and member, an organization's<br/>limits. Each organization's schema:<br/>api_keys")]
+        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: people counted against their<br/>organization's ceiling, limits stored<br/>per organization"]
+        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>Planned: public: memberships with the roles<br/>owner, admin and member, an organization's<br/>limits")]
     end
 
     people -- "REST calls with a bearer token<br/>[JSON over HTTP, host port 8100]" --> api
@@ -384,8 +386,9 @@ flowchart TB
 
     subgraph gate ["Before every view: DRF defaults from settings"]
         authn["<b>accounts/authentication.py</b><br/>[DRF authentication class]<br/>Bearer token to request.user and request.auth:<br/>the claims and, inside /t/{slug}/, the caller's<br/>membership with its organization; the session<br/>checked in the same query"]
-        perms["<b>Permissions</b><br/>[DRF permissions]<br/>IsAuthenticated (DRF's), or 401; then<br/>orgs/permissions.py IsMember:<br/>not a member of this organization, 404"]
-        throttling["<b>core/throttling.py</b><br/>[DRF throttles]<br/>Per client address: 429 with Retry-After"]
+        keyauth["<b>apikeys/authentication.py</b><br/>[DRF authentication class, asked first]<br/>Bearer pulse_key_..., under /t/{slug}/ only:<br/>format and checksum with no query, then the<br/>usable key by its sha256 and its organization<br/>to request.user and request.auth"]
+        perms["<b>Permissions</b><br/>[DRF permissions]<br/>IsAuthenticated (DRF's), or 401; then<br/>orgs/permissions.py IsMember:<br/>not a member of this organization, 404;<br/>a key: its own organization's schema only"]
+        throttling["<b>orgs/throttling.py, core/throttling.py</b><br/>[DRF throttles]<br/>A person per client address:<br/>429 with Retry-After. A key is counted<br/>by its authentication instead"]
     end
 
     subgraph entry ["Entry points: no business rules"]
@@ -396,9 +399,10 @@ flowchart TB
         views["<b>monitors/views.py</b><br/>[DRF APIView]<br/>Parse, call a service with the caller<br/>(orgs/permissions.py current_actor),<br/>shape the response; CORS on the status API"]
         orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations, POST /invites/accept,<br/>GET /t/{slug}/ with the caller's teams,<br/>the invites and members under it;<br/>Allows(action) by method"]
         teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/teams/,<br/>GET, PATCH and DELETE<br/>/t/{slug}/teams/{id}/; POST .../members/,<br/>PATCH and DELETE .../members/{membership_id}/"]
+        keyviews["<b>apikeys/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/api-keys/,<br/>DELETE /t/{slug}/api-keys/{id}/;<br/>MANAGE_API_KEYS checked before the body"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
-        tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public"]
+        tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization)"]
         recoverycmd["<b>accounts/management/commands/<br/>issue_recovery_proof.py</b><br/>[Django command]<br/>checks --operator and --ran-by,<br/>prints the proof once; --end"]
     end
 
@@ -408,10 +412,13 @@ flowchart TB
         orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template; active_tenants.<br/>orgs/lookup.py: every lookup by slug or public id"]
         orgmembers["<b>orgs/members.py</b><br/>active_membership (the session joined),<br/>memberships_of, add_member,<br/>require_active_member, active_member_with_email;<br/>members_of, lock_organization, read_again<br/>and require_again (the role read again<br/>after the lock), change_role, log_change"]
         orginvites["<b>orgs/invites.py</b><br/>create, list and revoke invites; claim<br/>(a token's invite, once, under the<br/>organization's lock), join, accept_invite"]
-        policy["<b>orgs/policy.py</b><br/>The role table in two scopes: Action,<br/>its Scope, Actor, allows, require.<br/>A member's team roles read once,<br/>when an action first needs them"]
+        policy["<b>orgs/policy.py</b><br/>The role table in two scopes: Action,<br/>its Scope, Actor, allows, require.<br/>A member's team roles read once,<br/>when an action first needs them.<br/>Keys: Actor.of_key, KEY_RULES, KEY_NEVER"]
+        limits["<b>orgs/limits.py</b><br/>limits_of(organization): an organization's<br/>limits, defaults in code; require_below<br/>raises LimitReached"]
+        keyservices["<b>apikeys/services.py</b><br/>create_key (under the organization's lock,<br/>the team's row, at most 50 not revoked),<br/>list_keys, revoke_key, delete_ended_keys;<br/>usable_key: failures per address,<br/>last_used_at at most once a minute"]
+        keyformat["<b>apikeys/keys.py</b><br/>[Pure function]<br/>generate, checksum (CRC32 in base62),<br/>is_well_formed, prefix_of, hash_of"]
         orgtemplate["<b>orgs/template.py</b><br/>The template schema: migrate_template,<br/>check_template; lock_for_clone (its lock<br/>shared, then the clone lock), clone_into<br/>(the schema, constraint names restored)"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
-        ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back"]
+        ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back;<br/>peek: read without counting"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
         services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor (Check now and the scheduler),<br/>open_incident_by_hand, uptime, the breakdown"]
         incidentrules["<b>monitors/incident_rules.py</b><br/>The incident rules' I/O: the window and the<br/>open incidents read again, the latest checks,<br/>decide once per kind (around maintenance<br/>windows too), then open or resolve"]
@@ -432,6 +439,7 @@ flowchart TB
         orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization (objects.active(): those<br/>that can be served), Membership, Invite,<br/>in public"]
         models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, Incident<br/>(availability or latency), Alert,<br/>in each organization's schema"]
         teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team (with its slow-response default),<br/>TeamMember (a membership id and a role),<br/>in each organization's schema"]
+        keymodels["<b>apikeys/models.py</b><br/>[Django ORM]<br/>ApiKey: prefix, sha256, a team or none,<br/>a role, its creator's membership id;<br/>in each organization's schema"]
         clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>probe_client, webhook_client,<br/>redis_client"]
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
         cache["<b>Django cache framework</b><br/>[Redis backend]"]
@@ -445,6 +453,8 @@ flowchart TB
     whitenoise --> tenant
     tenant -. "sets the organization" .-> logs
     tenant --> orgmodels
+    http --> keyauth
+    keyauth --> keyservices
     http --> authn
     http --> perms
     http --> throttling
@@ -456,6 +466,7 @@ flowchart TB
     authn --> accmodels
     authn --> orgmembers
     throttling --> ratelimit
+    throttling -- "a key's limits" --> limits
     accservices -- "wrong passwords" --> ratelimit
     ratelimit --> cache
     http --> accviews
@@ -492,7 +503,19 @@ flowchart TB
     teamservices -- "require(actor, action, team)" --> policy
     teamservices -- "the organization's lock, the caller<br/>again, a member by email" --> orgmembers
     teamservices -- "the monitors' team<br/>foreign key, at once" --> db
-    teamservices -. "raises TeamNotFound, UnknownTeam,<br/>TeamNameTaken, TeamHasMonitors,<br/>TeamMemberNotFound, AlreadyInTeam" .-> handler
+    teamservices -. "raises TeamNotFound, UnknownTeam,<br/>TeamNameTaken, TeamHasMonitors, TeamHasKeys,<br/>TeamMemberNotFound, AlreadyInTeam" .-> handler
+    teamservices -- "the team's keys" --> keymodels
+    http --> keyviews
+    keyviews --> keyservices
+    keyservices --> keyformat
+    keyservices -- "failures per address" --> ratelimit
+    keyservices --> keymodels
+    keyservices -- "the organization, read now" --> orgmodels
+    keyservices -- "the organization's lock,<br/>the caller again" --> orgmembers
+    keyservices -- "at most 50" --> limits
+    keyservices -- "require(actor, MANAGE_API_KEYS)" --> policy
+    keymodels -- "team" --> teammodels
+    keyservices -. "raises InvalidKey, ApiKeyNotFound,<br/>LimitReached, TooManyAttemptsError" .-> handler
     accservices -. "raises EmailTaken,<br/>InvalidCredentials, InvalidRefreshToken,<br/>NoSuchSession" .-> handler
     http --> views
     views --> serializers
@@ -503,12 +526,13 @@ flowchart TB
     incidentrules -. "raises IncidentAlreadyOpen" .-> handler
     services -- "require(actor, action, team)" --> policy
     policy -- "a member's team roles" --> teammodels
-    policy -. "raises RoleNotAllowed" .-> handler
+    policy -. "raises KeyNotAllowed,<br/>RoleNotAllowed" .-> handler
     task --> tasks
     task -. "task id, the request id from the<br/>message headers, the organization<br/>from its schema" .-> logs
     tasks --> services
     tasks -- "each organization" --> orgservices
     tasks --> accservices
+    tasks -- "ended keys, in each organization" --> keyservices
     tasks --> alerting
     tasks --> locks
     services --> checks
@@ -560,6 +584,12 @@ flowchart TB
 | Work after a commit runs in the schema it was registered in | `orgs.tenancy.on_commit` notes the schema; ruff's `TID251` bans Django's `transaction.on_commit` and `connection.on_commit` everywhere else; the task class routes Celery's `delay_on_commit` and `apply_async_on_commit` through it |
 | A check connects only to an address that was judged         | `probe` calls `ssrf.safe_address` and requests the address it returns, never the name |
 | The rate limit algorithm can change without touching views  | throttles are handed a `Limiter` function; `fixed_window` is the only one |
+| Every limit that can differ per organization is read through `orgs.limits.limits_of(organization)` | no feature compares against a number of its own (`max_api_keys`, `api_key_requests_per_minute`, `organization_requests_per_minute`, defaults in code); limits that protect Pulse as a whole or concern a person (the per-person rate, wrong passwords and wrong keys per address, owned organizations, sign-ups) stay settings; `require_below` raises the one 409, `limit_reached` |
+| Every request is counted once: a person's in the throttle, after permissions; a key's when it is authenticated, before permissions | `orgs.throttling.RequestThrottle`: a person per address. `apikeys.services.count_request`, called by the key authentication: a key per key (`apikey:<organization id>:<key id>`), then against its organization's ceiling (`org:<organization id>`), never per address, refused requests included; the 429 names the limit in `limit` and comes before any other answer. The key authentication counts its own failures: a key with a valid checksum and no usable match costs one of 10 attempts a minute for the address (`badkey:<address>`), read with `peek` before the lookup, so over it key requests from there answer 429 with no query |
+| A key acts through the role table as a person with the same roles, and never beyond | the `Actor` holds an organization role (none for a team key), team roles and who acts, a membership or a key (`Actor.of_key`); `allows()` refuses to a key every action of `KEY_NEVER` (the organization's people, keys, anything that asks for a recent password) before it reads a role, and `require()` raises `KeyNotAllowed`; `tests/orgs/test_policy.py` checks every cell for five kinds of key, and `test_route_actions.py` calls every route with them |
+| A team with monitors, or with keys neither revoked nor expired, is not deleted | `delete_team` counts the team's usable keys under the organization's lock and the team's row lock: 409 `TeamHasKeys`, before the monitors' 409; its ended keys are deleted with it. The deferred foreign keys `monitors.team_id` and `api_keys.team_id`, checked at each statement by name, refuse a monitor or a key written into the team meanwhile (Django's `PROTECT` plays no part: teams are deleted in SQL) |
+| A key is `pulse_key_` + 46 base62 characters, the last 6 a CRC32 checksum | `apikeys.keys.is_well_formed` is checked before any database read; the key is stored as its sha256 and shown once, in the answer that makes it; a gitleaks rule finds it in pre-commit and in CI |
+| Kinds of keys are rows of `KEY_RULES[kind]`, next to the role tables in `orgs/policy.py` | one row, the service key of the organization or a team: who creates it (`MANAGE_API_KEYS`), its longest chosen expiry (365 days), its rate limit's name, `KEY_NEVER` |
 | Every log line can be tied to the request or task it came from, and to its organization | one handler with `ContextFilter`; the middlewares, the task class, the loop over organizations and Celery's signals set what it reads, so no call site passes an id |
 | `/health` never depends on Postgres or Redis                | it calls nothing; `/ready` is where `core/readiness.py` is asked, and a test fails if `/health` runs a query |
 | Every endpoint is in the OpenAPI schema, with its errors and an example | `extend_schema` on every view method (missing on a plain `APIView`, it is a schema warning); CI regenerates `docs/openapi.yaml` and fails on a warning or a difference; `tests/core/test_openapi.py` walks the URLconfs and fails naming a route that is not in it, and fails for an operation without its summary, description, example or listed id (ADR 0028) |
@@ -618,21 +648,16 @@ flowchart TB
 | A team membership's membership id is an active member here   | `teams.services.add_team_member` finds the person among the active members under the organization's row lock (built); removal from the organization will delete the person's team rows in the same transaction; `team_member_problems()` after every test of `tests/teams/test_team_members.py` and `test_team_member_races.py` (built), and of every lifecycle test |
 | A monitor in no team is changed by the owner and admins only (built) | every action on it is checked with no team, so the organization table decides; the per-role test includes such a monitor |
 
-### Planned: limits and API keys (ADR 0039)
+### Planned: limits per organization and per person (ADR 0039)
 
-Built after the teams work, by "API keys for scripts", "Quotas per organization"
-and "Rate limits per person"
-([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)).
+API keys and `limits_of()` with defaults in code are built (above). Still to be
+built, by "Quotas per organization" and "Rate limits per person"
+([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)):
 
 | Rule (planned) | Kept by |
 | -------------- | ------- |
-| Every limit that can differ per organization is read through `orgs.limits.limits_of(organization)` | no feature compares against a number of its own; limits that protect Pulse as a whole or concern a person (the per-person rate, owned organizations, sign-ups) stay settings; `require_below` raises the one 409, `limit_reached`; defaults in code, values per organization from "Quotas per organization" |
-| What the operator sets lives on `public.organizations`; what an organization's admins choose lives in its schema | the operator's limits (quotas, rates, later a plan) cannot be changed by the organization, nor by restoring one organization's dump; its own settings (later an organization latency default) travel with its data |
-| Requests are counted at one point, the throttle, after authentication | it knows the organization and the actor: a person per person, a key per key (`apikey:<organization id>:<key id>`), and both against the organization's ceiling, never a key per address. Authentication runs before the throttle, so the key authentication counts its own failures: a key with a valid checksum and no match costs one of 10 attempts a minute for the address, and over it key requests from there answer 429 before any lookup |
-| A key acts through the role table as a person with the same roles, and never beyond | the `Actor` holds an organization role (none for a team key), team roles and who acts, a membership or a key; `allows()` decides by the roles and, for a key, then refuses what `KEY_RULES` forbids every key (people, keys, ownership, anything that asks for a recent password) |
-| A team with monitors, or with keys neither revoked nor expired, is not deleted | `PROTECT` on `monitors.team_id`, and `delete_team` counting the team's usable keys first: 409, so neither its monitors nor a pipeline's key changes silently |
-| A key is `pulse_key_` + 46 base62 characters, the last 6 a CRC32 checksum | the checksum is checked before any database read; the key is stored as its sha256 and shown once; a gitleaks rule matches the prefix |
-| Kinds of keys are rows of `KEY_RULES[kind]`, next to the role tables in `orgs/policy.py` | one row today, the service key of the organization or a team; a key goes through the role table with its role, and never acts on people, keys or ownership |
+| What the operator sets lives on `public.organizations`; what an organization's admins choose lives in its schema | the operator's limits (quotas, rates, later a plan) cannot be changed by the organization, nor by restoring one organization's dump; its own settings (later an organization latency default) travel with its data; values per organization behind `limits_of()`, set with `make limits` |
+| People are counted per person and against their organization's ceiling | the throttle counts a person under their own counter and under `org:<organization id>`, the counter keys already share |
 
 ## Data model
 
@@ -640,7 +665,8 @@ and "Rate limits per person"
 `organizations`, `memberships` and `invites` are in `public`. Every other table is in each organization's schema, and in the template
 schema new organizations are cloned from. A tenant table may point at a shared
 one, by id and without a foreign key (`monitors.contact_id`,
-`team_members.membership_id`); a shared one never points into a tenant.
+`team_members.membership_id`, `api_keys.created_by_id`); a shared one never points
+into a tenant.
 
 ```mermaid
 erDiagram
@@ -657,6 +683,8 @@ erDiagram
     MEMBERSHIP ||--o{ TEAM_MEMBER : "is in teams as, across schemas"
     TEAM ||--o{ TEAM_MEMBER : "has"
     TEAM |o--o{ MONITOR : "owns"
+    TEAM |o--o{ API_KEY : "has"
+    MEMBERSHIP |o--o{ API_KEY : "created, across schemas"
     MONITOR ||--o{ CHECK : "is checked by"
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
     MONITOR ||--o{ INCIDENT : "has"
@@ -746,6 +774,19 @@ erDiagram
         varchar role "lead or member"
         timestamptz created_at "added to the team"
     }
+    API_KEY {
+        bigint id PK
+        varchar name "trimmed, 100 characters"
+        char prefix UK "the 8 characters shown"
+        char key_hash UK "sha256 hex; the key is never stored"
+        bigint team_id FK "nullable: the organization's key"
+        varchar role "admin or member; lead or member for a team key"
+        bigint created_by_id "a memberships id, no constraint, nullable"
+        timestamptz created_at
+        timestamptz expires_at "nullable: never"
+        timestamptz last_used_at "nullable; written at most once a minute"
+        timestamptz revoked_at "nullable"
+    }
     MONITOR {
         bigint id PK
         bigint team_id FK "nullable: the organization's own; PROTECT"
@@ -833,6 +874,9 @@ erDiagram
 | `teams`     | `uq_team_name` unique index on `lower(name)`; `ck_team_name_trimmed` check: not empty, no whitespace at either end (`name !~ '^\s\|\s$'`) | "ERP" and "erp" are one team, in every organization (a clone keeps an index's name); the list's order |
 | `teams`     | `ck_team_degraded_latency_range` check null or 1 to 29,999                   | a team default no writer can set out of range; the serializer answers 400 first |
 | `team_members` | `uq_team_member` unique `(team_id, membership_id)`; `ck_team_member_role` check `lead` or `member`; `team_members_membership_idx` on `(membership_id)` | one role per person per team, and the index behind a team's roster; a person's teams, when removing them |
+| `api_keys`  | `uq_api_key_hash` unique `(key_hash)`; `uq_api_key_prefix` unique `(prefix)`; `ck_api_key_hash_format` 64 hex characters; `ck_api_key_prefix_format` 8 base62 characters | a request finds its key by hash through the index; two keys never share a hash or the characters shown (a collision is made again, up to three times) |
+| `api_keys`  | `ck_api_key_role` check an organization key `admin` or `member`, a team key `lead` or `member`; `ck_api_key_name_trimmed`; `ck_api_key_expiry_after_creation` check null or after `created_at` | no writer stores a role its scope has not, or a key that ends before it begins; the serializer answers 400 first |
+| `api_keys`  | foreign key `api_keys_team_id_29e42555_fk_teams_id`, deferred, checked at each statement by `create_key` and `delete_team`; Django's indexes on `(team_id)` and `(created_by_id)`, which has no foreign key | a key's team is one of this organization's, and a key written into a team being deleted fails as a 400 on `team_id` or a 409 |
 | `monitors`  | index on `(next_check_at)`                                                   | "which monitors are due" every 10 s            |
 | `checks`    | `checks_monitor_checked_outcome` on `(monitor_id, checked_at)`, carrying `outcome`, `latency_ms` and `during_maintenance` | the uptime query (answered from the index alone), "last N checks", the status page |
 | `checks`    | `ck_check_outcome` check `up`, `degraded` or `down`; `ck_check_status_code` check null or 100 to 999 | no writer stores another outcome, or a code no answer can carry |
@@ -849,8 +893,10 @@ those memberships stay, and their places in teams; the invites they made stay, w
 `created_by_id` emptied by the database, and the members they invited keep their
 membership with `invited_by_id` emptied. No API call deletes an account (Known limits). Deleting a
 monitor cascades to its checks, hourly sums, incidents and alerts. Deleting a team
-deletes its `team_members` rows in Postgres, and is refused while a monitor is in
-it. A session is
+deletes its `team_members` rows in Postgres, and is refused while a monitor, or an
+API key neither revoked nor expired, is in it; its ended keys are deleted with it.
+An API key is kept 90 days after it is revoked or expires, then deleted by a daily
+task in each organization. A session is
 kept for 30 days after it ends, then deleted by a daily task with its refresh
 tokens; a person has at most 10 open, besides those used in the last access-token
 lifetime, and never more than 20. A check is kept
@@ -1328,6 +1374,62 @@ filter if it is ever built. Owners and admins never need
 their team roles; the organization table already allows them everything a team
 role could.
 
+### A request with an API key (ADRs 0016 and 0039)
+
+A script sends an organization `member` key of Acme. The authentication classes
+are asked in order: the key's class answers only for `Bearer pulse_key_...`, so
+every other token goes to the JWT class as before.
+
+```mermaid
+sequenceDiagram
+    actor Script as A dashboard script
+    participant MW as orgs.TenantMiddleware
+    participant K as APIKeyAuthentication
+    participant RL as ratelimit cache (Redis)
+    participant DB as Postgres
+    participant P as IsMember, Allows and orgs.policy
+    participant V as MonitorListView.get
+
+    Script->>MW: GET /t/acme/monitors/ with Bearer pulse_key_...
+    MW->>K: the connection is in org_17
+    alt not under /t/{slug}/, not one key, not ASCII, or a bad checksum
+        K-->>Script: 401 as a bad token, no query, nothing counted
+    end
+    K->>RL: peek badkey:{address}, nothing added
+    alt 10 failures from this address this minute
+        K-->>Script: 429 with Retry-After, no query
+    end
+    K->>DB: the usable key by its sha256 (not revoked, not expired)
+    alt none
+        K->>RL: count one failure under badkey:{address}
+        K-->>Script: 401 as a bad token
+    end
+    K->>DB: the active organization of this schema, read now
+    opt the key's last_used_at is a minute old or more (read with the lookup)
+        K->>DB: UPDATE last_used_at
+    end
+    Note over K: the key's id and prefix on every log line of the request
+    K->>RL: count apikey:{org id}:{key id} against 120
+    K->>RL: then org:{org id} against 600
+    alt over either
+        K-->>Script: 429 with Retry-After and the limit's name in limit
+    end
+    K->>P: request.auth: the key and its organization
+    P->>P: IsMember: the key's organization is this schema's, else 404
+    P->>P: Actor.of_key, KEY_NEVER first (403 key_not_allowed), then the role table
+    P->>V: allowed: the view, as for a person with the same roles
+    V-->>Script: 200 with the monitors
+```
+
+A key costs two statements before the view: the lookup, which also says whether
+`last_used_at` is due, and the organization. Once a minute a third, the `UPDATE`
+of `last_used_at`. A refused key
+answers exactly as a bad token does, status, body and `WWW-Authenticate`, so an
+unknown, a revoked and an expired key cannot be told apart. A key from another
+organization is unknown here: keys live in their organization's schema. A usable
+key is counted when it is authenticated, before permissions, so its refused
+requests count too and its 429 comes before any other answer.
+
 ### Joining with an invite (ADR 0040)
 
 Alice, owner of Acme, invites Dan; Dan has no account, so he signs up with the
@@ -1768,7 +1870,7 @@ table after them lists every record.
 | [0013](docs/adr/0013-authentication.md) | Email accounts, a signed token per request, and no Django admin; amended: the token names a session |
 | [0014](docs/adr/0014-ownership.md) | A monitor is looked up together with its owner; amended: with the caller's membership, inside its organization; amended: the assignee renamed `contact`, and a monitor in at most one team; amended: every member reads every monitor, and the check moves into each write service (ADR 0036) |
 | [0015](docs/adr/0015-ssrf-guard.md) | Checks resolve the host themselves and connect only to an address they judged |
-| [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles; amended: wrong passwords counted per email at `/login` and per session at `/reauth`; amended: a counter expiring mid-count, and why a flood on an email still keeps its owner out; amended: an operator-issued recovery proof lets one login skip the per-email count; a change accepted, planned, ADR 0039 |
+| [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles; amended: wrong passwords counted per email at `/login` and per session at `/reauth`; amended: a counter expiring mid-count, and why a flood on an email still keeps its owner out; amended: an operator-issued recovery proof lets one login skip the per-email count; built 2026-12-10: API keys counted per key and per organization, failed keys per address with `peek` (ADR 0039) |
 | [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker; amended: lines name their organization by public id and slug |
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them |
 | [0019](docs/adr/0019-image-stages-and-requirements.md) | One Dockerfile with a dev and a runtime target, and requirements split the same way |
@@ -1790,7 +1892,7 @@ table after them lists every record.
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight; then every member reading every monitor, and every change held to its action; amended 2026-12-03: changes to teams and moving a monitor answer 404 and 400 before the 403; then putting someone in a team answers the 403 before the 400 of an email that is no member's): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
 | [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window; amended 2026-12-03: the expected status as classes and codes): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; checks during maintenance recorded and left out of uptime; what makes a check `degraded` is ADR 0038's |
 | [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built: status codes, causes and outcomes kept per hour for 91 days (measured); the breakdown endpoint, which reads them with `other` and names from `http.HTTPStatus` (measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance` |
-| [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted, not built: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, one counting point; API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
+| [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted; API keys and `limits_of()` with defaults built 2026-12-10, values per organization and people per person not yet: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, two counting points (a key's at its authentication, before permissions; everyone else's at the throttle); API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
 | [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner (amended 2026-12-10: the transfer of ownership to another admin, revoking the former owner's pending admin invites in its transaction) |
 | [0042](docs/adr/0042-production-defaults-on-one-compose-host.md) | Accepted, built: one Compose host as the production path until where Pulse runs is decided: `restart: unless-stopped`, health checks that gate `up --wait` and restart nothing, Redis kept with an append-only file in a named volume, HTTPS ended at a proxy with one switch (`PULSE_HTTPS`), HSTS without includeSubDomains or preload, the api on loopback, no email backend, the alert receiver required, catcher and flaky in the `demo` profile, a production env template and `make deploy-check` |
 | [0043](docs/adr/0043-supply-chain-checks.md) | Accepted, built: supply-chain checks: Dependabot for pip, Dockerfiles, compose images and actions; pip-audit and a Grype scan of the runtime and backup images in CI, weekly too; actions pinned by commit, base images by digest; SBOM and provenance on released images; rotating DJANGO_SECRET_KEY |
@@ -1831,7 +1933,9 @@ request.
 | Checks run before outcomes were stored count their maintenance windows | figures over hours from before the release still count failures during past windows; nothing recorded which | accepted: ADR 0037 |
 | After a maintenance window, an outage is found N checks later | a deploy that ends broken opens its incident after N failures made after the window, not at the first | accepted: ADR 0037, the cost of not joining failures across a window |
 | The release that brings outcomes holds each organization's `checks` while it fills `outcome` | about 0.6 s per million raw checks in one organization, and 6 s on the way back: its checks wait to be saved and its uptime reads wait, and each waiting check holds a worker process | accepted while there is no production data; two releases otherwise (design, 3.7; ADR 0037's amendment) |
-| Every limit is a number of its own feature, and requests are counted per address | a per-customer limit means changing code; colleagues behind one address share one count | planned: limits read through one function, counting per person, key and organization (ADR 0039) |
+| Every organization has the same limits, and people are counted per address | a per-customer limit waits for stored values; colleagues behind one address share one count, and people's requests do not count against their organization's ceiling | planned: values per organization and people counted per person (ADR 0039) |
+| Wrong keys sent at once can pass the per-address limit | the failures are read with `peek` before the lookup and counted after it: those in flight together all get their lookup | accepted: one lookup each, by a unique index (ADR 0016) |
+| A restore brings back keys revoked since the dump | a key lives in its organization's schema, so restoring the organization restores its keys as they were: a key revoked after the dump works again | documented: docs/RESTORE.md says how to revoke them again; ADR 0039 has the signal to keep revocations apart |
 | The rate limit is a fixed window per client address | twice the limit across a minute boundary; many addresses get many counts | accepted: ADR 0016. A proxy in front is the next layer |
 | No web UI for the data | rows are read with `manage.py shell` or `psql` | accepted: ADR 0013 says how to bring the admin back |
 | Pulse cannot alert about its own Postgres | with it down nothing is queued or recorded, so a monitor on its own `/ready` stays silent. Redis carries the queue, so the same is expected there; only Postgres was measured | not scheduled: an outside watcher or a heartbeat, ADR 0018 |

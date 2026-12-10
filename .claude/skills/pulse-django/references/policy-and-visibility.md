@@ -21,15 +21,25 @@ short, and it is the only place a role is compared.
   monitor's contact (`monitors.services.clear_contact`). Guard `membership_id is not None`: a key is nobody.
 - **People changes** check again under the organization row lock (`orgs.members.require_again`).
 - **System paths** (the scheduled check, incidents opened by `evaluate_incidents`) take no actor.
-- `Actor.key_id` is there for API keys (ADR 0039), not built yet: don't assume `membership_id` is set wherever new
-  code takes an `Actor`.
+- **API keys** (ADR 0039): `current_actor(request)` gives `Actor.of_key` for a key, whose `membership_id` is None:
+  don't assume it is set wherever new code takes an `Actor`. `current_membership(request)` raises `KeyNotAllowed`
+  for a key, so only views whose actions are all in `KEY_NEVER` may call it. `allows` refuses a key every action of
+  `KEY_NEVER` first, and `require` raises `KeyNotAllowed` (403 `key_not_allowed`) before `RoleNotAllowed`.
+  A key reads people only as membership ids: a serializer that shows a member's email goes through
+  `orgs.serializers.shown_email(membership, self.context)`, and its view passes `context={"request": request}`;
+  without the request the email is null for everyone (fails closed).
 
 ## Adding an action
 
 1. `Action`, `SCOPE` and the right role sets in `orgs/policy.py`.
 2. The same in the second, hand-written copy of the table in `tests/orgs/test_policy.py`.
-3. A `Use` in `tests/orgs/test_route_actions.py` (`USES` or `ORGANIZATION_USES`) for each route that needs it.
-4. The 403 in each operation's `extend_schema` (`ROLE_NOT_ALLOWED`, or `ROLE_OR_REAUTH` with `sensitive`).
+3. Whether a key may do it: in `KEY_NEVER` (people, keys, ownership, anything that needs a recent password) or in the test's
+   written-out "keys may" set (`tests/orgs/test_policy.py`); a new action in neither fails that test.
+4. A `Use` in `tests/orgs/test_route_actions.py` (`USES` or `ORGANIZATION_USES`) for each route that needs it; its
+   key callers get `key_not_allowed` when the action is in `KEY_NEVER`.
+5. The 403 in each operation's `extend_schema` (`ROLE_NOT_ALLOWED`, or `ROLE_OR_REAUTH` with `sensitive`); for an
+   action in `KEY_NEVER`, `openapi.key_refused(...)` and the sentence `openapi.KEY_REFUSED_TEXT` in the description
+   (`tests/core/test_openapi.py` holds both).
 
 ## Visibility ("V1", ADR 0036)
 

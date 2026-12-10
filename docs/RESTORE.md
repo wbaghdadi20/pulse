@@ -8,8 +8,8 @@ by `pg_dump --format=custom` while Pulse runs ([ADR 0029](adr/0029-backups.md)).
 
 There are two ways back, each one list of steps to follow in order: **A** puts the
 whole database back, **B** brings back one organization alone while every other
-one keeps its data. Every command is a make target, run in the repository's root
-folder on the machine Pulse runs on. Each step says how to undo it.
+one keeps its data. Every command is a make target, but B7's log search and API
+call, run in the repository's root folder on the machine Pulse runs on. Each step says how to undo it.
 
 ## Before you start
 
@@ -149,7 +149,13 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    as soon as Pulse runs a release that has it. Invites come back as the dump had
    them: one revoked since works again until it expires, at most 7 days after it
    was made, so tell each organization's owner to check its pending invites
-   (`GET /t/<slug>/invites/`) and revoke any they had revoked.
+   (`GET /t/<slug>/invites/`) and revoke any they had revoked. API keys come back
+   as the dump had them too: one revoked since works again, until it expires or is
+   revoked again. Tell each organization's owner to list its keys
+   (`GET /t/<slug>/api-keys/`) and revoke again any they had revoked
+   (`DELETE /t/<slug>/api-keys/<id>/`, as in B7). The `api_key_revoked` lines that
+   would name them went with `api`'s container at A1, unless the host keeps its
+   logs elsewhere.
    Undo: `make down`, then A5's undo. Ending the sessions has none: people log in
    again.
 9. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:
@@ -229,6 +235,41 @@ dump.
    Undo: B4's undo.
 6. **B6. `make status ORG=<slug>`.** Its status page answers with its monitors.
    Undo: nothing changed.
+7. **B7. Revoke again the API keys revoked since the dump.** The schema came back
+   with its keys as the dump had them: a key revoked since works again. Each
+   revocation wrote one `api_key_revoked` line in `api`'s log, with the key's id in
+   `api_key_id`. List those of this organization since the dump, with the dump's
+   time from B3's plan in place of `2026-12-02T02:00:00Z` and its public id in
+   place of `0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00`. On the production host:
+
+   ```bash
+   docker compose -f compose.yaml -f compose.release.yaml logs --no-log-prefix --since 2026-12-02T02:00:00Z api | jq -R -c 'fromjson? | select(.action == "api_key_revoked" and .organization_id == "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00") | {time, api_key_id, target}'
+   ```
+
+   On the development stack, the same without `-f compose.yaml -f
+   compose.release.yaml`:
+
+   ```bash
+   docker compose logs --no-log-prefix --since 2026-12-02T02:00:00Z api | jq -R -c 'fromjson? | select(.action == "api_key_revoked" and .organization_id == "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00") | {time, api_key_id, target}'
+   ```
+
+   `--no-log-prefix` leaves each line as Pulse wrote it, `--since` starts at the
+   dump, `jq -R 'fromjson?'` skips lines that are not JSON, and the `select` keeps
+   this organization's revocations. `api`'s log starts when its container was
+   created: a revocation from before is not there (`make up` after a release, for
+   one), and the organization's owner is asked instead. Then, as the owner or an
+   admin of the organization, with their access token in `TOKEN` (from
+   `POST /login`) and the organization's slug in place of `acme`, revoke each key
+   again, its `api_key_id` in place of `9`:
+
+   ```bash
+   curl -i -X DELETE http://localhost:8100/t/acme/api-keys/9/ -H "Authorization: Bearer $TOKEN"
+   ```
+
+   `-i` prints the status line: `204 No Content`, and the key answers 401 from its
+   next request. `GET /t/acme/api-keys/?revoked=true` shows its `revoked_at`.
+   Undo: none, and none needed: the key had been revoked before the restore; a
+   key revoked by mistake is replaced with a new one.
 
 ## Done once
 
