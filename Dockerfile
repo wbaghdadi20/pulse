@@ -45,6 +45,7 @@ COPY --from=builder /venv /venv
 
 COPY manage.py gunicorn.conf.py ./
 COPY accounts/ accounts/
+COPY apikeys/ apikeys/
 COPY config/ config/
 COPY core/ core/
 COPY monitors/ monitors/

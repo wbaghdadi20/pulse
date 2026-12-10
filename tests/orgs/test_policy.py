@@ -22,6 +22,7 @@ from orgs.permissions import Allows
 from orgs.policy import Action, Actor, KeyKind, Scope
 from teams.models import TeamRole
 from tests.conftest import (
+    create_api_key,
     create_team,
     membership_of,
     schema_of,
@@ -372,3 +373,31 @@ def test_the_role_is_refused_with_its_403_before_the_password_is_asked_for(acme)
 def test_allows_is_one_class_per_action():
     assert Allows(Action.CREATE_TEAM) is Allows(Action.CREATE_TEAM)
     assert Allows(Action.CREATE_TEAM) is not Allows(Action.DELETE_TEAM)
+
+
+# A key's Actor.
+
+
+def test_an_organization_key_holds_its_role_in_the_organization(acme):
+    stored, _ = create_api_key("member")
+
+    caller = Actor.of_key(stored)
+
+    assert (caller.organization_role, dict(caller.team_roles)) == ("member", {})
+    assert (caller.membership_id, caller.key_id, caller.key_kind) == (
+        None,
+        stored.pk,
+        KeyKind.SERVICE,
+    )
+
+
+def test_a_team_key_holds_its_role_in_its_team_only(acme):
+    erp = create_team("ERP")
+    stored, _ = create_api_key("lead", team=erp)
+
+    caller = Actor.of_key(stored)
+
+    assert (caller.organization_role, dict(caller.team_roles)) == (
+        None,
+        {erp.pk: "lead"},
+    )

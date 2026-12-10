@@ -6,12 +6,16 @@ from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum, StrEnum
 from functools import cached_property
+from typing import TYPE_CHECKING
 
 from teams.models import TeamMember, TeamRole
 
 from .errors import KeyNotAllowed, RoleNotAllowed
 from .limits import LimitName
 from .models import Membership, MembershipRole
+
+if TYPE_CHECKING:
+    from apikeys.models import ApiKey
 
 
 class Scope(Enum):
@@ -202,6 +206,14 @@ class Actor:
     @classmethod
     def of(cls, membership: Membership) -> Actor:
         return cls(membership.role, _TeamRolesOf(membership.pk), membership.pk)
+
+    @classmethod
+    def of_key(cls, key: ApiKey) -> Actor:
+        """An organization key holds its role in the organization, a team key its
+        role in its team and none in the organization."""
+        if key.team_id is None:
+            return cls(key.role, {}, None, key.pk, KeyKind.SERVICE)
+        return cls(None, {key.team_id: key.role}, None, key.pk, KeyKind.SERVICE)
 
 
 def allows(actor: Actor, action: Action, team_id: int | None = None) -> bool:

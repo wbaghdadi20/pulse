@@ -202,3 +202,13 @@ def test_the_production_template_is_a_production_one():
     # What Docker's health check of the api sends as its Host.
     assert "localhost" in production["DJANGO_ALLOWED_HOSTS"].split(",")
     assert "COMPOSE_PROFILES" not in production
+
+
+def test_the_image_copies_every_package_the_app_runs():
+    """The runtime stage copies packages one by one; a new app left out of it fails
+    only when the image is built."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    runtime = dockerfile.split("FROM base AS runtime", 1)[1]
+    copied = set(re.findall(r"^COPY (\w+)/ \1/$", runtime, flags=re.M))
+
+    assert copied == packages() - {"tests"}

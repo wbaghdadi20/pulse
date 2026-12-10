@@ -40,6 +40,7 @@ from django.core.management.color import no_style
 from django.db import connection, models
 from django.test.utils import setup_databases, teardown_databases
 from django.urls import Resolver404, resolve
+from django.utils import timezone
 from django_tenants.signals import schema_pre_migration
 from django_tenants.utils import schema_context  # noqa: TID251
 from hypothesis import settings as hypothesis_settings
@@ -49,6 +50,8 @@ from tenant_schemas_celery.task import _shared_storage as tenant_cache
 
 from accounts import services as accounts
 from accounts.models import User
+from apikeys import keys
+from apikeys.models import ApiKey
 from core import throttling
 from core.ratelimit import fixed_window
 from monitors import clients, ssrf
@@ -581,6 +584,50 @@ def team_member_problems() -> list[str]:
                         f"{org.slug}: team {team} -> membership {membership}"
                     )
     return problems
+
+
+def api_key_creator_problems() -> list[str]:
+    """Each API key's creator is empty or a membership of the key's organization,
+    active or not: a key outlives its creator. One line per key that breaks it."""
+    problems = []
+    for org in orgs.active_tenants():
+        ever = set(
+            Membership.objects.filter(organization=org).values_list("pk", flat=True)
+        )
+        with org:
+            for pk, creator in ApiKey.objects.values_list("pk", "created_by_id"):
+                if creator is not None and creator not in ever:
+                    problems.append(f"{org.slug}: key {pk} -> membership {creator}")
+    return problems
+
+
+def create_api_key(
+    role: str = "admin", team: Team | None = None, **fields: Any
+) -> tuple[ApiKey, str]:
+    """A saved key of the organization the connection is in, or of `team`, and its
+    secret. It skips the services' checks, as create_monitor does; its creator is
+    the default owner unless `fields` names one."""
+    secret = keys.generate()
+    if "created_by" not in fields:
+        assert_in_acme("the default creator")
+        fields["created_by"] = membership_of(default_owner())
+    fields.setdefault("created_at", timezone.now())
+    key = ApiKey.objects.create(
+        name=fields.pop("name", "deploy"),
+        prefix=keys.prefix_of(secret),
+        key_hash=keys.hash_of(secret),
+        team=team,
+        role=role,
+        **fields,
+    )
+    return key, secret
+
+
+def client_with_key(secret: str, slug: str = "acme") -> APIClient:
+    """A client that sends this API key."""
+    client = TenantClient(slug)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {secret}")
+    return client
 
 
 def owner_problems() -> list[str]:
