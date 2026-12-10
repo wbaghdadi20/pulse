@@ -24,7 +24,7 @@ ones. One failure between successes must do nothing.
 
 `incidents.decide(results, incident_open, fail_threshold, ok_threshold)` takes
 booleans and returns `OPEN`, `RESOLVE` or `NOTHING`. No Django, no database.
-`services.evaluate_incidents` loads the last `max(N, M)` checks ordered by
+`incident_rules.evaluate_incidents` loads the last `max(N, M)` checks ordered by
 `checked_at` and whether an incident row is open, calls it, and applies the
 answer. "Is this monitor down" has one definition: an incident row with
 `resolved_at IS NULL`.
@@ -269,7 +269,7 @@ When to revisit: when ADR 0038 is built (its pull request amends this note with 
 ## Amended 2026-12-03: the second kind, `latency`, built ([ADR 0038](0038-slow-responses-and-status-codes.md))
 
 Built by "Slow responses: a degraded state and its own incident", as accepted
-above. `decide()` did not change; `services.evaluate_incidents` calls it once per
+above. `decide()` did not change; `incident_rules.evaluate_incidents` calls it once per
 kind:
 
 | Kind | `decide()` is given | Opens | Resolves |
@@ -293,6 +293,6 @@ still depends on the availability incident only (ADR 0038's amendment of
 kinds, and `ck_incident_kind` refuses any other.
 
 **When to revisit.** A third kind: the tripwire fails, and the two branches in
-`monitors/services.py` (`_results`, `_cause`) become a table. A check slower than
+`monitors/incident_rules.py` (`_results`, `_cause`) become a table. A check slower than
 before: its queries are tested (`tests/monitors/test_latency_incidents.py`), so a
 third query to judge incidents fails a test first.

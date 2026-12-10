@@ -964,7 +964,7 @@ Every check result feeds a small state machine (`monitors/incidents.py`):
 
 N and M are settings: `PULSE_FAIL_THRESHOLD` (default 3) and `PULSE_OK_THRESHOLD`
 (default 2). The decision function is pure (no Django, no database) and takes the
-recent results plus the current state; `services.evaluate_incidents()` loads those
+recent results plus the current state; `incident_rules.evaluate_incidents()` loads those
 from Postgres, calls it, and applies the answer.
 
 #### Choosing N and M
