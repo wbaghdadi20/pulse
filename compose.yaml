@@ -81,7 +81,7 @@ services:
         condition: service_healthy
 
   redis:
-    image: redis:7
+    image: redis:7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
     # The queue: what a crash loses is at most the last second (appendfsync everysec).
     command: ["redis-server", "--appendonly", "yes"]
     restart: unless-stopped
@@ -111,7 +111,7 @@ services:
       - "8200:8000"
 
   postgres:
-    image: postgres:16
+    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     # A backup's pg_dump holds a lock on every table and sequence until it ends:
     # room for about 3,200 organizations, against 390 with the default (ADR 0029).
     command: ["postgres", "-c", "max_locks_per_transaction=512"]

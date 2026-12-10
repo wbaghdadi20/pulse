@@ -1,9 +1,11 @@
 # The same Postgres major version as the postgres service: pg_dump refuses a newer
 # server, and its dumps are read by the same pg_restore.
-FROM postgres:16
+FROM postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
 
-# Python for backup.py (standard library only), pytest for its own tests.
+# Python for backup.py (standard library only), pytest for its own tests. The
+# official image lags Debian's security fixes, hence the upgrade (docs/adr/0043).
 RUN apt-get update \
+    && apt-get upgrade --yes \
     && apt-get install --yes --no-install-recommends python3 python3-pytest \
     && rm -rf /var/lib/apt/lists/*
 
