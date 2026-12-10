@@ -237,3 +237,15 @@ def test_dependabot_watches_every_manifest():
     assert ignored(config["docker"])["python"] == {major, minor}
     assert ignored(config["docker"])["postgres"] == {major}
     assert ignored(config["docker-compose"]) == {"postgres": {major}, "redis": {major}}
+
+
+def test_the_release_attaches_an_sbom_and_provenance():
+    (build,) = [
+        step
+        for step in load(".github/workflows/release.yml")["jobs"]["publish"]["steps"]
+        if step.get("uses", "").startswith("docker/build-push-action@")
+    ]
+
+    assert build["with"]["push"] is True
+    assert build["with"]["sbom"] is True
+    assert build["with"]["provenance"] == "mode=max"
