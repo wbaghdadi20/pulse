@@ -1,0 +1,59 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories: ["/", "/catcher", "/flaky", "/loadtest", "/shop"]
+    schedule: {interval: weekly, day: monday, time: "06:00", timezone: Etc/UTC}
+    cooldown: {default-days: 7}
+    insecure-external-code-execution: deny
+    open-pull-requests-limit: 5
+    labels: [no-jira, dependencies]
+    commit-message: {prefix: build, include: scope}
+    groups:
+      python-packages: {update-types: [minor, patch]}
+    ignore:
+      # Kept equal to the ruff-pre-commit rev by tests/test_project_files.py: bump both by hand.
+      - dependency-name: ruff
+
+  - package-ecosystem: docker
+    directories: ["/", "/backup", "/catcher", "/flaky", "/shop"]
+    schedule: {interval: daily, time: "06:00", timezone: Etc/UTC}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 5
+    labels: [no-jira, dependencies]
+    commit-message: {prefix: build, include: scope}
+    groups:
+      # One PR moves an image in every directory, so they keep the same digest.
+      base-images: {patterns: ["*"], group-by: dependency-name}
+    ignore:
+      # Python 3.15 moves CI, ruff and mypy too.
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      # pg_dump and the data directory follow the server's major (docs/adr/0029).
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: docker-compose
+    directories: ["/", "/loadtest", "/shop"]
+    schedule: {interval: weekly, day: monday, time: "06:00", timezone: Etc/UTC}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 5
+    labels: [no-jira, dependencies]
+    commit-message: {prefix: build, include: scope}
+    groups:
+      service-images: {patterns: ["*"], group-by: dependency-name}
+    ignore:
+      # A new major of either is a deliberate move: a data upgrade, Redis 8's licence.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+      - dependency-name: redis
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: {interval: weekly, day: monday, time: "06:00", timezone: Etc/UTC}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 5
+    labels: [no-jira, dependencies]
+    commit-message: {prefix: ci, include: scope}
+    groups:
+      actions: {update-types: [minor, patch]}
