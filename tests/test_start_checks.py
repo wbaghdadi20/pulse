@@ -60,6 +60,7 @@ def base_env(tmp_path: Path) -> dict[str, str]:
         "POSTGRES_PORT": "9",
         "CELERY_BROKER_URL": f"redis://{NOWHERE}:9/0",
         "PULSE_REDIS_URL": f"redis://{NOWHERE}:9/1",
+        "PULSE_WEBHOOK_URL": "https://receiver.invalid/webhook",
         "PULSE_WEBHOOK_SECRET": "start-checks-test",
         "PULSE_JWT_SECRET": "start-checks-test-0123456789abcdef0123456789abcdef",
         "PULSE_LOG_LEVEL": "INFO",
@@ -128,9 +129,14 @@ def started(process: str, output: str) -> bool:
 def run(tmp_path: Path) -> Iterator[object]:
     processes: list[subprocess.Popen[bytes]] = []
 
-    def run_process(process: str, **settings: str) -> Outcome:
+    def run_process(process: str, **settings: str | None) -> Outcome:
+        """A setting given as None is left out of the environment."""
         start = start_for(process, tmp_path)
-        start.env.update(settings)
+        for name, value in settings.items():
+            if value is None:
+                start.env.pop(name, None)
+            else:
+                start.env[name] = value
         log = tmp_path / f"{process}.log"
         with log.open("wb") as out:
             proc = subprocess.Popen(
@@ -237,3 +243,16 @@ def test_refuses_to_start_with_a_setting_out_of_bounds(
     assert not outcome.started, outcome.output
     assert outcome.returncode != 0
     assert message in outcome.output
+
+
+@pytest.mark.parametrize("process", PROCESSES)
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "blank"])
+def test_refuses_to_start_without_the_alert_receiver(run, process, value):
+    """No default: a production host would send alerts to a catcher it does not run."""
+    outcome = run(
+        process, CELERY_BROKER_URL=f"redis://{NOWHERE}:9/0", PULSE_WEBHOOK_URL=value
+    )
+
+    assert not outcome.started, outcome.output
+    assert outcome.returncode != 0
+    assert "PULSE_WEBHOOK_URL is not set" in outcome.output

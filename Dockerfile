@@ -29,7 +29,7 @@ COPY . .
 # Swagger UI's files into /static, not ReDoc's, with placeholder settings (docs/adr/0019).
 RUN DJANGO_SECRET_KEY=collectstatic POSTGRES_DB=collectstatic POSTGRES_USER=collectstatic \
     POSTGRES_PASSWORD=collectstatic POSTGRES_HOST=collectstatic CELERY_BROKER_URL=collectstatic \
-    PULSE_WEBHOOK_SECRET=collectstatic PULSE_JWT_SECRET=collectstatic \
+    PULSE_WEBHOOK_URL=collectstatic PULSE_WEBHOOK_SECRET=collectstatic PULSE_JWT_SECRET=collectstatic \
     python manage.py collectstatic --no-input --ignore '*.html' \
         --ignore 'drf_spectacular_sidecar/redoc/*'
 
@@ -54,7 +54,7 @@ COPY teams/ teams/
 # Swagger UI's files into /static, not ReDoc's, with placeholder settings (docs/adr/0019).
 RUN DJANGO_SECRET_KEY=collectstatic POSTGRES_DB=collectstatic POSTGRES_USER=collectstatic \
     POSTGRES_PASSWORD=collectstatic POSTGRES_HOST=collectstatic CELERY_BROKER_URL=collectstatic \
-    PULSE_WEBHOOK_SECRET=collectstatic PULSE_JWT_SECRET=collectstatic \
+    PULSE_WEBHOOK_URL=collectstatic PULSE_WEBHOOK_SECRET=collectstatic PULSE_JWT_SECRET=collectstatic \
     python manage.py collectstatic --no-input --ignore '*.html' \
         --ignore 'drf_spectacular_sidecar/redoc/*'
 

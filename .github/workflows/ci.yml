@@ -52,6 +52,7 @@ jobs:
       POSTGRES_HOST: localhost
       CELERY_BROKER_URL: redis://localhost:6379/0
       PULSE_REDIS_URL: redis://localhost:6379/1
+      PULSE_WEBHOOK_URL: http://catcher:8000/webhook
       PULSE_WEBHOOK_SECRET: ci-only-not-a-secret
       PULSE_JWT_SECRET: ci-only-not-a-secret-0123456789abcdef0123456789abcdef0123456789abcdef
       # The thorough profile in tests/conftest.py: 2000 examples per property.

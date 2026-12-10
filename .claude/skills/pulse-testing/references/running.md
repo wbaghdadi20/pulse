@@ -21,7 +21,7 @@ stack for everyone. Run on the host instead, the way CI does:
    (`127.0.0.1::5432` lets Docker pick one). Never the `pulse` project's containers or volumes.
 2. Export what the `env:` block of `.github/workflows/ci.yml` sets, pointing at them: `POSTGRES_HOST`,
    `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `CELERY_BROKER_URL` (Redis db 0),
-   `PULSE_REDIS_URL` (db 1), and throwaway `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `PULSE_WEBHOOK_SECRET`,
+   `PULSE_REDIS_URL` (db 1), `PULSE_WEBHOOK_URL`, and throwaway `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `PULSE_WEBHOOK_SECRET`,
    `PULSE_JWT_SECRET`.
 3. From the checkout's top, with the project's virtualenv on `PATH`, run AGENTS.md "Definition of done" as written:
    `pytest -n auto`, `python manage.py makemigrations --check --dry-run`, the `spectacular` command and its `diff`.
