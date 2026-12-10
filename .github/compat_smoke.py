@@ -8,13 +8,17 @@ phase: the routes clients use, and a scheduled check recorded (docs/adr/0041).
 
 `seed` signs up an organization, creates a team and a monitor that checks this
 Pulse's own /health, and waits for a scheduled check of it. `verify` reads what
-earlier phases wrote, writes and deletes some more, signs up another organization,
-and waits for the next scheduled check of the first monitor.
+earlier phases wrote (in the rolled-back phase, what the newer code wrote: a
+monitor and an organization with its own monitor), writes and deletes some more,
+signs up another organization, and waits for the next scheduled check of the first
+monitor.
 
 It uses only operations of the floor release (COMPAT_FLOOR in compat_baseline.py),
 because both the release and the one before it must answer it: it grows only when
-the floor moves. Standard library only, so it runs on any runner. Any answer that
-is not 2xx exits 1, naming the phase, the call, its status and the start of its body.
+the floor moves. The floor release has no smoke of its own to run instead.
+
+Standard library only, so it runs on any runner. Any answer that is not 2xx exits
+1, naming the phase, the call, its status and the start of its body.
 """
 
 import argparse
@@ -157,14 +161,29 @@ def verify(pulse: Pulse, state: dict[str, Any], *, signup: bool) -> None:
     pulse.wait_for_a_scheduled_check(SEED, state["seed"], started)
     if state["extra"] is not None:
         pulse.call("DELETE", f"/t/{SEED}/monitors/{state['extra']}/")
+    # Organizations an earlier phase signed up, the newer code's included: this
+    # phase's code reads what that code wrote.
+    organizations = state.get("organizations", [])
+    for slug, monitor in organizations:
+        pulse.log_in(f"{slug}@example.com")
+        pulse.call("GET", f"/t/{slug}/")
+        pulse.call("GET", f"/t/{slug}/monitors/{monitor}/")
+        pulse.call("GET", f"/t/{slug}/monitors/?limit=100")
     if signup:
         slug = f"compat-{pulse.phase}"
         owner = f"{slug}@example.com"
         pulse.sign_up(owner, slug)
         pulse.log_in(owner)
         team = pulse.call("POST", f"/t/{slug}/teams/", {"name": "ops"})
-        pulse.create_monitor(slug, "first", int(team["id"]))
-    state.update(extra=extra, phases=[*state["phases"], pulse.phase])
+        organizations = [
+            *organizations,
+            (slug, pulse.create_monitor(slug, "first", int(team["id"]))),
+        ]
+    state.update(
+        extra=extra,
+        organizations=organizations,
+        phases=[*state["phases"], pulse.phase],
+    )
 
 
 def main(argv: list[str]) -> int:

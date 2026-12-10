@@ -74,12 +74,12 @@ smoke() {
   python3 "$here/compat_smoke.py" "$@" --url "$url" --checked "$checked" --state "$state"
 }
 
-echo "== seed on $base"
+echo "== seed on $base (${SECONDS} s)"
 $run --rm "$base" python manage.py migrate_all --no-input --verbosity 0
 start "$base"
 smoke seed --phase seed
 
-echo "== preflight of $head"
+echo "== preflight of $head (${SECONDS} s)"
 status=0
 preflight=$($run --rm "$head" python manage.py migrate_all --preflight 2>&1) || status=$?
 echo "$preflight"
@@ -87,11 +87,11 @@ if [ "$status" -ne 0 ]; then
   if ! grep -q "needs a planned stop" <<<"$preflight"; then
     exit 1
   fi
-  echo "== planned stop: $base stopped before migrating"
+  echo "== planned stop: $base stopped before migrating (${SECONDS} s)"
   stop
   $run --rm "$head" python manage.py migrate_all --no-input
   start "$head"
-  echo "== new code"
+  echo "== new code (${SECONDS} s)"
   smoke verify --phase new-code
   stops=$(grep '^  ' <<<"$preflight" | sed 's/^  //' | paste -sd ';' -)
   echo "::warning::This release needs a planned stop: $stops"
@@ -101,18 +101,21 @@ if [ "$status" -ne 0 ]; then
   exit 0
 fi
 
-echo "== old code on the new schema"
+echo "== old code on the new schema (${SECONDS} s)"
 $run --rm "$head" python manage.py migrate_all --no-input
 smoke verify --phase old-on-new
 
-echo "== new code"
+echo "== new code (${SECONDS} s)"
 stop
 start "$head"
 smoke verify --phase new-code
 
-echo "== rolled back"
+echo "== rolled back (${SECONDS} s)"
 stop
-migrated=$($run --rm "$base" python manage.py migrate_all --no-input --verbosity 1 2>&1)
+migrated=$($run --rm "$base" python manage.py migrate_all --no-input --verbosity 1 2>&1) || {
+  echo "$migrated"
+  exit 1
+}
 echo "$migrated"
 if grep -q "Applying " <<<"$migrated"; then
   echo "rolled back: the previous release's migrate_all applied a migration" >&2
@@ -121,4 +124,4 @@ fi
 start "$base"
 smoke verify --phase rolled-back
 
-echo "The previous release ran on this commit's schema, and after a rollback."
+echo "The previous release ran on this commit's schema, and after a rollback (${SECONDS} s)."
