@@ -9,7 +9,8 @@ from functools import cached_property
 
 from teams.models import TeamMember, TeamRole
 
-from .errors import RoleNotAllowed
+from .errors import KeyNotAllowed, RoleNotAllowed
+from .limits import LimitName
 from .models import Membership, MembershipRole
 
 
@@ -40,6 +41,7 @@ class Action(StrEnum):
     INVITE_ADMIN = "invite_admin"
     SET_ADMIN = "set_admin"
     TRANSFER_OWNERSHIP = "transfer_ownership"
+    MANAGE_API_KEYS = "manage_api_keys"
 
 
 # A team member's maintenance window ends at most this long after it began; a
@@ -70,6 +72,7 @@ SCOPE: dict[Action, Scope] = {
     Action.INVITE_ADMIN: Scope.ORGANIZATION,
     Action.SET_ADMIN: Scope.ORGANIZATION,
     Action.TRANSFER_OWNERSHIP: Scope.ORGANIZATION,
+    Action.MANAGE_API_KEYS: Scope.ORGANIZATION,
 }
 
 _TEAM_MEMBER = frozenset(
@@ -105,6 +108,58 @@ TEAM_TABLE: dict[str, frozenset[Action]] = {
 }
 
 
+class KeyKind(StrEnum):
+    SERVICE = "service"
+
+
+# What an API key never does, whatever its role (docs/adr/0039).
+_KEYS_NEVER_ON_PEOPLE = frozenset(
+    {
+        Action.SEE_MEMBERS,
+        Action.INVITE_MEMBER,
+        Action.INVITE_ADMIN,
+        Action.SET_ADMIN,
+        Action.SET_TEAM_LEAD,
+        Action.ADD_TEAM_MEMBER,
+        Action.REMOVE_TEAM_MEMBER,
+    }
+)
+_KEYS_NEVER_ON_KEYS = frozenset({Action.MANAGE_API_KEYS})
+# Who owns the organization, and who answers for a monitor, are people's choices.
+_KEYS_NEVER_ON_OWNERSHIP = frozenset(
+    {Action.TRANSFER_OWNERSHIP, Action.NAME_CONTACT_BY_ID}
+)
+# A key has no password to confirm.
+_KEYS_NEVER_NEED_A_RECENT_PASSWORD = frozenset({Action.INVITE_ADMIN, Action.SET_ADMIN})
+KEY_NEVER = (
+    _KEYS_NEVER_ON_PEOPLE
+    | _KEYS_NEVER_ON_KEYS
+    | _KEYS_NEVER_ON_OWNERSHIP
+    | _KEYS_NEVER_NEED_A_RECENT_PASSWORD
+)
+
+
+@dataclass(frozen=True)
+class KeyRule:
+    """A kind of key: the action that creates one, how long one may last, the limit
+    its requests are counted against, and what it never does."""
+
+    created_with: Action
+    longest_expiry: timedelta
+    rate_limit: LimitName
+    never: frozenset[Action]
+
+
+KEY_RULES: dict[KeyKind, KeyRule] = {
+    KeyKind.SERVICE: KeyRule(
+        Action.MANAGE_API_KEYS,
+        timedelta(days=365),
+        "api_key_requests_per_minute",
+        KEY_NEVER,
+    ),
+}
+
+
 class _TeamRolesOf(Mapping[int, str]):
     """A person's role in each of their teams, by team id: read in one query the
     first time it is asked for, in the schema the connection is in then."""
@@ -129,17 +184,20 @@ class _TeamRolesOf(Mapping[int, str]):
 
 @dataclass(frozen=True)
 class Actor:
-    """Who acts, as the table sees them: a membership or, later, an API key. A team
-    key has no organization role."""
+    """Who acts, as the table sees them: a membership or an API key. A team key has
+    no organization role."""
 
     organization_role: str | None
     team_roles: Mapping[int, str]
     membership_id: int | None
     key_id: int | None = None
+    key_kind: KeyKind | None = None
 
     def __post_init__(self) -> None:
         if (self.membership_id is None) == (self.key_id is None):
             raise ValueError("An actor is one membership or one key.")
+        if (self.key_id is None) != (self.key_kind is None):
+            raise ValueError("A key has an id and a kind.")
 
     @classmethod
     def of(cls, membership: Membership) -> Actor:
@@ -149,7 +207,10 @@ class Actor:
 def allows(actor: Actor, action: Action, team_id: int | None = None) -> bool:
     """The organization role first; for a team action on a known team, then the
     actor's role in that team. A team action asked without its team is decided by
-    the organization role alone, so the mistake refuses rather than allows."""
+    the organization role alone, so the mistake refuses rather than allows. A key
+    never does what its kind never does, whatever its roles."""
+    if _never_for_key(actor, action):
+        return False
     role = actor.organization_role
     if role is not None and action in ORGANIZATION_TABLE.get(role, frozenset()):
         return True
@@ -160,5 +221,12 @@ def allows(actor: Actor, action: Action, team_id: int | None = None) -> bool:
 
 
 def require(actor: Actor, action: Action, team_id: int | None = None) -> None:
+    """KeyNotAllowed before RoleNotAllowed: a key is told no role would help."""
+    if _never_for_key(actor, action):
+        raise KeyNotAllowed
     if not allows(actor, action, team_id):
         raise RoleNotAllowed
+
+
+def _never_for_key(actor: Actor, action: Action) -> bool:
+    return actor.key_kind is not None and action in KEY_RULES[actor.key_kind].never

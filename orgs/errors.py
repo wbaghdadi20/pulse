@@ -137,3 +137,11 @@ class NotTransferable(InvalidInputError):
             "Ownership goes only to another active admin of this organization.",
             field="membership_id",
         )
+
+
+class KeyNotAllowed(ForbiddenError):
+    """An API key asked for what no key does, whatever its role: people, keys, or an
+    action that needs a recent password (orgs/policy.py KEY_NEVER)."""
+
+    def __init__(self) -> None:
+        super().__init__("An API key cannot do this.", "key_not_allowed")
