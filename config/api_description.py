@@ -107,8 +107,11 @@ are written only here:
 Per client address and per clock minute: 60 requests on the API, and 5 on `/login`,
 `/reauth` and `/signup` together, counted apart. And for wrong passwords: after 10 in
 a minute on `/login` for one email, from any address, or on `/reauth` for one
-session, even the right one waits for the next minute. These are the defaults; a
-server may set others. Over a limit the answer is `429`
+session, even the right one waits for the next minute. If that keeps you out of
+`/login` with no session left, the server's operator can give you a
+`recovery_proof`: sent with your email and password, it skips the email's count
+once. These are the defaults; a server may set others. Over a limit the answer is
+`429`
 `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
 `Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
 

@@ -223,8 +223,8 @@ the commands it runs, and they are the ones in the table above and in
 `NAME=value` after the target.
 
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
-(_Running one_), `make up`, `down`, `migrate`, `preflight`, `logs`, `end-sessions` and the
-backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
+(_Running one_), `make up`, `down`, `migrate`, `preflight`, `logs`, `end-sessions`,
+`recovery-proof`, `recovery-proof-end` and the backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
 the released images, and leave `shop` alone.
 
 | Shortcut | What it does |
@@ -239,6 +239,8 @@ the released images, and leave `shop` alone.
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
 | `make end-sessions` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_, and after a full restore ([docs/RESTORE.md](docs/RESTORE.md), A7). Run twice, the second ends nothing |
+| `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof. `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
+| `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query over raw checks (`monitors/uptime.py`) in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. Over 7 days it is the whole uptime query; over 30 and 90, once the hourly roll-up has reached into the window, the API reads the hourly sums and runs this query only on the checks since (_Data retention_). On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
@@ -259,6 +261,67 @@ the released images, and leave `shop` alone.
 | `make demo-alerts` | Lists the alerts the catcher received, newest first: time, event, monitor, downtime, start of the signature |
 | `make loadtest-up`, `make loadtest-seed`, `make loadtest`, `make loadtest-down` | The load test, in that order: [LOADTEST.md](LOADTEST.md), _Running it_. The seed puts everything in one organization, `loadtest`, and the users call `/t/loadtest/...`. **`make loadtest-up` stops the checks until `make loadtest-down`** |
 | `make loadtest-compare BASE=main HEAD=HEAD` | The same load against two commits, five runs each, alternating, in Compose projects of their own: [LOADTEST.md](LOADTEST.md), _Comparing two commits_. The results go to `loadtest/results/`. **If it stopped halfway: `make loadtest-compare-continue RESULTS=<its file>`, or undo with `make loadtest-compare-down`** |
+
+## Letting someone in during a password flood
+
+While someone sends 10 wrong passwords a minute for an email, every login for it
+answers 429, the right password too, until the minute after they stop. A person
+with an open session keeps working; one with none left (a new laptop) cannot get
+in. A new password does not help, and neither does emptying the counter: the next
+login meets the count again. The operator, the person who runs Pulse's host, can
+issue a recovery proof that lets one login, with the person's password, skip the
+email's count ([ADR 0016](docs/adr/0016-rate-limiting.md), amended 2026-12-10).
+Every step but the 5th is the operator's, typed on the host, in the checkout Pulse
+runs from.
+
+1. Confirm the flood: `make logs SERVICE=api` follows the api's log. A flood is
+   many `"path": "/login", "status": 401` lines a minute, then `"status": 429` on
+   `/login`, which goes on while the person reports that the right password gets
+   `Request was throttled`. Ctrl+C stops following. Changes nothing.
+2. Check it is the person, through a channel you knew before they asked (the
+   company chat account or the phone number on file), never the one the request
+   came from: whoever asks may be the one sending the wrong passwords. Changes
+   nothing.
+3. Issue the proof, with the email and your own name:
+   `make recovery-proof EMAIL=bob@acme.example OPERATOR=carol`. It prints
+   `Recovery proof for bob@acme.example, valid until <date> <time> UTC, for one
+   login and at most 3 passwords:` and the proof, 43 characters, on the next line,
+   once; then its log line `recovery proof issued` with `operator` and `ran_by`
+   (your host login). An unknown email, or an account nobody can log in to, prints
+   `No account that can log in has this email.` and issues nothing. A second run
+   ends the first proof. **Undo: `make recovery-proof-end
+   EMAIL=bob@acme.example OPERATOR=carol`**, which prints `Recovery proofs ended:
+   1`.
+4. Hand the proof over as text, through the channel of step 2. Never read it
+   aloud, and never send it through the channel the request came from.
+5. The person, on their own device, sends it with their email and password to
+   Pulse's address, within 15 minutes (`<Pulse's address>` is the one they log in
+   to; in development, `localhost:8100`):
+
+   ```bash
+   curl -s "<Pulse's address>/login" -H 'Content-Type: application/json' \
+     -d '{"email": "bob@acme.example", "password": "<their password>", "recovery_proof": "<the proof>"}'
+   ```
+
+   It answers the tokens of an ordinary login. A wrong password answers 401 and
+   uses one of the proof's 3 attempts. Once in, they check `GET /me/activity` and
+   `GET /me/sessions`, and `POST /logout/all` if they see a session they do not
+   know (_API_, _Sessions_).
+6. Confirm it was used: `make logs SERVICE=api` shows `recovery proof used` with
+   the person's `user_id` and the new `session_id`, and their activity shows
+   `recovery_login`. Changes nothing.
+7. If it was issued by mistake, or not used: `make recovery-proof-end
+   EMAIL=bob@acme.example OPERATOR=carol`, or let its 15 minutes run out. **No
+   undo: an ended proof stays ended; issue a new one with `make recovery-proof
+   EMAIL=bob@acme.example OPERATOR=carol`** (step 3).
+
+Where each record lives: the proof's row in `recovery_proofs` keeps `issued_by`
+(your `OPERATOR`), `ran_by` and `created_at`, until 30 days after the proof's end
+(_Data retention_); the person's activity keeps `recovery_issued` and
+`recovery_login` for 90 days; the api log has `recovery proof used`. The line
+`recovery proof issued` is printed in your terminal only: a command run with
+`docker compose exec` does not write to the api container's log. No record holds
+the proof, which is stored only as its sha256.
 
 ## API
 
@@ -330,7 +393,9 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   `login_failed` (a wrong password on `/login` for your email), `logout`,
   `refresh_reused` (a refresh token sent twice, which ended its session),
   `reauth` and `reauth_failed` (a wrong password on `/reauth`, from one of your
-  sessions), each with the address and the request id, whichever organization
+  sessions), `recovery_issued` (the operator issued a recovery proof for your
+  email) and `recovery_login` (a login with it, right after its `login`), each with
+  the address and the request id, whichever organization
   you were in. An email without an account records nothing. Events are kept 90
   days. Any token of yours can read it, so someone holding a stolen session sees
   your addresses until you end it.
@@ -344,6 +409,10 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   logins. An ended session's tokens answer 401, and the api logs
   `session ended by the limit of 10` at INFO with the user id and session id.
   [ADR 0030](docs/adr/0030-sessions.md).
+- **Kept out by someone else's wrong passwords.** With a `recovery_proof` the
+  operator issued, `POST /login` with your email and password skips the email's
+  count once (_Letting someone in during a password flood_). The limit per address
+  and the password check stay.
 - **After a leaked `PULSE_JWT_SECRET`, or a suspected theft of tokens**: the steps
   are in [SECURITY.md](SECURITY.md), _8. Using a stolen token_ (`make end-sessions`).
 
@@ -1880,26 +1949,30 @@ to that long is always computed from them. It must be at least both thresholds,
 which count raw checks (_Choosing N and M_). Options, measurements and what it
 costs: [ADR 0024](docs/adr/0024-check-retention.md).
 
-### Ended sessions and old account events
+### Ended sessions, old account events and recovery proofs
 
 A session that was logged out, ended or expired is kept for 30 days, then deleted
-with its refresh tokens. An account event is kept for 90 days. Beat queues the two
-jobs every day, at 03:00 UTC (`accounts.tasks.delete_ended_sessions`) and 03:05
-UTC (`accounts.tasks.delete_old_account_events`), and a worker runs them, in
+with its refresh tokens. An account event is kept for 90 days. A recovery proof is
+kept until 30 days after its end (its 15 minutes, or sooner if it was used or
+ended). Beat queues the three jobs every day, at 03:00 UTC
+(`accounts.tasks.delete_ended_sessions`), 03:05 UTC
+(`accounts.tasks.delete_old_account_events`) and 03:10 UTC
+(`accounts.tasks.delete_old_recovery_proofs`), and a worker runs them, in
 `public`. Their one line per run each, in the worker's log:
 
 ```bash
-docker compose logs worker | grep -E "ended sessions|account events"
+docker compose logs worker | grep -E "ended sessions|account events|recovery proofs"
 ```
 
-They print lines such as `deleted 3 ended sessions` and `deleted 120 account
-events`. To run one now, `celery call` puts one message on the queue, as for the
+They print lines such as `deleted 3 ended sessions`, `deleted 120 account
+events` and `deleted 1 recovery proofs`. To run one now, `celery call` puts one message on the queue, as for the
 roll-up (_Data retention_): from any of `{api|worker|beat}` (type one of them),
 and the worker runs it, in `public`, within a second.
 
 ```bash
 docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_ended_sessions
 docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_old_account_events
+docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_old_recovery_proofs
 ```
 
 Run twice, the second deletes nothing.
@@ -1969,7 +2042,8 @@ is gone can hand its slug to a new one, and a search by slug would mix the two.
 ### What is never logged
 
 Query strings, request headers and request bodies: that is where tokens,
-passwords and keys travel. The request line has the path only. Monitors are
+passwords, recovery proofs and keys travel. A recovery proof is printed once, in
+the operator's terminal, and stored only as its sha256. The request line has the path only. Monitors are
 logged by id, and httpx's own line per outgoing request, which has the full URL,
 is turned off. `tests/core/test_request_id.py` logs in and makes a request with a
 token and a query string, then checks none of the three is in any line.

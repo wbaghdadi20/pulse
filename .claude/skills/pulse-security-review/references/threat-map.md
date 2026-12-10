@@ -11,7 +11,7 @@ Most diffs touch 2 to 4 areas; every area still gets its line.
 | A new or changed error, status, list, or lookup by email or slug | 3 |
 | `monitors/ssrf.py`, `clients.py`, `checks.py`, `validators.py`, `alerting.py`, a new outbound call | 4 |
 | A field that could hold a credential, URL fields, logs | 5 |
-| `accounts/`, `make end-sessions` | 6, 7 |
+| `accounts/`, `make end-sessions`, `make recovery-proof` | 6, 7 |
 | `core/throttling.py`, `core/ratelimit.py`, the `ratelimit` cache | 7 |
 | `*/tasks.py`, `orgs/worker.py`, `monitors/locks.py`, `config/celery.py`, cache keys | 8 |
 | Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
@@ -93,11 +93,18 @@ session; sensitive actions need a password typed in the last 5 minutes.
 
 Per client address, with wrong passwords counted per email at `/login` and per session at `/reauth`;
 `X-Forwarded-For` ignored unless `PULSE_NUM_PROXIES` says a proxy is in front; with Redis down the API answers 500
-rather than run unlimited.
+rather than run unlimited. An operator-issued recovery proof (`accounts/recovery.py`, ADR 0016 amended 2026-12-10)
+skips the per-email count only: the per-address throttle runs first, the password is always checked, at most 3
+attempts per proof, each claimed by one `UPDATE ... WHERE attempts < 3` committed before the check; any proof that is
+not live for that email makes an ordinary login.
 
-- **Held by**: `tests/accounts/test_guessing_limit.py`, `tests/core/test_rate_limit.py`, `tests/core/test_docs_routes.py`.
+- **Held by**: `tests/accounts/test_guessing_limit.py`, `tests/core/test_rate_limit.py`, `tests/core/test_docs_routes.py`,
+  `tests/accounts/test_recovery.py`, `tests/accounts/test_recovery_race.py`, `tests/accounts/test_issue_recovery_proof.py`.
 - **Look for**: a new route with no throttle or the wrong one; a count keyed on something the client chooses; a schema
-  prefix added to the rate-limit key (one count per organization); a limit that fails open.
+  prefix added to the rate-limit key (one count per organization); a limit that fails open; a recovery proof's
+  attempts read and then written, or counted after the password check; a proof that skips anything besides the
+  per-email count, or is spent outside the session's transaction or before the person's row lock; the proof in a log
+  line, an answer or a stored column other than its sha256; a route that issues or lists proofs.
 
 ## 8. Redis and Celery (ADRs 0005, 0006, 0008, 0021)
 
