@@ -6,6 +6,7 @@ from datetime import datetime
 import httpx
 import pytest
 
+import apikeys.tasks  # noqa: F401  (registers its task with the app)
 from config.celery import app
 from monitors import clients, tasks
 from monitors.models import Alert, Incident, Monitor
@@ -141,7 +142,17 @@ def test_a_schema_whose_organization_is_gone_since_the_library_read_it_runs_noth
 
 def test_every_task_is_checked():
     """Every task of Pulse's is made from the class that refuses an unknown schema."""
-    ours = [task for name, task in app.tasks.items() if name.startswith("monitors.")]
+    ours = {
+        name: task
+        for name, task in app.tasks.items()
+        if name.startswith(("monitors.", "apikeys."))
+    }
 
-    assert len(ours) == 4
-    assert all(isinstance(task, OrganizationTask) for task in ours)
+    assert sorted(ours) == [
+        "apikeys.tasks.delete_ended_keys",
+        "monitors.tasks.enqueue_due_checks",
+        "monitors.tasks.roll_up_checks",
+        "monitors.tasks.run_check",
+        "monitors.tasks.send_alert",
+    ]
+    assert all(isinstance(task, OrganizationTask) for task in ours.values())

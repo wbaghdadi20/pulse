@@ -409,4 +409,9 @@ CELERY_BEAT_SCHEDULE = {
         "task": "accounts.tasks.delete_old_recovery_proofs",
         "schedule": crontab(hour="3", minute="10"),
     },
+    "delete-ended-api-keys": {
+        "task": "apikeys.tasks.delete_ended_keys",
+        # After the three deletions in public, so the daily ones never overlap.
+        "schedule": crontab(hour="3", minute="15"),
+    },
 }
