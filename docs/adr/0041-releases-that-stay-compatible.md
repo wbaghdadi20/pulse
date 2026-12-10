@@ -223,8 +223,9 @@ proved yet: the first pull request after v0.2.0 is tagged does (Known limits).
    anonymous 401 is not a client) of a deprecated operation, and of a request
    parameter marked with `core.deprecation.deprecated_parameters(...)`, logs one
    INFO line (`deprecated operation used` or `deprecated parameter used`) with the
-   route, the method, the caller's membership id (an API key's id once keys exist)
-   and the parameter; the organization is on every line already. A deprecated
+   route, the method, a person's membership id or an API key's id and prefix
+   (never the key: ADR 0039), and the parameter; the organization is on every
+   line already. A deprecated
    response field cannot be measured (a client reads it or not, Pulse cannot
    tell): its removal is decided on the notice alone.
 5. **Communicated three ways.** The headers, the schema's `deprecated` flag and
