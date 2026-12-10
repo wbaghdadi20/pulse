@@ -103,7 +103,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down migrate preflight migrate-orgs-back seed test openapi release-check end-sessions recovery-proof recovery-proof-end logs psql explain status rollup \
+.PHONY: help up down deploy-check migrate preflight migrate-orgs-back seed test openapi release-check end-sessions recovery-proof recovery-proof-end logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
@@ -128,6 +128,9 @@ down: ## Stop Pulse and shop (database data is kept)
 
 migrate: ## Apply migrations to public, the template schema and every organization
 	$(STACK) exec api python manage.py migrate_all
+
+deploy-check: ## On a production host, after editing .env and before make up: Django's deployment checklist
+	$(STACK) run --build --rm --no-deps api python manage.py check --deploy --fail-level WARNING
 
 preflight: ## Before starting new code: list every monitor of every organization its migrations would refuse; migrates nothing
 	$(STACK) run --build --rm api python manage.py migrate_all --preflight

@@ -62,7 +62,7 @@ Dockerfile
 */Dockerfile
 compose*.yaml
 gunicorn.conf.py
-.env.example
+.env*.example
 .dockerignore
 .github/
 backup/
