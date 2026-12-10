@@ -77,6 +77,11 @@ def new_monitor(**fields: Any) -> Callable[[Monitor], dict[str, Any]]:
     }
 
 
+def erp_member_id() -> int:
+    """A member of ERP who is no caller."""
+    return Membership.objects.get(user__email="erp-member@example.com").pk
+
+
 def moved_elsewhere(monitor: Monitor) -> dict[str, Any]:
     """An ERP monitor to organization level; one in no team into ERP."""
     erp = Team.objects.get(name="ERP").pk
@@ -184,6 +189,45 @@ USES = [
         200,
         lambda monitor: {"team_id": monitor.team_id},
     ),
+    # Naming anyone but yourself, or nobody, is setting the contact.
+    Use(
+        "monitor-list",
+        "post",
+        frozenset({C.CREATE_MONITOR, C.SET_CONTACT}),
+        201,
+        new_monitor(contact_id=None),
+    ),
+    # By id, someone else: only the organization's roles that read the member list.
+    Use(
+        "monitor-list",
+        "post",
+        frozenset({C.CREATE_MONITOR, C.SET_CONTACT, C.NAME_CONTACT_BY_ID}),
+        201,
+        lambda monitor: new_monitor(contact_id=erp_member_id())(monitor),
+    ),
+    # The owner, who may anyway, is the monitors' contact; no other caller is.
+    Use(
+        "monitor-contact",
+        "put",
+        frozenset({C.SET_CONTACT}),
+        200,
+        sends({"contact_id": None}),
+    ),
+    Use(
+        "monitor-contact",
+        "put",
+        frozenset({C.SET_CONTACT}),
+        200,
+        sends({"email": "erp-member@example.com"}),
+    ),
+    Use(
+        "monitor-contact",
+        "put",
+        frozenset({C.SET_CONTACT, C.NAME_CONTACT_BY_ID}),
+        200,
+        lambda monitor: {"contact_id": erp_member_id()},
+    ),
+    Use("monitor-contact", "delete", frozenset({C.SET_CONTACT}), 204),
     Use("monitor-check", "post", frozenset({C.CHECK_MONITOR}), 200),
     Use(
         "monitor-incidents",
@@ -212,9 +256,12 @@ class OrganizationUse:
     method: str
     actions: frozenset[Action]
     allowed: int
-    body: dict[str, Any] | None = None
+    body: dict[str, Any] | Callable[[Rows], dict[str, Any]] | None = None
     path: Callable[[Rows], dict[str, Any]] = field(default=lambda rows: {})
     on_erp: bool = False
+
+    def body_for(self, rows: Rows) -> dict[str, Any] | None:
+        return self.body(rows) if callable(self.body) else self.body
 
 
 ORGANIZATION_USES = [
@@ -261,6 +308,13 @@ ORGANIZATION_USES = [
         200,
         {"role": "member"},
         path=lambda rows: {"pk": rows.targets[Membership.Role.ADMIN]},
+    ),
+    OrganizationUse(
+        "ownership",
+        "post",
+        frozenset({C.TRANSFER_OWNERSHIP}),
+        200,
+        lambda rows: {"membership_id": rows.targets[Membership.Role.ADMIN]},
     ),
     OrganizationUse(
         "team-list", "post", frozenset({C.CREATE_TEAM}), 201, {"name": "new"}
@@ -463,13 +517,16 @@ def test_each_use_of_each_organization_route_answers_by_the_role_table(rows):
         for caller, client in rows.clients.items():
             with transaction.atomic():
                 response = getattr(client, use.method)(
-                    reverse(use.route, kwargs=use.path(rows)), use.body, format="json"
+                    reverse(use.route, kwargs=use.path(rows)),
+                    use.body_for(rows),
+                    format="json",
                 )
                 transaction.set_rollback(True)
             expected = use.allowed if allowed(caller, use.on_erp, use.actions) else 403
             if response.status_code != expected:
                 problems.append(
-                    f"{use.method.upper()} {use.route} {use.body} {use.path(rows)}"
+                    f"{use.method.upper()} {use.route} {use.body_for(rows)} "
+                    f"{use.path(rows)}"
                     f" as {caller}: {response.status_code}, not {expected}"
                 )
 
@@ -493,4 +550,5 @@ def test_every_route_that_changes_something_has_a_use_here():
 
     uses = {(u.route, u.method) for u in USES}
     uses |= {(u.route, u.method) for u in ORGANIZATION_USES}
-    assert changing - READER_MAY_CHANGE == uses
+    # A route a member in no team may call may still need an action of others.
+    assert changing - READER_MAY_CHANGE <= uses <= changing

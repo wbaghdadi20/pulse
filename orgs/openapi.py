@@ -1,5 +1,5 @@
 """The OpenAPI description of /me/organizations, /invites/accept, /t/<slug>/, and its
-invites and members."""
+invites, members and ownership."""
 
 from drf_spectacular.utils import (
     OpenApiExample,
@@ -20,6 +20,7 @@ from .serializers import (
     OrganizationMemberPageSerializer,
     OrganizationMemberSerializer,
     OrganizationSerializer,
+    OwnershipTransferSerializer,
     RoleChangeSerializer,
 )
 
@@ -389,6 +390,51 @@ members_partial_update = extend_schema(
             response_only=True,
             status_codes=[200],
             value={**NEW_DEV, "role": "admin"},
+        ),
+    ],
+)
+
+
+ownership_create = extend_schema(
+    operation_id="ownership_create",
+    summary="Transfer ownership",
+    description=(
+        "Hands the organization to another active admin, who becomes its owner; "
+        "you become an admin, from your next request. There is always exactly one "
+        "owner. You keep your teams, your roles in them and the monitors you are "
+        "the contact of. The invites to be an admin that you made and that are "
+        "still pending are revoked with it; your invites to be a member still "
+        "work.\n\n"
+        "For the owner only, with the password typed in the last 5 minutes. To hand "
+        "it to a member, make them an admin first (`PATCH "
+        "/t/<slug>/members/<id>/`)."
+    ),
+    tags=["organizations"],
+    parameters=TENANT_PARAMETERS,
+    request=OwnershipTransferSerializer,
+    responses={
+        200: OrganizationMemberSerializer,
+        400: openapi.field_errors(
+            "`membership_id` is missing or not a number, or it is not another "
+            "active admin of this organization: a member, yourself, someone whose "
+            "account is gone, or no member here answer the same.",
+            missing={"membership_id": ["This field is required."]},
+            not_an_admin={
+                "membership_id": [
+                    "Ownership goes only to another active admin of this organization."
+                ]
+            },
+        ),
+        403: ROLE_OR_REAUTH,
+        **TENANT_ERRORS,
+    },
+    examples=[
+        OpenApiExample("To an admin", request_only=True, value={"membership_id": 4}),
+        OpenApiExample(
+            "The new owner",
+            response_only=True,
+            status_codes=[200],
+            value={**NEW_DEV, "role": "owner"},
         ),
     ],
 )

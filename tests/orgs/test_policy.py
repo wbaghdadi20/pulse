@@ -52,11 +52,13 @@ EXPECTED: dict[Action, set[str]] = {
     Action.PUBLISH_MONITOR: LEADS_AND_ABOVE,
     Action.DELETE_MONITOR: LEADS_AND_ABOVE,
     Action.SET_CONTACT: LEADS_AND_ABOVE,
+    Action.NAME_CONTACT_BY_ID: OWNER_AND_ADMIN,
     Action.LONG_MAINTENANCE: LEADS_AND_ABOVE,
     Action.SEE_MEMBERS: OWNER_AND_ADMIN,
     Action.INVITE_MEMBER: OWNER_AND_ADMIN,
     Action.INVITE_ADMIN: {OWNER},
     Action.SET_ADMIN: {OWNER},
+    Action.TRANSFER_OWNERSHIP: {OWNER},
 }
 ORGANIZATION_ACTIONS = {
     Action.CREATE_TEAM,
@@ -67,6 +69,8 @@ ORGANIZATION_ACTIONS = {
     Action.INVITE_MEMBER,
     Action.INVITE_ADMIN,
     Action.SET_ADMIN,
+    Action.TRANSFER_OWNERSHIP,
+    Action.NAME_CONTACT_BY_ID,
 }
 
 # The caller's roles in TEAM, the team acted on. Not in it: a lead of another team.

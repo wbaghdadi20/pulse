@@ -44,10 +44,10 @@ class NotAnActiveMember(InvalidInputError):
     """Tenant rows point at memberships with no foreign key across schemas, so this
     check is what keeps a dangling or foreign membership out (docs/adr/0026)."""
 
-    def __init__(self, membership_id: int) -> None:
+    def __init__(self, membership_id: int, field: str = "contact_id") -> None:
         super().__init__(
             f"Membership {membership_id} is not an active member of this organization.",
-            field="contact",
+            field=field,
         )
         self.membership_id = membership_id
 
@@ -125,4 +125,15 @@ class OwnerRoleFixed(InvalidInputError):
     def __init__(self) -> None:
         super().__init__(
             "Only a transfer of ownership makes or unmakes an owner.", field="role"
+        )
+
+
+class NotTransferable(InvalidInputError):
+    """The same answer for a member, the caller, an admin whose account is gone, and
+    a membership of another organization or of nobody."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Ownership goes only to another active admin of this organization.",
+            field="membership_id",
         )

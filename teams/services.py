@@ -171,7 +171,7 @@ def add_team_member(
     with transaction.atomic():
         org, fresh, team = _lock(caller, team.pk)
         policy.require(Actor.of(fresh), action, team.pk)
-        person = members.active_member_with_email(org, email)
+        person = members.active_member_with_email(email)
         try:
             with transaction.atomic():
                 entry = TeamMember.objects.create(
