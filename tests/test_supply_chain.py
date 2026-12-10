@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 
@@ -32,4 +34,78 @@ def test_every_action_is_pinned_to_a_commit_with_its_version():
     assert not unpinned, (
         "Pin each action as `owner/repo@<40-hex commit> # vX.Y.Z` (docker:// images by @sha256:):\n"
         + "\n".join(unpinned)
+    )
+
+
+DOCKERFILES = [ROOT / "Dockerfile", *sorted(ROOT.glob("*/Dockerfile"))]
+COMPOSE_FILES = [
+    *sorted(ROOT.glob("compose*.yaml")),
+    *sorted(ROOT.glob("*/compose*.yaml")),
+]
+FROM = re.compile(r"FROM\s+(?P<image>\S+)(?:\s+AS\s+(?P<stage>\S+))?", re.IGNORECASE)
+IMAGE_TAG_DIGEST = re.compile(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}")
+
+
+def base_images(dockerfile: Path) -> list[str]:
+    stages: set[str] = set()
+    images = []
+    for line in dockerfile.read_text().splitlines():
+        if not line.upper().startswith("FROM"):
+            continue
+        match = FROM.fullmatch(line.strip())
+        assert match, f"{dockerfile.relative_to(ROOT)}: cannot read {line!r}"
+        if match["image"] not in stages:
+            images.append(match["image"])
+        if match["stage"]:
+            stages.add(match["stage"])
+    return images
+
+
+class ComposeLoader(yaml.SafeLoader):
+    """Reads Compose's own tags (`!reset`, `!override`) as the value they carry."""
+
+
+ComposeLoader.add_multi_constructor(
+    "!",
+    lambda loader, _tag, node: (
+        loader.construct_scalar(node)
+        if isinstance(node, yaml.ScalarNode)
+        else loader.construct_sequence(node)
+        if isinstance(node, yaml.SequenceNode)
+        else loader.construct_mapping(node)
+    ),
+)
+
+
+def compose_images(compose: Path) -> list[str]:
+    """Third-party images; one named by a variable is Pulse's own (a release, a load-test build)."""
+    services = (yaml.load(compose.read_text(), ComposeLoader) or {}).get("services", {})
+    return [
+        service["image"]
+        for service in services.values()
+        if "image" in service and "${" not in service["image"]
+    ]
+
+
+def test_every_base_image_is_pinned_by_digest():
+    """The tag is for people; the digest makes the CI build and the release build start from the same bytes."""
+    references = [
+        (dockerfile.relative_to(ROOT), image)
+        for dockerfile in DOCKERFILES
+        for image in base_images(dockerfile)
+    ]
+    references += [
+        (compose.relative_to(ROOT), image)
+        for compose in COMPOSE_FILES
+        for image in compose_images(compose)
+    ]
+    unpinned = [
+        f"{path}: {image}"
+        for path, image in references
+        if not IMAGE_TAG_DIGEST.fullmatch(image)
+    ]
+
+    assert len(DOCKERFILES) >= 5
+    assert not unpinned, "Pin each as `name:tag@sha256:<index digest>`:\n" + "\n".join(
+        unpinned
     )
