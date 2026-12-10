@@ -52,7 +52,9 @@ All of these pass (CI runs them in `.github/workflows/ci.yml`):
 - `python manage.py makemigrations --check --dry-run`;
 - `python manage.py spectacular --file <tmp>/openapi.yaml --validate --fail-on-warn`, then
   `diff -u docs/openapi.yaml <tmp>/openapi.yaml`;
-- `pre-commit run --files <changed files>` (its mypy hook needs the project venv on `PATH`).
+- `pre-commit run --files <changed files>` (its mypy hook needs the project venv on `PATH`);
+- `pip-audit --strict --no-deps --disable-pip --progress-spinner off -r requirements.txt -r requirements-dev.txt`
+  (both files by name; the image scan runs in CI only).
 
 Never commit with `--no-verify`. If a hook can't run, stop and say so.
 

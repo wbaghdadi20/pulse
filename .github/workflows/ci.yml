@@ -70,6 +70,16 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
 
+      # Both files by name: with --disable-pip, the `-r requirements.txt` inside
+      # requirements-dev.txt is not followed. An advisory with no fix yet is let
+      # through by a line `ignore+=(--ignore-vuln <id>)` under a comment
+      # `# until YYYY-MM-DD: <reason>` (DEBUGGING.md, When a supply-chain check fails).
+      - name: Known vulnerabilities in the packages (pip-audit)
+        run: |
+          ignore=()
+          pip-audit --strict --no-deps --disable-pip --progress-spinner off \
+            -r requirements.txt -r requirements-dev.txt "${ignore[@]}"
+
       - name: Lint (ruff)
         run: |
           ruff check .
