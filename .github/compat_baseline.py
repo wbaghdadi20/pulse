@@ -1,0 +1,98 @@
+"""The release CI's compat job compares this commit with (docs/adr/0041): the newest
+version tag the commit contains, other than its own, at or above COMPAT_FLOOR.
+Prints `tag=<tag or nothing>` and `breaking_allowed=<true|false>` for
+$GITHUB_OUTPUT, and a sentence to stderr and $GITHUB_STEP_SUMMARY:
+
+    python .github/compat_baseline.py
+"""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+SCHEMA = Path(__file__).resolve().parent.parent / "docs" / "openapi.yaml"
+# v0.1.0 has no organizations: migrate_all refuses its database, so no release
+# before this one can run against a newer schema.
+COMPAT_FLOOR = (0, 2, 0)
+RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+
+Version = tuple[int, int, int]
+
+
+def parse(tag: str) -> Version | None:
+    """A release's version; None for a pre-release or anything else."""
+    found = RELEASE.fullmatch(tag)
+    if found is None:
+        return None
+    major, minor, patch = map(int, found.groups())
+    return major, minor, patch
+
+
+def baseline(tags: list[str]) -> str | None:
+    releases = [
+        (version, tag)
+        for tag in tags
+        if (version := parse(tag)) is not None and version >= COMPAT_FLOOR
+    ]
+    return max(releases)[1] if releases else None
+
+
+def breaking_allowed(base_schema: str, head_schema: str) -> bool:
+    """Semver: below 1.0 a new minor may break, from 1.0 on only a new major."""
+    base = _version(base_schema)
+    head = _version(head_schema)
+    if base[0] == 0:
+        return head[:2] > base[:2]
+    return head[0] > base[0]
+
+
+def _version(schema: str) -> Version:
+    stated = str(yaml.safe_load(schema)["info"]["version"])
+    found = parse(f"v{stated.split('-')[0]}")
+    if found is None:
+        raise ValueError(f"info.version {stated} is not MAJOR.MINOR.PATCH")
+    return found
+
+
+def summary(tag: str | None, allowed: bool, head_schema: str) -> str:
+    if tag is None:
+        floor = ".".join(map(str, COMPAT_FLOOR))
+        return f"No release since v{floor} to stay compatible with: nothing to compare."
+    if allowed:
+        version = yaml.safe_load(head_schema)["info"]["version"]
+        return (
+            f"Compared with {tag}. Breaking changes allowed: {version} is a new "
+            "major (a new minor below 1.0)."
+        )
+    return f"Compared with {tag}: a breaking API change fails."
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def main() -> int:
+    tags = _git("tag", "--merged", "HEAD", "--no-contains", "HEAD", "--list", "v*")
+    tag = baseline(tags.split())
+    head_schema = SCHEMA.read_text()
+    allowed = tag is not None and breaking_allowed(
+        _git("show", f"{tag}:docs/openapi.yaml"), head_schema
+    )
+    print(f"tag={tag or ''}")
+    print(f"breaking_allowed={str(allowed).lower()}")
+    sentence = summary(tag, allowed, head_schema)
+    print(sentence, file=sys.stderr)
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a") as step_summary:
+            step_summary.write(sentence + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

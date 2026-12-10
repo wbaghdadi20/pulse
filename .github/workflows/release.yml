@@ -13,6 +13,11 @@ jobs:
   # A tag can be put on any commit, so the checks run again on the one it names.
   ci:
     uses: ./.github/workflows/ci.yml
+    # A called workflow gets no more than this: its compat job pulls the last
+    # release's image.
+    permissions:
+      contents: read
+      packages: read
 
   # /docs on the image shows info.version: it must be the tag (README, Releases).
   version:
