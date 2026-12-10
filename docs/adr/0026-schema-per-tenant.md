@@ -408,3 +408,30 @@ code starts. A refusal inside one schema's migration alone would leave the
 organizations before it migrated under the new code. It costs 0.22 s per 200
 organizations, 1 to 3% of a `migrate_all` with nothing to apply; the options, the
 measurements and when to revisit are in ADR 0036's amendment.
+
+## Amended 2026-12-10: a template ahead of the code is cloned ([ADR 0041](0041-releases-that-stay-compatible.md))
+
+Rule 3, above, refused a template ahead of the code as well as one behind. Releases
+now migrate first and roll the code after (ADR 0041), so during every release, and
+after every rollback, the code that serves is one release behind the template: with
+rule 3 as it was, every signup answered 503 until the code rolled, and after a
+rollback until someone unapplied the template's newer migrations by hand.
+
+| Option | Gives | Costs |
+|---|---|---|
+| Keep rule 3 | No change to the clone | Signups answer 503 through every release; a rollback is not just the previous image |
+| **Refuse only a template behind; copy the template's migration records the clone lacks (chosen)** | Signups work during a release and after a rollback | One `INSERT ... SELECT` in the clone's transaction; relies on ADR 0041's rule that the newer schema works with this code |
+
+Rule 3 now reads: **clone only a template that is not behind the code, and never
+one being migrated.** `check_template` refuses when a tenant migration on disk is
+not applied in the template (the clone would record it without its tables). A
+template ahead is cloned; `orgs.template.copy_migration_records` then inserts into
+the clone's `django_migrations` every record of the template it lacks, in the same
+transaction and under the same locks, so the newer release's `migrate_all` applies
+nothing to it. `NODATA` still copies no row of any other table. Safe because every
+release's schema works with the previous release's code (ADR 0041, rule 1); a
+migration that does not is a planned stop, with nothing running.
+
+When to revisit: a rollback past one release (not supported by ADR 0041), or a
+migration that a new organization must run rather than inherit (none exists: the
+template holds no rows).

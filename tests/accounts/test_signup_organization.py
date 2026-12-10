@@ -171,6 +171,14 @@ def test_signup_while_the_template_does_not_match_answers_503_without_details(
     assert nothing_was_created()
 
 
+def test_signup_succeeds_while_the_template_is_ahead(anon, template_ahead):
+    response = anon.post("/signup", SIGNUP, format="json")
+
+    assert response.status_code == 201
+    org = Organization.objects.get(slug=SIGNUP["slug"])
+    assert schema_exists(org.schema_name)
+
+
 def test_a_signup_waiting_on_a_template_migration_answers_503(
     anon, template_being_migrated
 ):

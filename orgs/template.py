@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 def lock_for_clone() -> None:
     """Until the caller's transaction ends, the template cannot be migrated and no
-    other clone runs; then refuse a template that does not match the code."""
+    other clone runs; then refuse a template behind the code."""
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock_shared(%s)", [TEMPLATE_LOCK])
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CLONE_LOCK])
@@ -36,7 +36,27 @@ def lock_for_clone() -> None:
 
 def clone_into(org: Organization) -> None:
     org.create_schema(verbosity=0)
+    copy_migration_records(org.schema_name)
     restore_constraint_names(org.schema_name)
+
+
+# A clone's migrations are recorded from the code on disk, not copied. A template
+# migrated by a newer release has more: the clone has their tables, so it gets
+# their records too, and that release's migrate_all applies nothing to it.
+_MISSING_RECORDS = """
+INSERT INTO {}.django_migrations (app, name, applied)
+SELECT t.app, t.name, t.applied FROM {}.django_migrations t
+WHERE NOT EXISTS (
+    SELECT FROM {}.django_migrations n WHERE n.app = t.app AND n.name = t.name
+)
+"""
+
+
+def copy_migration_records(schema: str) -> int:
+    """Record in a clone each migration the template has and it lacks. Returns how many."""
+    with connection.cursor() as cursor:
+        cursor.execute(_compose(_MISSING_RECORDS, schema, TEMPLATE_SCHEMA, schema))
+        return int(cursor.rowcount)
 
 
 def migrate_template(verbosity: int = 0) -> None:
@@ -60,19 +80,16 @@ def migrate_template(verbosity: int = 0) -> None:
 
 
 def check_template() -> None:
-    """Refuse to clone a template whose tenant-app migrations are not exactly the
-    code's. A clone's migrations are recorded from disk without running: from a
-    template behind, the schema would lack one; from one ahead, it would hold one
-    recorded as not applied, which the next migrate_all fails to apply again."""
+    """Refuse to clone a template that lacks a tenant-app migration of the code: the
+    clone would record it as applied without having its tables. A template ahead,
+    migrated by the next release, is cloned with its records (docs/adr/0041)."""
     applied = _template_migrations()
-    on_disk = _tenant_migrations()
     if applied is None:
         problem = f"No {TEMPLATE_SCHEMA} schema: make migrate"
-    elif applied != on_disk:
+    elif lacking := _tenant_migrations() - applied:
         problem = (
-            f"{TEMPLATE_SCHEMA} lacks {sorted(on_disk - applied)} and has "
-            f"{sorted(applied - on_disk)} that this code does not: make migrate, "
-            "with the code that is deployed"
+            f"{TEMPLATE_SCHEMA} lacks {sorted(lacking)}: make migrate, with the code "
+            "that is deployed"
         )
     else:
         return

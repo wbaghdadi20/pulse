@@ -387,6 +387,25 @@ def schemas_migrated() -> Iterator[list[str]]:
     schema_pre_migration.disconnect(note)
 
 
+NEWER = ("monitors", "9999_from_a_newer_release")
+
+
+@pytest.fixture
+def template_ahead() -> None:
+    """The template migrated by a newer release while this code still serves, as
+    during a release or after a rollback (docs/adr/0041). Gone with the test's
+    transaction."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            template._compose(
+                "INSERT INTO {}.django_migrations (app, name, applied)"
+                " VALUES (%s, %s, now())",
+                template.TEMPLATE_SCHEMA,
+            ),
+            list(NEWER),
+        )
+
+
 @pytest.fixture
 def template_being_migrated(settings) -> Iterator[None]:
     """Another connection holds the template's lock, as migrate_template does. A
