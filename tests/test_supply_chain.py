@@ -1,12 +1,31 @@
 """What keeps third-party code pinned, watched and scanned (docs/adr/0043)."""
 
 import re
+from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+UNTIL = re.compile(r"#\s*until (?P<date>\d{4}-\d{2}-\d{2}):\s*\S")
+
+
+def load(name: str) -> Any:
+    return yaml.safe_load((ROOT / name).read_text())
+
+
+def assert_dated(exception: str, comment: str) -> None:
+    """An exception lives until a date, with a reason; then someone looks again (docs/adr/0043)."""
+    until = UNTIL.search(comment)
+    assert until, f"{exception}: needs `# until YYYY-MM-DD: <reason>` on the line above"
+    until_date = date.fromisoformat(until["date"])
+    assert until_date >= date.today(), f"{exception}: expired"
+    assert until_date <= date.today() + timedelta(days=30), (
+        f"{exception}: at most 30 days ahead; renew it then, with a reason"
+    )
+
 
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?:\s+#\s*(?P<comment>.*?))?\s*$")
 ACTION_BY_COMMIT = re.compile(r"[\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}")
@@ -109,3 +128,34 @@ def test_every_base_image_is_pinned_by_digest():
     assert not unpinned, "Pin each as `name:tag@sha256:<index digest>`:\n" + "\n".join(
         unpinned
     )
+
+
+def ci_step(job: str, name: str) -> Any:
+    steps = load(".github/workflows/ci.yml")["jobs"][job]["steps"]
+    (step,) = [step for step in steps if step.get("name") == name]
+    return step
+
+
+def test_the_audit_reads_both_requirement_files():
+    """With --disable-pip, requirements-dev.txt's `-r requirements.txt` is not followed: Django would go unread."""
+    step = ci_step("ci", "Known vulnerabilities in the packages (pip-audit)")
+    lines = step["run"].splitlines()
+
+    assert step.keys() == {"name", "run"}, (
+        "no continue-on-error or if: the audit always gates"
+    )
+    assert "||" not in step["run"], "nothing may swallow the audit's exit status"
+    (start,) = [
+        number for number, line in enumerate(lines) if line.startswith("pip-audit ")
+    ]
+    end = start
+    while lines[end].endswith("\\"):
+        end += 1
+    command = " ".join(line.rstrip("\\") for line in lines[start : end + 1]).split()
+    files = [command[i + 1] for i, word in enumerate(command) if word == "-r"]
+
+    assert {"--strict", "--no-deps", "--disable-pip"} <= set(command)
+    assert sorted(files) == ["requirements-dev.txt", "requirements.txt"]
+    for number, line in enumerate(lines):
+        if line.startswith("ignore+="):
+            assert_dated(line, lines[number - 1] if number else "")
