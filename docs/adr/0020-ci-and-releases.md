@@ -192,3 +192,21 @@ And adds:
   demand (`workflow_dispatch`): new advisories arrive against pins that did not
   change.
 - The release attaches an SPDX SBOM and max-mode SLSA provenance to the image.
+
+## Amended 2026-12-10: the `compat` job ([ADR 0041](0041-releases-that-stay-compatible.md))
+
+`ci.yml` gains a job, `compat`, beside `ci`, `compose`, `catcher` and `backup`: it
+compares the commit with the last release at or above v0.2.0 (oasdiff on the API
+schema, `check-migrations.py --since` on new migrations, and a release drill that
+runs the last release's image on the commit's schema and rolls back to it). It
+needs `packages: read` to pull that image, so the release workflow's `ci` job,
+which calls `ci.yml`, grants it too; only `publish` writes. A release whose API
+breaks without the version allowing it, or whose migrations the previous release
+cannot run on, is not published, since `publish` needs `ci`.
+
+"Rolling back means running the previous tag", under Consequences, now holds
+without hand-run steps: every release's migrations work with the release before
+it, and the previous tag's `migrate_all` applies nothing (ADR 0041). Only a
+planned stop has its own way back. Releases are still cut from `main` only: a
+patch built off an older tag with a migration of its own would split the history
+the drill compares.
