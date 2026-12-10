@@ -43,8 +43,6 @@ class LoggedKey:
     prefix: str
 
 
-# The API key a request is made with, set by its authentication. Cleared with the
-# request id.
 api_key: ContextVar[LoggedKey | None] = ContextVar("api_key", default=None)
 
 

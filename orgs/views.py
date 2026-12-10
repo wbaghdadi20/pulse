@@ -14,9 +14,10 @@ from core.pagination import DefaultPagination
 from teams import services as team_services
 
 from . import invites, members, openapi
-from .permissions import Allows, current_membership
+from .permissions import Allows, current_key, current_membership
 from .policy import Action
 from .serializers import (
+    AsSeen,
     InviteCreateSerializer,
     InviteSerializer,
     InviteTokenSerializer,
@@ -54,15 +55,17 @@ class AcceptInviteView(APIView):
 
 
 class OrganizationView(APIView):
-    """/t/<slug>/ : the organization, as the calling member sees it."""
+    """/t/<slug>/ : the organization, as the calling member or key sees it."""
 
     @openapi.organization_retrieve
     def get(self, request: Request) -> Response:
-        membership = current_membership(request)
-        teams = team_services.teams_of(membership)
-        return Response(
-            OrganizationSerializer(membership, context={"teams": teams}).data
-        )
+        key = current_key(request)
+        if key is not None:
+            seen = AsSeen.by_key(key.organization, key.key)
+        else:
+            membership = current_membership(request)
+            seen = AsSeen.by_member(membership, team_services.teams_of(membership))
+        return Response(OrganizationSerializer(seen).data)
 
 
 class ActionsByMethod(APIView):

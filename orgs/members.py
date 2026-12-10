@@ -108,10 +108,37 @@ def read_again(caller: Membership) -> Membership:
     """The caller's membership read again, after the organization's lock: the
     roles of an Actor made from it are the ones that hold. One gone meanwhile may
     do nothing."""
-    fresh = Membership.objects.active().filter(pk=caller.pk).first()
+    return read_again_by_id(caller.pk)
+
+
+def read_again_by_id(membership_id: int) -> Membership:
+    fresh = Membership.objects.active().filter(pk=membership_id).first()
     if fresh is None:
         raise RoleNotAllowed
     return fresh
+
+
+def lock_this_organization() -> Organization:
+    """lock_organization() for the organization whose schema the connection is in:
+    for an actor that may be an API key, which has no membership to name it."""
+    assert connection.in_atomic_block, "a lock lasts one transaction"
+    return Organization.objects.select_for_update().get(schema_name=current_schema())
+
+
+def again(actor: policy.Actor) -> tuple[policy.Actor, int | None]:
+    """The actor read again after the organization's lock, with whose account it
+    is for the logs: a person's roles as they hold now. A key's role never changes,
+    and it has no account; a key revoked meanwhile finishes the request it is in,
+    as any request does."""
+    if actor.membership_id is None:
+        return actor, None
+    fresh = read_again_by_id(actor.membership_id)
+    return policy.Actor.of(fresh), fresh.user_id
+
+
+def key_ids_of(actor: policy.Actor) -> dict[str, int]:
+    """What a log line adds for a change made with an API key."""
+    return {} if actor.key_id is None else {"api_key_id": actor.key_id}
 
 
 def require_again(caller: Membership, action: policy.Action) -> Membership:

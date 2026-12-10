@@ -235,7 +235,6 @@ PULSE_NUM_PROXIES = env_int("PULSE_NUM_PROXIES", default=0)
 REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "core.exception_handler.exception_handler",
     # Closed by default: a view is public only by subclassing core.views.PublicAPIView.
-    # An API key (pulse_key_...) under /t/<slug>/, or a person's access token.
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "apikeys.authentication.APIKeyAuthentication",
         "accounts.authentication.JWTAuthentication",
@@ -276,6 +275,10 @@ SPECTACULAR_SETTINGS = {
             "name": "teams",
             "description": "The teams of an organization, and who is in them.",
         },
+        {
+            "name": "api keys",
+            "description": "Keys that scripts use instead of a person's token.",
+        },
         {"name": "status", "description": "The public status API."},
         {"name": "health", "description": "Whether Pulse itself is up."},
     ],
@@ -297,6 +300,7 @@ SPECTACULAR_SETTINGS = {
         "core.openapi.overlapping_shapes_any_of",
         "core.openapi.answer_fields_required",
         "core.openapi.unused_components_removed",
+        "apikeys.openapi.key_auth_in_organizations_only",
     ],
     # The fields' own descriptions say what each choice means.
     "ENUM_GENERATE_CHOICE_DESCRIPTION": False,
@@ -317,6 +321,7 @@ SPECTACULAR_SETTINGS = {
         "ThresholdSourceEnum": "monitors.thresholds.ThresholdSource",
         "AdminOrMemberEnum": "orgs.models.INVITE_ROLES",
         "TeamRoleEnum": "teams.models.TeamRole",
+        "KeyRoleEnum": "apikeys.models.KeyRole",
     },
     # A reload forgets the token pasted into Authorize.
     "SWAGGER_UI_SETTINGS": {"deepLinking": True, "persistAuthorization": False},

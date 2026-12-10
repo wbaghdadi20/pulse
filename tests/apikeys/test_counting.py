@@ -2,15 +2,11 @@
 (docs/adr/0039)."""
 
 import pytest
-from rest_framework.test import APIRequestFactory
 
 from apikeys import services
-from apikeys.authentication import KeyAccess
 from core import ratelimit
 from core.errors import TooManyAttemptsError
-from orgs import throttling
 from orgs.limits import Limits
-from orgs.throttling import RequestThrottle
 from tests.apikeys.conftest import NOW
 from tests.conftest import client_with_key, create_api_key
 
@@ -56,7 +52,7 @@ def test_keys_with_the_same_id_in_two_organizations_count_apart(acme, globex):
 
 def test_the_keys_of_an_organization_stop_together_at_its_limit(acme, monkeypatch):
     monkeypatch.setattr(
-        throttling,
+        services,
         "limits_of",
         lambda organization: Limits(
             api_key_requests_per_minute=3, organization_requests_per_minute=4
@@ -72,22 +68,44 @@ def test_the_keys_of_an_organization_stop_together_at_its_limit(acme, monkeypatc
 
 
 def test_the_organization_limit_is_600_by_default(acme):
-    request = APIRequestFactory().get("/t/acme/monitors/")
-    throttle = RequestThrottle()
-    keys = [create_api_key("member")[1] for _ in range(6)]
-
-    accesses = [KeyAccess(*services.usable_key(secret, "127.0.0.1")) for secret in keys]
-
-    def ask(access: KeyAccess) -> None:
-        drf = type("R", (), {"auth": access, "META": request.META})()
-        throttle.allow_request(drf, None)  # type: ignore[arg-type]
+    found = [
+        services.usable_key(create_api_key("member")[1], "127.0.0.1") for _ in range(6)
+    ]
 
     for n in range(600):
-        ask(accesses[n % 6])
+        services.count_request(*found[n % 6])
     with pytest.raises(TooManyAttemptsError) as refused:
-        ask(accesses[0])
+        services.count_request(*found[0])
 
     assert refused.value.limit == "organization_requests_per_minute"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "refused"),
+    [
+        ("get", "/members/", 403),
+        ("delete", "/monitors/{monitor}/", 403),
+        ("get", "/monitors/999999/", 404),
+        ("post", "/monitors/", 400),
+    ],
+    ids=["key_not_allowed", "role_not_allowed", "not_found", "invalid_body"],
+)
+def test_a_key_refused_again_and_again_is_counted_until_429(
+    acme, monitor, monkeypatch, method, path, refused
+):
+    monkeypatch.setattr(
+        services,
+        "limits_of",
+        lambda organization: Limits(api_key_requests_per_minute=3),
+    )
+    stored, secret = create_api_key("member")
+    client = client_with_key(secret)
+
+    url = path.format(monitor=monitor.pk)
+    codes = [getattr(client, method)(url, {}).status_code for _ in range(4)]
+
+    assert codes == [refused, refused, refused, 429]
+    assert counted(f"apikey:{acme.pk}:{stored.pk}") == 4
 
 
 def test_a_persons_requests_are_still_counted_per_address(api, settings):

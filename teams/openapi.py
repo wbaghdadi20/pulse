@@ -33,7 +33,7 @@ TEAM_NOT_FOUND = openapi.error(
     no_team="Team 3 not found.",
 )
 
-TEAM_ERRORS = {**openapi.TOKEN_ERRORS, 404: TEAM_NOT_FOUND}
+TEAM_ERRORS = {**openapi.TENANT_TOKEN_ERRORS, 404: TEAM_NOT_FOUND}
 NAME_ERRORS = {
     "blank": {"name": ["This field may not be blank."]},
     "too_long": {"name": ["Ensure this field has no more than 100 characters."]},
@@ -201,7 +201,9 @@ teams_destroy = extend_schema(
         "The team and everyone's place in it; their memberships of the "
         "organization stay. A team that still has monitors is not deleted: move "
         "them first, to another team or to organization level, so none moves "
-        "without someone deciding where. Who may: an admin or the owner."
+        "without someone deciding where. Nor one with API keys neither revoked nor "
+        "expired: revoke them first; its ended keys go with it. Who may: an admin "
+        "or the owner, or an organization `admin` key."
     ),
     tags=["teams"],
     parameters=[*TENANT_PARAMETERS, TEAM_ID],
@@ -209,7 +211,9 @@ teams_destroy = extend_schema(
         204: OpenApiResponse(description="Deleted. No body."),
         403: openapi.role_refused("Only an admin or the owner deletes teams."),
         409: openapi.error(
-            "The team still has monitors; `detail` says how many.",
+            "The team still has API keys in use, or monitors; `detail` says how "
+            "many. Keys are answered first.",
+            has_keys="This team has 2 API keys in use. Revoke them first.",
             has_monitors=(
                 "This team has 4 monitors. Move them to another team or to "
                 "organization level first."
@@ -255,7 +259,8 @@ team_members_create = extend_schema(
         "with a role in each. In this order: a team that is not there is a 404, an "
         "invalid body a 400, a role that may not add a 403, and only then an email "
         "that is no active member's a 400: whether an email is a member's is for "
-        "those who may add to learn."
+        "those who may add to learn. "
+        f"{openapi.KEY_REFUSED_TEXT}"
     ),
     tags=["teams"],
     parameters=[*TENANT_PARAMETERS, TEAM_ID],
@@ -272,7 +277,7 @@ team_members_create = extend_schema(
             invalid_email={"email": ["Enter a valid email address."]},
             **ROLE_ERRORS,
         ),
-        403: openapi.role_refused(
+        403: openapi.key_refused(
             "The team's lead, an admin or the owner puts someone in it as `member`; "
             "only an admin or the owner as `lead`."
         ),
@@ -298,7 +303,8 @@ team_members_partial_update = extend_schema(
     description=(
         "Makes a member of the team its lead, or a lead a member; the same role "
         "again changes nothing. A team may have several leads, or none: the owner "
-        "and admins do a lead's work for it. Who may: an admin or the owner."
+        "and admins do a lead's work for it. Who may: an admin or the owner. "
+        f"{openapi.KEY_REFUSED_TEXT}"
     ),
     tags=["teams"],
     parameters=[*TENANT_PARAMETERS, TEAM_ID, MEMBERSHIP_ID],
@@ -306,11 +312,11 @@ team_members_partial_update = extend_schema(
     responses={
         200: RosterEntrySerializer,
         400: openapi.field_errors("`role` is missing or invalid.", **ROLE_ERRORS),
-        403: openapi.role_refused(
+        403: openapi.key_refused(
             "Only an admin or the owner makes or unmakes a lead. The body is "
             "checked first: an invalid one is a 400."
         ),
-        **openapi.TOKEN_ERRORS,
+        **openapi.TENANT_TOKEN_ERRORS,
         404: TEAM_MEMBER_NOT_FOUND,
     },
     examples=[
@@ -327,17 +333,18 @@ team_members_destroy = extend_schema(
         "their other teams, stay. Who may: anyone, for themselves (leaving); the "
         "team's lead, for a `member`; an admin or the owner, for anyone. The last "
         "lead may leave or be taken out: the owner and admins do a lead's work for "
-        "a team with none."
+        "a team with none. "
+        f"{openapi.KEY_REFUSED_TEXT}"
     ),
     tags=["teams"],
     parameters=[*TENANT_PARAMETERS, TEAM_ID, MEMBERSHIP_ID],
     responses={
         204: OpenApiResponse(description="Done. No body."),
-        403: openapi.role_refused(
+        403: openapi.key_refused(
             "Someone else, and the caller's roles do not allow it: only an admin or "
             "the owner takes a lead out, and only they or the team's lead a member."
         ),
-        **openapi.TOKEN_ERRORS,
+        **openapi.TENANT_TOKEN_ERRORS,
         404: TEAM_MEMBER_NOT_FOUND,
     },
 )

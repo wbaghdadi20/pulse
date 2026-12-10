@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from core.serializers import WholeOnPatch
 from monitors.models import MAX_DEGRADED_LATENCY_MS
-from orgs.serializers import MemberSerializer, shown_email
+from orgs.serializers import MemberSerializer, for_a_person, shown_email
 
 from .models import NAME_MAX_LENGTH, Team, TeamMember, TeamRole
 
@@ -36,7 +36,7 @@ class RosterEntrySerializer(serializers.ModelSerializer[TeamMember]):
         help_text="Their membership in this organization.",
     )
     email = serializers.SerializerMethodField(
-        help_text="null once their account is gone."
+        help_text="null to an API key, and once their account is gone."
     )
     added_at = serializers.DateTimeField(
         source="created_at", read_only=True, help_text="When they joined the team."
@@ -51,7 +51,7 @@ class RosterEntrySerializer(serializers.ModelSerializer[TeamMember]):
         }
 
     def get_email(self, entry: TeamMember) -> str | None:
-        return shown_email(entry.membership)
+        return shown_email(entry.membership, self.context)
 
 
 # A team of services.list_teams() or get_team(): with `member_count` and `leads`.
@@ -62,7 +62,8 @@ class TeamSerializer(serializers.ModelSerializer[Team]):
         source="member_count", read_only=True, help_text="How many people are in it."
     )
     leads = serializers.SerializerMethodField(
-        help_text="Its leads, by email. `[]` for none."
+        help_text="Its leads: their membership ids, and their emails to a person. "
+        "In email order to a person, in membership id order to an API key. `[]` for none."
     )
 
     class Meta:
@@ -77,7 +78,17 @@ class TeamSerializer(serializers.ModelSerializer[Team]):
     @extend_schema_field(MemberSerializer(many=True))
     def get_leads(self, team: Team) -> Any:
         leads = [lead.membership for lead in team.leads]  # type: ignore[attr-defined]
-        return MemberSerializer(leads, many=True).data
+        return MemberSerializer(leads, many=True, context=self.context).data
+
+    def to_representation(self, instance: Team) -> dict[str, Any]:
+        """People by email to a person, by membership id to anyone else: the order
+        of their emails is something of their emails."""
+        shown: dict[str, Any] = super().to_representation(instance)
+        if not for_a_person(self.context):
+            for people in ("leads", "roster"):
+                if people in shown:
+                    shown[people] = sorted(shown[people], key=lambda one: one["id"])
+        return shown
 
 
 # Built by services.get_team().
@@ -85,7 +96,10 @@ class TeamDetailSerializer(TeamSerializer):
     """A team of the organization, and who is in it."""
 
     roster = RosterEntrySerializer(
-        many=True, read_only=True, help_text="Everyone in the team, by email."
+        many=True,
+        read_only=True,
+        help_text="Everyone in the team: their membership ids, and their emails to a "
+        "person. In email order to a person, in membership id order to an API key.",
     )
 
     class Meta(TeamSerializer.Meta):

@@ -12,6 +12,7 @@ from django.db.models import Count, Prefetch, QuerySet
 from django.db.models.functions import Lower
 
 from accounts.models import User
+from apikeys.models import API_KEY_TEAM_FOREIGN_KEY, ApiKey
 from core.db import check_at_each_statement, delete_at_once, violated_constraint
 from monitors.models import TEAM_FOREIGN_KEY
 from orgs import members, policy
@@ -20,6 +21,7 @@ from orgs.policy import Action, Actor
 
 from .errors import (
     AlreadyInTeam,
+    TeamHasKeys,
     TeamHasMonitors,
     TeamMemberNotFound,
     TeamNameTaken,
@@ -132,32 +134,49 @@ def change_team(actor: Actor, team: Team, changes: dict[str, Any]) -> None:
         raise TeamNotFound(team.pk)
 
 
-def delete_team(caller: Membership, pk: int) -> None:
+def delete_team(actor: Actor, pk: int) -> None:
     """The role is checked before the organization's lock too, so a caller who may
-    not delete never holds it."""
+    not delete never holds it. A team with a usable API key is refused; its ended
+    keys go with it."""
     team_by_id(pk)
-    policy.require(Actor.of(caller), Action.DELETE_TEAM)
+    policy.require(actor, Action.DELETE_TEAM)
     with transaction.atomic():
         check_at_each_statement(TEAM_FOREIGN_KEY)
-        org = members.lock_organization(caller.organization_id)
-        actor = members.require_again(caller, Action.DELETE_TEAM)
+        check_at_each_statement(API_KEY_TEAM_FOREIGN_KEY)
+        org = members.lock_this_organization()
+        actor, user_id = members.again(actor)
+        policy.require(actor, Action.DELETE_TEAM)
         team = _teams().select_for_update().filter(pk=pk).first()
         if team is None:
             raise TeamNotFound(pk)
+        usable = ApiKey.objects.usable().filter(team=team).count()
+        if usable:
+            raise TeamHasKeys(usable)
+        delete_at_once(ApiKey.objects.filter(team=team))
         _delete_unless_in_use(team)
-    members.log_change("team_deleted", actor.user_id, f"team {pk} ({team.name})", org)
+    members.log_change(
+        "team_deleted",
+        user_id,
+        f"team {pk} ({team.name})",
+        org,
+        **members.key_ids_of(actor),
+    )
 
 
 def _delete_unless_in_use(team: Team) -> None:
-    """The monitors' team foreign key, checked at the DELETE, refuses while one is in
-    it, one committed while this waited for the team's row included."""
+    """The team foreign keys of monitors and API keys, checked at the DELETE, refuse
+    while one is in it, one committed while this waited for the team's row
+    included."""
     try:
         with transaction.atomic():
             delete_at_once(_teams().filter(pk=team.pk))
     except IntegrityError as exc:
-        if violated_constraint(exc) != TEAM_FOREIGN_KEY:
-            raise
-        raise TeamHasMonitors(max(team.monitors.count(), 1)) from exc
+        constraint = violated_constraint(exc)
+        if constraint == TEAM_FOREIGN_KEY:
+            raise TeamHasMonitors(max(team.monitors.count(), 1)) from exc
+        if constraint == API_KEY_TEAM_FOREIGN_KEY:
+            raise TeamHasKeys(max(team.api_keys.count(), 1)) from exc
+        raise
 
 
 def add_team_member(

@@ -18,6 +18,8 @@ Every `/t/<slug>/` URL answers in this order:
 1. A slug that does not exist: `404`, for everyone, with a token or without.
 2. The status API, `GET /t/<slug>/status`: `200`, no token needed.
 3. Any other endpoint without a token, or with an invalid or expired one: `401`.
+   An API key of another organization, or one that is revoked, expired or
+   mistyped, answers the same `401`.
 4. A valid token of someone who is not a member of the organization: `404`.
 
 The 404s of rows 1 and 4 are the same answer, status, body and headers: an
@@ -34,7 +36,8 @@ and admins': its member list, its invites, promoting and demoting. There the sam
 `403` comes first, before the body or the id is read. Putting someone in a team
 names them by email, and whether an email is a member's is theirs and the team's
 lead's to learn: the `400` of an email no active member has comes after the
-`403`.
+`403`. The organization's API keys are the owner's and admins' too, with the same
+`403` first.
 
 ## Logging in
 
@@ -67,6 +70,23 @@ lead's to learn: the `400` of an email no active member has comes after the
 On `/docs`: press **Authorize**, paste the `access_token` alone (without
 `Bearer`), and the calls you try from here send it. The page forgets it on reload.
 
+## API keys
+
+A script calls an organization's API with an API key instead of a person's token.
+The owner and admins make one with `POST /t/<slug>/api-keys/`, for the whole
+organization (role `admin` or `member`) or for one team (role `lead` or `member`
+there), and it is shown in that answer only. Send it as the access token is sent:
+`Authorization: Bearer pulse_key_...`. It works under `/t/<slug>/` only; anywhere
+else it is a `401`.
+
+A key may do what a person with its role may, except act on people (the member
+list, invites, roles, the people of teams, naming a monitor's contact by id), on
+keys or on ownership, or anything that needs a recent password: those answer `403` `{"detail": "An API key cannot do this.",
+"code": "key_not_allowed"}`. Where an answer names people, a team's leads and
+roster or a monitor's contact, a key gets each by membership id with `email`
+null, in membership id order; a key still names a contact by email. A key works until it is revoked
+(`DELETE /t/<slug>/api-keys/<id>/`) or expires; then it answers `401`.
+
 ## Requests
 
 Request bodies are JSON, sent with `Content-Type: application/json`. An endpoint
@@ -86,8 +106,13 @@ Every error answer is JSON:
   A JSON body that does not parse is the one 400 in the other shape:
   `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
 - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
-  password with `POST /reauth`), `invalid_password`, or `role_not_allowed` (your
-  roles do not allow this change).
+  password with `POST /reauth`), `invalid_password`, `role_not_allowed` (your
+  roles do not allow this change), or `key_not_allowed` (no API key may do this;
+  a person may).
+- A `409` that says a limit of the organization is reached also has its `code`,
+  `limit_reached`, the limit's name and its value: `{"detail": "This organization
+  has reached its limit of 50 for max_api_keys.", "code": "limit_reached",
+  "limit": "max_api_keys", "value": 50}`.
 - Every other error: `{"detail": "<message>"}`.
 
 Each operation lists the errors it can answer. Three can come from any of them and
@@ -114,6 +139,13 @@ once. These are the defaults; a server may set others. Over a limit the answer i
 `429`
 `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
 `Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
+
+An API key's requests are counted per key, 120 a minute, and all the keys of an
+organization together, 600 a minute, not per address, whatever the answer: a
+refused request counts as an accepted one, and a key over a limit gets `429` before
+any other answer. Its `429` names the limit reached in `limit`:
+`api_key_requests_per_minute` or `organization_requests_per_minute`. After 10 well-formed keys that are no usable key
+in a minute from one address, every key from there waits for the next minute.
 
 ## Request ids
 

@@ -15,8 +15,10 @@ from drf_spectacular.drainage import GENERATOR_STATS
 from jsonschema import Draft202012Validator
 
 from accounts.models import User
+from config.api_description import API_DESCRIPTION
 from core.openapi import PulseSchemaGenerator
 from monitors.models import Incident
+from orgs.limits import Limits
 from orgs.openapi import SAME_404
 from teams.models import TeamRole
 from tests.conftest import (
@@ -75,6 +77,9 @@ OPERATIONS = {
         "/t/{slug}/teams/{id}/members/{membership_id}/",
     ): "team_members_partial_update",
     ("delete", "/t/{slug}/teams/{id}/members/{membership_id}/"): "team_members_destroy",
+    ("get", "/t/{slug}/api-keys/"): "api_keys_list",
+    ("post", "/t/{slug}/api-keys/"): "api_keys_create",
+    ("delete", "/t/{slug}/api-keys/{id}/"): "api_keys_destroy",
 }
 # The errors each operation can answer, and nothing else: 405, 415 and 500 are in
 # the schema's description, once.
@@ -120,9 +125,37 @@ ERRORS = {
     "team_members_create": {"400", "401", "403", "404", "409", "429"},
     "team_members_partial_update": {"400", "401", "403", "404", "429"},
     "team_members_destroy": {"401", "403", "404", "429"},
+    "api_keys_list": {"400", "401", "403", "404", "429"},
+    "api_keys_create": {"400", "401", "403", "404", "409", "429"},
+    "api_keys_destroy": {"401", "403", "404", "429"},
 }
+# The operations no API key may do, whatever its role (orgs.policy.KEY_NEVER).
+REFUSED_TO_KEYS = {
+    "invites_list",
+    "invites_create",
+    "invites_destroy",
+    "members_list",
+    "members_partial_update",
+    "team_members_create",
+    "team_members_partial_update",
+    "team_members_destroy",
+    "api_keys_list",
+    "api_keys_create",
+    "api_keys_destroy",
+    "ownership_create",
+}
+# Refused to keys only for one way of calling them: naming a contact by id.
+PARTLY_REFUSED_TO_KEYS = {"monitors_create", "monitors_contact_update"}
 PUBLIC = {"health", "ready", "signup", "login", "token_refresh", "status_retrieve"}
-TAGS = {"accounts", "organizations", "monitors", "teams", "status", "health"}
+TAGS = {
+    "accounts",
+    "organizations",
+    "monitors",
+    "teams",
+    "api keys",
+    "status",
+    "health",
+}
 # Not in the schema, and named in its description.
 NOT_DOCUMENTED = {"status-live", "schema", "docs"}
 
@@ -279,6 +312,11 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
                 assert [s["type"] for s in per_field] == ["array", "object"], where
             elif status == "403":
                 assert set(body["properties"]) == {"detail", "code"}, where
+            elif status == "409" and operation["operationId"] == "api_keys_create":
+                assert set(body["properties"]) == {"detail", "code", "limit", "value"}
+            elif status == "429" and path.startswith("/t/{slug}/"):
+                shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
+                assert shapes == [{"detail"}, {"detail", "limit"}], where
             elif operation["operationId"] != "ready":
                 assert set(body["properties"]) == {"detail"}, where
             assert content["examples"], where
@@ -293,10 +331,16 @@ def test_token_operations_have_bearer_auth_and_a_401_and_public_ones_no_security
         if operation["operationId"] in PUBLIC:
             assert not operation.get("security"), where
             continue
-        assert operation["security"] == [{"bearerAuth": []}], where
+        keys_taken = path.startswith("/t/{slug}/")
+        assert operation["security"] == (
+            [{"bearerAuth": []}, {"apiKeyAuth": []}]
+            if keys_taken
+            else [{"bearerAuth": []}]
+        ), where
         unauthorized = operation["responses"]["401"]
         assert "WWW-Authenticate" in unauthorized["headers"], where
         assert "Retry-After" in operation["responses"]["429"]["headers"], where
+        assert ("API key" in unauthorized["description"]) is keys_taken, where
 
     assert schema["components"]["securitySchemes"]["bearerAuth"] == {
         "type": "http",
@@ -304,6 +348,26 @@ def test_token_operations_have_bearer_auth_and_a_401_and_public_ones_no_security
         "bearerFormat": "JWT",
         "description": "The `access_token` from `POST /login` or `POST /token/refresh`.",
     }
+    assert schema["components"]["securitySchemes"]["apiKeyAuth"] == {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An API key from `POST /t/<slug>/api-keys/`. Accepted under "
+        "`/t/<slug>/` only.",
+    }
+
+
+def test_the_operations_refused_to_keys_say_so_and_no_other_does(schema):
+    for method, path, operation in operations(schema):
+        where = f"{method.upper()} {path}"
+        refused = operation["operationId"] in REFUSED_TO_KEYS
+        forbidden = operation["responses"].get("403", {})
+        examples = forbidden.get("content", {}).get("application/json", {})
+        codes = {e["value"]["code"] for e in examples.get("examples", {}).values()}
+        partly = operation["operationId"] in PARTLY_REFUSED_TO_KEYS
+        assert ("key_not_allowed" in codes) is (refused or partly), where
+        assert (
+            "An API key gets 403 `key_not_allowed`." in operation["description"]
+        ) is (refused), where
 
 
 def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
@@ -331,6 +395,7 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
             ("teams", "Team 3"),
             ("invites", "Invite 7"),
             ("members", "Member 4"),
+            ("api-keys", "API key 9"),
         ):
             if path.startswith(f"/t/{{slug}}/{kind}/{{id}}/"):
                 (pk,) = [p for p in operation["parameters"] if p["name"] == "id"]
@@ -786,3 +851,16 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         404,
         409,
     }
+
+
+def test_the_description_states_the_default_limits_of_keys():
+    """config/api_description.py is read with the settings, before orgs.limits can be
+    imported: this holds its numbers to the defaults."""
+    limits = Limits()
+
+    assert f"limit of {limits.max_api_keys} for max_api_keys" in API_DESCRIPTION
+    assert f"per key, {limits.api_key_requests_per_minute} a minute" in API_DESCRIPTION
+    assert (
+        f"together, {limits.organization_requests_per_minute} a minute"
+        in API_DESCRIPTION.replace("\n", " ")
+    )

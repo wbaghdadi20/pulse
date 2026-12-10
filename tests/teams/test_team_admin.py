@@ -4,10 +4,13 @@ tests/orgs/test_route_actions.py; a team deleted while a monitor is written into
 it: tests/teams/test_team_delete_race.py."""
 
 import logging
+from datetime import timedelta
 
 import pytest
+from django.db.models.functions import Now
 
 from accounts.models import User
+from apikeys.models import ApiKey
 from monitors.models import Monitor
 from orgs import services as orgs
 from orgs.errors import RoleNotAllowed
@@ -18,6 +21,8 @@ from teams.errors import TeamNameTaken
 from teams.models import Team, TeamMember, TeamRole
 from tests.conftest import (
     client_for,
+    client_with_key,
+    create_api_key,
     create_monitor,
     create_team,
     membership_of,
@@ -315,7 +320,7 @@ def test_an_admin_demoted_since_the_request_began_may_not_delete(erp, acme):
     Membership.objects.filter(pk=bob.pk).update(role=Membership.Role.MEMBER)
 
     with pytest.raises(RoleNotAllowed):
-        services.delete_team(bob, erp.pk)
+        services.delete_team(Actor.of(bob), erp.pk)
     assert Team.objects.filter(pk=erp.pk).exists()
 
 
@@ -327,6 +332,82 @@ def test_a_deletion_is_logged_with_who_did_it(erp, admin, caplog):
     assert record.getMessage() == f"team_deleted: team {erp.pk} (ERP)"
     assert record.actor_id == User.objects.get(email="admin@example.com").pk
     assert record.organization == "acme"
+
+
+# --- with API keys ------------------------------------------------------------------
+
+
+def ended(**fields):
+    return {
+        "created_at": Now() - timedelta(days=2),
+        "expires_at": Now() - timedelta(days=1),
+        **fields,
+    }
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_team_with_keys_in_use_is_not_deleted(erp, admin, count):
+    for _ in range(count):
+        create_api_key("member", team=erp)
+    detail = {
+        1: "This team has 1 API key in use. Revoke it first.",
+        2: "This team has 2 API keys in use. Revoke them first.",
+    }[count]
+
+    response = admin.delete(f"/teams/{erp.pk}/")
+
+    assert (response.status_code, response.json()) == (409, {"detail": detail})
+    assert Team.objects.filter(pk=erp.pk).exists()
+    assert ApiKey.objects.count() == count
+
+
+def test_once_its_keys_are_revoked_the_team_goes_with_them(erp, admin):
+    stored, _ = create_api_key("member", team=erp)
+    admin.delete(f"/api-keys/{stored.pk}/")
+
+    assert admin.delete(f"/teams/{erp.pk}/").status_code == 204
+    assert not Team.objects.filter(pk=erp.pk).exists()
+    assert not ApiKey.objects.exists()
+
+
+def test_a_team_with_only_an_expired_key_is_deleted_with_it(erp, admin):
+    create_api_key("member", team=erp, **ended())
+
+    assert admin.delete(f"/teams/{erp.pk}/").status_code == 204
+    assert not ApiKey.objects.exists()
+
+
+def test_the_keys_conflict_comes_before_the_monitors(erp, admin):
+    create_api_key("lead", team=erp)
+    create_monitor(team=erp)
+
+    first = admin.delete(f"/teams/{erp.pk}/")
+    ApiKey.objects.update(revoked_at=Now())
+    then = admin.delete(f"/teams/{erp.pk}/")
+
+    assert first.json()["detail"].startswith("This team has 1 API key in use.")
+    assert then.json()["detail"].startswith("This team has 1 monitor.")
+
+
+def test_an_admin_key_deletes_a_team_and_the_log_names_the_key(erp, acme, caplog):
+    stored, secret = create_api_key("admin")
+
+    with caplog.at_level(logging.INFO, logger="orgs.members"):
+        response = client_with_key(secret).delete(f"/teams/{erp.pk}/")
+
+    assert response.status_code == 204
+    (record,) = [r for r in caplog.records if r.getMessage().startswith("team_deleted")]
+    assert (record.actor_id, record.api_key_id) == (None, stored.pk)
+
+
+@pytest.mark.parametrize("role", ["member", "lead"])
+def test_a_key_that_is_no_admin_may_not_delete_a_team(erp, acme, role):
+    _, secret = create_api_key(role, team=erp if role == "lead" else None)
+
+    response = client_with_key(secret).delete(f"/teams/{erp.pk}/")
+
+    assert (response.status_code, response.json()["code"]) == (403, "role_not_allowed")
+    assert Team.objects.filter(pk=erp.pk).exists()
 
 
 # --- queries ------------------------------------------------------------------------
@@ -355,14 +436,15 @@ def test_deleting_takes_the_same_queries_however_many_people(
     admin, django_assert_num_queries, people
 ):
     """SET search_path, the token's user with their membership, the team, a
-    savepoint, SET CONSTRAINTS, the organization's row locked, the caller's
-    membership again, the team's row locked, the DELETE in a savepoint of its own
-    (Postgres deletes the team's people with it), and the two releases."""
+    savepoint, SET CONSTRAINTS for monitors and for API keys, the organization's row
+    locked, the caller's membership again, the team's row locked, its usable keys
+    counted, its ended keys deleted, the DELETE in a savepoint of its own (Postgres
+    deletes the team's people with it), and the two releases."""
     erp = create_team(
         "ERP", {person(f"p{n}@example.com"): TeamRole.MEMBER for n in range(people)}
     )
 
-    with django_assert_num_queries(12):
+    with django_assert_num_queries(15):
         assert admin.delete(f"/teams/{erp.pk}/").status_code == 204
 
     assert not TeamMember.objects.exists()

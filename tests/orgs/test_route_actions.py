@@ -4,7 +4,9 @@ against the role table as tests/orgs/test_policy.py writes it out: 2xx where the
 table allows every action the use of the route needs, 403 elsewhere. A route
 checked for the wrong action (a delete checked as a change) fails here; a route that
 changes something and has no use below fails too. The map is the design's
-(docs/design/teams-roles-and-signals.md, 4.4)."""
+(docs/design/teams-roles-and-signals.md, 4.4). API keys are callers too: each gets the
+answer of a person with its roles, except a use that needs an action no key does
+(orgs.policy.KEY_NEVER), which is 403 `key_not_allowed`."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,11 +24,13 @@ from accounts.models import User
 from monitors.models import Monitor
 from orgs import invites
 from orgs.models import Membership
-from orgs.policy import Action
+from orgs.policy import KEY_NEVER, Action
 from teams.models import Team, TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
     client_for,
+    client_with_key,
+    create_api_key,
     create_monitor,
     create_team,
     membership_of,
@@ -54,6 +58,13 @@ class Use:
     public: bool = False
     # A body every caller gets this answer to, before any role is asked.
     everyone_gets: int | None = None
+    # What an API key needs instead, where it differs from a person.
+    key_actions: frozenset[Action] | None = None
+
+    def needs(self, caller: str) -> frozenset[Action]:
+        if caller in KEY_CALLERS and self.key_actions is not None:
+            return self.key_actions
+        return self.actions
 
 
 def sends(body: dict[str, Any]) -> Callable[[Monitor], dict[str, Any]]:
@@ -189,13 +200,15 @@ USES = [
         200,
         lambda monitor: {"team_id": monitor.team_id},
     ),
-    # Naming anyone but yourself, or nobody, is setting the contact.
+    # Naming anyone but yourself, or nobody, is setting the contact. A key's own
+    # monitor has no contact: naming nobody is naming itself.
     Use(
         "monitor-list",
         "post",
         frozenset({C.CREATE_MONITOR, C.SET_CONTACT}),
         201,
         new_monitor(contact_id=None),
+        key_actions=frozenset({C.CREATE_MONITOR}),
     ),
     # By id, someone else: only the organization's roles that read the member list.
     Use(
@@ -328,13 +341,14 @@ ORGANIZATION_USES = [
         path=lambda rows: {"pk": rows.teams["ERP"]},
         on_erp=True,
     ),
-    # Payroll has no monitor: deleting ERP would be a 409 for everyone allowed.
+    # Spare has no monitor and no key: deleting ERP or Payroll would be a 409 for
+    # everyone allowed.
     OrganizationUse(
         "team-detail",
         "delete",
         frozenset({C.DELETE_TEAM}),
         204,
-        path=lambda rows: {"pk": rows.teams["Payroll"]},
+        path=lambda rows: {"pk": rows.teams["Spare"]},
     ),
     OrganizationUse(
         "team-member-list",
@@ -384,6 +398,20 @@ ORGANIZATION_USES = [
         204,
         path=lambda rows: in_erp(rows, TeamRole.LEAD),
     ),
+    OrganizationUse(
+        "api-key-list",
+        "post",
+        frozenset({C.MANAGE_API_KEYS}),
+        201,
+        {"name": "new", "team_id": None, "role": "member", "expires_in_days": 1},
+    ),
+    OrganizationUse(
+        "api-key-detail",
+        "delete",
+        frozenset({C.MANAGE_API_KEYS}),
+        204,
+        path=lambda rows: {"pk": rows.key},
+    ),
 ]
 
 
@@ -401,18 +429,45 @@ CALLERS: dict[str, tuple[str, str | None]] = {
     "lead of Payroll": ("member", None),
     "member in no team": ("member", None),
 }
+# Each key caller's role and team, and the person with the same roles.
+KEY_CALLERS: dict[str, tuple[str, str | None, str]] = {
+    "organization admin key": ("admin", None, "admin"),
+    "organization member key": ("member", None, "member in no team"),
+    "ERP lead key": ("lead", "ERP", "lead of ERP"),
+    "ERP member key": ("member", "ERP", "member of ERP"),
+    "Payroll lead key": ("lead", "Payroll", "lead of Payroll"),
+}
+KEY_REFUSED = {"detail": "An API key cannot do this.", "code": "key_not_allowed"}
+ROLE_REFUSED = {"detail": "Your role does not allow this.", "code": "role_not_allowed"}
 
 
 def allowed(caller: str, in_team: bool, actions: frozenset[Action]) -> bool:
+    if caller in KEY_CALLERS:
+        if actions & KEY_NEVER:
+            return False
+        caller = KEY_CALLERS[caller][2]
     role, place = CALLERS[caller]
     if role in (OWNER, ADMIN):
         return all(role in EXPECTED[action] for action in actions)
     return in_team and all(place in EXPECTED[action] for action in actions)
 
 
+def refused_to_keys(
+    caller: str, in_team: bool, actions: frozenset[Action], response: Any
+) -> bool:
+    """A key whose roles allow the rest of what a use needs, refused an action no key
+    does, is told so; one its roles refuse anyway may be told that first."""
+    if caller not in KEY_CALLERS or not actions & KEY_NEVER:
+        return True
+    if allowed(KEY_CALLERS[caller][2], in_team, actions - KEY_NEVER):
+        return bool(response.json() == KEY_REFUSED)
+    return response.json() in (KEY_REFUSED, ROLE_REFUSED)
+
+
 @pytest.fixture(autouse=True)
 def no_rate_limits(settings) -> None:
-    """Over a hundred requests from one address."""
+    """Over a hundred requests from one address. Each key sends fewer than its own
+    limit, and all of them fewer than the organization's."""
     settings.PULSE_RATE_LIMIT_PER_MINUTE = 100_000
 
 
@@ -422,8 +477,9 @@ class Rows:
     monitors: dict[tuple[bool, bool], Monitor]  # (in ERP, public)
     invites: dict[str, int]  # a pending invite's id, by the role it gives
     targets: dict[str, int]  # a membership no caller holds, by its role
-    teams: dict[str, int]  # ERP's and Payroll's ids
+    teams: dict[str, int]  # ERP's, Payroll's and Spare's ids
     in_erp: dict[str, int]  # the membership in ERP of someone who is no caller, by role
+    key: int  # a key no caller holds
 
 
 @pytest.fixture
@@ -446,6 +502,12 @@ def rows(acme, fake_check) -> Rows:
         },
     )
     payroll = create_team("Payroll", {people["lead of Payroll"]: TeamRole.LEAD})
+    spare = create_team("Spare", {})
+    teams = {"ERP": erp, "Payroll": payroll}
+    for name, (role, team, _) in KEY_CALLERS.items():
+        _, secret = create_api_key(role, team=teams[team] if team else None)
+        clients[name] = client_with_key(secret)
+    other_key, _ = create_api_key("member", name="no caller's")
     monitors = {
         (in_erp, public): create_monitor(
             people["owner"],
@@ -473,8 +535,9 @@ def rows(acme, fake_check) -> Rows:
         monitors,
         pending,
         targets,
-        {"ERP": erp.pk, "Payroll": payroll.pk},
+        {"ERP": erp.pk, "Payroll": payroll.pk, "Spare": spare.pk},
         {role: membership.pk for role, membership in in_erp.items()},
+        other_key.pk,
     )
 
 
@@ -496,10 +559,14 @@ def test_each_use_of_each_route_answers_by_the_role_table(rows):
             monitor = rows.monitors[in_erp, use.public]
             for caller, client in rows.clients.items():
                 response = call(client, use, monitor)
+                needs = use.needs(caller)
                 expected = use.everyone_gets or (
-                    use.allowed if allowed(caller, in_erp, use.actions) else 403
+                    use.allowed if allowed(caller, in_erp, needs) else 403
                 )
-                if response.status_code != expected:
+                if response.status_code != expected or (
+                    expected == 403
+                    and not refused_to_keys(caller, in_erp, needs, response)
+                ):
                     where = "an ERP monitor" if in_erp else "a monitor in no team"
                     public = "public " if use.public else ""
                     problems.append(
@@ -523,7 +590,10 @@ def test_each_use_of_each_organization_route_answers_by_the_role_table(rows):
                 )
                 transaction.set_rollback(True)
             expected = use.allowed if allowed(caller, use.on_erp, use.actions) else 403
-            if response.status_code != expected:
+            if response.status_code != expected or (
+                expected == 403
+                and not refused_to_keys(caller, use.on_erp, use.actions, response)
+            ):
                 problems.append(
                     f"{use.method.upper()} {use.route} {use.body_for(rows)} "
                     f"{use.path(rows)}"
