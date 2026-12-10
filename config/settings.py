@@ -384,4 +384,8 @@ CELERY_BEAT_SCHEDULE = {
         "task": "accounts.tasks.delete_old_account_events",
         "schedule": crontab(hour="3", minute="5"),
     },
+    "delete-old-recovery-proofs": {
+        "task": "accounts.tasks.delete_old_recovery_proofs",
+        "schedule": crontab(hour="3", minute="10"),
+    },
 }
