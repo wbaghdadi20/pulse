@@ -426,9 +426,9 @@ Rule 3 now reads: **clone only a template that is not behind the code, at most o
 release ahead of it, and never one being migrated or left half migrated.**
 `check_template` refuses when a tenant migration on disk is not applied in the
 template (the clone would record it without its tables), and when the template's
-row in `public.schema_releases` is missing, `migrating`, or names neither this
-code's release nor, as the one before it, this code's release (ADR 0041, "The
-template's window"). A template within that window is cloned; `orgs.template.copy_migration_records` then inserts into
+row in `public.schema_releases` is missing, `migrating`, or names this code's
+release neither as its newest release nor as the one that newest release was
+proven against (ADR 0041, "The template's window"). A template within that window is cloned; `orgs.template.copy_migration_records` then inserts into
 the clone's `django_migrations` every record of the template it lacks, in the same
 transaction and under the same locks, so the newer release's `migrate_all` applies
 nothing to it. `NODATA` still copies no row of any other table. Safe because every

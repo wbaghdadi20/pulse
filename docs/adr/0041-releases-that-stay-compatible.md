@@ -61,17 +61,35 @@ no smoke of its own, so the commit's smoke, kept to those operations, stands in 
 |---|---|---|
 | Keep ADR 0026 rule 3 (exactly the code's migrations) | No change | Signups answer 503 through every release and after every rollback |
 | Accept any template not behind the code | Simple | A template two releases ahead, or half migrated by a run that died, is cloned: the clone holds tables the code may not run on, or misses some |
-| **At most one release ahead, and never half migrated (chosen)** | Signups work during a release and after a one-release rollback; a run that died, or a template two releases ahead, refuses signups (503, logged) until `migrate_all` finishes | A small public table, `schema_releases`, written by `migrate_all` |
+| Compare the template's applied migrations with each release's list | Exact | Every release would ship the migration lists of the one before it: a manifest per release, which this ADR leaves out |
+| **Only migrations this code was proven to run on, and never half migrated (chosen)** | Signups work during a release and after a one-release rollback; a run that died, a template two releases ahead, or one left two releases ahead by two rollbacks refuses signups (503, logged) until `migrate_all` finishes | A small public table, `schema_releases`, written by `migrate_all` |
 
 `schema_releases` holds, per schema (public, the template, every organization):
-`release`, the `info.version` of the code whose `migrate_all` last finished it;
-`previous_release`, the release it held before that run (kept when a run does not
-change the release); and `state`, `migrating` (written and committed before the
-schema is migrated) or `ready` (written only after it fully succeeded). A run that
-dies leaves `migrating`. Code at release V clones the template only when it is
-`ready` and V is its `release` or its `previous_release`. A clone's row copies the
-template's. `django_migrations` stays each schema's record of what is applied; the
-table is only the window.
+- `release`, the `info.version` of the code whose `migrate_all` last finished it, a
+  rollback's included (what `make releases` shows);
+- `newest_release`, the newest release that finished a run on it: a high-water
+  mark, which a rollback leaves, since its migrations stay;
+- `base_release`, the release that had run last when `newest_release` first ran:
+  CI proved `newest_release`'s migrations against it (the compat job's baseline,
+  which skips withdrawn releases, below);
+- `state`, `migrating` (written and committed before the schema is migrated) or
+  `ready` (written only after it fully succeeded). A run that dies leaves
+  `migrating`.
+
+Code at release V clones the template only when it is `ready` and V is its
+`newest_release` or its `base_release`. So after 0.3.0 and a rollback to 0.2.0,
+0.2.0 clones (base 0.2.0); after 0.4.0 and two rollbacks, to 0.3.0 then 0.2.0, the
+template holds 0.4.0's migrations, proven against 0.3.0 only, and 0.2.0 refuses. A
+clone's row copies the template's. Versions compare as `packaging` does. A run
+holds one advisory lock (`MIGRATE_ALL_LOCK`, on a connection of its own, since
+`migrate_schemas` closes the command's after each schema) from the template to its
+last mark: a second run at the same time stops there and says so, so it can never
+mark `ready` the template or an organization the other is migrating. The lock is
+taken after `public`, whose `orgs.0006` refuses while any other client is
+connected, the lock's own connection included; `public`'s row is not what a clone
+reads.
+`django_migrations` stays each schema's record of what is applied; the table is
+only the window.
 
 ### Options: the signal for a migration that cannot be split
 
@@ -114,23 +132,47 @@ the previous release's image runs on the newer schema. From v0.2.0 on:
    accepted for one release (new arguments optional, a removed task kept as a stub
    for a release). Review only.
 7. **Releases come from `main` only** (ADR 0020).
-8. **A rollback is the previous image.** Its `migrate_all` applies nothing.
+8. **A rollback is the previous image.** Its `migrate_all` applies nothing, and
+   records the previous release as the one that ran. The rolled-back release is
+   then withdrawn: added to `.github/withdrawn_releases.txt`, so the next release
+   is proven against the one production runs (below).
 9. **Failures are visible and repairable.** `migrate_all` logs one structured ERROR
-   (`schema not migrated`, with the schema) for the schema that failed, exits
-   non-zero, and leaves that schema `migrating`. Run again, it applies what is left
-   and finishes every schema (`tests/orgs/test_schema_releases.py`).
-   `make releases` (`manage.py schema_releases`) lists every schema's release and
-   state, changes nothing, and exits non-zero naming each schema not ready at the
-   release that runs. `/ready` keeps its meaning (Postgres and Redis answer);
-   metrics and paging on a failed migration come with BGERP-12318 and are not
-   built here.
+   (`schema not migrated`, naming the schema, or an organization by its slug and
+   public id) for the schema that failed, exits non-zero, and leaves that schema
+   `migrating`. Run again, it applies what is left and finishes every schema
+   (`tests/orgs/test_schema_releases.py`). `make releases`
+   (`manage.py schema_releases`) lists every schema's release, its newest release
+   when that is another, and its state; it changes nothing, and exits non-zero
+   naming each schema not ready at the release that runs. `/ready` keeps its
+   meaning (Postgres and Redis answer); metrics and paging on a failed migration
+   are a separate piece of work, not built here.
 
 **Proof.** CI's `compat` job compares every commit with the newest `vX.Y.Z` tag it
-contains, other than its own, at or above v0.2.0: `check-migrations.py --since
-<tag>` on new migrations, and the release drill (`.github/compat_drill.sh` with
-`.github/compat_smoke.py`). With a planned stop due, the drill stops the previous
-release before migrating and warns. Until v0.2.0 is tagged the job says there is
-nothing to compare, and passes.
+contains, other than its own, at or above v0.2.0 and not withdrawn:
+`check-migrations.py --since <tag>` on new migrations, and the release drill
+(`.github/compat_drill.sh` with `.github/compat_smoke.py`). With a planned stop
+due, the drill stops the previous release before migrating and warns. Until v0.2.0
+is tagged the job says there is nothing to compare, and passes.
+
+### Options: the baseline after a rollback
+
+After N+1 is rolled back to N, its fix ships as N+2. Compared with the newest tag,
+N+1, CI would prove N+2 against a release production does not run, and a contract
+step in N+2 whose expand only N+1 shipped would break N during `make up`.
+
+| Option | Gives | Costs |
+|---|---|---|
+| The newest tag, always | Nothing to keep | The case above passes CI |
+| "Rolling back" forbids contract steps in the next release | Nothing to build | A rule nothing checks |
+| An override naming the release that runs, set by hand in CI | Exact | Forgotten as easily as the rule |
+| **A committed list of withdrawn releases (chosen)** | The rollback runbook adds the tag in a pull request; `compat_baseline.py` skips it, so every later commit is compared with N; reviewed and kept in git | One file, one runbook step |
+
+**A baseline of your choice.** The job takes a tag or a commit as its baseline
+(`workflow_dispatch`, input `baseline`); a commit
+has no image, so it is built from source. That is how the baseline path was run on
+this ADR's own pull request, against `main` before it (README, Continuous
+integration). Pulling a release's image from ghcr.io is the one step no run has
+proved yet: the first pull request after v0.2.0 is tagged does (Known limits).
 
 ## B. The public API
 
@@ -177,7 +219,8 @@ nothing to compare, and passes.
    90 days after `since`) adds `x-sunset` and `Sunset: <HTTP date>`, and a release
    ships with it before the removal. Never on an error, so a non-member's 404 stays
    an unknown slug's, headers included.
-4. **Measured cheaply.** Each use of a deprecated operation, and of a request
+4. **Measured cheaply.** Each use by an authenticated caller (a scanner or an
+   anonymous 401 is not a client) of a deprecated operation, and of a request
    parameter marked with `core.deprecation.deprecated_parameters(...)`, logs one
    INFO line (`deprecated operation used` or `deprecated parameter used`) with the
    route, the method, the caller's membership id (an API key's id once keys exist)
@@ -194,6 +237,14 @@ nothing to compare, and passes.
    a break, it never replaces the notice. `compat_removals.py` runs whatever the
    version.
 7. **No `/v1/` prefix.**
+
+## Known limits
+
+- Pulling the baseline's image from ghcr.io (`packages: read`, the lower-cased
+  repository name) has not run before v0.2.0 exists. The first pull request after
+  the tag runs it; if it fails, every compat run fails until it is fixed.
+- `compat_removals.py` checks operations; a field removed under a new version line
+  is checked by review against the notice (B3), not by CI.
 
 ## Not built (over-engineering at this stage)
 
@@ -234,7 +285,7 @@ schema-change tools, blue/green deployment, a contract-testing framework.
   `migrate_all` as a pre-upgrade job; the drill should then run the replicas mixed.
 - A rollback further than one release is needed: a restore is the answer today
   (docs/RESTORE.md).
-- BGERP-12318 brings metrics and paging: a failed `migrate_all` (its ERROR line, a
+- Metrics and paging arrive: a failed `migrate_all` (its ERROR line, a
   schema left `migrating`) pages.
 - The registry moves (the image's name is `ghcr.io/<repository>`): the drill pulls
   from where `release.yml` publishes.

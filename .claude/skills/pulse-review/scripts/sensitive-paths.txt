@@ -10,6 +10,7 @@ orgs/tenancy.py
 orgs/worker.py
 orgs/lookup.py
 orgs/template.py
+orgs/releases.py
 orgs/schemas.py
 orgs/tenant_urls.py
 config/
@@ -39,6 +40,7 @@ monitors/validators.py
 core/exception_handler.py
 core/views.py
 core/middleware.py
+core/deprecation.py
 core/logs.py
 core/ratelimit.py
 core/throttling.py
@@ -96,6 +98,8 @@ tests/monitors/test_ssrf.py
 tests/monitors/test_url_credentials.py
 tests/monitors/test_monitors_of_another_team.py
 tests/core/test_request_id.py
+tests/core/test_deprecation.py
+tests/orgs/test_schema_releases.py
 tests/core/test_docs_routes.py
 tests/core/test_rate_limit.py
 tests/core/test_error_answers.py
