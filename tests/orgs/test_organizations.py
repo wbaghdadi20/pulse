@@ -22,7 +22,7 @@ from orgs.errors import (
     TemplateNotReady,
 )
 from orgs.models import Organization
-from tests.conftest import organization_row, schemas_without_a_row
+from tests.conftest import NEWER, organization_row, schemas_without_a_row
 from tests.orgs.test_slugs import HOSTILE
 
 pytestmark = pytest.mark.django_db
@@ -236,17 +236,62 @@ def test_a_template_that_is_behind_the_code_is_never_cloned(monkeypatch):
     assert nothing_was_created()
 
 
-def test_a_template_that_is_ahead_of_the_code_is_never_cloned(monkeypatch):
-    """Old code still serving, after a deploy's migrate_all migrated the template."""
-    newest = max(template._tenant_migrations())
-    older_code = template._tenant_migrations() - {newest}
-    monkeypatch.setattr(template, "_tenant_migrations", lambda: older_code)
+def migrations_in(schema: str) -> set[tuple[str, str]]:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            template._compose("SELECT app, name FROM {}.django_migrations", schema)
+        )
+        return set(cursor.fetchall())
 
-    with pytest.raises(TemplateNotReady) as refused:
+
+def test_a_template_ahead_of_the_code_is_cloned(template_ahead):
+    org = services.create_organization("Initech", "initech")
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT to_regclass(%s)", [f"{org.schema_name}.monitors"])
+        assert cursor.fetchone()[0] is not None
+
+
+def test_a_clone_of_a_template_ahead_records_its_migrations(template_ahead):
+    org = services.create_organization("Initech", "initech")
+
+    cloned = migrations_in(org.schema_name)
+    assert NEWER in cloned
+    assert cloned == migrations_in(template.TEMPLATE_SCHEMA)
+
+
+def test_a_clone_of_a_current_template_records_each_migration_once():
+    org = services.create_organization("Initech", "initech")
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            template._compose(
+                "SELECT app, name FROM {}.django_migrations"
+                " GROUP BY app, name HAVING count(*) > 1",
+                org.schema_name,
+            )
+        )
+        assert cursor.fetchall() == []
+    assert migrations_in(org.schema_name) == migrations_in(template.TEMPLATE_SCHEMA)
+
+
+def test_the_refusal_names_only_what_the_template_lacks(
+    template_ahead, monkeypatch, caplog
+):
+    on_disk = template._tenant_migrations()
+    monkeypatch.setattr(
+        template,
+        "_tenant_migrations",
+        lambda: on_disk | {("monitors", "9999_not_applied")},
+    )
+
+    with pytest.raises(TemplateNotReady):
         services.create_organization("Initech", "initech")
 
-    assert f"has [{newest!r}]" in refused.value.detail
-
+    assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == [
+        "organization not created: tenant_template lacks [('monitors', "
+        "'9999_not_applied')]: make migrate, with the code that is deployed"
+    ]
     assert nothing_was_created()
 
 
