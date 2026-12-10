@@ -7,9 +7,10 @@ host: `pulse-testing` running.md). In order: refuse a database from before organ
 every connection; preflight (each `Check` in `PREFLIGHT_CHECKS` in every organization where its migration is not
 applied yet: any refusal stops everything before a schema moves); planned stops (each `PlannedStop` in
 `PLANNED_STOPS` not applied yet where its app has tables: the preflight alone fails naming them, and `migrate_all`
-refuses while another client is connected); public (`--shared`); the template, under its advisory lock; then every
+refuses while another client is connected); public (`--shared`); then `MIGRATE_ALL_LOCK` on a connection of its own (not
+before: `orgs.0006` refuses any other connection), so a second run at the same time stops before the template; the template, under its advisory lock; then every
 organization, oldest first. Each schema's row in `public.schema_releases` (`orgs/releases.py`) is set `migrating`
-before it moves and `ready` at this release after; it stops at the first schema that fails, naming it, logging
+before it moves and `ready` at this release after (`newest_release`, a high-water mark, only moves up); it stops at the first schema that fails, naming it, logging
 `schema not migrated` at ERROR and leaving that row `migrating` (so a failed template refuses signups); a rerun
 applies what is left. `make releases` lists the rows and fails on any not `ready` here. `make preflight` runs only the
 preflight: run it with the new image before starting it. A release runs `migrate_all` with the new image while the
@@ -94,4 +95,5 @@ A rollback is the previous release's image (README, Releases, "Rolling back"): i
 since the newer migrations work with its code. Unapplying migrations by hand is only for a planned stop: write its
 steps in the release notes (`migrate_schemas <app> <name> --schema=tenant_template`, then `migrate_schemas <app>
 <name>`, template first). `make migrate-orgs-back TO=<n>` undoes `orgs` migrations with every process stopped.
-`schema_releases` keeps naming the newer release after a rollback: the previous release migrated nothing.
+After a rollback, `make releases` shows the previous release for every schema, with `newest <the newer one>`; the
+rolled-back tag goes in `.github/withdrawn_releases.txt` so CI compares the next release with the one that runs.

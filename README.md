@@ -3027,7 +3027,7 @@ development build under `runserver`.
    new image, one by one, and waits for each to be healthy. Undo: _Rolling back_.
 5. `docker compose -f compose.yaml -f compose.release.yaml images api`: which image
    `api` runs (`-f` names both files, as `make` does). Nothing to undo.
-5. `make releases`: every schema should be `ready` at the new version; it ends
+6. `make releases`: every schema should be `ready` at the new version; it ends
    with an error naming how many are not. Nothing to undo.
 
 `migrate_all` runs the preflight's checks again before it moves any schema, so a
@@ -3037,7 +3037,9 @@ prints which schema failed, logs it at ERROR (`schema not migrated`, with the
 schema), and `make up` stops before replacing anything: the running version keeps
 serving the schemas migrated so far, which it supports. That schema stays
 `migrating` in `make releases`. Fix the cause and run `make up` again: it applies
-what is left.
+what is left. One `migrate_all` runs at a time from the template on: a second one
+started meanwhile stops before the template with
+`Another migrate_all is running on this database`.
 
 Signups go on during a release. A new organization is a copy of the template, and
 Pulse copies one that its own release, or the release after it, finished
@@ -3098,15 +3100,28 @@ The version before runs on the newer schema, so going back is running it again.
    it. Signups keep working: a template a newer release migrated is cloned with
    its records ([ADR 0026](docs/adr/0026-schema-per-tenant.md), amended
    2026-12-10). Undo: `export PULSE_VERSION=<the newer release>`, then `make up`.
+3. `make releases`: every schema `ready` at the previous release, each line ending
+   `newest <the newer release>`, since the newer migrations stay. Nothing to undo.
+4. Withdraw the newer release, on a branch of `main`, so CI compares the next
+   release with the one that runs (`.github/compat_baseline.py`):
 
-`make releases` still names the newer release for every schema after a rollback:
-it records which release migrated a schema, and the previous one migrated
-nothing. So it ends with an error there, as expected.
+   ```bash
+   git switch --create chore/withdraw-v0.3.0 origin/main
+   echo "v0.3.0  # rolled back on 2027-01-12: checks stopped in acme" >> .github/withdrawn_releases.txt
+   git commit --message "chore: withdraw v0.3.0" .github/withdrawn_releases.txt
+   git push --set-upstream origin chore/withdraw-v0.3.0
+   ```
+
+   (`v0.3.0` stands for the newer release, after `#` the date and why.) Open a pull
+   request from it; once merged, every pull request is compared with the release
+   before. Undo: a pull request that removes the line.
 
 One release back at a time, newest first: a release's schema is promised to work
-with the release before it, not older ones. Past that, restore a dump from before
-(docs/RESTORE.md). A version with organizations cannot go back to v0.1.0: its
-monitors are in `public`.
+with the release before it, not older ones. A second rollback in a row leaves the
+template holding migrations the older code was never proven against: signups
+answer 503 (`make releases` shows which release is newest). Past one release, restore a dump from
+before (docs/RESTORE.md). A version with organizations cannot go back to v0.1.0:
+its monitors are in `public`.
 
 ### First install, or upgrading from v0.1.0
 
@@ -3310,14 +3325,15 @@ and secrets generated for the run, never printed.
 The job `compat` compares the commit with the last release
 ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)): the newest tag
 `vX.Y.Z` the commit contains, other than its own, from `v0.2.0` on (v0.1.0 has no
-organizations). Until such a tag exists, it says
+organizations), leaving out the tags in `.github/withdrawn_releases.txt` (releases
+rolled back: _Releases_, _Rolling back_). Until such a tag exists, it says
 `No release since v0.2.0 to stay compatible with: nothing to compare.` and skips the
 rest:
 
 | Step | Runs |
 | --- | --- |
 | The last release (baseline) | `python .github/compat_baseline.py`: the tag, and whether the version allows a breaking change (a new minor below 1.0, a new major from 1.0) |
-| API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field or an operation removed before its `x-sunset`, unless the version allows it |
+| API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field, unless the version allows it. Then `.github/compat_removals.py`, whatever the version: fails an operation removed without a `deprecated` notice and an `x-sunset` that has passed (a path parameter renamed is the same operation) |
 | New migrations keep the previous release working (script) | `check-migrations.py --since <tag>`: in each migration the tag lacks, a drop, a rename, a removed `uq_` constraint or a `NOT NULL` column without a database default fails unless marked `# contract:` |
 | Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, log in, teams, monitors, check now, uptime, status page, a scheduled check). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
 
@@ -3327,7 +3343,14 @@ is empty, and run
 free. Where the host's network does not reach the host's own ports (Docker
 Desktop), set `COMPAT_NETWORK` to a Docker network that has the Postgres and Redis,
 with `PULSE_ALLOWED_PRIVATE_HOSTS=api` in the env file (the script's header says
-more). GitHub enforces no check: `main` has no branch
+more).
+
+To run the job against another baseline, a tag or any commit, start the workflow
+by hand on a branch: on GitHub, _Actions_, _CI_, _Run workflow_, the branch, and
+the tag or commit in `baseline`. Only `compat` uses it; a commit has no published
+image, so the job builds one from its source. Nothing to undo.
+
+GitHub enforces no check: `main` has no branch
 protection, which GitHub offers a private repository only on a paid plan. A pull
 request is merged only when `ci` is green on its head, by the project's rule
 ([AGENTS.md](AGENTS.md), _Git and pull requests_), and nothing stops a merge that breaks it.

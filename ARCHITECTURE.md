@@ -672,8 +672,9 @@ built, by "Quotas per organization" and "Rate limits per person"
 `users`, `sessions`, `refresh_tokens`, `account_events`, `recovery_proofs`,
 `organizations`, `memberships`, `invites` and `schema_releases` are in `public`.
 `schema_releases` holds, per schema, the release whose `migrate_all` last finished
-it, the one before, and `migrating` or `ready`; a clone reads the template's (ADR
-0041). Every other table is in each organization's schema, and in the template
+it, the newest release that ever did, the release that newest one was proven
+against, and `migrating` or `ready`; a clone reads the template's (ADR 0041).
+Every other table is in each organization's schema, and in the template
 schema new organizations are cloned from. A tenant table may point at a shared
 one, by id and without a foreign key (`monitors.contact_id`,
 `team_members.membership_id`, `api_keys.created_by_id`); a shared one never points
@@ -1954,7 +1955,7 @@ request.
 | `/schema` builds the schema on every call | about 20 ms per answer, and the docs are public | accepted: the per-address rate limit bounds it (ADR 0028) |
 | A planned stop's check sees only connected processes | a process between two requests or tasks holds no connection, so `migrate_all` can run a planned stop with it still up; `make down` is the real guard | accepted: ADR 0041 |
 | The alert webhook payload is promised stable but not checked | it is not in the OpenAPI schema, so oasdiff does not see a change to it; review alone does | not scheduled: a JSON schema of the payload with a CI diff, ADR 0041 |
-| A failed `migrate_all` is seen in its output, its ERROR line and `make releases` only | `/ready` does not change, and nothing pages | not scheduled here: metrics and paging come with BGERP-12318, ADR 0041 |
+| A failed `migrate_all` is seen in its output, its ERROR line and `make releases` only | `/ready` does not change, and nothing pages | not scheduled here: metrics and paging are a separate piece of work, ADR 0041 |
 | A deprecated response field cannot be measured | Pulse cannot tell whether a client reads a field; its removal rests on the notice alone | accepted: ADR 0041 |
 | The release drill exercises what its smoke calls | a route or task it does not call could still break under the previous release | accepted: ADR 0041; the smoke grows when the floor release moves |
 | A release is rebuilt from the tag, not promoted from the CI build | the published image could differ from the one that was tested | not scheduled: ADR 0020 |

@@ -74,8 +74,9 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    `organization_id`, next to the slug. Slug, public id and schema name never change. Lookups by slug or public id
    live only in `orgs/lookup.py`: `routable` (URLs, active only), `slug_is_held` (signup), `find` (operators, any
    state).
-8. **The template must not be behind the code, nor more than one release ahead, nor half migrated**
-   (`check_template`, reading `public.schema_releases` through `orgs.releases`); otherwise every signup is 503.
+8. **The template must not be behind the code, nor hold migrations the code was not proven against, nor be half
+   migrated** (`check_template`, reading `public.schema_releases` through `orgs.releases`: the code's release must be
+   the template's `newest_release` or `base_release`); otherwise every signup is 503.
    One release ahead (the next release migrated it first, or a rollback) is cloned, `copy_migration_records` gives
    the clone the template's records, and `releases.cloned` its row (ADRs 0026 amended 2026-12-10, 0041). Tests
    that edit the template's row use `record()` in `tests/orgs/test_schema_releases.py`. Migrating it: `pulse-data`.
