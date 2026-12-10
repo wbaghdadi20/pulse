@@ -49,11 +49,11 @@ pytestmark = pytest.mark.django_db
 
 METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 UNSAFE = {"post", "put", "patch", "delete"}
-# Unsafe tenant routes a member in no team may call: stepping down as a monitor's
-# contact, personal destinations. Each added by the work that builds it, with its
-# route. Leaving a team needs being in one: the reader in no team gets 403 for
-# someone else's place (tests/teams/test_team_members.py).
-READER_MAY_CHANGE: set[tuple[str, str]] = set()
+# Unsafe tenant routes a member in no team may call, each added by the work that
+# builds it, with its route. Stepping down as a monitor's contact: the reader is the
+# contact of the monitor in the paths. Leaving a team needs being in one: the reader
+# in no team gets 403 for someone else's place (tests/teams/test_team_members.py).
+READER_MAY_CHANGE: set[tuple[str, str]] = {("monitor-contact", "delete")}
 # Safe tenant routes a member in no team may not call: the organization's people,
 # the owner's and admins' to see.
 READER_MAY_NOT_READ = {
@@ -75,7 +75,8 @@ CORS_ROUTES = {"status-page"}
 class Case:
     """What an active member of acme gets; `public`: everyone gets it. In `body`,
     "{caller}" becomes the caller's name, for bodies that must differ per caller,
-    "{refresh}" their refresh token and "{invite}" the token of an invite for them.
+    "{refresh}" their refresh token, "{invite}" the token of an invite for them and
+    "{admin}" the membership id of an admin of acme who is no caller.
     `docs`: the API's documentation, whose examples are in acme's names; it holds
     no data, so instead of no other organization's secrets every caller gets the
     same bytes."""
@@ -101,6 +102,8 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("member-list", "options"): Case(200),
     ("member-detail", "patch"): Case(200, {"role": "admin"}),
     ("member-detail", "options"): Case(200),
+    ("ownership", "post"): Case(200, {"membership_id": "{admin}"}),
+    ("ownership", "options"): Case(200),
     ("monitor-list", "get"): Case(200),
     ("monitor-list", "head"): Case(200),
     ("monitor-list", "options"): Case(200),
@@ -112,6 +115,9 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("monitor-detail", "delete"): Case(204),
     ("monitor-team", "put"): Case(200, {"team_id": None}),
     ("monitor-team", "options"): Case(200),
+    ("monitor-contact", "put"): Case(200, {"contact_id": None}),
+    ("monitor-contact", "delete"): Case(204),
+    ("monitor-contact", "options"): Case(200),
     ("monitor-check", "options"): Case(200),
     ("monitor-check", "post"): Case(200),
     ("monitor-uptime", "get"): Case(200),
@@ -207,6 +213,8 @@ class Rows:
     team: Team
     invite: Invite
     colleague: Membership
+    # An admin, whom the organization can be handed to.
+    admin: Membership
     # In the team, as a member.
     teammate: Membership
     # The member's session: someone else's to the other callers, so theirs is a 404.
@@ -279,7 +287,8 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         Membership.Role.MEMBER,
     )
     team = create_team("acme-erp", {member: TeamRole.LEAD, teammate: TeamRole.MEMBER})
-    monitor = create_monitor(member, name="acme-web", is_public=True, team=team)
+    reader = Membership.objects.get(organization=acme, user__email="reader@example.com")
+    monitor = create_monitor(reader, name="acme-web", is_public=True, team=team)
     incident = Incident.objects.create(
         monitor=monitor, cause="acme-outage", resolved_at=timezone.now()
     )
@@ -290,6 +299,11 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         User.objects.create_user("acme-colleague@example.com"),
         acme,
         Membership.Role.MEMBER,
+    )
+    admin = membership_of(
+        User.objects.create_user("acme-admin@example.com"),
+        acme,
+        Membership.Role.ADMIN,
     )
     with globex:
         theirs = Membership.objects.get(organization=globex)
@@ -315,6 +329,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         team,
         invite,
         colleague,
+        admin,
         teammate,
         Session.objects.get(user__email="member@example.com").pk,
         tokens,
@@ -329,6 +344,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
                 "acme-invitee@example.com",
                 "acme-colleague@example.com",
                 "acme-teammate@example.com",
+                "acme-admin@example.com",
             },
             "globex": {
                 "globex",
@@ -454,6 +470,7 @@ def filled(
         "caller": caller.name,
         "refresh": caller.refresh_token,
         "invite": rows.invite_tokens[caller.name],
+        "admin": rows.admin.pk,
     }
     return {k: v.format(**values) if isinstance(v, str) else v for k, v in body.items()}
 

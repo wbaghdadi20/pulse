@@ -31,6 +31,8 @@ BY_ID = [
     ("patch", "monitor-detail", {"name": "taken-over"}),
     ("delete", "monitor-detail", None),
     ("put", "monitor-team", {"team_id": None}),
+    ("put", "monitor-contact", {"contact_id": None}),
+    ("delete", "monitor-contact", None),
     ("post", "monitor-check", None),
     ("get", "monitor-uptime", None),
     ("get", "monitor-breakdown", None),
@@ -38,8 +40,14 @@ BY_ID = [
 ]
 READS = [(m, r, b) for m, r, b in BY_ID if m == "get"]
 CHANGES = [(m, r, b) for m, r, b in BY_ID if m != "get"]
-# Beyond a member of the monitor's team: deleting is its lead's, moving an admin's.
-NOT_A_TEAM_MEMBERS = {("delete", "monitor-detail"), ("put", "monitor-team")}
+# Beyond a member of the monitor's team: deleting it and setting its contact are its
+# lead's, moving it an admin's. No caller below is a monitor's contact.
+NOT_A_TEAM_MEMBERS = {
+    ("delete", "monitor-detail"),
+    ("put", "monitor-team"),
+    ("put", "monitor-contact"),
+    ("delete", "monitor-contact"),
+}
 
 
 def person(email: str, role: Membership.Role = Membership.Role.MEMBER) -> Membership:

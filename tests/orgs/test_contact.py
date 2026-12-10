@@ -67,11 +67,60 @@ def test_the_contact_cannot_become_a_member_of_another_organization(alice, gina)
     monitor = services.create_monitor(Actor.of(alice), {**MONITOR_PAYLOAD})
 
     with pytest.raises(NotAnActiveMember) as refused:
-        services.update_monitor(Actor.of(alice), monitor, {"contact": gina})
+        services.set_contact(Actor.of(alice), monitor, contact_id=gina.pk)
     monitor.refresh_from_db()
     assert monitor.contact == alice
-    assert refused.value.field == "contact"
+    assert refused.value.field == "contact_id"
     assert contact_problems() == []
+
+
+def test_a_change_of_the_monitor_never_changes_its_contact(alice, acme):
+    """Only PUT .../contact/ does; update_monitor writes the fields it is given."""
+    monitor = services.create_monitor(Actor.of(alice), {**MONITOR_PAYLOAD})
+    other = membership_of(User.objects.create_user("other@example.com"), acme)
+
+    services.update_monitor(Actor.of(alice), monitor, {"name": "renamed"})
+
+    assert Monitor.objects.get().contact == alice
+    assert not other.monitors.exists()
+
+
+def test_a_member_role_key_may_not_name_a_contact(alice, acme, team):
+    key = Actor(Membership.Role.MEMBER, {team.pk: TeamRole.MEMBER}, None, key_id=1)
+
+    with pytest.raises(RoleNotAllowed):
+        services.create_monitor(
+            key, {**MONITOR_PAYLOAD, "team_id": team.pk, "contact_id": alice.pk}
+        )
+    assert not Monitor.objects.exists()
+
+
+def test_an_admin_role_key_may_name_a_contact(alice):
+    key = Actor(Membership.Role.ADMIN, {}, membership_id=None, key_id=1)
+
+    monitor = services.create_monitor(key, {**MONITOR_PAYLOAD, "contact_id": alice.pk})
+
+    assert monitor.contact == alice
+    assert contact_problems() == []
+
+
+def test_a_key_naming_nobody_needs_no_right_to_set_the_contact(team):
+    key = Actor(Membership.Role.MEMBER, {team.pk: TeamRole.MEMBER}, None, key_id=1)
+
+    monitor = services.create_monitor(
+        key, {**MONITOR_PAYLOAD, "team_id": team.pk, "contact_id": None}
+    )
+
+    assert monitor.contact is None
+
+
+def test_a_key_never_steps_down_from_a_monitor_without_a_contact(team):
+    """With no membership, a key is nobody's contact: clearing needs SET_CONTACT."""
+    key = Actor(Membership.Role.MEMBER, {team.pk: TeamRole.MEMBER}, None, key_id=1)
+    monitor = create_monitor(None, team=team)
+
+    with pytest.raises(RoleNotAllowed):
+        services.clear_contact(key, monitor)
 
 
 def test_a_membership_that_does_not_exist_cannot_be_the_contact(db):
@@ -130,8 +179,6 @@ def test_a_deleted_account_stays_the_contact_and_its_monitors_are_checked(
 
 
 def test_setting_the_contact_is_a_leads_of_the_monitors_team(alice, acme):
-    """No route sets it yet ("Assign, release, transfer ownership"); the service
-    already asks for SET_CONTACT."""
     dan, erin = (
         membership_of(User.objects.create_user(f"{name}@example.com"), acme)
         for name in ("dan", "erin")
@@ -140,7 +187,7 @@ def test_setting_the_contact_is_a_leads_of_the_monitors_team(alice, acme):
     monitor = create_monitor(alice, team=erp)
 
     with pytest.raises(RoleNotAllowed):
-        services.update_monitor(Actor.of(dan), monitor, {"contact": dan})
-    services.update_monitor(Actor.of(erin), monitor, {"contact": dan})
+        services.set_contact(Actor.of(dan), monitor, contact_id=dan.pk)
+    services.set_contact(Actor.of(erin), monitor, email="dan@example.com")
 
     assert Monitor.objects.get().contact == dan

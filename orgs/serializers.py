@@ -228,3 +228,12 @@ class RoleChangeSerializer(WholeOnPatch, serializers.Serializer[Any]):
         "members. `member`: reads everything, and changes the monitors of the teams "
         "they are in. Their teams and team roles stay as they are.",
     )
+
+
+class OwnershipTransferSerializer(serializers.Serializer[Any]):
+    """Who the organization goes to."""
+
+    membership_id = serializers.IntegerField(
+        help_text="Their `id` in `GET /t/<slug>/members/`: another active admin of "
+        "this organization."
+    )

@@ -8,6 +8,7 @@ from .views import (
     MemberDetailView,
     MemberListView,
     OrganizationView,
+    OwnershipView,
 )
 
 urlpatterns = [
@@ -16,4 +17,5 @@ urlpatterns = [
     path("invites/<int:pk>/", InviteDetailView.as_view(), name="invite-detail"),
     path("members/", MemberListView.as_view(), name="member-list"),
     path("members/<int:pk>/", MemberDetailView.as_view(), name="member-detail"),
+    path("ownership/", OwnershipView.as_view(), name="ownership"),
 ]

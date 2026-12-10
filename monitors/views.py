@@ -28,6 +28,7 @@ from .serializers import (
     PER_DAY,
     BreakdownQuerySerializer,
     IncidentSerializer,
+    MonitorContactSerializer,
     MonitorCreateSerializer,
     MonitorListQuerySerializer,
     MonitorSerializer,
@@ -69,6 +70,7 @@ class MonitorListView(APIView):
             current_actor(request),
             query.validated_data.get("team"),
             query.validated_data.get("in_maintenance"),
+            query.validated_data.get("contact"),
         )
         page = paginator.paginate_queryset(monitors, request, view=self)
         return paginator.get_paginated_response(MonitorSerializer(page, many=True).data)
@@ -120,6 +122,25 @@ class MonitorTeamView(APIView):
             actor, monitor, serializer.validated_data["team_id"]
         )
         return Response(MonitorSerializer(monitor).data)
+
+
+class MonitorContactView(APIView):
+    """/monitors/<pk>/contact/ : setting the contact, clearing it, stepping down."""
+
+    @openapi.monitors_contact_update
+    def put(self, request: Request, pk: int) -> Response:
+        actor = current_actor(request)
+        monitor = services.get_monitor(pk, actor)  # 404 before validating the body
+        serializer = MonitorContactSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)  # 400 before the role's 403
+        services.set_contact(actor, monitor, **serializer.validated_data)
+        return Response(MonitorSerializer(services.get_monitor(pk, actor)).data)
+
+    @openapi.monitors_contact_destroy
+    def delete(self, request: Request, pk: int) -> Response:
+        actor = current_actor(request)
+        services.clear_contact(actor, services.get_monitor(pk, actor))
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class MonitorCheckView(APIView):

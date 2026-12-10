@@ -21,6 +21,7 @@ from .errors import (
     MemberNotFound,
     NoActiveMemberWithEmail,
     NotAnActiveMember,
+    NotTransferable,
     OwnerRoleFixed,
     RoleNotAllowed,
 )
@@ -66,9 +67,9 @@ def memberships_of(user: User) -> QuerySet[Membership]:
     )
 
 
-def require_active_member(membership_id: int) -> Membership:
+def require_active_member(membership_id: int, field: str = "contact_id") -> Membership:
     """The membership, with its user and organization, if it is active in the
-    organization the connection is in; NotAnActiveMember otherwise.
+    organization the connection is in; NotAnActiveMember on `field` otherwise.
 
     Tenant rows reference memberships without a database constraint (no foreign key
     crosses schemas), so every service that stores one calls this first.
@@ -82,7 +83,7 @@ def require_active_member(membership_id: int) -> Membership:
         else None
     )
     if membership is None:
-        raise NotAnActiveMember(membership_id)
+        raise NotAnActiveMember(membership_id, field)
     return membership
 
 
@@ -121,14 +122,19 @@ def require_again(caller: Membership, action: policy.Action) -> Membership:
     return fresh
 
 
-def active_member_with_email(org: Organization, email: str) -> Membership:
-    """The organization's active member with this email, with their account and
-    the organization; NoActiveMemberWithEmail otherwise."""
+def active_member_with_email(email: str) -> Membership:
+    """The active member with this email of the organization the connection is in,
+    with their account and the organization; NoActiveMemberWithEmail otherwise."""
     membership = (
         Membership.objects.active()
         .select_related("user", "organization")
-        .filter(organization=org, user__email=User.objects.normalize_email(email))
+        .filter(
+            organization__schema_name=current_schema(),
+            user__email=User.objects.normalize_email(email),
+        )
         .first()
+        if in_organization()
+        else None
     )
     if membership is None:
         raise NoActiveMemberWithEmail
@@ -197,3 +203,61 @@ def change_role(
         org,
     )
     return target
+
+
+def transfer_ownership(
+    caller: Membership, membership_id: int, now: datetime | None = None
+) -> Membership:
+    """The organization handed to another active admin, who answers as its owner;
+    the owner becomes an admin. Their pending admin invites are revoked with it:
+    they were made with a power the former owner no longer has. Their member
+    invites, contacts and places in teams stay."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        org = lock_organization(caller.organization_id)
+        actor = require_again(caller, policy.Action.TRANSFER_OWNERSHIP)
+        revoked = (
+            Invite.objects.pending(now)
+            .filter(
+                organization=org,
+                created_by_id=actor.user_id,
+                role=Membership.Role.ADMIN,
+            )
+            .update(revoked_at=now)
+        )
+        # User.delete() empties user_id without the organization's lock.
+        locked = {
+            membership.pk: membership
+            for membership in Membership.objects.select_for_update()
+            .filter(organization=org, pk__in=[actor.pk, membership_id])
+            .order_by("pk")
+        }
+        owner = locked.get(actor.pk)
+        if (
+            owner is None
+            or owner.user_id is None
+            or owner.role != Membership.Role.OWNER
+        ):
+            raise RoleNotAllowed
+        target = locked.get(membership_id)
+        if (
+            target is None
+            or target.pk == owner.pk
+            or target.user_id is None
+            or target.role != Membership.Role.ADMIN
+        ):
+            raise NotTransferable
+        # Demoted first: uq_membership_one_owner is checked at each statement.
+        Membership.objects.filter(pk=owner.pk).update(role=Membership.Role.ADMIN)
+        Membership.objects.filter(pk=target.pk).update(role=Membership.Role.OWNER)
+        new_owner = members_of(org).get(pk=target.pk)
+    log_change(
+        "ownership_transferred",
+        actor.user_id,
+        f"membership {target.pk}, {revoked} admin invites revoked",
+        org,
+        previous_owner_membership_id=owner.pk,
+        owner_membership_id=target.pk,
+        invites_revoked=revoked,
+    )
+    return new_owner

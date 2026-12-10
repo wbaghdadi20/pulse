@@ -24,6 +24,7 @@ from .serializers import (
     CheckResultSerializer,
     IncidentSerializer,
     MonitorAfterPageSerializer,
+    MonitorContactSerializer,
     MonitorCreateSerializer,
     MonitorPageSerializer,
     MonitorSerializer,
@@ -31,7 +32,7 @@ from .serializers import (
     StatusPageSerializer,
     UptimeSerializer,
 )
-from .services import NO_TEAM
+from .services import NO_CONTACT, NO_TEAM
 from .validators import CREDENTIALS_REFUSED
 
 MONITOR_NOT_FOUND = openapi.error(
@@ -141,6 +142,8 @@ FIELD_ERRORS = openapi.field_errors(
     **FIELD_ERROR_EXAMPLES,
 )
 UNKNOWN_TEAM = "No team of this organization has this id."
+NOT_A_MEMBER = "Membership 14 is not an active member of this organization."
+NO_MEMBER_WITH_EMAIL = "No active member of this organization has this email."
 CREATE_ERRORS = openapi.field_errors(
     "A field is refused. Every field refused on its own is named at once; "
     "`timeout_s` is compared with `interval_s`, `degraded_latency_ms` with "
@@ -148,6 +151,7 @@ CREATE_ERRORS = openapi.field_errors(
     "others are valid.",
     no_team_id={"team_id": ["This field is required."]},
     unknown_team={"team_id": [UNKNOWN_TEAM]},
+    not_a_member={"contact_id": [NOT_A_MEMBER]},
     **FIELD_ERROR_EXAMPLES,
 )
 
@@ -177,6 +181,12 @@ TEAM = OpenApiParameter(
         OpenApiExample("a team", value="3"),
         OpenApiExample("in no team", value=NO_TEAM),
     ],
+)
+CONTACT = OpenApiParameter(
+    "contact",
+    {"type": "string", "enum": [NO_CONTACT]},
+    description="`none`: the monitors nobody is the contact of.",
+    examples=[OpenApiExample("no contact", value=NO_CONTACT)],
 )
 IN_MAINTENANCE = OpenApiParameter(
     "in_maintenance",
@@ -211,22 +221,32 @@ monitors_list = extend_schema(
         "Every monitor of the organization, by id, each with its team and latest "
         "check, whatever your role: every member reads them all. With `team`, "
         "those of one team, or those in none; with `in_maintenance`, those in a "
-        "maintenance window, or the others. Two kinds of page: without `after` "
+        "maintenance window, or the others; with `contact=none`, those nobody is "
+        "the contact of. Filters combine. Two kinds of page: without `after` "
         "(`limit` and `offset`, or "
         "nothing) the answer has `count`, `next`, `previous` and `results`; with "
         "`after`, only `next` and `results`. Follow `next` until it is null."
     ),
     tags=["monitors"],
-    parameters=[*TENANT_PARAMETERS, TEAM, IN_MAINTENANCE, LIMIT, OFFSET, AFTER],
+    parameters=[
+        *TENANT_PARAMETERS,
+        TEAM,
+        IN_MAINTENANCE,
+        CONTACT,
+        LIMIT,
+        OFFSET,
+        AFTER,
+    ],
     responses={
         200: MONITOR_PAGE,
         400: openapi.field_errors(
             "`team` is neither a team's id nor `none`, or no team of this "
             "organization has that id; `in_maintenance` is neither true nor false; "
-            "or `after` is not a number of 0 or more.",
+            "`contact` is not `none`; or `after` is not a number of 0 or more.",
             bad_team={"team": [NOT_A_TEAM_FILTER]},
             unknown_team={"team": [UNKNOWN_TEAM]},
             bad_in_maintenance={"in_maintenance": ['"yes" is not a valid choice.']},
+            bad_contact={"contact": ['"me" is not a valid choice.']},
             bad_after={
                 "after": ["Must be the id of the last row seen, or 0 to start."]
             },
@@ -260,7 +280,12 @@ monitors_create = extend_schema(
     summary="Create a monitor",
     description=(
         "Pulse checks it within about 10 seconds, then every `interval_s`. You are "
-        "its contact. `team_id` is required: the id of one of the organization's "
+        "its contact unless `contact_id` names another active member, or `null` "
+        "nobody: that is for whoever may set its contact, the lead of its team, an "
+        "admin or the owner. Another member's id is for an admin or the owner only: "
+        "a lead whose organization role is member sets it by email afterwards. "
+        "A key's monitor has no contact unless it names one. "
+        "`team_id` is required: the id of one of the organization's "
         "teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the "
         "organization's own, in no team. In a team, its lead and members may "
         "create it, and admins and the owner; in no team, admins and the owner "
@@ -277,8 +302,10 @@ monitors_create = extend_schema(
         201: MonitorSerializer,
         400: CREATE_ERRORS,
         403: openapi.role_refused(
-            "Your role may not create a monitor there, or not a public one. The "
-            "body is checked first: an invalid one is a 400, except `timeout_s` "
+            "Your role may not create a monitor there, not a public one, or not "
+            "with this contact. The role is checked before `contact_id`: a member "
+            "of the team naming anyone else gets this 403 whether or not they are "
+            "a member. The body is checked first: an invalid one is a 400, except `timeout_s` "
             "against `interval_s` and `degraded_latency_ms` against `timeout_s`, "
             "compared as the monitor is saved, after the role."
         ),
@@ -461,6 +488,85 @@ monitors_team_update = extend_schema(
             value={**SHOP, "team": {"id": 3, "name": "ERP"}},
         ),
     ],
+)
+
+CONTACT_ROLE = (
+    "the lead of the monitor's team, an admin or the owner; for a monitor in no "
+    "team, an admin or the owner."
+)
+BY_ID = (
+    "A lead whose organization role is member names others by `email`: by "
+    "`contact_id` only themselves or `null`, since the answer shows the contact's "
+    "email and the member list is the owner's and admins'."
+)
+
+monitors_contact_update = extend_schema(
+    operation_id="monitors_contact_update",
+    summary="Set a monitor's contact",
+    description=(
+        "The person to ask about the monitor: an active member of the organization, "
+        "named by `contact_id` (their membership id) or by `email`, in or out of "
+        "its team. `contact_id: null` clears it. Send one of the two. It gives no "
+        "access: every member reads every monitor. Only the contact changes: its "
+        "team, checks, uptime, incidents and alerts stay, and it is still checked. "
+        "The same contact again changes nothing.\n\n"
+        f"Who may: {CONTACT_ROLE} {BY_ID} Your role is checked before the person is "
+        "looked up. No password is asked again."
+    ),
+    tags=["monitors"],
+    parameters=MONITOR_PARAMETERS,
+    request=MonitorContactSerializer,
+    responses={
+        200: MonitorSerializer,
+        400: openapi.field_errors(
+            "Both or neither of `contact_id` and `email` were sent, one is "
+            "malformed, or it names no active member of this organization: another "
+            "organization's, one whose account is gone and nobody answer the same.",
+            both={"non_field_errors": ["Send contact_id or email, not both."]},
+            neither={"non_field_errors": ["Send contact_id or email."]},
+            not_a_member={"contact_id": [NOT_A_MEMBER]},
+            no_member_with_email={"email": [NO_MEMBER_WITH_EMAIL]},
+        ),
+        403: openapi.role_refused(
+            "Your role may not set this monitor's contact. The body is checked "
+            "first: an invalid one is a 400."
+        ),
+        **MONITOR_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "by email", request_only=True, value={"email": "dan@acme.example"}
+        ),
+        OpenApiExample("by id", request_only=True, value={"contact_id": 14}),
+        OpenApiExample("nobody", request_only=True, value={"contact_id": None}),
+        OpenApiExample(
+            "shop, asked of dan",
+            response_only=True,
+            status_codes=[200],
+            value={**SHOP, "contact": {"id": 14, "email": "dan@acme.example"}},
+        ),
+    ],
+)
+
+monitors_contact_destroy = extend_schema(
+    operation_id="monitors_contact_destroy",
+    summary="Clear a monitor's contact, or step down",
+    description=(
+        "The monitor has no contact afterwards, and is still checked. Its contact "
+        "may always step down, whatever their role, and still reads it. Clearing "
+        f"someone else: {CONTACT_ROLE} A monitor with no contact: `204`, nothing "
+        "changes. No body."
+    ),
+    tags=["monitors"],
+    parameters=MONITOR_PARAMETERS,
+    request=None,
+    responses={
+        204: OpenApiResponse(description="No contact now. No body."),
+        403: openapi.role_refused(
+            "You are not its contact, and your role may not set it."
+        ),
+        **MONITOR_ERRORS,
+    },
 )
 
 monitors_check = extend_schema(

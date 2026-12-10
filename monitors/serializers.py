@@ -22,7 +22,7 @@ from .models import (
     Monitor,
     StatusClass,
 )
-from .services import NO_TEAM
+from .services import NO_CONTACT, NO_TEAM
 from .status_page import State
 from .thresholds import ThresholdSource
 from .verdict import passed
@@ -132,8 +132,9 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
     contact = MemberSerializer(
         read_only=True,
         allow_null=True,
-        help_text="The person to ask about it: the member who created it. null: "
-        "nobody.",
+        help_text="The person to ask about it; it gives no access. The creator, "
+        "unless creation named someone else (`contact_id`); null: nobody. "
+        "`PUT /t/<slug>/monitors/<id>/contact/` changes it.",
     )
     # Absent on a monitor that was not loaded through services._monitors(), which
     # is only one just created: it has no checks, and allow_null renders null.
@@ -338,9 +339,42 @@ class MonitorCreateSerializer(MonitorSerializer):
         "A PATCH that sends it changes nothing: `PUT "
         "/t/<slug>/monitors/<id>/team/` moves a monitor.",
     )
+    contact_id = serializers.IntegerField(
+        write_only=True,
+        required=False,
+        allow_null=True,
+        help_text="The membership id of its contact, an active member; null for "
+        "nobody. Without it, you are its contact (nobody, for a key). Anyone but "
+        "yourself, or nobody, takes what setting the contact takes. A PATCH that "
+        "sends it changes nothing: `PUT /t/<slug>/monitors/<id>/contact/` does.",
+    )
 
     class Meta(MonitorSerializer.Meta):
-        fields = [*MonitorSerializer.Meta.fields, "team_id"]
+        fields = [*MonitorSerializer.Meta.fields, "team_id", "contact_id"]
+
+
+class MonitorContactSerializer(serializers.Serializer[Any]):
+    """Who the contact becomes: by membership id, or by email."""
+
+    contact_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text="An active member's id (`GET /t/<slug>/members/`); null for nobody.",
+    )
+    email = serializers.EmailField(
+        required=False,
+        max_length=254,
+        help_text="An active member's email, in any case: what a lead knows of a "
+        "colleague.",
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        sent = {"contact_id", "email"} & set(attrs)
+        if len(sent) == 2:
+            raise serializers.ValidationError("Send contact_id or email, not both.")
+        if not sent:
+            raise serializers.ValidationError("Send contact_id or email.")
+        return attrs
 
 
 class MonitorTeamSerializer(serializers.Serializer[Any]):
@@ -368,6 +402,7 @@ class MonitorListQuerySerializer(serializers.Serializer[Any]):
     )
     # Not a BooleanField, which also takes 1, yes, on and the like.
     in_maintenance = serializers.ChoiceField(["true", "false"], required=False)
+    contact = serializers.ChoiceField([NO_CONTACT], required=False)
 
     def validate_team(self, value: str) -> int | str:
         return value if value == NO_TEAM else int(value)

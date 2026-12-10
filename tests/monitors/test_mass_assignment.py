@@ -1,8 +1,10 @@
 """Mass assignment: a body can carry fields its sender has no business setting.
 
 Nothing here needed a fix: a serializer only reads the fields it lists as writable.
-`contact` and `team` are in answers only, and `team_id` is read when a monitor is
-created, never on a change. These tests fail if that list ever grows by mistake.
+`contact` and `team` are in answers only, and `team_id` and `contact_id` are read when
+a monitor is created, never on a change (`contact_id` with its own role check:
+tests/monitors/test_monitor_contact.py). These tests fail if that list ever grows by
+mistake.
 """
 
 import pytest
@@ -41,7 +43,7 @@ FIELDS = [
 ]
 
 
-@pytest.mark.parametrize("field", FIELDS)
+@pytest.mark.parametrize("field", [f for f in FIELDS if f != "contact_id"])
 def test_the_contact_of_a_new_monitor_is_its_creator_whatever_the_body_says(
     api, membership, victim, field
 ):

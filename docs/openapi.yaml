@@ -1936,6 +1936,152 @@ paths:
                   summary: throttled
           description: Over the rate limit. `Retry-After` says in how many seconds
             to try again.
+  /t/{slug}/ownership/:
+    post:
+      operationId: ownership_create
+      description: |-
+        Hands the organization to another active admin, who becomes its owner; you become an admin, from your next request. There is always exactly one owner. You keep your teams, your roles in them and the monitors you are the contact of. The invites to be an admin that you made and that are still pending are revoked with it; your invites to be a member still work.
+
+        For the owner only, with the password typed in the last 5 minutes. To hand it to a member, make them an admin first (`PATCH /t/<slug>/members/<id>/`).
+      summary: Transfer ownership
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - organizations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnershipTransferRequest'
+            examples:
+              ToAnAdmin:
+                value:
+                  membership_id: 4
+                summary: To an admin
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationMember'
+              examples:
+                TheNewOwner:
+                  value:
+                    id: 4
+                    email: new.dev@acme.example
+                    role: owner
+                    joined_at: '2026-12-03T10:00:00Z'
+                    invited_by: owner@acme.example
+                  summary: The new owner
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Missing:
+                  value:
+                    membership_id:
+                    - This field is required.
+                  summary: missing
+                NotAnAdmin:
+                  value:
+                    membership_id:
+                    - Ownership goes only to another active admin of this organization.
+                  summary: not an admin
+          description: '`membership_id` is missing or not a number, or it is not another
+            active admin of this organization: a member, yourself, someone whose account
+            is gone, or no member here answer the same.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+          description: '`role_not_allowed`: your role here does not allow this; confirming
+            the password would not help. `reauth_required`: This action needs your
+            password typed in the last 5 minutes: at a login, or with `POST /reauth`,
+            which answers a token that does. A token from `POST /token/refresh` never
+            does. Confirm, then send the action again with the new token.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
   /t/{slug}/status:
     get:
       operationId: status_retrieve
@@ -2062,7 +2208,8 @@ paths:
       description: 'Every monitor of the organization, by id, each with its team and
         latest check, whatever your role: every member reads them all. With `team`,
         those of one team, or those in none; with `in_maintenance`, those in a maintenance
-        window, or the others. Two kinds of page: without `after` (`limit` and `offset`,
+        window, or the others; with `contact=none`, those nobody is the contact of.
+        Filters combine. Two kinds of page: without `after` (`limit` and `offset`,
         or nothing) the answer has `count`, `next`, `previous` and `results`; with
         `after`, only `next` and `results`. Follow `next` until it is null.'
       summary: List the monitors
@@ -2103,6 +2250,17 @@ paths:
           type: boolean
         description: '`true`: the monitors in a maintenance window now, whose `maintenance_until`
           is ahead. `false`: the others.'
+      - in: query
+        name: contact
+        schema:
+          type: string
+          enum:
+          - none
+        description: '`none`: the monitors nobody is the contact of.'
+        examples:
+          NoContact:
+            value: none
+            summary: no contact
       - in: query
         name: limit
         schema:
@@ -2234,6 +2392,11 @@ paths:
                     in_maintenance:
                     - '"yes" is not a valid choice.'
                   summary: bad in maintenance
+                BadContact:
+                  value:
+                    contact:
+                    - '"me" is not a valid choice.'
+                  summary: bad contact
                 BadAfter:
                   value:
                     after:
@@ -2241,7 +2404,7 @@ paths:
                   summary: bad after
           description: '`team` is neither a team''s id nor `none`, or no team of this
             organization has that id; `in_maintenance` is neither true nor false;
-            or `after` is not a number of 0 or more.'
+            `contact` is not `none`; or `after` is not a number of 0 or more.'
         '401':
           headers:
             WWW-Authenticate:
@@ -2295,14 +2458,18 @@ paths:
     post:
       operationId: monitors_create
       description: 'Pulse checks it within about 10 seconds, then every `interval_s`.
-        You are its contact. `team_id` is required: the id of one of the organization''s
-        teams (`GET /t/<slug>/teams/`), or `null` for a monitor of the organization''s
-        own, in no team. In a team, its lead and members may create it, and admins
-        and the owner; in no team, admins and the owner only; created public, or in
-        maintenance more than 24 hours ahead, a lead of its team, an admin or the
-        owner. Its URL holds no user name or password, since every member of the organization
-        can read it, and its host must not be on a private or internal address; a
-        host that does not resolve yet is accepted.'
+        You are its contact unless `contact_id` names another active member, or `null`
+        nobody: that is for whoever may set its contact, the lead of its team, an
+        admin or the owner. Another member''s id is for an admin or the owner only:
+        a lead whose organization role is member sets it by email afterwards. A key''s
+        monitor has no contact unless it names one. `team_id` is required: the id
+        of one of the organization''s teams (`GET /t/<slug>/teams/`), or `null` for
+        a monitor of the organization''s own, in no team. In a team, its lead and
+        members may create it, and admins and the owner; in no team, admins and the
+        owner only; created public, or in maintenance more than 24 hours ahead, a
+        lead of its team, an admin or the owner. Its URL holds no user name or password,
+        since every member of the organization can read it, and its host must not
+        be on a private or internal address; a host that does not resolve yet is accepted.'
       summary: Create a monitor
       parameters:
       - in: path
@@ -2442,6 +2609,11 @@ paths:
                     team_id:
                     - No team of this organization has this id.
                   summary: unknown team
+                NotAMember:
+                  value:
+                    contact_id:
+                    - Membership 14 is not an active member of this organization.
+                  summary: not a member
                 IntervalAboveADay:
                   value:
                     interval_s:
@@ -2531,8 +2703,10 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: 'Your role may not create a monitor there, or not a public
-            one. The body is checked first: an invalid one is a 400, except `timeout_s`
+          description: 'Your role may not create a monitor there, not a public one,
+            or not with this contact. The role is checked before `contact_id`: a member
+            of the team naming anyone else gets this 403 whether or not they are a
+            member. The body is checked first: an invalid one is a 400, except `timeout_s`
             against `interval_s` and `degraded_latency_ms` against `timeout_s`, compared
             as the monitor is saved, after the role.'
         '404':
@@ -3229,6 +3403,310 @@ paths:
                   summary: role not allowed
           description: 'Only an admin or the owner moves monitors. The body is checked
             first: an invalid one is a 400.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /t/{slug}/monitors/{id}/contact/:
+    put:
+      operationId: monitors_contact_update
+      description: |-
+        The person to ask about the monitor: an active member of the organization, named by `contact_id` (their membership id) or by `email`, in or out of its team. `contact_id: null` clears it. Send one of the two. It gives no access: every member reads every monitor. Only the contact changes: its team, checks, uptime, incidents and alerts stay, and it is still checked. The same contact again changes nothing.
+
+        Who may: the lead of the monitor's team, an admin or the owner; for a monitor in no team, an admin or the owner. A lead whose organization role is member names others by `email`: by `contact_id` only themselves or `null`, since the answer shows the contact's email and the member list is the owner's and admins'. Your role is checked before the person is looked up. No password is asked again.
+      summary: Set a monitor's contact
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MonitorContactRequest'
+            examples:
+              ByEmail:
+                value:
+                  email: dan@acme.example
+                summary: by email
+              ById:
+                value:
+                  contact_id: 14
+                summary: by id
+              Nobody:
+                value:
+                  contact_id: null
+                summary: nobody
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Monitor'
+              examples:
+                Shop,AskedOfDan:
+                  value:
+                    id: 5
+                    name: shop
+                    url: https://shop.acme.example/health
+                    team: null
+                    contact:
+                      id: 14
+                      email: dan@acme.example
+                    method: GET
+                    expected_status:
+                      classes:
+                      - 2xx
+                      codes: []
+                    degraded_latency_ms: null
+                    latency_threshold: null
+                    timeout_s: 5
+                    interval_s: 60
+                    time_to_detect_s: 180
+                    time_to_resolve_s: 120
+                    assertions: null
+                    is_public: true
+                    created_at: '2026-11-25T09:00:00Z'
+                    last_checked_at: '2026-11-25T09:41:00Z'
+                    next_check_at: '2026-11-25T09:42:00Z'
+                    maintenance_until: null
+                    maintenance_started_at: null
+                    latest_check:
+                      checked_at: '2026-11-25T09:41:00Z'
+                      outcome: up
+                      ok: true
+                      status_code: 200
+                      latency_ms: 84
+                      error_type: null
+                  summary: shop, asked of dan
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Both:
+                  value:
+                    non_field_errors:
+                    - Send contact_id or email, not both.
+                  summary: both
+                Neither:
+                  value:
+                    non_field_errors:
+                    - Send contact_id or email.
+                  summary: neither
+                NotAMember:
+                  value:
+                    contact_id:
+                    - Membership 14 is not an active member of this organization.
+                  summary: not a member
+                NoMemberWithEmail:
+                  value:
+                    email:
+                    - No active member of this organization has this email.
+                  summary: no member with email
+          description: 'Both or neither of `contact_id` and `email` were sent, one
+            is malformed, or it names no active member of this organization: another
+            organization''s, one whose account is gone and nobody answer the same.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: 'Your role may not set this monitor''s contact. The body is
+            checked first: an invalid one is a 400.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+    delete:
+      operationId: monitors_contact_destroy
+      description: 'The monitor has no contact afterwards, and is still checked. Its
+        contact may always step down, whatever their role, and still reads it. Clearing
+        someone else: the lead of the monitor''s team, an admin or the owner; for
+        a monitor in no team, an admin or the owner. A monitor with no contact: `204`,
+        nothing changes. No body.'
+      summary: Clear a monitor's contact, or step down
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: No contact now. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: You are not its contact, and your role may not set it.
         '404':
           content:
             application/json:
@@ -5915,8 +6393,9 @@ components:
           - $ref: '#/components/schemas/Member'
           readOnly: true
           nullable: true
-          description: 'The person to ask about it: the member who created it. null:
-            nobody.'
+          description: 'The person to ask about it; it gives no access. The creator,
+            unless creation named someone else (`contact_id`); null: nobody. `PUT
+            /t/<slug>/monitors/<id>/contact/` changes it.'
         method:
           $ref: '#/components/schemas/MethodEnum'
         expected_status:
@@ -6066,6 +6545,22 @@ components:
       required:
       - next
       - results
+    MonitorContactRequest:
+      type: object
+      description: 'Who the contact becomes: by membership id, or by email.'
+      properties:
+        contact_id:
+          type: integer
+          nullable: true
+          description: An active member's id (`GET /t/<slug>/members/`); null for
+            nobody.
+        email:
+          type: string
+          format: email
+          minLength: 1
+          description: 'An active member''s email, in any case: what a lead knows
+            of a colleague.'
+          maxLength: 254
     MonitorListPage:
       anyOf:
       - $ref: '#/components/schemas/MonitorPage'
@@ -6177,6 +6672,14 @@ components:
           description: 'The id of the team it belongs to, from `GET /t/<slug>/teams/`;
             null for the organization''s own monitor, in no team. A PATCH that sends
             it changes nothing: `PUT /t/<slug>/monitors/<id>/team/` moves a monitor.'
+        contact_id:
+          type: integer
+          writeOnly: true
+          nullable: true
+          description: 'The membership id of its contact, an active member; null for
+            nobody. Without it, you are its contact (nobody, for a key). Anyone but
+            yourself, or nobody, takes what setting the contact takes. A PATCH that
+            sends it changes nothing: `PUT /t/<slug>/monitors/<id>/contact/` does.'
       required:
       - interval_s
       - name
@@ -6359,6 +6862,16 @@ components:
       - degraded
       - down
       - up
+    OwnershipTransferRequest:
+      type: object
+      description: Who the organization goes to.
+      properties:
+        membership_id:
+          type: integer
+          description: 'Their `id` in `GET /t/<slug>/members/`: another active admin
+            of this organization.'
+      required:
+      - membership_id
     PasswordRequest:
       type: object
       description: The caller's password, typed again.

@@ -9,6 +9,7 @@ take no actor. Everything here runs in the current organization's schema: other
 organizations' monitors are not in reach at all.
 """
 
+import logging
 from datetime import datetime, timedelta
 from typing import Any, Literal, TypedDict
 
@@ -31,7 +32,7 @@ from django.utils import timezone
 
 from core.db import check_at_each_statement, violated_constraint
 from orgs import policy
-from orgs.members import require_active_member
+from orgs.members import active_member_with_email, require_active_member
 from orgs.policy import Action, Actor
 from teams.errors import UnknownTeam
 from teams.services import given_team
@@ -51,6 +52,10 @@ from .models import TEAM_FOREIGN_KEY, Check, Incident, Monitor
 CLAIM_LOCK_TIMEOUT_MS = 1000
 # ?team=none: the monitors in no team, the organization's own.
 NO_TEAM = "none"
+# ?contact=none: the monitors nobody is the contact of.
+NO_CONTACT = "none"
+
+log = logging.getLogger(__name__)
 
 
 class CheckResult(TypedDict):
@@ -93,10 +98,11 @@ def list_monitors(
     caller: Actor,
     team: int | Literal["none"] | None = None,
     in_maintenance: bool | None = None,
+    contact: Literal["none"] | None = None,
 ) -> QuerySet[Monitor]:
     """`team`: a team's id, NO_TEAM for the monitors in none, None for every one.
     `in_maintenance`: true for the monitors in a window now, false for the others,
-    None for every one."""
+    None for every one. `contact`: NO_CONTACT for the monitors without one."""
     monitors = _monitors(caller)
     if isinstance(team, int):
         monitors = monitors.filter(team=given_team(team, "team"))
@@ -109,6 +115,8 @@ def list_monitors(
             if in_maintenance
             else monitors.exclude(in_a_window)
         )
+    if contact == NO_CONTACT:
+        monitors = monitors.filter(contact=None)
     # Lazy: the paginator adds COUNT(*) and LIMIT/OFFSET before anything runs.
     return monitors.order_by("id")
 
@@ -122,19 +130,20 @@ def get_monitor(pk: int, caller: Actor) -> Monitor:
 
 def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
     """`data` names its team, `team_id`: a team's id, or None for the organization's
-    own monitor, checked before the actor's right to create there. The actor's
-    membership is its contact; a key's monitor has none."""
-    contact = (
-        None
-        if actor.membership_id is None
-        else require_active_member(actor.membership_id)
-    )
+    own monitor, checked before the actor's right to create there. Its contact is
+    `contact_id` if given, else the actor's membership; a key's monitor has none.
+    Naming anyone else, or nobody, is setting the contact."""
     fields = _with_window_start(dict(data), None)
     team_id = fields.pop("team_id")
+    contact_id = fields.pop("contact_id", actor.membership_id)
     with transaction.atomic():
         check_at_each_statement(TEAM_FOREIGN_KEY)
         team = None if team_id is None else given_team(team_id, "team_id")
         policy.require(actor, Action.CREATE_MONITOR, team_id)
+        if contact_id != actor.membership_id:
+            policy.require(actor, Action.SET_CONTACT, team_id)
+        _require_to_name_by_id(actor, contact_id)
+        contact = None if contact_id is None else require_active_member(contact_id)
         if _past_member_limit(fields, None):
             policy.require(actor, Action.LONG_MAINTENANCE, team_id)
         monitor = Monitor(contact=contact, team=team, **fields)
@@ -152,9 +161,6 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
         _read_again_locked(monitor)
         changes = _with_window_start(changes, monitor)
         _require_to_change(actor, monitor, changes)
-        contact = changes.get("contact")
-        if contact is not None:
-            require_active_member(contact.pk)
         was_public = monitor.is_public
         for field, value in changes.items():
             setattr(monitor, field, value)
@@ -190,8 +196,6 @@ def _require_to_change(actor: Actor, monitor: Monitor, changes: dict[str, Any]) 
     policy.require(actor, Action.CHANGE_MONITOR, team)
     if _changes_the_public_page(monitor, changes):
         policy.require(actor, Action.PUBLISH_MONITOR, team)
-    if "contact" in changes:
-        policy.require(actor, Action.SET_CONTACT, team)
     if _past_member_limit(changes, monitor):
         policy.require(actor, Action.LONG_MAINTENANCE, team)
 
@@ -224,6 +228,80 @@ def delete_monitor(actor: Actor, monitor: Monitor) -> None:
         monitor.delete()  # its checks and incidents go too (on_delete=CASCADE)
     if monitor.is_public:
         status_page.invalidate()
+
+
+def set_contact(
+    actor: Actor,
+    monitor: Monitor,
+    contact_id: int | None = None,
+    email: str | None = None,
+) -> Monitor:
+    """The active member with this membership id, or this email, made its contact;
+    with neither, nobody. The roles are checked before anyone is looked up: whether
+    an email or an id is a member's is not for a caller who may not set it to
+    learn."""
+    with transaction.atomic():
+        _read_again_locked(monitor)
+        policy.require(actor, Action.SET_CONTACT, monitor.team_id)
+        _require_to_name_by_id(actor, contact_id)
+        if email is not None:
+            contact_id = active_member_with_email(email).pk
+        elif contact_id is not None:
+            contact_id = require_active_member(contact_id).pk
+        previous = monitor.contact_id
+        if contact_id == previous:
+            return monitor
+        monitor.contact_id = contact_id
+        _save(monitor, update_fields=["contact"])
+    action = "monitor_contact_set" if contact_id else "monitor_contact_cleared"
+    _log_contact(action, actor, monitor, previous)
+    return monitor
+
+
+def _require_to_name_by_id(actor: Actor, contact_id: int | None) -> None:
+    """Naming someone else by membership id: an id that answers with its member's
+    email would read the member list to a caller without SEE_MEMBERS."""
+    if contact_id is not None and contact_id != actor.membership_id:
+        policy.require(actor, Action.NAME_CONTACT_BY_ID)
+
+
+def clear_contact(actor: Actor, monitor: Monitor) -> None:
+    """Nobody made its contact: by the contact themselves, stepping down, or by
+    whoever may set it."""
+    with transaction.atomic():
+        _read_again_locked(monitor)
+        previous = monitor.contact_id
+        stepping_down = actor.membership_id is not None and (
+            actor.membership_id == previous
+        )
+        if not stepping_down:
+            policy.require(actor, Action.SET_CONTACT, monitor.team_id)
+        if previous is None:
+            return
+        monitor.contact_id = None
+        _save(monitor, update_fields=["contact"])
+    action = "monitor_contact_released" if stepping_down else "monitor_contact_cleared"
+    _log_contact(action, actor, monitor, previous)
+
+
+def _log_contact(
+    action: str, actor: Actor, monitor: Monitor, previous: int | None
+) -> None:
+    """Until "Audit recording": one line per change of contact. The organization
+    comes from core.logs.ContextFilter."""
+    log.info(
+        "%s: monitor %s",
+        action,
+        monitor.pk,
+        extra={
+            "action": action,
+            "actor_membership_id": actor.membership_id,
+            "api_key_id": actor.key_id,
+            "monitor_id": monitor.pk,
+            "previous_contact_id": previous,
+            "contact_id": monitor.contact_id,
+        },
+    )
 
 
 def move_monitor(actor: Actor, monitor: Monitor, team_id: int | None) -> Monitor:
@@ -265,6 +343,7 @@ def open_incident_by_hand(
 
 _GUARDED = (
     "team_id",
+    "contact_id",
     "is_public",
     "name",
     "maintenance_until",

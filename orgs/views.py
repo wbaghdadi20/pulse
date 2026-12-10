@@ -24,6 +24,7 @@ from .serializers import (
     NewInviteSerializer,
     OrganizationMemberSerializer,
     OrganizationSerializer,
+    OwnershipTransferSerializer,
     RoleChangeSerializer,
 )
 
@@ -160,3 +161,24 @@ class MemberDetailView(APIView):
             current_membership(request), pk, serializer.validated_data["role"]
         )
         return Response(OrganizationMemberSerializer(member).data)
+
+
+class OwnershipView(APIView):
+    """/t/<slug>/ownership/ : the owner hands the organization to an admin."""
+
+    def get_permissions(self) -> list[Any]:
+        if self.request.method == "POST":
+            return [
+                permission()
+                for permission in sensitive(Allows(Action.TRANSFER_OWNERSHIP))
+            ]
+        return list(super().get_permissions())
+
+    @openapi.ownership_create
+    def post(self, request: Request) -> Response:
+        serializer = OwnershipTransferSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        owner = members.transfer_ownership(
+            current_membership(request), serializer.validated_data["membership_id"]
+        )
+        return Response(OrganizationMemberSerializer(owner).data)
