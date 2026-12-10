@@ -638,6 +638,7 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
         "sessions",
         "refresh_tokens",
         "account_events",
+        "recovery_proofs",
         "organizations",
         "memberships",
         "invites",
