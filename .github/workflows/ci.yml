@@ -289,6 +289,118 @@ jobs:
         if: always()
         run: $COMPOSE logs --no-color
 
+  # The last release against this commit (docs/adr/0041): its API, its migrations,
+  # and its images running on this commit's schema, before and after a rollback.
+  # Until a release at or above the floor exists, each step says so and passes.
+  compat:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Pulls the last release's image from ghcr.io.
+      packages: read
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: pulse
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # As the ci job's: none is a secret. The drill's monitors check its own /health.
+    env:
+      DJANGO_SECRET_KEY: ci-only-not-a-secret
+      DJANGO_ALLOWED_HOSTS: localhost
+      POSTGRES_DB: pulse
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST: localhost
+      CELERY_BROKER_URL: redis://localhost:6379/0
+      PULSE_REDIS_URL: redis://localhost:6379/1
+      PULSE_WEBHOOK_URL: http://catcher:8000/webhook
+      PULSE_WEBHOOK_SECRET: ci-only-not-a-secret
+      PULSE_JWT_SECRET: ci-only-not-a-secret-0123456789abcdef0123456789abcdef0123456789abcdef
+      PULSE_ALLOWED_PRIVATE_HOSTS: localhost
+      OASDIFF_VERSION: 1.41.0
+      OASDIFF_SHA256: 96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tags and their commits: the baseline is the last release.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: The last release (baseline)
+        id: baseline
+        run: python .github/compat_baseline.py >> "$GITHUB_OUTPUT"
+
+      - name: API changes break no client (oasdiff)
+        if: steps.baseline.outputs.tag != ''
+        env:
+          TAG: ${{ steps.baseline.outputs.tag }}
+          BREAKING_ALLOWED: ${{ steps.baseline.outputs.breaking_allowed }}
+        run: |
+          archive="oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/$archive"
+          echo "$OASDIFF_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" oasdiff
+          git show "$TAG:docs/openapi.yaml" > "$RUNNER_TEMP/base.yaml"
+          oasdiff="$RUNNER_TEMP/bin/oasdiff breaking $RUNNER_TEMP/base.yaml docs/openapi.yaml --deprecation-days-stable 90"
+          $oasdiff --format text
+          if [ "$BREAKING_ALLOWED" = true ]; then
+            $oasdiff --format githubactions
+          else
+            $oasdiff --format githubactions --fail-on ERR
+          fi
+
+      - name: New migrations keep the previous release working (script)
+        if: steps.baseline.outputs.tag != ''
+        env:
+          TAG: ${{ steps.baseline.outputs.tag }}
+        run: python .claude/skills/pulse-data/scripts/check-migrations.py --since "$TAG"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.baseline.outputs.tag != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Release drill (the last release on this schema, then a rollback)
+        if: steps.baseline.outputs.tag != ''
+        env:
+          TAG: ${{ steps.baseline.outputs.tag }}
+        # The drill prints its containers' logs when a phase fails.
+        run: |
+          docker build --tag pulse:head .
+          env | grep -E '^(DJANGO|POSTGRES|CELERY|PULSE)_' > compat.env
+          # Image names are lower case; release.yml publishes under this one.
+          .github/compat_drill.sh "ghcr.io/${GITHUB_REPOSITORY,,}:$TAG" pulse:head compat.env
+
   catcher:
     runs-on: ubuntu-latest
     steps:
