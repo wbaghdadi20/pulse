@@ -2,7 +2,9 @@
 version tag the commit contains, other than its own, at or above COMPAT_FLOOR, and
 not withdrawn (WITHDRAWN: a release rolled back in production, so the one before it
 is what runs). COMPAT_BASELINE, when set, names the baseline instead: a tag or a
-commit, whose image is then built from source. Prints `tag=<tag, commit or
+commit, whose image is then built from source. On a version bump, the release
+orgs/releases.py says this code was proven against (PREVIOUS_RELEASE) must be the
+baseline: migrate_all refuses a database that never ran it. Prints `tag=<tag, commit or
 nothing>`, `build=<true|false>` and `breaking_allowed=<true|false>` for
 $GITHUB_OUTPUT, and a sentence to stderr and $GITHUB_STEP_SUMMARY:
 
@@ -18,11 +20,15 @@ from pathlib import Path
 import yaml
 
 SCHEMA = Path(__file__).resolve().parent.parent / "docs" / "openapi.yaml"
+RELEASES = Path(__file__).resolve().parent.parent / "orgs" / "releases.py"
 WITHDRAWN = Path(__file__).resolve().parent / "withdrawn_releases.txt"
 # v0.1.0 has no organizations: migrate_all refuses its database, so no release
 # before this one can run against a newer schema.
 COMPAT_FLOOR = (0, 2, 0)
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+# A tag or a commit: never an option to git, never a second output line.
+GIVEN = re.compile(r"[0-9A-Za-z._/][0-9A-Za-z._/-]*")
+PREVIOUS = re.compile(r'^PREVIOUS_RELEASE = "([^"]*)"$', re.MULTILINE)
 
 Version = tuple[int, int, int]
 
@@ -70,6 +76,20 @@ def _version(schema: str) -> Version:
     return found
 
 
+def previous_release_problem(tag: str | None, head_schema: str, previous: str) -> str:
+    """Empty unless this commit bumps the version past the baseline release without
+    naming it as the release it was proven against."""
+    if tag is None or (base := parse(tag)) is None or _version(head_schema) == base:
+        return ""
+    expected = tag.removeprefix("v")
+    if previous == expected:
+        return ""
+    return (
+        f"orgs/releases.py says PREVIOUS_RELEASE = {previous!r}, but this version is "
+        f"proven against {tag}: set it to {expected!r}."
+    )
+
+
 def summary(tag: str | None, allowed: bool, head_schema: str) -> str:
     if tag is None:
         floor = ".".join(map(str, COMPAT_FLOOR))
@@ -91,12 +111,23 @@ def _git(*args: str) -> str:
 
 def main() -> int:
     given = os.environ.get("COMPAT_BASELINE", "").strip()
+    if given and not GIVEN.fullmatch(given):
+        print(f"COMPAT_BASELINE is not a tag or a commit: {given!r}", file=sys.stderr)
+        return 1
     if given:
         tag: str | None = given
     else:
         tags = _git("tag", "--merged", "HEAD", "--no-contains", "HEAD", "--list", "v*")
         tag = baseline(tags.split(), withdrawn(WITHDRAWN))
     head_schema = SCHEMA.read_text()
+    if not given:
+        found = PREVIOUS.search(RELEASES.read_text())
+        problem = previous_release_problem(
+            tag, head_schema, found.group(1) if found else ""
+        )
+        if problem:
+            print(problem, file=sys.stderr)
+            return 1
     allowed = tag is not None and breaking_allowed(
         _git("show", f"{tag}:docs/openapi.yaml"), head_schema
     )

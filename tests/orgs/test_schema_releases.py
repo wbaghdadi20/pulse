@@ -16,7 +16,9 @@ from django.db.migrations.loader import MigrationLoader
 
 from orgs import releases, services, template
 from orgs.errors import TemplateNotReady
+from orgs.management.commands import migrate_all
 from orgs.management.commands.migrate_all import MIGRATE_ALL_LOCK
+from orgs.preflight import PlannedStop
 from orgs.releases import RELEASE, Recorded
 from orgs.template import TEMPLATE_SCHEMA
 from tests.conftest import organization_row
@@ -79,12 +81,12 @@ def forget(schema: str) -> None:
 
 
 def test_migrate_all_records_every_schema_ready_at_this_release(acme, globex):
-    record(acme.schema_name, "0.0.1", "0.0.1", "", state="migrating")
+    record(acme.schema_name, "0.1.0", "0.1.0", "", state="migrating")
 
     call_command("migrate_all", "--no-input", verbosity=0)
 
     assert releases.recorded(acme.schema_name) == Recorded(
-        RELEASE, RELEASE, "0.0.1", "ready"
+        RELEASE, RELEASE, "0.1.0", "ready"
     )
     for schema in ("public", TEMPLATE_SCHEMA, globex.schema_name):
         recorded = releases.recorded(schema)
@@ -93,13 +95,13 @@ def test_migrate_all_records_every_schema_ready_at_this_release(acme, globex):
 
 
 def test_a_release_run_again_keeps_the_release_before_it(acme):
-    record(acme.schema_name, "0.0.1", "0.0.1", "", state="ready")
+    record(acme.schema_name, "0.1.0", "0.1.0", "", state="ready")
 
     call_command("migrate_all", "--no-input", verbosity=0)
     call_command("migrate_all", "--no-input", verbosity=0)
 
     assert releases.recorded(acme.schema_name) == Recorded(
-        RELEASE, RELEASE, "0.0.1", "ready"
+        RELEASE, RELEASE, "0.1.0", "ready"
     )
 
 
@@ -158,17 +160,117 @@ def test_a_shared_schema_that_fails_is_logged_by_its_name(monkeypatch, caplog):
     assert line.__dict__["schema"] == TEMPLATE_SCHEMA
 
 
+# --- releases in turn --------------------------------------------------------------
+
+
+def as_release(monkeypatch: pytest.MonkeyPatch, release: str, previous: str) -> None:
+    """Code at `release`, which CI proved against `previous`."""
+    monkeypatch.setattr(releases, "RELEASE", release)
+    monkeypatch.setattr(releases, "PREVIOUS_RELEASE", previous)
+
+
+@pytest.mark.parametrize("preflight", [False, True])
+def test_a_release_that_skips_one_is_refused_and_names_it(monkeypatch, preflight):
+    """The database ran RELEASE; this code was proven against the release after it."""
+    as_release(monkeypatch, "8.0.0", "7.0.0")
+    before = releases.recorded("public")
+
+    with pytest.raises(CommandError) as refused:
+        call_command(
+            "migrate_all",
+            "--no-input",
+            *(["--preflight"] if preflight else []),
+            verbosity=0,
+        )
+
+    assert str(refused.value) == (
+        f"A schema of this database holds release {RELEASE}'s migrations at most, and"
+        " 8.0.0 was proven against 7.0.0 only: install 7.0.0 first, or run it again"
+        " if it stopped partway (README, Releases, Running one). migrate_all changed"
+        " nothing."
+    )
+    assert releases.recorded("public") == before
+
+
+def test_a_planned_stop_release_that_skips_one_is_refused_too(monkeypatch):
+    monkeypatch.setattr(
+        migrate_all, "PLANNED_STOPS", (PlannedStop(("monitors", "9999_x"), "why"),)
+    )
+    as_release(monkeypatch, "8.0.0", "7.0.0")
+
+    with pytest.raises(CommandError, match="install 7.0.0 first"):
+        call_command("migrate_all", "--no-input", "--preflight", verbosity=0)
+
+
+def test_the_release_after_the_one_that_ran_is_applied(acme, monkeypatch):
+    as_release(monkeypatch, "8.0.0", RELEASE)
+
+    call_command("migrate_all", "--no-input", verbosity=0)
+
+    assert releases.recorded(acme.schema_name) == Recorded(
+        "8.0.0", "8.0.0", RELEASE, "ready"
+    )
+
+
+def test_a_release_after_a_half_finished_run_is_refused(acme, monkeypatch):
+    """RELEASE's run stopped in acme, which still holds 0.1.5 at most."""
+    record(acme.schema_name, "0.1.5", "0.1.5", "", state="migrating")
+    as_release(monkeypatch, "8.0.0", RELEASE)
+
+    with pytest.raises(CommandError, match=r"holds release 0\.1\.5's .* install"):
+        call_command("migrate_all", "--no-input", "--preflight", verbosity=0)
+
+    record(acme.schema_name, RELEASE, RELEASE, "0.1.5")
+    call_command("migrate_all", "--no-input", "--preflight", verbosity=0)
+
+
+def test_a_release_withdrawn_in_between_does_not_count_as_skipped(monkeypatch):
+    """7.0.0 ran and was rolled back; 8.0.0 was proven against RELEASE, which runs."""
+    record(TEMPLATE_SCHEMA, RELEASE, "7.0.0", RELEASE)
+    as_release(monkeypatch, "8.0.0", RELEASE)
+
+    call_command("migrate_all", "--no-input", verbosity=0)
+
+
+def test_a_rollback_is_not_a_skip_but_two_still_refuse_the_template():
+    """9.0.0 ran, proven against 8.0.0; this code is older than both."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "UPDATE public.schema_releases"
+            " SET newest_release = '9.0.0', base_release = '8.0.0'"
+        )
+
+    call_command("migrate_all", "--no-input", verbosity=0)
+
+    with pytest.raises(TemplateNotReady):
+        template.check_template()
+
+
+def test_a_database_with_no_release_recorded_is_migrated(monkeypatch):
+    """A new database, or one from before schema_releases."""
+    with connection.cursor() as cursor:
+        cursor.execute("DELETE FROM public.schema_releases")
+    as_release(monkeypatch, "8.0.0", "7.0.0")
+
+    call_command("migrate_all", "--no-input", "--preflight", verbosity=0)
+
+
 # --- one run at a time -------------------------------------------------------------
 
 
-def test_a_second_run_stops_before_the_template_while_one_runs():
+def test_a_second_run_stops_before_the_template_while_one_runs(caplog):
     """The first run is migrating the template: the second must not mark it ready."""
     record(TEMPLATE_SCHEMA, RELEASE, RELEASE, "", state="migrating")
 
     with other_connection() as first, first.cursor() as cursor:  # type: ignore[attr-defined]
         cursor.execute("SELECT pg_advisory_lock(%s)", [MIGRATE_ALL_LOCK])
-        with pytest.raises(CommandError, match="Another migrate_all is running"):
+        with (
+            caplog.at_level(logging.ERROR),
+            pytest.raises(CommandError, match="Another migrate_all is running"),
+        ):
             call_command("migrate_all", "--no-input", verbosity=0)
+
+    assert [r for r in caplog.records if r.getMessage() == "schema not migrated"] == []
 
     assert releases.recorded(TEMPLATE_SCHEMA) == Recorded(
         RELEASE, RELEASE, "", "migrating"
@@ -193,6 +295,68 @@ def test_a_run_holds_its_lock_until_every_schema_is_marked(acme, monkeypatch):
     assert (TEMPLATE_SCHEMA, False) in marked
     assert [schema for schema, free in marked[1:] if free] == []
     assert run_lock_is_free()
+
+
+def holder_of_the_run_lock() -> int:
+    with other_connection() as other, other.cursor() as cursor:  # type: ignore[attr-defined]
+        cursor.execute(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND classid = 0"
+            " AND objid = %s AND objsubid = 1 AND granted"
+            " AND database = (SELECT oid FROM pg_database"
+            " WHERE datname = current_database())",
+            [MIGRATE_ALL_LOCK],
+        )
+        (pid,) = cursor.fetchone()
+        cursor.execute("SELECT pg_terminate_backend(%s)", [pid])
+    return int(pid)
+
+
+def test_a_run_whose_lock_is_ended_marks_nothing_ready_after(acme, monkeypatch):
+    """Someone ends the run's lock session while it migrates the template: a second
+    run could now start, so this one must not mark the template or acme ready."""
+    record(acme.schema_name, RELEASE, RELEASE, "", state="migrating")
+    real = releases.started
+    ended: list[int] = []
+
+    def started(schema: str) -> None:
+        if schema == TEMPLATE_SCHEMA and not ended:
+            ended.append(holder_of_the_run_lock())
+        real(schema)
+
+    monkeypatch.setattr(releases, "started", started)
+
+    with pytest.raises(CommandError, match="lock was lost"):
+        call_command("migrate_all", "--no-input", verbosity=0)
+
+    template_row = releases.recorded(TEMPLATE_SCHEMA)
+    assert template_row is not None and template_row.state == "migrating"
+    assert releases.recorded(acme.schema_name) == Recorded(
+        RELEASE, RELEASE, "", "migrating"
+    )
+    assert run_lock_is_free()
+
+
+def test_a_lock_lost_after_the_last_mark_blames_no_schema(acme, monkeypatch, caplog):
+    """Every schema is ready, but another run may have started since: said as such."""
+    last = services.active_tenants()[-1].schema_name
+    real = releases.finished
+
+    def finished(schema: str) -> None:
+        real(schema)
+        if schema == last:
+            holder_of_the_run_lock()
+
+    monkeypatch.setattr(releases, "finished", finished)
+
+    with (
+        caplog.at_level(logging.ERROR),
+        pytest.raises(CommandError, match="after every schema was migrated"),
+    ):
+        call_command("migrate_all", "--no-input", verbosity=0)
+
+    assert [r for r in caplog.records if r.getMessage() == "schema not migrated"] == []
+    for schema, _, recorded in releases.every_schema():
+        assert recorded is not None and recorded.ready, schema
 
 
 def test_a_rerun_after_a_schema_failed_partway_completes(acme, globex, monkeypatch):

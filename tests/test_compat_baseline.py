@@ -94,3 +94,65 @@ def test_a_baseline_commit_given_is_built_from_source(monkeypatch, capsys):
     assert capsys.readouterr().out == (
         "tag=0123abcd\nbuild=true\nbreaking_allowed=false\n"
     )
+
+
+@pytest.mark.parametrize(
+    "given", ["-o/tmp/x", "v0.2.0\nbuild=true", "main~1", "a b", "$(id)"]
+)
+def test_a_baseline_given_that_is_not_a_tag_or_commit_is_refused(
+    given, monkeypatch, capsys
+):
+    monkeypatch.setenv("COMPAT_BASELINE", given)
+    monkeypatch.setitem(SCRIPT["main"].__globals__, "_git", pytest.fail)
+
+    assert SCRIPT["main"]() == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "is not a tag or a commit" in captured.err
+
+
+@pytest.mark.parametrize("given", ["v0.2.0", "0123abcd", "feat/a.b_c-d"])
+def test_a_tag_commit_or_branch_given_is_accepted(given):
+    assert SCRIPT["GIVEN"].fullmatch(given)
+
+
+def problem(tag: str | None, head: str, previous: str) -> Any:
+    return SCRIPT["previous_release_problem"](tag, SCHEMA.format(head), previous)
+
+
+def test_a_version_bump_must_name_the_baseline_as_the_release_before_it():
+    assert problem("v0.3.0", "0.4.0", "0.2.0") == (
+        "orgs/releases.py says PREVIOUS_RELEASE = '0.2.0', but this version is"
+        " proven against v0.3.0: set it to '0.3.0'."
+    )
+    assert problem("v0.3.0", "0.4.0", "0.3.0") == ""
+
+
+def test_between_releases_or_without_one_nothing_is_asked():
+    assert problem("v0.3.0", "0.3.0", "0.2.0") == ""
+    assert problem(None, "0.2.0", "0.1.0") == ""
+
+
+def test_main_fails_a_bump_that_names_another_release(monkeypatch, capsys, tmp_path):
+    releases = tmp_path / "releases.py"
+    releases.write_text('PREVIOUS_RELEASE = "0.1.0"\n')
+    monkeypatch.delenv("COMPAT_BASELINE", raising=False)
+    monkeypatch.setitem(SCRIPT["main"].__globals__, "RELEASES", releases)
+    shown = {("tag",): "v0.2.0\n"}
+    monkeypatch.setitem(
+        SCRIPT["main"].__globals__,
+        "_git",
+        lambda *args: shown.get(args[:1], SCHEMA.format("0.2.0")),
+    )
+    monkeypatch.setitem(SCRIPT["main"].__globals__, "SCHEMA", tmp_path / "openapi.yaml")
+    (tmp_path / "openapi.yaml").write_text(SCHEMA.format("0.3.0"))
+
+    assert SCRIPT["main"]() == 1
+
+    assert "set it to '0.2.0'" in capsys.readouterr().err
+
+
+def test_the_release_module_states_its_previous_release():
+    found = SCRIPT["PREVIOUS"].search((ROOT / "orgs" / "releases.py").read_text())
+    assert found is not None

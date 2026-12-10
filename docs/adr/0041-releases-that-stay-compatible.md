@@ -71,7 +71,8 @@ no smoke of its own, so the commit's smoke, kept to those operations, stands in 
   mark, which a rollback leaves, since its migrations stay;
 - `base_release`, the release that had run last when `newest_release` first ran:
   CI proved `newest_release`'s migrations against it (the compat job's baseline,
-  which skips withdrawn releases, below);
+  which skips withdrawn releases, below), since releases are installed in turn
+  (Decision 10);
 - `state`, `migrating` (written and committed before the schema is migrated) or
   `ready` (written only after it fully succeeded). A run that dies leaves
   `migrating`.
@@ -87,7 +88,9 @@ last mark: a second run at the same time stops there and says so, so it can neve
 mark `ready` the template or an organization the other is migrating. The lock is
 taken after `public`, whose `orgs.0006` refuses while any other client is
 connected, the lock's own connection included; `public`'s row is not what a clone
-reads.
+reads. Before each `ready` and at its end, the run checks on that connection that
+it still holds the lock; if the session was ended (by hand, README), another run
+may have started, so it stops and marks nothing more.
 `django_migrations` stays each schema's record of what is applied; the table is
 only the window.
 
@@ -146,6 +149,27 @@ the previous release's image runs on the newer schema. From v0.2.0 on:
    naming each schema not ready at the release that runs. `/ready` keeps its
    meaning (Postgres and Redis answer); metrics and paging on a failed migration
    are a separate piece of work, not built here.
+10. **Releases are installed in turn**, planned stops included. CI proves each
+    release against the one before it only, so N to N+2 would run N+2's migrations
+    under N untested, and record N as the release N+2 was proven against, which
+    would let N clone a template holding N+1's and N+2's migrations after a
+    rollback. Each release names the one it was proven against
+    (`orgs.releases.PREVIOUS_RELEASE`, set with the version bump; the compat job
+    fails a bump that names another than its baseline). `migrate_all`, the
+    preflight included, refuses before changing anything when a schema's newest
+    release (public, the template, an organization) is older than that one, and
+    names it: the oldest `newest_release` among them, since a
+    run that stopped partway leaves the schemas after it at the release before. A withdrawn
+    release in between does not count: the next one is proven against the release
+    that runs.
+
+### Options: a release that skips one
+
+| Option | Gives | Costs |
+|---|---|---|
+| A line in "Running one" | Nothing to build | Nothing enforces it; a skip is silent |
+| Prove each release against every older one | Any order works | A drill per older release, growing with every release |
+| **Each release names the one it was proven against; `migrate_all` refuses an older database (chosen)** | The skip is refused before anything changes, with the release to install first; CI keeps the name true | One constant to set with each version bump |
 
 **Proof.** CI's `compat` job compares every commit with the newest `vX.Y.Z` tag it
 contains, other than its own, at or above v0.2.0 and not withdrawn:
