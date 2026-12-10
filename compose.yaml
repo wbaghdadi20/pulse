@@ -93,8 +93,11 @@ services:
       timeout: 3s
       retries: 10
 
+  # Development and demo targets only: started with the `demo` profile, which make
+  # and .env.example's COMPOSE_PROFILES give and a production host never has.
   catcher:
     build: ./catcher
+    profiles: ["demo"]
     environment:
       PULSE_WEBHOOK_SECRET: ${PULSE_WEBHOOK_SECRET:?set PULSE_WEBHOOK_SECRET in .env}
     ports:
@@ -103,6 +106,7 @@ services:
   flaky:
     # A tiny target Pulse can monitor; switch it with POST /mode (see flaky/main.py).
     build: ./flaky
+    profiles: ["demo"]
     ports:
       - "8200:8000"
 

@@ -4,7 +4,8 @@
 # hand instead: README.md and LOADTEST.md say what each part means. A value is
 # given as NAME=value after the target: make logs SERVICE=worker
 
-DEV      := docker compose
+# The demo profile: catcher and flaky, whatever an older .env says.
+DEV      := docker compose --profile demo
 SHOP     := docker compose -f shop/compose.yaml
 # Naming the files leaves compose.override.yaml out: api is then the runtime image
 # under gunicorn, on its own database.
@@ -17,8 +18,12 @@ endif
 ifdef PULSE_VERSION
 STACK    := docker compose -f compose.yaml -f compose.release.yaml
 SHOP     := :
+# Compose leaves a profile's containers running on a down without it: catcher and
+# flaky of a host that ran a release from before they moved into the demo profile.
+DOWN     := $(STACK) --profile demo down
 else
 STACK    := $(DEV)
+DOWN     := $(DEV) down
 endif
 # A new container of the backup service for one command: it alone mounts the dumps'
 # volume. Compose starts Postgres first if it is not running.
@@ -119,7 +124,7 @@ up: ## Start Pulse and shop for development (also the way back from a load test)
 
 down: ## Stop Pulse and shop (database data is kept)
 	$(SHOP) down
-	$(STACK) down
+	$(DOWN)
 
 migrate: ## Apply migrations to public, the template schema and every organization
 	$(STACK) exec api python manage.py migrate_all

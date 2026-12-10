@@ -84,6 +84,24 @@ def test_every_pulse_service_restarts_unless_stopped():
     assert policies == dict.fromkeys(PULSE_SERVICES, "unless-stopped")
 
 
+def test_the_demo_services_run_only_in_the_demo_profile():
+    """catcher and flaky are development targets: a production host never builds them."""
+    services = load("compose.yaml")["services"]
+    demo = {name for name, service in services.items() if "profiles" in service}
+
+    assert demo == {"catcher", "flaky"}
+    for name in demo:
+        assert services[name]["profiles"] == ["demo"]
+        assert "restart" not in services[name], name
+
+
+def test_make_starts_the_demo_services_in_development():
+    """`make up` and `make demo-ready` keep working with an .env older than the profile."""
+    makefile = (ROOT / "Makefile").read_text()
+
+    assert re.search(r"^DEV\s+:= docker compose --profile demo$", makefile, re.M)
+
+
 def test_the_api_is_published_on_the_hosts_loopback_only():
     """Behind the proxy, whoever reaches gunicorn directly could forge X-Forwarded-*."""
     assert compose_service("api")["ports"] == ["127.0.0.1:8100:8000"]
