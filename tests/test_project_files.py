@@ -157,3 +157,48 @@ def test_redis_keeps_its_queue_in_a_named_volume_with_an_append_only_file():
     assert redis["command"] == ["redis-server", "--appendonly", "yes"]
     assert redis["volumes"] == ["redisdata:/data"]
     assert "redisdata" in load("compose.yaml")["volumes"]
+
+
+def env_file(name: str) -> dict[str, str]:
+    """The KEY=value lines of an env file; comments and blank lines left out."""
+    values: dict[str, str] = {}
+    for line in (ROOT / name).read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip()
+    return values
+
+
+def test_the_production_template_names_every_variable_development_has():
+    """A variable added to .env.example and forgotten here takes its default in production."""
+    development = set(env_file(".env.example")) - {"COMPOSE_PROFILES"}
+    production = set(env_file(".env.production.example")) - {"PULSE_VERSION"}
+
+    assert production == development
+
+
+def test_the_production_template_starts_nothing_until_its_secrets_are_set():
+    """Blank is unset: api, worker and beat stop naming it; `change-me` would start."""
+    production = env_file(".env.production.example")
+    blank = [
+        "DJANGO_SECRET_KEY",
+        "PULSE_JWT_SECRET",
+        "PULSE_WEBHOOK_SECRET",
+        "POSTGRES_PASSWORD",
+        "PULSE_WEBHOOK_URL",
+    ]
+
+    assert {name: production[name] for name in blank} == dict.fromkeys(blank, "")
+
+
+def test_the_production_template_is_a_production_one():
+    production = env_file(".env.production.example")
+
+    assert production["DJANGO_DEBUG"] == "false"
+    # Shared by every organization: a client could probe whatever is on it (SECURITY.md 3).
+    assert production["PULSE_ALLOWED_PRIVATE_HOSTS"] == ""
+    assert production["PULSE_HTTPS"] == "true"
+    assert production["PULSE_NUM_PROXIES"] == "1"
+    # What Docker's health check of the api sends as its Host.
+    assert "localhost" in production["DJANGO_ALLOWED_HOSTS"].split(",")
+    assert "COMPOSE_PROFILES" not in production
