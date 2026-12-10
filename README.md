@@ -2966,11 +2966,18 @@ previous version has to do:
 | ----------------------------------------------------------------------- | ----- | ------------------------------------------------------------------ |
 | nothing                                                                 | PATCH | a bug fix, a faster query, a dependency update                     |
 | nothing, but there is something new to use                              | MINOR | a new endpoint, an optional field, a setting with a default        |
-| change a client, their `.env`, their alert receiver, or reset their data | MAJOR | a removed or renamed field, a new required variable, a changed alert payload, a migration that cannot run on existing data |
+| change a client, their `.env`, their alert receiver, or reset their data | MAJOR | anything _API_, _Compatibility_ calls breaking, a new required variable, a changed alert payload |
 
-While the version starts with `0.` nothing is promised stable yet, and a breaking
-change bumps MINOR. A tag such as `v0.2.0-rc.1` is a pre-release: it is published
-under its own name and `latest` does not move.
+Pulse stays below 1.0 until it is released to its users or handed over; 1.0.0
+comes then. Until then, as semantic versioning allows for `0.` versions, a breaking
+change bumps MINOR (0.3.0 after 0.2.x) instead of MAJOR; from 1.0.0 on, only MAJOR.
+CI's `compat` job fails a breaking API change unless the version went up that way.
+The number only signals a break: from the first client API key on, the deprecation
+notice (_API_, _Compatibility_) holds whatever the version, below 1.0 too, and CI
+fails a removal before its sunset at any number. A release that needs a planned
+stop says so in its notes, whatever its number. A tag such as `v0.3.0-rc.1` is a
+pre-release: it is published under its own name, `latest` does not move, and the
+`compat` job never compares with it.
 
 ### Running one
 
