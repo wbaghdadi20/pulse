@@ -7,8 +7,24 @@ services:
     # Longer than gunicorn waits for requests in flight (graceful_timeout, 30 s).
     # Docker's default of 10 s would cut a slow "check now" off mid-request.
     stop_grace_period: 35s
+    restart: unless-stopped
+    # Only the host reaches it: behind a TLS proxy, Pulse believes the proxy's
+    # X-Forwarded-Proto and X-Forwarded-For headers (README, Behind a TLS proxy).
     ports:
-      - "8100:8000"
+      - "127.0.0.1:8100:8000"
+    # /health, never /ready: a database blip must not mark the api dead (ADR 0018).
+    # The image has no curl; urlopen raises on a refused connection and on 4xx/5xx.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
     depends_on:
       postgres:
         condition: service_healthy
@@ -25,6 +41,16 @@ services:
     # Longer than a check's 75 s time limit: on stop, running checks finish and
     # release their locks instead of being killed with the lock still held.
     stop_grace_period: 80s
+    restart: unless-stopped
+    # A round trip through the broker to this container's own node, answered by
+    # the main process even while every pool process runs a check.
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config --quiet inspect ping --destination celery@$$HOSTNAME --timeout 10 > /dev/null"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
     depends_on:
       postgres:
         condition: service_healthy
@@ -38,12 +64,29 @@ services:
     build: .
     command: celery -A config --quiet beat --schedule /tmp/celerybeat-schedule
     env_file: .env
+    restart: unless-stopped
+    # Beat writes its schedule at least every 3 minutes while its loop runs (Celery's
+    # sync_every), whether or not its sends reach Redis. The schedule is SQLite in WAL
+    # mode (Python 3.14's dbm): the writes land in celerybeat-schedule-wal, and the
+    # main file changes only at a checkpoint, so the newest of the files counts.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import glob, os, sys, time; sys.exit(time.time() - max(os.stat(f).st_mtime for f in glob.glob('/tmp/celerybeat-schedule*')) > 300)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
     depends_on:
       redis:
         condition: service_healthy
 
   redis:
     image: redis:7
+    # The queue: what a crash loses is at most the last second (appendfsync everysec).
+    command: ["redis-server", "--appendonly", "yes"]
+    restart: unless-stopped
+    volumes:
+      - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -68,6 +111,7 @@ services:
     # A backup's pg_dump holds a lock on every table and sequence until it ends:
     # room for about 3,200 organizations, against 390 with the default (ADR 0029).
     command: ["postgres", "-c", "max_locks_per_transaction=512"]
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
@@ -115,5 +159,7 @@ networks:
 
 volumes:
   pgdata:
+  # Queued and retrying tasks. Empty it after a database restore (make restore-clear-redis).
+  redisdata:
   # Every organization's data: mounted by the backup service only.
   backups:

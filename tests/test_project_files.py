@@ -2,6 +2,8 @@
 
 import re
 import runpy
+import shelve
+import shlex
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -65,3 +67,75 @@ def test_ruff_sorts_every_package_as_first_party():
     first_party = set(pyproject()["tool"]["ruff"]["lint"]["isort"]["known-first-party"])
 
     assert packages() - first_party == set()
+
+
+PULSE_SERVICES = ["api", "worker", "beat", "redis", "postgres", "backup"]
+
+
+def compose_service(service: str) -> dict[str, Any]:
+    found: dict[str, Any] = load("compose.yaml")["services"][service]
+    return found
+
+
+def test_every_pulse_service_restarts_unless_stopped():
+    """Back after a crash or a reboot; down after `docker compose stop` (ADR 0042)."""
+    policies = {name: compose_service(name).get("restart") for name in PULSE_SERVICES}
+
+    assert policies == dict.fromkeys(PULSE_SERVICES, "unless-stopped")
+
+
+def test_the_api_is_published_on_the_hosts_loopback_only():
+    """Behind the proxy, whoever reaches gunicorn directly could forge X-Forwarded-*."""
+    assert compose_service("api")["ports"] == ["127.0.0.1:8100:8000"]
+
+
+def test_the_api_worker_and_beat_have_health_checks_that_wait_for_their_start():
+    for name in ("api", "worker", "beat"):
+        healthcheck = compose_service(name).get("healthcheck")
+
+        assert healthcheck, name
+        assert "start_period" in healthcheck, name
+
+
+def test_the_apis_health_check_asks_health_never_ready():
+    """/ready asks Postgres: a database blip must not mark the api dead (ADR 0018)."""
+    probe = " ".join(compose_service("api")["healthcheck"]["test"])
+
+    assert "http://localhost:8000/health'" in probe
+    assert "/ready" not in probe
+
+
+def test_the_workers_health_check_pings_its_own_node():
+    """With several workers, one stuck worker must not pass on another's answer."""
+    probe = " ".join(compose_service("worker")["healthcheck"]["test"])
+
+    assert "inspect ping --destination celery@$$HOSTNAME" in probe
+
+
+def test_beats_health_check_reads_every_file_of_the_schedule_beat_writes():
+    """Its syncs land in the SQLite WAL file next to it; the main file can stay old."""
+    probe = " ".join(compose_service("beat")["healthcheck"]["test"])
+    schedule = shlex.split(compose_service("beat")["command"])
+
+    assert f"glob.glob('{schedule[schedule.index('--schedule') + 1]}*')" in probe
+
+
+def test_every_file_of_beats_schedule_starts_with_its_name(tmp_path):
+    """What the probe's pattern relies on. Celery keeps the schedule in a shelve."""
+    schedule = tmp_path / "celerybeat-schedule"
+    with shelve.open(str(schedule), writeback=True) as stored:
+        stored["entries"] = {}
+        stored.sync()
+        written = [path.name for path in tmp_path.iterdir()]
+
+    assert written
+    assert [name for name in written if not name.startswith(schedule.name)] == []
+
+
+def test_redis_keeps_its_queue_in_a_named_volume_with_an_append_only_file():
+    """Queued and retrying alerts outlive a crash, a recreate and `down` (ADR 0042)."""
+    redis = compose_service("redis")
+
+    assert redis["command"] == ["redis-server", "--appendonly", "yes"]
+    assert redis["volumes"] == ["redisdata:/data"]
+    assert "redisdata" in load("compose.yaml")["volumes"]
