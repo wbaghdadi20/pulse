@@ -39,10 +39,24 @@ class InvalidInputError(DomainError):
         self.field = field
 
 
+class LimitReached(ConflictError):
+    """The organization holds as many as one of its limits allows (orgs/limits.py)."""
+
+    def __init__(self, limit: str, value: int) -> None:
+        super().__init__(
+            f"This organization has reached its limit of {value} for {limit}."
+        )
+        self.limit = limit
+        self.value = value
+
+
 class TooManyAttemptsError(DomainError):
-    def __init__(self, retry_after: int) -> None:
+    """`limit` names the organization's limit that was reached, when one was."""
+
+    def __init__(self, retry_after: int, limit: str | None = None) -> None:
         super().__init__("Too many attempts.")
         self.retry_after = retry_after
+        self.limit = limit
 
 
 class UnavailableError(DomainError):
