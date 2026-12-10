@@ -2342,7 +2342,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_BACKUP_KEEP_DAYS` | Days of dumps kept. 1–365, default `7`. After each dump, those older than the newest dump at least this many days older than it are removed, so one that old always stays: with daily dumps, 8. Read by `backup` only. |
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
-| `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Defaults to `http://catcher:8000/webhook`.   |
+| `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Required: `http://catcher:8000/webhook` in development (`.env.example`); in production, your receiver. Without it api, worker and beat stop at start: `PULSE_WEBHOOK_URL is not set`. |
 | `PULSE_WEBHOOK_SECRET` | Shared with the catcher; alerts are HMAC-signed with it. Required.    |
 | `PULSE_ALERT_MAX_ATTEMPTS` | Delivery attempts per alert before it is marked failed. 1–10, default `5`. |
 | `PULSE_WEBHOOK_TIMEOUT_S` | Seconds one delivery attempt may take. 1–30, default `5`. |

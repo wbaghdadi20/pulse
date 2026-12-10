@@ -337,7 +337,7 @@ CELERY_TIMEZONE = TIME_ZONE
 # A task runs in the schema it was queued from (tenant-schemas-celery). The tenant
 # row it loads for that is kept this long instead of read again for every task.
 CELERY_TASK_TENANT_CACHE_SECONDS = 60
-PULSE_WEBHOOK_URL = env_str("PULSE_WEBHOOK_URL", default="http://catcher:8000/webhook")
+PULSE_WEBHOOK_URL = env_str("PULSE_WEBHOOK_URL")
 PULSE_WEBHOOK_SECRET = env_str("PULSE_WEBHOOK_SECRET")
 PULSE_ALERT_MAX_ATTEMPTS = env_int("PULSE_ALERT_MAX_ATTEMPTS", default=5)
 PULSE_WEBHOOK_TIMEOUT_S = env_int("PULSE_WEBHOOK_TIMEOUT_S", default=5)
