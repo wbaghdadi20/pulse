@@ -14,8 +14,11 @@ short, and it is the only place a role is compared.
   `policy.require(actor, Action.X, team_id)`. A team action asked without its team is decided by the organization
   role alone, so the mistake refuses.
 - **Every write service checks its own action**, including those a field triggers: `monitors.services`
-  `_require_to_change` adds `PUBLISH_MONITOR` (public page), `SET_CONTACT` and `LONG_MAINTENANCE` (a window past
-  `MEMBER_MAINTENANCE_LIMIT`).
+  `_require_to_change` adds `PUBLISH_MONITOR` (public page) and `LONG_MAINTENANCE` (a window past
+  `MEMBER_MAINTENANCE_LIMIT`); `create_monitor` adds `SET_CONTACT` when `contact_id` names anyone but the caller, and both contact
+  services add `NAME_CONTACT_BY_ID` (owner, admin) when an id names someone else: the answer would show their email.
+- **What concerns oneself** is decided by `Actor.membership_id`, never by a role: leaving a team, stepping down as a
+  monitor's contact (`monitors.services.clear_contact`). Guard `membership_id is not None`: a key is nobody.
 - **People changes** check again under the organization row lock (`orgs.members.require_again`).
 - **System paths** (the scheduled check, incidents opened by `evaluate_incidents`) take no actor.
 - `Actor.key_id` is there for API keys (ADR 0039), not built yet: don't assume `membership_id` is set wherever new
