@@ -57,7 +57,7 @@ from core.ratelimit import fixed_window
 from monitors import clients, ssrf
 from monitors.models import Monitor
 from monitors.verdict import Observation
-from orgs import lookup, middleware, schemas, template
+from orgs import lookup, middleware, releases, schemas, template
 from orgs import services as orgs
 from orgs.models import Membership, Organization
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
@@ -204,6 +204,9 @@ def django_db_setup(
             # Known to this process from the start, so no test's queries depend on
             # whether an earlier test already asked for the slug.
             middleware.tenant_for(slug)
+        # The test database is built without migrate_all, which writes these.
+        for schema in ["public", template.TEMPLATE_SCHEMA, *_schemas.values()]:
+            releases.finished(schema)
     yield
     if created is not None and not django_db_keepdb:
         with django_db_blocker.unblock():

@@ -103,7 +103,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down deploy-check migrate preflight migrate-orgs-back seed test openapi release-check end-sessions recovery-proof recovery-proof-end logs psql explain status rollup \
+.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions recovery-proof recovery-proof-end logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
@@ -134,6 +134,9 @@ deploy-check: ## On a production host, after editing .env and before make up: Dj
 
 preflight: ## Before starting new code: list every monitor of every organization its migrations would refuse; migrates nothing
 	$(STACK) run --build --rm api python manage.py migrate_all --preflight
+
+releases: ## The release that last migrated each schema, and each one not at the release that runs; changes nothing
+	$(STACK) run --build --rm api python manage.py schema_releases
 
 migrate-orgs-back: ## With every process stopped, undo the orgs migrations after TO: make migrate-orgs-back TO=0005. Undo: make up
 	@test -n "$(TO)" || { echo "Name the migration to go back to: make migrate-orgs-back TO=0005"; exit 1; }

@@ -1,19 +1,26 @@
+import logging
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from typing import Any
 
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError, CommandParser
-from django.db import connection
+from django.db import DEFAULT_DB_ALIAS, connection, connections
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.signals import connection_created
-from django_tenants.signals import schema_pre_migration
+from django_tenants.signals import schema_migrated, schema_pre_migration
 
 from core.db import lock_not_granted, other_sessions, time_out_lock_waits
 from monitors.preflight import CREDENTIALS_IN_URLS, EXPECTED_STATUS_OUT_OF_RANGE
-from orgs import preflight, services, template
+from orgs import preflight, releases, services, template
 from orgs.errors import PreflightFailed
 from orgs.preflight import PlannedStop, Refusal
 
+log = logging.getLogger(__name__)
+
 MIGRATE_LOCK_TIMEOUT_MS = 5000
+# Held by a run from the template to its last mark in schema_releases.
+MIGRATE_ALL_LOCK = 7_011_986
 # A migration that refuses rows brings its check here (orgs/preflight.py).
 PREFLIGHT_CHECKS = (CREDENTIALS_IN_URLS, EXPECTED_STATUS_OUT_OF_RANGE)
 # A migration that does not work with the previous release, with why (docs/adr/0041).
@@ -96,14 +103,21 @@ class Command(BaseCommand):
     def migrate_every_schema(self, verbosity: int, interactive: bool) -> None:
         started: list[str] = []
         # Filled once public is migrated: before, the table may lack public_id.
-        named: dict[str, str] = {}
+        named: dict[str, tuple[str, str]] = {}
 
         def note(schema_name: str, **kwargs: Any) -> None:
             started.append(schema_name)
+            releases.started(schema_name)
             if schema_name in named and verbosity:
-                self.stdout.write(f"{schema_name}: {named[schema_name]}")
+                slug, public_id = named[schema_name]
+                self.stdout.write(f"{schema_name}: {slug} ({public_id})")
+
+        def done(schema_name: str, **kwargs: Any) -> None:
+            releases.finished(schema_name)
 
         schema_pre_migration.connect(note, weak=False)
+        schema_migrated.connect(done, weak=False)
+        run = ExitStack()
         try:
             call_command(
                 "migrate_schemas",
@@ -111,8 +125,10 @@ class Command(BaseCommand):
                 interactive=interactive,
                 verbosity=verbosity,
             )
+            # Not before public: orgs.0006 refuses while any other client is connected.
+            run.enter_context(one_run_at_a_time())
             named.update(
-                (org.schema_name, f"{org.slug} ({org.public_id})")
+                (org.schema_name, (org.slug, str(org.public_id)))
                 for org in services.active_tenants()
             )
             started.append(template.TEMPLATE_SCHEMA)  # its CREATE SCHEMA comes first
@@ -123,16 +139,29 @@ class Command(BaseCommand):
                 interactive=interactive,
                 verbosity=verbosity,
             )
+        except AnotherRun:
+            raise
         except Exception as exc:
             failed = started[-1] if started else "public"
+            # An organization by its slug and public id, as on every line.
+            where = (
+                {"organization": named[failed][0], "organization_id": named[failed][1]}
+                if failed in named
+                else {"schema": failed}
+            )
+            log.error(
+                "schema not migrated", extra={**where, "error": type(exc).__name__}
+            )
             if failed in named:
-                failed = f"{failed}, {named[failed]},"
+                failed = f"{failed}, {named[failed][0]} ({named[failed][1]}),"
             raise CommandError(
                 f"Migrating {failed} failed; the schemas after it were not migrated: "
                 f"{problem_of(exc, holder='a backup or a long transaction')}"
             ) from exc
         finally:
+            run.close()
             schema_pre_migration.disconnect(note)
+            schema_migrated.disconnect(done)
 
 
 def problem_of(exc: BaseException | None, *, holder: str) -> str:
@@ -176,3 +205,27 @@ def planned_stop_message(due: list[PlannedStop], others: list[str]) -> str:
 
 def plural(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+class AnotherRun(CommandError):
+    pass
+
+
+@contextmanager
+def one_run_at_a_time() -> Iterator[None]:
+    """On a connection of its own: migrate_schemas closes the command's after each
+    schema, which would let a second run in before this one marks it."""
+    holder = connections.create_connection(DEFAULT_DB_ALIAS)
+    try:
+        with holder.cursor() as cursor:
+            cursor.execute("SELECT pg_try_advisory_lock(%s)", [MIGRATE_ALL_LOCK])
+            (granted,) = cursor.fetchone()
+        if not granted:
+            raise AnotherRun(
+                "Another migrate_all is running on this database; this one stopped "
+                "after public, before the template and the organizations. Let it "
+                "finish, then run make migrate again if it failed."
+            )
+        yield
+    finally:
+        holder.close()
