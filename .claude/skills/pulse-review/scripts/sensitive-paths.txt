@@ -23,6 +23,10 @@ orgs/invites.py
 
 # Authentication, sessions, tokens, wrong-password limits
 accounts/
+# API keys: their format, lookup, counting and the limits they are counted against
+apikeys/
+orgs/limits.py
+orgs/throttling.py
 
 # Outbound requests and what they carry
 monitors/ssrf.py
@@ -75,6 +79,9 @@ Makefile
 pyproject.toml
 .pre-commit-config.yaml
 .gitignore
+# The secrets scan's rules and what it lets through
+.gitleaks.toml
+.gitleaksignore
 
 # Guard tests: weakening one removes a security property
 tests/orgs/test_every_route.py
@@ -111,6 +118,7 @@ tests/monitors/test_public_since.py
 tests/orgs/test_contact.py
 tests/conftest.py
 tests/accounts/
+tests/apikeys/
 
 # Agent roles: disallowedTools keeps the reviewers from editing what they review
 .claude/agents/

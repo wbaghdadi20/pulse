@@ -1,0 +1,27 @@
+title = "Pulse"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "pulse-api-key"
+description = "A Pulse API key"
+regex = '''pulse_key_[0-9A-Za-z]{46}'''
+keywords = ["pulse_key_"]
+
+# The one example key of the API's documentation (apikeys/openapi.py EXAMPLE_KEY),
+# for every rule: the default generic-api-key rule finds it too.
+[[allowlists]]
+description = "The documented example key"
+regexes = ['''^pulse_key_MCRgbcPBlAgxc5HFZDU0u7WI5LNicdXlGwXENwYz1UpO2k$''']
+
+# The production template's empty secret: generic-api-key reads the next line as
+# its value. Only that file, and only that pair of lines: a filled secret, or any
+# other next line, is still found by `gitleaks git`, in CI and (with --staged) in
+# pre-commit. `gitleaks dir` applies the path alone and skips the whole file.
+[[allowlists]]
+description = "The empty PULSE_JWT_SECRET= of the production template"
+condition = "AND"
+paths = ['''^\.env\.production\.example$''']
+regexTarget = "match"
+regexes = ['''^PULSE_JWT_SECRET=\nPULSE_JWT_TTL_SECONDS=\d+\s?$''']
