@@ -1,6 +1,9 @@
 """The release CI's compat job compares this commit with (docs/adr/0041): the newest
-version tag the commit contains, other than its own, at or above COMPAT_FLOOR.
-Prints `tag=<tag or nothing>` and `breaking_allowed=<true|false>` for
+version tag the commit contains, other than its own, at or above COMPAT_FLOOR, and
+not withdrawn (WITHDRAWN: a release rolled back in production, so the one before it
+is what runs). COMPAT_BASELINE, when set, names the baseline instead: a tag or a
+commit, whose image is then built from source. Prints `tag=<tag, commit or
+nothing>`, `build=<true|false>` and `breaking_allowed=<true|false>` for
 $GITHUB_OUTPUT, and a sentence to stderr and $GITHUB_STEP_SUMMARY:
 
     python .github/compat_baseline.py
@@ -15,6 +18,7 @@ from pathlib import Path
 import yaml
 
 SCHEMA = Path(__file__).resolve().parent.parent / "docs" / "openapi.yaml"
+WITHDRAWN = Path(__file__).resolve().parent / "withdrawn_releases.txt"
 # v0.1.0 has no organizations: migrate_all refuses its database, so no release
 # before this one can run against a newer schema.
 COMPAT_FLOOR = (0, 2, 0)
@@ -32,13 +36,21 @@ def parse(tag: str) -> Version | None:
     return major, minor, patch
 
 
-def baseline(tags: list[str]) -> str | None:
+def baseline(tags: list[str], withdrawn: set[str]) -> str | None:
     releases = [
         (version, tag)
         for tag in tags
-        if (version := parse(tag)) is not None and version >= COMPAT_FLOOR
+        if (version := parse(tag)) is not None
+        and version >= COMPAT_FLOOR
+        and tag not in withdrawn
     ]
     return max(releases)[1] if releases else None
+
+
+def withdrawn(path: Path) -> set[str]:
+    """One tag per line; # starts a comment."""
+    lines = (line.split("#")[0].strip() for line in path.read_text().splitlines())
+    return {line for line in lines if line}
 
 
 def breaking_allowed(base_schema: str, head_schema: str) -> bool:
@@ -78,13 +90,19 @@ def _git(*args: str) -> str:
 
 
 def main() -> int:
-    tags = _git("tag", "--merged", "HEAD", "--no-contains", "HEAD", "--list", "v*")
-    tag = baseline(tags.split())
+    given = os.environ.get("COMPAT_BASELINE", "").strip()
+    if given:
+        tag: str | None = given
+    else:
+        tags = _git("tag", "--merged", "HEAD", "--no-contains", "HEAD", "--list", "v*")
+        tag = baseline(tags.split(), withdrawn(WITHDRAWN))
     head_schema = SCHEMA.read_text()
     allowed = tag is not None and breaking_allowed(
         _git("show", f"{tag}:docs/openapi.yaml"), head_schema
     )
     print(f"tag={tag or ''}")
+    # A release has an image on ghcr.io; any other commit is built.
+    print(f"build={str(bool(given) and parse(given) is None).lower()}")
     print(f"breaking_allowed={str(allowed).lower()}")
     sentence = summary(tag, allowed, head_schema)
     print(sentence, file=sys.stderr)

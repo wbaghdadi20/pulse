@@ -1,0 +1,3 @@
+# Releases rolled back in production (README, Releases, Rolling back): CI's compat
+# job skips them and compares each commit with the release before, which is the one
+# that runs (.github/compat_baseline.py, docs/adr/0041). One tag per line, with why.
