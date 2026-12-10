@@ -114,7 +114,7 @@ up: ## Start Pulse and shop for development (also the way back from a load test)
 	@test -f .env || { echo "No .env yet: README, Quick start, steps 2 and 3"; exit 1; }
 	docker network inspect pulse-targets > /dev/null 2>&1 || docker network create pulse-targets
 	$(STACK) run --build --rm api python manage.py migrate_all
-	$(STACK) up -d --build --wait
+	$(STACK) up -d --build --wait --wait-timeout 180
 	$(SHOP) up -d --build --wait
 
 down: ## Stop Pulse and shop (database data is kept)
