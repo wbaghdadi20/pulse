@@ -5,8 +5,8 @@ from django.db import IntegrityError
 from django.urls import reverse
 
 from monitors.errors import IncidentAlreadyOpen
+from monitors.incident_rules import open_incident_for
 from monitors.models import Incident
-from monitors.services import open_incident_for
 
 pytestmark = pytest.mark.django_db
 

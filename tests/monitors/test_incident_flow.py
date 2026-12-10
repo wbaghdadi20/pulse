@@ -9,7 +9,7 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 
-from monitors import incidents, services
+from monitors import incident_rules, incidents, services
 from monitors.incidents import Action
 from monitors.models import Alert, Check, Incident, Monitor
 from orgs.policy import Actor
@@ -30,7 +30,7 @@ def open_incidents(monitor):
 
 
 def availability(monitor) -> Action:
-    return services.evaluate_incidents(monitor)[Incident.Kind.AVAILABILITY]
+    return incident_rules.evaluate_incidents(monitor)[Incident.Kind.AVAILABILITY]
 
 
 def test_three_failed_checks_open_one_incident(monitor, fake_check):
@@ -230,7 +230,7 @@ def test_an_incident_opened_by_hand_during_the_window_waits_for_its_end(
     monitor, fake_check
 ):
     in_maintenance(monitor)
-    planned = services.open_incident_for(monitor, cause="database upgrade")
+    planned = incident_rules.open_incident_for(monitor, cause="database upgrade")
 
     check(monitor, fake_check, 3, ok=True)
 
@@ -308,7 +308,7 @@ def test_moving_the_end_keeps_an_incident_opened_in_the_window_waiting(
 ):
     """Moving the end keeps the window's start: the planned outage stays one."""
     in_maintenance(monitor)
-    planned = services.open_incident_for(monitor, cause="database upgrade")
+    planned = incident_rules.open_incident_for(monitor, cause="database upgrade")
     services.update_monitor(
         owner(), monitor, {"maintenance_until": timezone.now() + timedelta(hours=3)}
     )
@@ -326,7 +326,7 @@ def test_an_incident_that_outlives_its_window_is_an_outage_in_the_next(
     """Opened by hand during a window, still open after it: a window opened later
     starts after it, so it counts as an outage, as one from before that window."""
     in_maintenance(monitor)
-    services.open_incident_for(monitor, cause="deploy")
+    incident_rules.open_incident_for(monitor, cause="deploy")
     end_window(monitor)
     check(monitor, fake_check, 1, ok=False)
     in_maintenance(monitor)
@@ -385,7 +385,7 @@ def test_evaluate_reports_nothing_during_maintenance(monitor, fake_check):
     in_maintenance(monitor)
     check(monitor, fake_check, 3, ok=False)
 
-    assert set(services.evaluate_incidents(monitor).values()) == {Action.NOTHING}
+    assert set(incident_rules.evaluate_incidents(monitor).values()) == {Action.NOTHING}
 
 
 def test_a_check_in_a_window_reads_the_open_incident_and_nothing_more(

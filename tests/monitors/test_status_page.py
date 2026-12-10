@@ -7,7 +7,7 @@ import pytest
 from django.utils import timezone
 
 from accounts.models import User
-from monitors import services, status_page, tasks
+from monitors import incident_rules, status_page, tasks
 from monitors.models import Check, Incident, Monitor
 from tests.conftest import MONITOR_PAYLOAD, create_monitor, membership_of
 
@@ -248,7 +248,7 @@ def test_an_incident_that_opens_shows_on_the_next_request(
     assert page_entry(api, monitor.name)["state"] == "up"  # and now it is cached
 
     with django_capture_on_commit_callbacks(execute=True):
-        services.open_incident_for(monitor, cause="3 failed checks in a row")
+        incident_rules.open_incident_for(monitor, cause="3 failed checks in a row")
 
     entry = page_entry(api, monitor.name)
     assert entry["state"] == "down"
@@ -262,7 +262,7 @@ def test_an_incident_that_resolves_shows_on_the_next_request(
     assert page_entry(api, monitor.name)["state"] == "down"
 
     with django_capture_on_commit_callbacks(execute=True):
-        services.resolve_incident(incident)
+        incident_rules.resolve_incident(incident)
 
     entry = page_entry(api, monitor.name)
     assert entry["state"] == "up"
@@ -275,7 +275,7 @@ def test_the_cached_page_is_dropped_at_commit_not_before(
     cached = api.get("/status").json()
 
     with django_capture_on_commit_callbacks(execute=False):
-        services.open_incident_for(monitor)
+        incident_rules.open_incident_for(monitor)
 
         assert api.get("/status").json() == cached
 

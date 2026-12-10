@@ -9,11 +9,9 @@ take no actor. Everything here runs in the current organization's schema: other
 organizations' monitors are not in reach at all.
 """
 
-from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any, Literal, TypedDict
 
-from django.conf import settings
 from django.db import IntegrityError, connection, transaction
 from django.db.models import (
     Case,
@@ -38,17 +36,15 @@ from orgs.policy import Action, Actor
 from teams.errors import UnknownTeam
 from teams.services import given_team
 
-from . import alerting, breakdown, incidents, status_page, thresholds, uptime, verdict
+from . import breakdown, incident_rules, status_page, thresholds, uptime, verdict
 from .checks import probe
 from .errors import (
     DegradedNotBelowTimeout,
-    IncidentAlreadyOpen,
     MonitorNameTaken,
     MonitorNotFound,
     TimeoutNotBelowInterval,
 )
-from .models import TEAM_FOREIGN_KEY, Alert, Check, Incident, Monitor
-from .thresholds import Threshold
+from .models import TEAM_FOREIGN_KEY, Check, Incident, Monitor
 
 # How long a claim waits for a lock on the monitors table before its organization's
 # tick gives up; the next tick tries again.
@@ -262,7 +258,7 @@ def open_incident_by_hand(
         policy.require(actor, Action.OPEN_INCIDENT, monitor.team_id)
         if monitor.is_public:
             policy.require(actor, Action.PUBLISH_MONITOR, monitor.team_id)
-        return open_incident_for(
+        return incident_rules.open_incident_for(
             monitor, cause=cause, kind=kind, opened_at=_database_clock()
         )
 
@@ -350,7 +346,7 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     )
     checked_at = timezone.now()
     # Before the check is saved: in a window, the open outage decides its mark.
-    open_now = _reread_window(monitor)
+    open_now = incident_rules.reread_window(monitor)
     Check.objects.create(
         monitor=monitor,
         checked_at=checked_at,
@@ -363,7 +359,7 @@ def check_monitor(monitor: Monitor) -> CheckResult:
         ),
     )
     Monitor.objects.filter(pk=monitor.pk).update(last_checked_at=checked_at)
-    _evaluate(monitor, open_now, checked_at, threshold)
+    incident_rules.evaluate(monitor, open_now, checked_at, threshold)
     return {
         "outcome": found.outcome,
         "ok": verdict.passed(found.outcome),
@@ -371,158 +367,6 @@ def check_monitor(monitor: Monitor) -> CheckResult:
         "latency_ms": observation.latency_ms,
         "error_type": found.error_type,
     }
-
-
-def evaluate_incidents(monitor: Monitor) -> dict[str, incidents.Action]:
-    """Apply each kind's rule to the monitor's latest checks and act on the answers;
-    what each rule did, by kind.
-
-    This is the I/O half: load the recent results and the open incidents, ask
-    incidents.decide() (pure) once per kind, then open or resolve in the database.
-    """
-    return _evaluate(
-        monitor,
-        _reread_window(monitor),
-        timezone.now(),
-        thresholds.degraded_latency(monitor),
-    )
-
-
-def _reread_window(monitor: Monitor) -> dict[str, Incident]:
-    """Reads the monitor's window again, which a PATCH may have moved while the
-    probe ran, and returns its open incidents by kind: one query."""
-    found: dict[str, Subquery] = {}
-    for kind in Incident.Kind:
-        # At most one: the partial unique index uq_one_open_incident_per_kind.
-        open_one = Incident.objects.filter(
-            monitor=OuterRef("pk"), kind=kind, resolved_at__isnull=True
-        )
-        found[f"{kind}_id"] = Subquery(open_one.values("pk")[:1])
-        found[f"{kind}_opened_at"] = Subquery(open_one.values("opened_at")[:1])
-    row: Mapping[str, Any] | None = (
-        Monitor.objects.filter(pk=monitor.pk)
-        .values("maintenance_until", "maintenance_started_at")
-        .annotate(**found)
-        .first()
-    )
-    if row is None:  # deleted meanwhile: saving its check fails as before
-        return {}
-    monitor.maintenance_until = row["maintenance_until"]
-    monitor.maintenance_started_at = row["maintenance_started_at"]
-    return {
-        kind: Incident(
-            pk=row[f"{kind}_id"],
-            monitor=monitor,
-            kind=kind,
-            opened_at=row[f"{kind}_opened_at"],
-        )
-        for kind in Incident.Kind
-        if row[f"{kind}_id"] is not None
-    }
-
-
-def _evaluate(
-    monitor: Monitor,
-    open_now: dict[str, Incident],
-    now: datetime,
-    threshold: Threshold | None,
-) -> dict[str, incidents.Action]:
-    judged = [
-        kind
-        for kind in Incident.Kind
-        if _judged(kind, monitor, open_now.get(kind), now, threshold)
-    ]
-    actions: dict[str, incidents.Action] = dict.fromkeys(
-        Incident.Kind, incidents.Action.NOTHING
-    )
-    if not judged:
-        return actions
-    newest_first = (
-        Check.objects.filter(monitor=monitor)
-        .order_by("-checked_at", "-id")
-        .values_list("outcome", "during_maintenance")
-    )
-    window = max(settings.PULSE_FAIL_THRESHOLD, settings.PULSE_OK_THRESHOLD)
-    latest = list(newest_first[:window])[::-1]
-    for kind in judged:
-        actions[kind] = _apply_rule(
-            kind, monitor, open_now.get(kind), latest, threshold
-        )
-    return actions
-
-
-def _judged(
-    kind: str,
-    monitor: Monitor,
-    current: Incident | None,
-    now: datetime,
-    threshold: Threshold | None,
-) -> bool:
-    """During a window nothing opens, and only an incident opened before it is
-    judged: one opened by hand in it, a planned outage, waits for its end. Outside
-    one, the latency rule opens only while a threshold is set."""
-    if monitor.in_maintenance(now):
-        return verdict.opened_before_window(current, monitor)
-    return (
-        kind == Incident.Kind.AVAILABILITY
-        or current is not None
-        or threshold is not None
-    )
-
-
-def _apply_rule(
-    kind: str,
-    monitor: Monitor,
-    current: Incident | None,
-    latest: list[tuple[str, bool]],
-    threshold: Threshold | None,
-) -> incidents.Action:
-    if current is None:
-        latest = _after_maintenance(latest)
-    outcomes = [outcome for outcome, _ in latest]
-    fail_threshold = settings.PULSE_FAIL_THRESHOLD
-    action = incidents.decide(
-        _results(kind, outcomes),
-        incident_open=current is not None,
-        fail_threshold=fail_threshold,
-        ok_threshold=settings.PULSE_OK_THRESHOLD,
-    )
-    if action is incidents.Action.OPEN:
-        try:
-            open_incident_for(
-                monitor, cause=_cause(kind, fail_threshold, threshold), kind=kind
-            )
-        except IncidentAlreadyOpen:
-            # Another check of this monitor opened it between our read and our insert.
-            return incidents.Action.NOTHING
-    elif action is incidents.Action.RESOLVE:
-        assert current is not None, "decide() only resolves when incident_open=True"
-        resolve_incident(current)
-    return action
-
-
-def _results(kind: str, outcomes: list[str]) -> list[bool]:
-    if kind == Incident.Kind.LATENCY:
-        return verdict.fast_answers(outcomes)
-    return [verdict.passed(outcome) for outcome in outcomes]
-
-
-def _cause(kind: str, checks: int, threshold: Threshold | None) -> str:
-    if kind == Incident.Kind.LATENCY:
-        assert threshold is not None, "the latency rule opens only with a threshold"
-        return f"{checks} checks in a row slower than {threshold}"
-    return f"{checks} failed checks in a row"
-
-
-def _after_maintenance(latest: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
-    """The checks after the newest one run during maintenance: after a window, an
-    incident opens on N failures made after it, never with the window's last ones,
-    nor with failures from before it."""
-    for position in range(len(latest) - 1, -1, -1):
-        _, marked = latest[position]
-        if marked:
-            return latest[position + 1 :]
-    return latest
 
 
 def get_uptime(
@@ -544,43 +388,6 @@ def get_breakdown(
     code, and cause, with uptime and its p95s; with `per_day`, the same per UTC day.
     `now` is injectable, as for get_uptime()."""
     return breakdown.read(monitor, days, per_day, now or timezone.now())
-
-
-def open_incident_for(
-    monitor: Monitor,
-    cause: str = "",
-    kind: str = Incident.Kind.AVAILABILITY,
-    opened_at: datetime | None = None,
-) -> Incident:
-    """Open an incident, unless one of this kind is already open for this monitor.
-
-    Like the name check, there is no "is one open?" query first: the partial unique
-    index uq_one_open_incident_per_kind decides, so two concurrent calls can't both succeed.
-    """
-    try:
-        with transaction.atomic():
-            incident = Incident.objects.create(
-                monitor=monitor,
-                kind=kind,
-                cause=cause,
-                opened_at=opened_at or timezone.now(),
-            )
-            alerting.queue_alert(incident, Alert.Kind.OPENED)
-            status_page.invalidate()
-            return incident
-    except IntegrityError as exc:
-        if violated_constraint(exc) == "uq_one_open_incident_per_kind":
-            raise IncidentAlreadyOpen(monitor.pk, kind) from exc
-        raise
-
-
-def resolve_incident(incident: Incident, now: datetime | None = None) -> Incident:
-    with transaction.atomic():
-        incident.resolved_at = now or timezone.now()
-        incident.save(update_fields=["resolved_at"])
-        alerting.queue_alert(incident, Alert.Kind.RESOLVED)
-        status_page.invalidate()
-    return incident
 
 
 def _save(monitor: Monitor, update_fields: list[str] | None = None) -> None:

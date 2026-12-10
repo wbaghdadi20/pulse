@@ -1,7 +1,7 @@
 """The incident state machine: decides when a monitor is really down.
 
 Pure logic: no Django, no database. Callers load the recent check results and
-apply the returned action (see services.py). Keeping it pure makes it trivial
+apply the returned action (see incident_rules.py). Keeping it pure makes it trivial
 to test and lets D5's mutation testing run against it in isolation.
 """
 

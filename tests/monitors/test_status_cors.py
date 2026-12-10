@@ -7,7 +7,7 @@ import pytest
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from monitors import services, tasks
+from monitors import incident_rules, tasks
 from monitors.models import Monitor
 from tests.conftest import create_monitor, membership_of
 
@@ -209,7 +209,7 @@ def test_an_incident_in_acme_changes_its_etag_and_leaves_globexs(
     globex_before = status(slug="globex").headers["ETag"]
 
     with django_capture_on_commit_callbacks(execute=True):
-        services.open_incident_for(
+        incident_rules.open_incident_for(
             Monitor.objects.get(name="acme-web"), cause="3 failed checks in a row"
         )
 

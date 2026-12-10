@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 
-from monitors import services, status_page, tasks
+from monitors import incident_rules, status_page, tasks
 from monitors.models import Check, Monitor
 from tests.conftest import create_monitor
 
@@ -78,7 +78,7 @@ def test_an_incident_changes_the_etag(
 ):
     first = anon.get("/status")
     with django_capture_on_commit_callbacks(execute=True):
-        services.open_incident_for(monitor)
+        incident_rules.open_incident_for(monitor)
 
     again = anon.get("/status", headers={"If-None-Match": first.headers["ETag"]})
 

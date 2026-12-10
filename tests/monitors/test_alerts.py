@@ -13,7 +13,7 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from monitors import alerting, clients, services, tasks
+from monitors import alerting, clients, incident_rules, tasks
 from monitors.models import Alert, Incident
 from tests.conftest import Published
 
@@ -63,7 +63,7 @@ def test_opening_an_incident_records_and_queues_one_opened_alert(
     monitor, published, django_capture_on_commit_callbacks
 ):
     with django_capture_on_commit_callbacks(execute=True):
-        incident = services.open_incident_for(monitor)
+        incident = incident_rules.open_incident_for(monitor)
 
     alert = Alert.objects.get(incident=incident)
     assert alert.kind == Alert.Kind.OPENED
@@ -75,7 +75,7 @@ def test_resolving_an_incident_queues_a_resolved_alert(
     incident, published, django_capture_on_commit_callbacks
 ):
     with django_capture_on_commit_callbacks(execute=True):
-        services.resolve_incident(incident)
+        incident_rules.resolve_incident(incident)
 
     assert list(Alert.objects.values_list("kind", flat=True)) == ["resolved"]
     assert len(queued_alerts(published)) == 1
@@ -123,7 +123,7 @@ def test_send_alert_posts_a_signed_payload_and_marks_the_row_sent(
 def test_the_payload_is_the_documented_contract(acme, incident, webhook):
     """Every key the catcher (and a future Slack integration) can rely on, pinned."""
     resolved_at = incident.opened_at + timedelta(seconds=74)
-    services.resolve_incident(incident, now=resolved_at)
+    incident_rules.resolve_incident(incident, now=resolved_at)
     alert = Alert.objects.get(incident=incident, kind=Alert.Kind.RESOLVED)
 
     tasks.send_alert(alert.pk)
