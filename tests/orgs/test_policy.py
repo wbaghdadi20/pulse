@@ -3,6 +3,7 @@ has to be made in both places: one test per cell, organization role × the calle
 place in the team acted on × action. Then how an Actor reads its team roles, and
 how Allows orders a role's 403."""
 
+import dataclasses
 from datetime import timedelta
 
 import pytest
@@ -14,10 +15,11 @@ from rest_framework.views import APIView
 from accounts.models import User
 from accounts.permissions import sensitive
 from orgs import policy
-from orgs.errors import RoleNotAllowed
+from orgs.errors import KeyNotAllowed, RoleNotAllowed
+from orgs.limits import Limits
 from orgs.models import Membership
 from orgs.permissions import Allows
-from orgs.policy import Action, Actor, Scope
+from orgs.policy import Action, Actor, KeyKind, Scope
 from teams.models import TeamRole
 from tests.conftest import (
     create_team,
@@ -59,6 +61,7 @@ EXPECTED: dict[Action, set[str]] = {
     Action.INVITE_ADMIN: {OWNER},
     Action.SET_ADMIN: {OWNER},
     Action.TRANSFER_OWNERSHIP: {OWNER},
+    Action.MANAGE_API_KEYS: OWNER_AND_ADMIN,
 }
 ORGANIZATION_ACTIONS = {
     Action.CREATE_TEAM,
@@ -71,6 +74,37 @@ ORGANIZATION_ACTIONS = {
     Action.SET_ADMIN,
     Action.TRANSFER_OWNERSHIP,
     Action.NAME_CONTACT_BY_ID,
+    Action.MANAGE_API_KEYS,
+}
+
+# What an API key never does, whatever its role (docs/adr/0039): people, keys, and
+# what asks for a recent password. Every other action a key may do as a person with
+# its roles would, so a new action is placed in one of the two.
+KEY_NEVER = {
+    Action.SEE_MEMBERS,
+    Action.INVITE_MEMBER,
+    Action.INVITE_ADMIN,
+    Action.SET_ADMIN,
+    Action.SET_TEAM_LEAD,
+    Action.ADD_TEAM_MEMBER,
+    Action.REMOVE_TEAM_MEMBER,
+    Action.MANAGE_API_KEYS,
+    Action.TRANSFER_OWNERSHIP,
+    Action.NAME_CONTACT_BY_ID,
+}
+KEYS_MAY = {
+    Action.CREATE_TEAM,
+    Action.DELETE_TEAM,
+    Action.MOVE_MONITOR,
+    Action.CHANGE_TEAM,
+    Action.CREATE_MONITOR,
+    Action.CHANGE_MONITOR,
+    Action.CHECK_MONITOR,
+    Action.OPEN_INCIDENT,
+    Action.PUBLISH_MONITOR,
+    Action.DELETE_MONITOR,
+    Action.SET_CONTACT,
+    Action.LONG_MAINTENANCE,
 }
 
 # The caller's roles in TEAM, the team acted on. Not in it: a lead of another team.
@@ -150,20 +184,91 @@ def test_a_team_role_not_in_the_table_allows_nothing(team_role):
     assert not any(policy.allows(caller, action, TEAM) for action in Action)
 
 
-def test_a_team_key_holds_its_team_role_only():
-    """The shape API keys will use: no organization role, one team."""
-    key = Actor(None, {TEAM: TeamRole.MEMBER}, membership_id=None, key_id=7)
+def key(role: str | None, team_roles=None) -> Actor:
+    return Actor(role, team_roles or {}, None, key_id=7, key_kind=KeyKind.SERVICE)
 
-    assert policy.allows(key, Action.CHANGE_MONITOR, TEAM)
-    assert not policy.allows(key, Action.CHANGE_MONITOR, OTHER_TEAM)
-    assert not policy.allows(key, Action.CHANGE_MONITOR)
-    assert not policy.allows(key, Action.DELETE_MONITOR, TEAM)
+
+def test_a_team_key_holds_its_team_role_only():
+    """No organization role, one team."""
+    erp_key = key(None, {TEAM: TeamRole.MEMBER})
+
+    assert policy.allows(erp_key, Action.CHANGE_MONITOR, TEAM)
+    assert not policy.allows(erp_key, Action.CHANGE_MONITOR, OTHER_TEAM)
+    assert not policy.allows(erp_key, Action.CHANGE_MONITOR)
+    assert not policy.allows(erp_key, Action.DELETE_MONITOR, TEAM)
 
 
 @pytest.mark.parametrize(("membership_id", "key_id"), [(None, None), (1, 7)])
 def test_an_actor_is_one_membership_or_one_key(membership_id, key_id):
     with pytest.raises(ValueError, match="one membership or one key"):
         Actor(MEMBER, {}, membership_id=membership_id, key_id=key_id)
+
+
+@pytest.mark.parametrize(
+    ("key_id", "key_kind"), [(7, None), (None, KeyKind.SERVICE)], ids=["id", "kind"]
+)
+def test_a_key_actor_has_both_its_id_and_its_kind(key_id, key_kind):
+    with pytest.raises(ValueError, match="A key has an id and a kind"):
+        Actor(None, {}, None if key_id else 1, key_id=key_id, key_kind=key_kind)
+
+
+def test_keys_never_and_keys_may_hold_every_action_once():
+    assert policy.KEY_NEVER == KEY_NEVER
+    assert KEY_NEVER | KEYS_MAY == set(Action)
+    assert not KEY_NEVER & KEYS_MAY
+
+
+def test_every_kind_of_key_has_its_rule():
+    assert set(policy.KEY_RULES) == set(KeyKind)
+    limits = {field.name for field in dataclasses.fields(Limits)}
+    for rule in policy.KEY_RULES.values():
+        assert rule.rate_limit in limits
+        assert rule.created_with in rule.never
+        assert rule.never >= KEY_NEVER
+
+
+KEY_ROLES = {
+    "admin key": (ADMIN, {}),
+    "member key": (MEMBER, {}),
+    "lead key in the team": (None, {TEAM: TeamRole.LEAD}),
+    "member key in the team": (None, {TEAM: TeamRole.MEMBER}),
+    "lead key of another team": (None, {OTHER_TEAM: TeamRole.LEAD}),
+}
+KEY_CELLS = [(name, action) for action in Action for name in KEY_ROLES]
+
+
+@pytest.mark.parametrize(
+    ("name", "action"), KEY_CELLS, ids=[f"{n}-{a}" for n, a in KEY_CELLS]
+)
+def test_a_key_may_what_a_person_with_its_roles_may_except_what_keys_never_do(
+    name, action
+):
+    role, team_roles = KEY_ROLES[name]
+    person_like_it = Actor(role, team_roles, membership_id=1)
+
+    for team_id in (TEAM, None):
+        assert policy.allows(key(role, team_roles), action, team_id) is (
+            action not in KEY_NEVER and policy.allows(person_like_it, action, team_id)
+        )
+
+
+@pytest.mark.parametrize("action", sorted(KEY_NEVER))
+def test_what_keys_never_do_is_refused_with_its_own_code_even_to_an_admin_key(
+    action,
+):
+    with pytest.raises(KeyNotAllowed) as refused:
+        policy.require(key(ADMIN), action, TEAM)
+
+    assert (str(refused.value), refused.value.code) == (
+        "An API key cannot do this.",
+        "key_not_allowed",
+    )
+
+
+def test_a_key_refused_by_its_role_gets_role_not_allowed():
+    with pytest.raises(RoleNotAllowed):
+        policy.require(key(MEMBER), Action.CREATE_TEAM)
+    policy.require(key(ADMIN), Action.CREATE_TEAM)
 
 
 def test_require_refuses_with_role_not_allowed_and_allows_silently():

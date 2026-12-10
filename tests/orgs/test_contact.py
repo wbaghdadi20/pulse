@@ -6,10 +6,10 @@ import pytest
 from accounts.models import User
 from monitors import services
 from monitors.models import Monitor
-from orgs.errors import NotAnActiveMember, RoleNotAllowed
+from orgs.errors import KeyNotAllowed, NotAnActiveMember, RoleNotAllowed
 from orgs.members import require_active_member
 from orgs.models import Membership, Organization
-from orgs.policy import Actor
+from orgs.policy import Actor, KeyKind
 from teams.models import TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
@@ -51,7 +51,7 @@ def test_the_contact_is_the_same_in_a_team_or_in_none(alice, team):
 
 
 def test_a_monitor_created_with_a_key_has_no_contact(db):
-    key = Actor(Membership.Role.ADMIN, {}, membership_id=None, key_id=1)
+    key = Actor(Membership.Role.ADMIN, {}, None, key_id=1, key_kind=KeyKind.SERVICE)
 
     assert services.create_monitor(key, {**MONITOR_PAYLOAD}).contact is None
     assert contact_problems() == []
@@ -85,8 +85,12 @@ def test_a_change_of_the_monitor_never_changes_its_contact(alice, acme):
     assert not other.monitors.exists()
 
 
+def key_actor(role: str, team_roles: dict[int, str]) -> Actor:
+    return Actor(role, team_roles, None, key_id=1, key_kind=KeyKind.SERVICE)
+
+
 def test_a_member_role_key_may_not_name_a_contact(alice, acme, team):
-    key = Actor(Membership.Role.MEMBER, {team.pk: TeamRole.MEMBER}, None, key_id=1)
+    key = key_actor(Membership.Role.MEMBER, {team.pk: TeamRole.MEMBER})
 
     with pytest.raises(RoleNotAllowed):
         services.create_monitor(
@@ -95,17 +99,28 @@ def test_a_member_role_key_may_not_name_a_contact(alice, acme, team):
     assert not Monitor.objects.exists()
 
 
-def test_an_admin_role_key_may_name_a_contact(alice):
-    key = Actor(Membership.Role.ADMIN, {}, membership_id=None, key_id=1)
+def test_no_key_names_a_contact_by_id_not_even_an_admin_key(alice):
+    """An id that answers with its member's email would read the member list, which
+    no key does (orgs.policy.KEY_NEVER)."""
+    key = key_actor(Membership.Role.ADMIN, {})
 
-    monitor = services.create_monitor(key, {**MONITOR_PAYLOAD, "contact_id": alice.pk})
+    with pytest.raises(KeyNotAllowed):
+        services.create_monitor(key, {**MONITOR_PAYLOAD, "contact_id": alice.pk})
+    assert not Monitor.objects.exists()
 
-    assert monitor.contact == alice
+
+def test_an_admin_key_names_a_contact_by_email(alice):
+    key = key_actor(Membership.Role.ADMIN, {})
+    monitor = services.create_monitor(key, MONITOR_PAYLOAD)
+
+    services.set_contact(key, monitor, email=alice.user.email)
+
+    assert Monitor.objects.get().contact == alice
     assert contact_problems() == []
 
 
 def test_a_key_naming_nobody_needs_no_right_to_set_the_contact(team):
-    key = Actor(Membership.Role.MEMBER, {team.pk: TeamRole.MEMBER}, None, key_id=1)
+    key = key_actor(Membership.Role.MEMBER, {team.pk: TeamRole.MEMBER})
 
     monitor = services.create_monitor(
         key, {**MONITOR_PAYLOAD, "team_id": team.pk, "contact_id": None}
@@ -116,7 +131,7 @@ def test_a_key_naming_nobody_needs_no_right_to_set_the_contact(team):
 
 def test_a_key_never_steps_down_from_a_monitor_without_a_contact(team):
     """With no membership, a key is nobody's contact: clearing needs SET_CONTACT."""
-    key = Actor(Membership.Role.MEMBER, {team.pk: TeamRole.MEMBER}, None, key_id=1)
+    key = key_actor(Membership.Role.MEMBER, {team.pk: TeamRole.MEMBER})
     monitor = create_monitor(None, team=team)
 
     with pytest.raises(RoleNotAllowed):
