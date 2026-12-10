@@ -246,6 +246,7 @@ the released images, and leave `shop` alone.
 | `make deploy-check` | On a production host, after editing `.env` and before `make up`: Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
 | `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none, and ends with `this version needs a planned stop` when a migration of it cannot run under the version before (_A planned stop_). Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
+| `make releases` | `manage.py schema_releases` in a new `api` container: one line per schema (`public`, the template, every organization) with the release whose `migrate_all` last finished it and its state, `ready` or `migrating` (a run that is going on, or that stopped there). It changes nothing, and ends with an error naming how many are not `ready` at the release that runs (_Running one_) |
 | `make migrate-orgs-back TO=0005` | With every process stopped (`make down` first), `manage.py migrate orgs <TO>` in a one-off `api` container: undoes the migrations of `orgs` after `TO`. Only for going back to before schemas were named after ids (_Troubleshooting_). Undo: `make up` |
 | `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`), and in `acme` one account per kind of role, to try each by hand: `admin@acme.test` (admin), `lead@acme.test` (lead of team `ERP`), `dev@acme.test` (member of `ERP`) and `member@acme.test` (in no team); it prints every password. In `acme` too: the `shop` and `shop deep` monitors, public and in no team, and `flaky` (`http://flaky:8000/`), private, in `ERP`, with `dev@acme.test` as its contact. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
@@ -2966,13 +2967,24 @@ development build under `runserver`.
    new image, one by one, and waits for each to be healthy. Undo: _Rolling back_.
 5. `docker compose -f compose.yaml -f compose.release.yaml images api`: which image
    `api` runs (`-f` names both files, as `make` does). Nothing to undo.
+5. `make releases`: every schema should be `ready` at the new version; it ends
+   with an error naming how many are not. Nothing to undo.
 
 `migrate_all` runs the preflight's checks again before it moves any schema, so a
 skipped preflight changes nothing either: `make up` stops at the same list. A
 `migrate_all` that stops halfway (a lock it waited more than 5 s for, an error)
-prints which schema failed, and `make up` stops before replacing anything: the
-running version keeps serving the schemas migrated so far, which it supports. Fix
-the cause and run `make up` again.
+prints which schema failed, logs it at ERROR (`schema not migrated`, with the
+schema), and `make up` stops before replacing anything: the running version keeps
+serving the schemas migrated so far, which it supports. That schema stays
+`migrating` in `make releases`. Fix the cause and run `make up` again: it applies
+what is left.
+
+Signups go on during a release. A new organization is a copy of the template, and
+Pulse copies one that its own release, or the release after it, finished
+migrating. While the template is being migrated, after a run that stopped in it,
+or when it is more than one release ahead, signups answer 503 and the api logs
+`organization not created` with the reason, until `migrate_all` finishes it
+([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)).
 
 If `make up` fails after migrating because `api`, `worker` or `beat` exited, a
 setting in `.env` is probably out of its bounds: read the message with
@@ -3026,6 +3038,10 @@ The version before runs on the newer schema, so going back is running it again.
    it. Signups keep working: a template a newer release migrated is cloned with
    its records ([ADR 0026](docs/adr/0026-schema-per-tenant.md), amended
    2026-12-10). Undo: `export PULSE_VERSION=<the newer release>`, then `make up`.
+
+`make releases` still names the newer release for every schema after a rollback:
+it records which release migrated a schema, and the previous one migrated
+nothing. So it ends with an error there, as expected.
 
 One release back at a time, newest first: a release's schema is promised to work
 with the release before it, not older ones. Past that, restore a dump from before

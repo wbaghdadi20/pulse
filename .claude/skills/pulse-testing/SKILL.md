@@ -19,7 +19,7 @@ Tests live in `tests/<app>/`; shared fixtures in `tests/conftest.py`.
 ## What every test relies on
 
 - The test database is kept (`--reuse-db`) with `public`, the template, and two committed organizations, `acme` and
-  `globex`. Each xdist worker has its own. After a migration change, run once with `--create-db`.
+  `globex`, each `ready` at the code's release in `public.schema_releases`. Each xdist worker has its own. After a migration change, run once with `--create-db`.
 - Every test that uses the database runs inside acme (autouse `in_tenant`) unless marked
   `@pytest.mark.starts_in_public` (as a worker or `manage.py` would). `with globex:` runs a block in the other one.
 - No real network: the autouse `dns` fixture answers every lookup (`dns["host"] = ["10.0.0.1"]`; `[]` does not
