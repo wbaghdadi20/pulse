@@ -3352,7 +3352,7 @@ image, so the job builds one from its source. Nothing to undo.
 
 GitHub enforces no check: `main` has no branch
 protection, which GitHub offers a private repository only on a paid plan. A pull
-request is merged only when `ci` is green on its head, by the project's rule
+request is merged only when `ci` and `compat` are green on its head, by the project's rule
 ([AGENTS.md](AGENTS.md), _Git and pull requests_), and nothing stops a merge that breaks it.
 
 `.github/workflows/jira.yml` fails a pull request whose description names no Jira
