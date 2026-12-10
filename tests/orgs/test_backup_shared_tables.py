@@ -9,7 +9,7 @@ from django.apps import apps
 from django.conf import settings
 from django.db import models
 
-from accounts.models import AccountEvent, RefreshToken, Session, User
+from accounts.models import AccountEvent, RecoveryProof, RefreshToken, Session, User
 from orgs.models import Invite, Membership, Organization
 
 BACKUP = Path(__file__).resolve().parents[2] / "backup" / "backup.py"
@@ -22,13 +22,19 @@ NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
     Membership: {"id", "role", "user_id", "organization_id"},
 }
 
-# A restored account comes back logged out and without its account events, so that
-# no refresh token from before the dump works again. A restored organization comes
+# A restored account comes back logged out and without its account events or recovery
+# proofs, so that no refresh token or proof from before the dump works again. A restored organization comes
 # back without its invites, so that no invite used or revoked since the dump works
 # again (docs/adr/0029, amended for invites). Undoing the restore deletes the
 # organization and the account with SQL, and the database deletes or empties these
 # rows' references with them.
-LEFT_OUT: set[type[models.Model]] = {Session, RefreshToken, AccountEvent, Invite}
+LEFT_OUT: set[type[models.Model]] = {
+    Session,
+    RefreshToken,
+    AccountEvent,
+    RecoveryProof,
+    Invite,
+}
 
 
 def backup_tool() -> ModuleType:

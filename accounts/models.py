@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import ClassVar
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
@@ -10,6 +10,9 @@ from django.db.models.functions import Lower
 from core.db import FixedCharField
 
 LABEL_MAX_LENGTH = 100
+RECOVERY_PROOF_LIFETIME = timedelta(minutes=15)
+RECOVERY_PROOF_ATTEMPTS = 3
+RECOVERY_PROOF_KEPT = timedelta(days=30)
 
 
 class UserManager(BaseUserManager["User"]):
@@ -121,6 +124,8 @@ class AccountEvent(models.Model):
         REFRESH_REUSED = "refresh_reused"
         REAUTH = "reauth"
         REAUTH_FAILED = "reauth_failed"
+        RECOVERY_ISSUED = "recovery_issued"
+        RECOVERY_LOGIN = "recovery_login"
 
     user = models.ForeignKey(
         User, on_delete=models.DB_CASCADE, related_name="events", db_index=False
@@ -140,3 +145,47 @@ class AccountEvent(models.Model):
 
     def __str__(self) -> str:
         return f"{self.action} of {self.user_id} at {self.at:%Y-%m-%d %H:%M:%S}"
+
+
+class RecoveryProof(models.Model):
+    """Issued by the operator to a person kept out by wrong passwords on their email:
+    with it and their password, a login skips the per-email count (docs/adr/0016)."""
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.DB_CASCADE,
+        related_name="recovery_proofs",
+        db_index=False,
+    )
+    proof_hash = FixedCharField(max_length=64)
+    issued_by = models.CharField(max_length=100)
+    ran_by = models.CharField(max_length=100)
+    created_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    attempts = models.SmallIntegerField(default=0)
+    used_at = models.DateTimeField(null=True, blank=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "recovery_proofs"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["proof_hash"], name="uq_recovery_proof_hash"
+            ),
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=Q(used_at__isnull=True, ended_at__isnull=True),
+                name="uq_recovery_proof_live_per_user",
+            ),
+            models.CheckConstraint(
+                condition=Q(attempts__gte=0, attempts__lte=RECOVERY_PROOF_ATTEMPTS),
+                name="ck_recovery_proof_attempts",
+            ),
+            models.CheckConstraint(
+                condition=Q(used_at__isnull=True) | Q(ended_at__isnull=True),
+                name="ck_recovery_proof_used_or_ended",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"recovery proof {self.pk} of {self.user_id}"
