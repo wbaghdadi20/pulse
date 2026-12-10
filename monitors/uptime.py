@@ -1,7 +1,8 @@
 """Uptime and latency, computed by Postgres. Used by the uptime endpoint and the status page."""
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -19,31 +20,36 @@ from .models import Check, CheckHour, CheckOutcome
 P95 = 0.95
 DOWN = Q(outcome=CheckOutcome.DOWN)
 IN_MAINTENANCE = Q(during_maintenance=True)
+COUNT_OF = "count_of"
 
 
 @dataclass(frozen=True)
 class Totals:
     """What a monitor's checks over some stretch of time add up to. At least one
-    check. `failures` are the down ones; the maintenance counts are among them."""
+    check. `failures` are the down ones; the maintenance counts are among them.
 
-    checks: int
-    failures: int
-    maintenance_checks: int
-    maintenance_failures: int
+    A field with COUNT_OF in its metadata is a count of the checks its Q matches (None:
+    all of them), summed from the CheckHour column of the same name."""
+
+    checks: int = field(metadata={COUNT_OF: None})
+    failures: int = field(metadata={COUNT_OF: DOWN})
+    maintenance_checks: int = field(metadata={COUNT_OF: IN_MAINTENANCE})
+    maintenance_failures: int = field(metadata={COUNT_OF: IN_MAINTENANCE & DOWN})
     p95_latency_ms: float
+
+
+COUNTED_FIELDS: dict[str, Q | None] = {
+    each.name: each.metadata[COUNT_OF]
+    for each in fields(Totals)
+    if COUNT_OF in each.metadata
+}
 
 
 def aggregates() -> dict[str, Aggregate]:
     """Over raw checks. Only outcome, during_maintenance and latency_ms are read: the
     index the query runs on carries them, so Postgres never visits the table
     (count(*), not count(id); a filtered count names a column, never null)."""
-    return {
-        "total": Count("*"),
-        "failed": Count("outcome", filter=DOWN),
-        "maintenance": Count("outcome", filter=IN_MAINTENANCE),
-        "maintenance_failed": Count("outcome", filter=IN_MAINTENANCE & DOWN),
-        "p95": PercentileCont("latency_ms", P95),
-    }
+    return {**_raw_counts(), "p95": PercentileCont("latency_ms", P95)}
 
 
 @dataclass(frozen=True)
@@ -110,23 +116,32 @@ def summarise(totals: Totals | None) -> dict[str, Any]:
     }
 
 
+def _raw_counts() -> dict[str, Aggregate]:
+    return {
+        _read_as(name): Count("*") if which is None else Count("outcome", filter=which)
+        for name, which in COUNTED_FIELDS.items()
+    }
+
+
+def _hour_sums() -> dict[str, Aggregate]:
+    return {_read_as(name): Sum(name) for name in COUNTED_FIELDS}
+
+
+def _read_as(name: str) -> str:
+    # Django refuses an annotation named like a model field, and CheckHour has these.
+    return f"n_{name}"
+
+
+def _counts_in(row: Mapping[str, Any]) -> dict[str, int]:
+    return {name: row[_read_as(name)] for name in COUNTED_FIELDS}
+
+
 def _exact(checks: QuerySet[Check]) -> dict[int, Totals]:
-    over = aggregates()
-    rows = checks.values("monitor_id").annotate(
-        total=over["total"],
-        failed=over["failed"],
-        maintenance=over["maintenance"],
-        maintenance_failed=over["maintenance_failed"],
-        p95=over["p95"],
+    rows: Iterable[Mapping[str, Any]] = checks.values("monitor_id").annotate(
+        **aggregates()
     )
     return {
-        row["monitor_id"]: Totals(
-            row["total"],
-            row["failed"],
-            row["maintenance"],
-            row["maintenance_failed"],
-            row["p95"],
-        )
+        row["monitor_id"]: Totals(**_counts_in(row), p95_latency_ms=row["p95"])
         for row in rows
     }
 
@@ -136,46 +151,22 @@ def _summed(hours: QuerySet[CheckHour], recent: QuerySet[Check]) -> dict[int, To
     counts: defaultdict[int, Counter[str]] = defaultdict(Counter)
     buckets: defaultdict[int, Counter[int]] = defaultdict(Counter)
 
-    for row in hours.values("monitor_id").annotate(
-        total=Sum("checks"),
-        failed=Sum("failures"),
-        maintenance=Sum("maintenance_checks"),
-        maintenance_failed=Sum("maintenance_failures"),
-    ):
-        counts[row["monitor_id"]].update(
-            total=row["total"],
-            failed=row["failed"],
-            maintenance=row["maintenance"],
-            maintenance_failed=row["maintenance_failed"],
-        )
+    for row in hours.values("monitor_id").annotate(**_hour_sums()):
+        counts[row["monitor_id"]].update(_counts_in(row))
     for monitor_id, bucket, count in _bucket_sums(hours):
         buckets[monitor_id][bucket] += count
-    over = aggregates()
     for row in (
         recent.annotate(bucket=RawSQL(latency.BUCKET_SQL, []))
         .values("monitor_id", "bucket")
-        .annotate(
-            total=over["total"],
-            failed=over["failed"],
-            maintenance=over["maintenance"],
-            maintenance_failed=over["maintenance_failed"],
-        )
+        .annotate(**_raw_counts())
     ):
-        counts[row["monitor_id"]].update(
-            total=row["total"],
-            failed=row["failed"],
-            maintenance=row["maintenance"],
-            maintenance_failed=row["maintenance_failed"],
-        )
-        buckets[row["monitor_id"]][row["bucket"]] += row["total"]
+        row_counts = _counts_in(row)
+        counts[row["monitor_id"]].update(row_counts)
+        buckets[row["monitor_id"]][row["bucket"]] += row_counts["checks"]
 
     return {
         monitor_id: Totals(
-            total["total"],
-            total["failed"],
-            total["maintenance"],
-            total["maintenance_failed"],
-            latency.percentile(buckets[monitor_id], P95),
+            **total, p95_latency_ms=latency.percentile(buckets[monitor_id], P95)
         )
         for monitor_id, total in counts.items()
     }
