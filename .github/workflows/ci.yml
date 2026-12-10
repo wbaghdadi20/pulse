@@ -175,6 +175,77 @@ jobs:
           docker logs api || true
           docker logs worker || true
 
+  # The production stack as a host runs it: compose.yaml alone, with an .env made from
+  # .env.production.example (docs/adr/0042). Its secrets are made here for this run
+  # and never printed: no `cat .env`, no `docker compose config`.
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE: docker compose -f compose.yaml
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: A production .env from the template
+        run: |
+          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_WEBHOOK_SECRET|POSTGRES_PASSWORD|PULSE_WEBHOOK_URL|PULSE_VERSION)=' .env.production.example > .env
+          for name in DJANGO_SECRET_KEY PULSE_JWT_SECRET PULSE_WEBHOOK_SECRET POSTGRES_PASSWORD; do
+            echo "$name=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" >> .env
+          done
+          echo "PULSE_WEBHOOK_URL=https://receiver.invalid/webhook" >> .env
+          docker network create pulse-targets
+
+      - name: Only Pulse's services
+        run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat postgres redis worker"
+
+      - name: Starts healthy
+        run: $COMPOSE up -d --build --wait --wait-timeout 300
+
+      - name: Deploy checks
+        run: $COMPOSE exec -T api python manage.py check --deploy --fail-level WARNING
+
+      # The proxy's side, sent by hand: Host, and X-Forwarded-Proto once it ended TLS.
+      - name: HTTPS behind the proxy
+        run: |
+          redirect=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' -H 'Host: pulse.example.com' http://localhost:8100/t/acme/status)
+          test "$redirect" = "301 https://pulse.example.com/t/acme/status"
+          curl --silent --show-error --fail --head -H 'Host: pulse.example.com' -H 'X-Forwarded-Proto: https' http://localhost:8100/health \
+            | tr -d '\r' | grep -ix 'strict-transport-security: max-age=31536000'
+          curl --silent --show-error --fail --output /dev/null http://localhost:8100/health
+          curl --silent --show-error --fail --output /dev/null http://localhost:8100/ready
+
+      # PID 1 goes away under `exec`, which may then exit non-zero: the poll decides.
+      - name: A stopped process comes back
+        run: |
+          for service in worker beat api; do
+            $COMPOSE exec -T "$service" sh -c 'kill -TERM 1' || true
+            container=$($COMPOSE ps --quiet "$service")
+            for attempt in $(seq 1 60); do
+              state=$(docker inspect --format '{{.RestartCount}} {{.State.Health.Status}}' "$container")
+              [ "$state" = "1 healthy" ] && break
+              sleep 2
+            done
+            echo "$service: $state"
+            test "$state" = "1 healthy"
+          done
+
+      # Database 2: neither the queue's (0) nor the cache's (1).
+      - name: Redis keeps its data
+        run: |
+          $COMPOSE exec -T redis redis-cli -n 2 SET ops-check kept
+          sleep 2
+          $COMPOSE kill redis
+          $COMPOSE up -d --wait redis
+          test "$($COMPOSE exec -T redis redis-cli -n 2 GET ops-check)" = kept
+          $COMPOSE down
+          $COMPOSE up -d --wait redis
+          test "$($COMPOSE exec -T redis redis-cli -n 2 GET ops-check)" = kept
+
+      - name: Container logs
+        if: always()
+        run: $COMPOSE logs --no-color
+
   catcher:
     runs-on: ubuntu-latest
     steps:
