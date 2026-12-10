@@ -16,6 +16,7 @@ Most diffs touch 2 to 4 areas; every area still gets its line.
 | `core/throttling.py`, `core/ratelimit.py`, the `ratelimit` cache | 7 |
 | `*/tasks.py`, `orgs/worker.py`, `monitors/locks.py`, `config/celery.py`, cache keys | 8 |
 | Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
+| `core/middleware.py`, `core/deprecation.py` (headers added to answers: `Deprecation`, `Sunset`, `Link`; a log line per use of a deprecated operation or parameter, with the membership id) | 3 (a non-member's 404 stays an unknown slug's, headers included); logs (ids only, never a parameter's value) |
 | `core/docs.py`, CORS headers, the status API, templates | 10 |
 | `requirements*.txt`, Dockerfiles, `compose*.yaml`, `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitleaks.toml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `AGENTS.md`, `CLAUDE.md` | 11 |
 | `backup/`, `docs/RESTORE.md`, the restore targets in `Makefile`, `*/migrations/*`, `migrate_all.py`, preflight | 12 (and 1 for migrations) |

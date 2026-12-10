@@ -460,6 +460,54 @@ With `DJANGO_DEBUG=true` (development), an unknown path, a refused request such 
 a host not allowed, and an unhandled error answer Django's HTML debug pages
 instead of JSON ([ADR 0002](docs/adr/0002-layering.md)).
 
+### Compatibility
+
+What a client may rely on, from one release to the next
+([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)):
+
+- **Within a version line, changes are additive**: new endpoints, new optional
+  request fields, new fields in answers, new error answers for input that was not
+  accepted before. A client ignores fields it does not know; Pulse ignores
+  request fields it does not know. A field's name is its serializer's: renaming a
+  column never renames a field (`source=`).
+- **Breaking** means a new version line (_Releases_, _Which number_): an endpoint,
+  a field or an enum value removed or renamed; a new required request field; a
+  narrower range of accepted values; a changed type, status, error shape,
+  authentication or order of answers; a changed alert webhook payload.
+- **Deprecation comes first, whatever the version.** A deprecated operation is
+  marked `deprecated: true` in the schema, and every answer it gives below 400
+  carries `Deprecation: @<Unix seconds of the day it was deprecated>`
+  ([RFC 9745](https://www.rfc-editor.org/rfc/rfc9745)) and
+  `Link: <notice>; rel="deprecation"`. Once its removal is decided, from how much
+  it is still used, it also carries `Sunset: <HTTP date of its removal>`
+  ([RFC 8594](https://www.rfc-editor.org/rfc/rfc8594)), and the schema
+  `x-sunset`. An error answer carries none of them. It is removed at the earliest
+  in the first release after its sunset, which is at least 90 days and one
+  release after the release that deprecated it; a new version number never
+  shortens that. A deprecated field is marked `deprecated: true` in the schema
+  and named in the release notes; it gets no header, since the headers name an
+  operation.
+
+For a developer: `core.deprecation.deprecated(since=..., link=...)` on the view's
+method, above or below its `extend_schema`, and `sunset=...` once removal is
+decided (one under 90 days after `since` fails at import); for a field,
+`extend_schema_serializer(deprecate_fields=[...])` on its serializer; for a request
+parameter, `OpenApiParameter(deprecated=True)` or `deprecate_fields`, and
+`core.deprecation.deprecated_parameters("<name>")` on the view's method; a line in
+the release notes' _Deprecated_ section either way; then `make openapi`.
+
+Each use is logged at INFO, `deprecated operation used` or
+`deprecated parameter used`, with the route, the method, the caller's membership
+id and the parameter; the organization is on every line. Their count over a
+release decides the sunset. A deprecated field in an answer cannot be counted: Pulse cannot tell whether a
+client reads it.
+
+CI compares `docs/openapi.yaml` with the last release's (`oasdiff breaking`) and
+fails a breaking change unless the version went up as _Which number_ says; and it
+fails an operation removed before its sunset, or never deprecated, whatever the
+version (`.github/compat_removals.py`). The webhook payload is not in the schema:
+review alone checks it.
+
 ### API documentation
 
 Pulse describes its own API, generated from the code
@@ -2897,6 +2945,11 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
 3. If the job `version` fails with `The tag v0.2.0 is not v0.1.0, ...`, step 1
    was skipped. Nothing was published, because `publish` waits for it: delete
    the tag (undo of step 2), do step 1, then step 2 again.
+4. Write its notes on the release's page on GitHub (_Releases_, the tag, _Edit_).
+   They always have a _Deprecated_ section, `None.` when empty: each operation,
+   field or request parameter deprecated in this release, with what replaces it;
+   each one given a sunset, with its date; each one removed. A planned stop, and
+   anything clients must do, come first. Undo: edit them again.
 
 Tag `main`, after the pull request is merged. "Rebase and merge" gives the
 commits new hashes, so a tag made on the branch names commits that never reach

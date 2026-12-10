@@ -189,7 +189,9 @@ others is read. `tests/monitors/test_status_page.py`.
 nothing to read: each organization's monitors are in its own Postgres schema, and
 a request under `/t/<slug>/` runs in that schema only. A valid token that is not
 a member of the organization gets 404 before any monitor is looked up, the same
-as an unknown slug. Inside one organization the filter above is by the caller's
+as an unknown slug, headers included: the `Deprecation`, `Sunset` and `Link`
+headers of a deprecated operation go on answers below 400 only
+(`tests/core/test_deprecation.py`). Inside one organization the filter above is by the caller's
 membership (`assignee_id`) instead of `owner_id`, and names are unique in the
 organization: a 409 tells a member that a colleague uses a name, and nothing
 outside it. `tests/orgs/test_tenancy.py`, `tests/monitors/test_monitors_of_another_team.py`,
