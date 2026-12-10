@@ -156,6 +156,19 @@ info:
     `-`, and Pulse keeps it; anything else, or none, gets a new random id. Quote it
     when you report a problem.
 
+    ## Compatibility
+
+    Within a version line changes are additive: new endpoints, new optional request
+    fields, new response fields. Ignore response fields you do not know. Anything
+    else, such as a removed or renamed field or a new required one, comes with a new
+    version line: a new minor version below 1.0, a new major version from 1.0 on.
+    Nothing is removed without notice first, whatever the version: an operation to be
+    removed is marked `deprecated` here, and its successful answers carry
+    `Deprecation` (RFC 9745) and `Link: <...>; rel="deprecation"`. Once its removal
+    date is decided, at least 90 days and one release after the deprecation, it is in
+    `x-sunset` and in a `Sunset` header (RFC 8594). The README, _API_,
+    _Compatibility_, has the whole promise.
+
     ## Not described here
 
     - `/t/<slug>/status/live`: the status page as HTML, for a browser.
