@@ -2,8 +2,8 @@
 name: pulse-data
 description: How Pulse writes rows safely and changes its schema - insert-and-map with named constraints, savepoints, the lock order and lock strengths, deferred foreign keys, bounded lock waits, raw deletes, query shapes on the large tables, and writing, testing and undoing a migration across public, the template and every organization, with a script that checks migrations. Use when a change writes rows, takes a row lock, adds a constraint, index or migration, or queries checks or check hours ("add a migration", "race", "deadlock", "select_for_update", "row lock", "lock timeout", "IntegrityError", "slow query"). Not for Redis locks (pulse-celery), which schema a model lives in (pulse-tenancy), or race-test fixtures (pulse-testing).
 metadata:
-  sources: [core/db.py, core/migration_operations.py, orgs/members.py, orgs/preflight.py, orgs/management/commands/migrate_all.py, monitors/services.py, monitors/incident_rules.py, monitors/uptime.py, monitors/retention.py, teams/services.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0011-keyset-pagination.md, docs/adr/0012-latest-check-without-n-plus-one.md, docs/adr/0022-uptime-covering-index.md, docs/adr/0024-check-retention.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0040-invites-without-email.md]
-  verified-at: 8d87a460e66bf6d0e37c76e7c4ec8b4df447dd2f
+  sources: [core/db.py, core/migration_operations.py, orgs/members.py, orgs/preflight.py, orgs/releases.py, orgs/management/commands/migrate_all.py, monitors/services.py, monitors/incident_rules.py, monitors/uptime.py, monitors/retention.py, teams/services.py, .claude/skills/pulse-data/scripts/check-migrations.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0011-keyset-pagination.md, docs/adr/0012-latest-check-without-n-plus-one.md, docs/adr/0022-uptime-covering-index.md, docs/adr/0024-check-retention.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0040-invites-without-email.md, docs/adr/0041-releases-that-stay-compatible.md]
+  verified-at: a8c8dbe0d814d72860ac65f532d34282c3145758
 ---
 
 # Data in Pulse
@@ -16,12 +16,15 @@ writes, opens its own `transaction.atomic()`.
 ```bash
 python3 .claude/skills/pulse-data/scripts/check-migrations.py              # migrations changed against origin/main
 python3 .claude/skills/pulse-data/scripts/check-migrations.py <migration files>
-python3 .claude/skills/pulse-data/scripts/check-migrations.py --all        # every migration of the root apps, as CI
+python3 .claude/skills/pulse-data/scripts/check-migrations.py --since <tag> # those the release <tag> lacks, as CI's compat job
+python3 .claude/skills/pulse-data/scripts/check-migrations.py --all        # every migration of the root apps, as CI's ci job
 ```
 
 Run from the repository root. Exit 1 on a problem: a model imported instead of `apps.get_model`, a `RunPython` or
 `RunSQL` without a reverse, a concurrent index without `atomic = False` or from `django.contrib.postgres`, a plain
-index on `checks` or `check_hours`, a foreign key from a tenant app to a shared one with its constraint. It also
+index on `checks` or `check_hours`, a foreign key from a tenant app to a shared one with its constraint; and,
+except with `--all`, an operation the previous release cannot run on (a drop, a rename, a removed `uq_` constraint,
+a `NOT NULL` column without `db_default`) without `# contract:` on its line or the line above. It also
 lists what review must judge (stored rows against a new constraint, a refusal without its preflight check). CI runs
 `--all` ("Migration rules (script)"), which prints one line per problem and no reminders. Two migrations released
 before their rule existed are listed in the script's `RELEASED_BEFORE_THE_RULE` and print as `known`: never edit an
@@ -54,6 +57,10 @@ applied migration, and never add to that list to make a new migration pass.
 8. **Raw SQL**: values as `%s` parameters, names through `psycopg.sql.Identifier`. An ORM subquery is inlined only with
    its own params from `query.sql_with_params()` (`monitors/uptime.py`).
 9. **Races are proven on two real connections**, never mocked: `pulse-testing` recipes, "A race".
+10. **Every migration works with the previous release** (ADR 0041): releases migrate first while the previous code
+    serves, and a rollback is the previous image. Expand, then contract across two releases; `db_default`, never a
+    plain `default=`, on a new `NOT NULL` column; no table rewrite under live traffic. One that cannot be split is a
+    planned stop (`PLANNED_STOPS`). The how: `references/migrations.md`, "Writing one". CI's release drill proves it.
 
 ## References
 

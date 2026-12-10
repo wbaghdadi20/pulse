@@ -422,10 +422,13 @@ rollback until someone unapplied the template's newer migrations by hand.
 | Keep rule 3 | No change to the clone | Signups answer 503 through every release; a rollback is not just the previous image |
 | **Refuse only a template behind; copy the template's migration records the clone lacks (chosen)** | Signups work during a release and after a rollback | One `INSERT ... SELECT` in the clone's transaction; relies on ADR 0041's rule that the newer schema works with this code |
 
-Rule 3 now reads: **clone only a template that is not behind the code, and never
-one being migrated.** `check_template` refuses when a tenant migration on disk is
-not applied in the template (the clone would record it without its tables). A
-template ahead is cloned; `orgs.template.copy_migration_records` then inserts into
+Rule 3 now reads: **clone only a template that is not behind the code, at most one
+release ahead of it, and never one being migrated or left half migrated.**
+`check_template` refuses when a tenant migration on disk is not applied in the
+template (the clone would record it without its tables), and when the template's
+row in `public.schema_releases` is missing, `migrating`, or names neither this
+code's release nor, as the one before it, this code's release (ADR 0041, "The
+template's window"). A template within that window is cloned; `orgs.template.copy_migration_records` then inserts into
 the clone's `django_migrations` every record of the template it lacks, in the same
 transaction and under the same locks, so the newer release's `migrate_all` applies
 nothing to it. `NODATA` still copies no row of any other table. Safe because every

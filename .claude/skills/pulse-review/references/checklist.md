@@ -66,6 +66,9 @@ list disagree, the code and its ADR win, and the disagreement goes in the review
 - Run `python3 .claude/skills/pulse-data/scripts/check-migrations.py`; judge each "check" line it prints.
 - Data a migration writes is also right in the template.
 - `migrate_all` gives up after 5 s on a lock: no table rewrite of `checks`, no long `ALTER` on a hot table.
+- A migration works with the previous release (ADR 0041): expand now, contract a release later with `# contract:`;
+  `db_default`, not `default=`; or it is registered in `PLANNED_STOPS` and the release notes say so. A task's name and
+  arguments stay accepted for one release.
 - A refusal's preflight names the organization by slug and the monitor by id, never by URL.
 - `make migrate-orgs-back` still works; README "Releases" has the way back for what cannot simply be unapplied.
 

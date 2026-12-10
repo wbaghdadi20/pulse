@@ -45,6 +45,11 @@ holds the how.
 | A new tenant route or method without its route tests | The list in `pulse-django`, "Add or change an endpoint", step 6 | `test_every_route.py`, `test_route_actions.py`, `tests/core/test_openapi.py` fail, naming it | ADR 0036; `pulse-django` |
 | `transaction=True` tests | Use the `committed` fixture; the transactional cleanup empties the shared tables | Review | `pulse-testing` |
 | Literal schema names in tests (`org_17`) | `schema_of("acme")` or `acme.schema_name`: ids differ per database | Flaky under xdist | `tests/conftest.py` |
+| `AddField` with `default=` only on a `NOT NULL` column | Django drops the database default, so the previous release's INSERT fails while it serves the new schema: `db_default` or `null=True` | `check-migrations.py` (CI `compat`), the release drill | ADR 0041; `pulse-data` |
+| A drop or rename in one release | Expand, then contract across two releases, or `# contract:` with the reason; a planned stop when it cannot be split | `check-migrations.py --since`, the release drill | ADR 0041; `pulse-data` |
+| Expecting a template ahead of the code to refuse signups | One release ahead and `ready` is cloned, with its migration records (`copy_migration_records`); behind, `migrating` or two releases ahead refuses | `tests/orgs/test_organizations.py` | ADR 0026 amended 2026-12-10; `pulse-tenancy` |
+| Renaming a column renames the API field | Keep the field's name with `source=`: the serializer is the contract | oasdiff in CI's `compat` job | ADR 0041; `pulse-django` |
+| Deprecation headers on an error | `core.deprecation.deprecated` headers go on answers below 400 only: a non-member's 404 must stay an unknown slug's | `tests/core/test_deprecation.py` | ADR 0041 |
 | Squashing tenant migrations | Don't: `check_template` ignores `replaces` and refuses every signup | Review | ADR 0026 |
 | Changing a slug or public id; naming a schema from the slug | Both are immutable (`Organization.save` refuses); the schema is `org_<id>` | Tests | ADR 0033 |
 | SQL identifiers built with f-strings | `psycopg.sql.Identifier` (`orgs.template._compose`); values as `%s` parameters | Review (`check-tenant-boundaries.py --changed <base> <sha>` lists every raw-SQL call site; `pulse-tenancy`) | SECURITY.md 6 |

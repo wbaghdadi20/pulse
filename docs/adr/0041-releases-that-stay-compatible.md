@@ -1,12 +1,16 @@
-# 41. Releases that stay compatible: migrate first, expand then contract, an API that only grows
+# 41. Releases that stay compatible: the database one release back, the API with notice
 
-- Status: accepted and built, 2026-12-10. The owner decided the version line (stay
-  below 1.0 until Pulse is released or handed over), the notice (at least 90 days
-  and one release) and the planned stop as the announced fallback; the rest are
-  engineering choices, each with its options below.
-- Amends: [ADR 0026](0026-schema-per-tenant.md) (rule 3, a template ahead of the
-  code is cloned), [ADR 0020](0020-ci-and-releases.md) (the `compat` job),
-  [ADR 0028](0028-api-documentation.md) (versioned URLs).
+- Status: accepted and built, 2026-12-10. One policy in two parts with windows of
+  their own: (A) the database, where every migration works with the previous
+  release; (B) the public API, where a change follows a deprecation policy. The
+  owner decided the windows (one release back for the database; at least 90 days
+  and one release of notice for the API, removal decided from measured use), the
+  version line (below 1.0 until Pulse is released or handed over), the planned stop
+  as the announced fallback, and the template's window; the rest are engineering
+  choices, each with its options below.
+- Amends: [ADR 0026](0026-schema-per-tenant.md) (rule 3: a template up to one
+  release ahead of the code is cloned), [ADR 0020](0020-ci-and-releases.md) (the
+  `compat` job), [ADR 0028](0028-api-documentation.md) (versioned URLs).
 
 ## Context
 
@@ -21,16 +25,17 @@ change. Two things broke them on every release:
 - **No promise about the API.** Paths carry no version, nothing said what may change
   between releases, and nothing could tell a client that an operation was going.
 
-Migrating first raises one more problem, found while planning: a clone of the
-template records the code's migrations from disk, so old code refused a template
-that a newer release had migrated (ADR 0026, rule 3). Every signup during a release
-would answer 503, and every signup after a rollback, until the template was taken
-back by hand.
+Migrating first raises one more problem: a clone of the template records the code's
+migrations from disk, so old code refused a template that a newer release had
+migrated (ADR 0026, rule 3). Every signup during a release would answer 503, and
+every signup after a rollback, until the template was taken back by hand.
 
 The only release, v0.1.0, has no organizations; `migrate_all` refuses its database.
 The first release anything can be compatible with is v0.2.0, not tagged yet.
 
-## Options: the order of a release
+## A. The database
+
+### Options: the order of a release
 
 | Option | Gives | Costs |
 |---|---|---|
@@ -38,15 +43,37 @@ The first release anything can be compatible with is v0.2.0, not tagged yet.
 | A planned stop on every release | Any migration is allowed | Minutes without checks, API or status pages for every client, every release |
 | **Migrate first, while the previous release serves; then roll the code (chosen)** | Nothing answers 500, no check is lost; a rollback is the previous image | Every migration must work with the previous release's code: removing or renaming takes two releases |
 
-## Options: how compatibility is proven
+### Options: how compatibility is proven
 
 | Option | Gives | Costs |
 |---|---|---|
 | The previous tag's whole test suite against the new schema | The most code paths | pytest-django builds its own database from the old code's migrations; the migration tests roll schemas back; the schema tests compare exact names. Mostly false failures, and a venv per tag |
-| **A release drill with the real images (chosen)** | The production order itself: the previous image seeds and serves, the new `migrate_all` runs under it, the old code answers again, the new code replaces it, the previous image comes back and its `migrate_all` must apply nothing | Covers what its smoke calls (signup, login, teams, monitors, check now, uptime, status page, a scheduled check); about 2 to 4 minutes in a parallel job |
+| **A release drill with the real images (chosen)** | The production order itself: the previous image seeds and serves, the new `migrate_all` runs under it, the old code answers again, the new code replaces it and writes, the previous image comes back, its `migrate_all` applies nothing, and it reads what the new code wrote (a monitor, an organization with its monitor) | Covers what its smoke calls (signup, login, teams, monitors, check now, uptime, status page, a scheduled check); 2 to 4 minutes in a parallel job |
 | **A static rule on new migrations (chosen, with the drill)** | Fails an unmarked drop, rename, `uq_` constraint removal or `NOT NULL` column without a database default, before anything runs, and points at the rule | Judges operations, not what the old code reads: the drill decides |
 
-## Options: the signal for a migration that cannot be split
+The smoke uses only the operations of the floor release (v0.2.0). That release has
+no smoke of its own, so the commit's smoke, kept to those operations, stands in for
+"the previous release's smoke"; it grows when the floor moves.
+
+### Options: the template's window
+
+| Option | Gives | Costs |
+|---|---|---|
+| Keep ADR 0026 rule 3 (exactly the code's migrations) | No change | Signups answer 503 through every release and after every rollback |
+| Accept any template not behind the code | Simple | A template two releases ahead, or half migrated by a run that died, is cloned: the clone holds tables the code may not run on, or misses some |
+| **At most one release ahead, and never half migrated (chosen)** | Signups work during a release and after a one-release rollback; a run that died, or a template two releases ahead, refuses signups (503, logged) until `migrate_all` finishes | A small public table, `schema_releases`, written by `migrate_all` |
+
+`schema_releases` holds, per schema (public, the template, every organization):
+`release`, the `info.version` of the code whose `migrate_all` last finished it;
+`previous_release`, the release it held before that run (kept when a run does not
+change the release); and `state`, `migrating` (written and committed before the
+schema is migrated) or `ready` (written only after it fully succeeded). A run that
+dies leaves `migrating`. Code at release V clones the template only when it is
+`ready` and V is its `release` or its `previous_release`. A clone's row copies the
+template's. `django_migrations` stays each schema's record of what is applied; the
+table is only the window.
+
+### Options: the signal for a migration that cannot be split
 
 | Option | Gives | Costs |
 |---|---|---|
@@ -54,90 +81,124 @@ The first release anything can be compatible with is v0.2.0, not tagged yet.
 | An attribute on the Migration class | Local to the migration | Nothing else in Pulse reads migration attributes; `migrate_all` would have to load every migration |
 | Release notes only | Nothing to build | Nothing enforces it: an operator who skips the notes runs it under live traffic |
 
-## Options: API versioning
+### Decision
 
-| Option | Gives | Costs |
-|---|---|---|
-| A path prefix (`/v1/`) | A break can run beside the old shape | Two of every route, test and schema from the first break on; every client URL changes once now |
-| A header or media-type version | Same, without new URLs | The same doubling, and harder to see in logs and docs |
-| **No version in the request; additive changes within a version line, deprecation before removal (chosen)** | One API, one schema; clients change only when something they use is removed, with notice | A break needs a new version line and notice; a client that cannot move before a sunset is not served |
-
-## Options: the breaking-change check
-
-| Option | Gives | Costs |
-|---|---|---|
-| **oasdiff (chosen)** | Reads OpenAPI 3.0; knows `deprecated` and `x-sunset` (a removal before the sunset fails); one static binary, pinned and checked by SHA-256 | Sees only the schema: statuses' meaning, the order of answers and the webhook payload stay with review |
-| openapi-diff | Similar rules | A JVM in CI |
-| A script of our own | Exactly Pulse's rules | Reimplements oasdiff's, and keeps them up to date |
-
-## Options: the deprecation signal
-
-| Option | Gives | Costs |
-|---|---|---|
-| **`Deprecation` (RFC 9745) and `Sunset` (RFC 8594) headers with a `Link` to the notice, and `deprecated` in the schema (chosen)** | Standard; a script or a gateway can watch for them; the schema shows it in `/docs` | Headers name an operation, not a field: a deprecated field is marked in the schema and the release notes only |
-| A field in every body | Visible in any client | Changes every answer's shape |
-| Docs only | Nothing to build | Scripts never read docs |
-
-## Decision
-
-**Database.** A release migrates first and rolls the code after: `make preflight`,
-then `make up` (`migrate_all` in a one-off container of the new image while the
-previous one serves, then `up -d --wait`). Every migration follows these rules from
-v0.2.0 on:
+A release migrates first and rolls the code after: `make preflight`, then `make up`
+(`migrate_all` in a one-off container of the new image while the previous one
+serves, then `up -d --wait`). The supported rollback window is one release (N-1):
+the previous release's image runs on the newer schema. From v0.2.0 on:
 
 1. **Expand, then contract.** A release's migrations work with the previous
    release's code: they add tables, nullable columns, columns with a constant
    `db_default` (Django drops a plain `default=` from the database, so the old
    code's INSERT would fail), indexes (concurrently on `checks` and `check_hours`),
-   and constraints the previous release's validation already enforces. Removing or
-   renaming takes two releases: release N stops reading the column and drops it
-   from the model state only (`SeparateDatabaseAndState`, its `state_operations`,
-   after making it nullable or giving it a `db_default` if it is `NOT NULL`);
-   release N+1 drops it, marked `# contract:`. A rename is add, copy, then drop the
-   old one, across two releases.
-2. **No table rewrite while the old code serves.** A volatile default, a type change
+   and constraints the previous release's validation already enforces.
+2. **Destructive steps only in the contract phase.** A drop, a rename, or `NOT NULL`
+   on existing data ships at least one release after the code stopped using the
+   column. Release N stops reading it and drops it from the model state only
+   (`SeparateDatabaseAndState`, its `state_operations`, after making it nullable or
+   giving it a `db_default` if it is `NOT NULL`); release N+1 or later drops it,
+   marked `# contract:`. A rename is add, copy, then drop the old one.
+3. **No table rewrite while the old code serves.** A volatile default, a type change
    or a repair under `LOCK TABLE` on a large table is a planned stop, or a batched
    backfill over releases (ADR 0003, amended 2026-11-24).
-3. **The planned stop, the announced fallback.** A migration that cannot be split is
+4. **The planned stop, the announced fallback.** A migration that cannot be split is
    registered in `migrate_all.PLANNED_STOPS` with its reason. The preflight fails,
    naming it; `migrate_all` refuses while another client is connected, then prints
    `Planned stop: <migration>: <reason>` and migrates. Clients are told first.
-4. **Marking.** Each contracting operation in a new migration carries
+5. **Marking.** Each contracting operation in a new migration carries
    `# contract: <why the previous release no longer needs it>` on its line or the
    line above; `check-migrations.py` fails one without it.
-5. **Celery messages.** During the roll, the new worker runs tasks the old beat
+6. **Celery messages.** During the roll, the new worker runs tasks the old beat
    queued, and after a rollback the reverse: a task's name and arguments stay
    accepted for one release (new arguments optional, a removed task kept as a stub
    for a release). Review only.
-6. **Releases come from `main` only** (ADR 0020).
-7. **A rollback is the previous image.** Its `migrate_all` applies nothing; one
-   release back at a time.
-
-A template ahead of the code is cloned, and the clone gets the template's migration
-records (ADR 0026, amended 2026-12-10), so signups work during a release and after
-a rollback.
+7. **Releases come from `main` only** (ADR 0020).
+8. **A rollback is the previous image.** Its `migrate_all` applies nothing.
+9. **Failures are visible and repairable.** `migrate_all` logs one structured ERROR
+   (`schema not migrated`, with the schema) for the schema that failed, exits
+   non-zero, and leaves that schema `migrating`. Run again, it applies what is left
+   and finishes every schema (`tests/orgs/test_schema_releases.py`).
+   `make releases` (`manage.py schema_releases`) lists every schema's release and
+   state, changes nothing, and exits non-zero naming each schema not ready at the
+   release that runs. `/ready` keeps its meaning (Postgres and Redis answer);
+   metrics and paging on a failed migration come with BGERP-12318 and are not
+   built here.
 
 **Proof.** CI's `compat` job compares every commit with the newest `vX.Y.Z` tag it
-contains, other than its own, at or above v0.2.0: `oasdiff breaking` on the schema,
-`check-migrations.py --since <tag>` on new migrations, and the release drill
-(`.github/compat_drill.sh` with `.github/compat_smoke.py`). With a planned stop due,
-the drill stops the previous release before migrating and warns. Until v0.2.0 is
-tagged the job says there is nothing to compare, and passes.
+contains, other than its own, at or above v0.2.0: `check-migrations.py --since
+<tag>` on new migrations, and the release drill (`.github/compat_drill.sh` with
+`.github/compat_smoke.py`). With a planned stop due, the drill stops the previous
+release before migrating and warns. Until v0.2.0 is tagged the job says there is
+nothing to compare, and passes.
 
-**API.** Within a version line the API only grows: new endpoints, new optional
-request fields, new response fields, new error answers for new input; clients
-ignore fields they do not know. Breaking (a new version line): removing or renaming
-an endpoint, field or enum value; a new required request field; a narrower range; a
-changed type, status, error shape, authentication or order of answers; a changed
-alert webhook payload. Pulse stays below 1.0 until it is released or handed over:
-until then a break needs a new minor (0.2 to 0.3), from 1.0.0 on a new major; CI
-lets oasdiff's errors through only then. A deprecated operation is marked with
-`core.deprecation.deprecated(since=..., sunset=..., link=...)`: `deprecated: true`
-and `x-sunset` in the schema, and on its answers below 400 `Deprecation: @<seconds>`,
-`Sunset: <HTTP date>` and `Link: <link>; rel="deprecation"`. Never on an error, so a
-non-member's 404 stays an unknown slug's, headers included. The sunset is at least
-90 days and one release after the deprecating release; removal comes at the earliest
-in the first release after it. No `/v1/` prefix.
+## B. The public API
+
+### Options: versioning
+
+| Option | Gives | Costs |
+|---|---|---|
+| A path prefix (`/v1/`) | A break can run beside the old shape | Two of every route, test and schema from the first break on; every client URL changes once now |
+| A header or media-type version | Same, without new URLs | The same doubling, and harder to see in logs and docs |
+| **No version in the request; additive changes, deprecation before removal (chosen)** | One API, one schema; clients change only when something they use is removed, with notice | A client that cannot move before a sunset is not served |
+
+### Options: the breaking-change check
+
+| Option | Gives | Costs |
+|---|---|---|
+| **oasdiff (chosen), with a small check of our own on removals** | oasdiff reads OpenAPI 3.0, knows `deprecated` and `x-sunset`, and is one static binary, pinned and checked by SHA-256. It lets a deprecated operation without a sunset be removed, so `.github/compat_removals.py` fails any operation removed without a past `x-sunset` | Both see only the schema: the meaning of statuses, the order of answers and the webhook payload stay with review |
+| openapi-diff | Similar rules | A JVM in CI |
+| A script of our own for everything | Exactly Pulse's rules | Reimplements oasdiff's, and keeps them up to date |
+
+### Options: the deprecation signal
+
+| Option | Gives | Costs |
+|---|---|---|
+| **`Deprecation` (RFC 9745) and a `Link` to the notice, `Sunset` (RFC 8594) once removal is decided, and `deprecated` in the schema (chosen)** | Standard; a script or a gateway can watch for them; `/docs` shows it | Headers name an operation, not a field: a deprecated field is marked in the schema and the release notes only |
+| A field in every body | Visible in any client | Changes every answer's shape |
+| Docs only | Nothing to build | Scripts never read docs |
+
+### Decision
+
+1. **The serializers are the contract.** An API field's name is its serializer
+   field's, never its column's: a database rename keeps the API name with `source=`.
+   oasdiff fails a renamed field like any other removal.
+2. **Additive within a version line.** New endpoints, new optional request fields,
+   new response fields, new error answers for new input; clients ignore fields they
+   do not know. Breaking: removing or renaming an endpoint, field or enum value; a
+   new required request field; a narrower range; a changed type, status, error
+   shape, authentication or order of answers; a changed alert webhook payload.
+3. **Deprecation is a minimum, not a date.** At least 90 days and one release
+   between the release that deprecates and the one that removes; removal is
+   decided from measured use, never automatic. A deprecated operation is marked with
+   `core.deprecation.deprecated(since=..., link=...)`: `deprecated: true` in the
+   schema and, on its answers below 400, `Deprecation: @<seconds>` and
+   `Link: <link>; rel="deprecation"`. Once removal is decided, `sunset=` (at least
+   90 days after `since`) adds `x-sunset` and `Sunset: <HTTP date>`, and a release
+   ships with it before the removal. Never on an error, so a non-member's 404 stays
+   an unknown slug's, headers included.
+4. **Measured cheaply.** Each use of a deprecated operation, and of a request
+   parameter marked with `core.deprecation.deprecated_parameters(...)`, logs one
+   INFO line (`deprecated operation used` or `deprecated parameter used`) with the
+   route, the method, the caller's membership id (an API key's id once keys exist)
+   and the parameter; the organization is on every line already. A deprecated
+   response field cannot be measured (a client reads it or not, Pulse cannot
+   tell): its removal is decided on the notice alone.
+5. **Communicated three ways.** The headers, the schema's `deprecated` flag and
+   `x-sunset`, and a "Deprecated" section in every release's notes (README,
+   Releases, Cutting one), empty or not.
+6. **The version line.** Pulse stays below 1.0 until it is released or handed over;
+   1.0.0 comes then. Below 1.0 a break takes a new minor (0.2 to 0.3), from 1.0 a new
+   major, and CI lets oasdiff's errors through only then. From the first client API
+   key on, the deprecation policy holds whatever the number: a version bump signals
+   a break, it never replaces the notice. `compat_removals.py` runs whatever the
+   version.
+7. **No `/v1/` prefix.**
+
+## Not built (over-engineering at this stage)
+
+Per-migration compatibility manifests, automatic rollback orchestration, online
+schema-change tools, blue/green deployment, a contract-testing framework.
 
 ## Consequences
 
@@ -145,14 +206,15 @@ in the first release after it. No `/v1/` prefix.
   half waits for the first to be released: the drill fails a contract merged
   before its expand shipped.
 - CI takes 2 to 4 minutes more, in parallel with `ci`, once a baseline exists. The
-  drill measured 1 min 51 s on a laptop through Docker Desktop.
+  drill measured 161 s on a laptop through Docker Desktop (seed 10 s, old code on
+  the new schema 28 s, new code 60 s, rolled back 61 s).
 - The `compat` job and the release's `ci` job have `packages: read`.
+- `schema_releases` is a new public table (`orgs.0009`, additive: the previous
+  release ignores it). Each run writes two statements per schema.
 - The planned stop's check sees only processes holding a connection; `make down` is
   the real guard (ARCHITECTURE.md, known limits).
 - The webhook payload is promised but not checked: it is not in the OpenAPI schema.
   Follow-up: a JSON schema of the payload, diffed against the last release in CI.
-- The drill calls only what the floor release (v0.2.0) has; it grows when the floor
-  moves.
 - The README's per-version rollback recipes are gone: they covered steps between
   commits of `main`, never between releases. ADRs 0034, 0037 and 0038 keep their
   reasoning, and git their text.
@@ -165,11 +227,15 @@ in the first release after it. No `/v1/` prefix.
   (ADR 0026 measured 3.1 s per 100 organizations with nothing to apply): a
   migration then holds locks long enough to matter; batch it across releases.
 - More than one planned stop in a quarter: the expand/contract rules are not
-  working, or a migration tool that rewrites online is needed.
+  working, or an online schema-change tool is needed.
 - A client needs an old shape past its sunset: versioned URLs, one schema per
   version (ADR 0028's signal too).
-- More than one api replica, or a move to Kubernetes: rule 1 holds as it is, with
+- More than one api replica, or a move to Kubernetes: rule A1 holds as it is, with
   `migrate_all` as a pre-upgrade job; the drill should then run the replicas mixed.
+- A rollback further than one release is needed: a restore is the answer today
+  (docs/RESTORE.md).
+- BGERP-12318 brings metrics and paging: a failed `migrate_all` (its ERROR line, a
+  schema left `migrating`) pages.
 - The registry moves (the image's name is `ghcr.io/<repository>`): the drill pulls
   from where `release.yml` publishes.
 - oasdiff blocks a change the team judges compatible more than once a month:

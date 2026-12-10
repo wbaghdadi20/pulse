@@ -35,6 +35,9 @@ that schema. Called directly (in a test or a service), a task runs in place. No 
 8. **Tests**, the one list of what a task needs (how to write each: `pulse-testing` recipes, "A task"): the count in
    `tests/orgs/test_task_schemas.py::test_every_task_is_checked` bumped for a `monitors.` task; where and from which
    schema it is queued; a run as the worker in globex that changes only globex.
+9. **Messages cross releases** (ADR 0041): during a release the new worker runs what the old beat queued, and after a
+   rollback the old worker runs the new ones. A task's name and arguments stay accepted for one release: a new
+   argument is optional, a renamed or removed task stays as a stub that does the same for one release. Review only.
 
 ## Add a periodic job
 

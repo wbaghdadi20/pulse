@@ -5,11 +5,39 @@
 `make migrate` runs `manage.py migrate_all` in the `api` container (in a second checkout, run that command on the
 host: `pulse-testing` running.md). In order: refuse a database from before organizations; set a 5 s `lock_timeout` on
 every connection; preflight (each `Check` in `PREFLIGHT_CHECKS` in every organization where its migration is not
-applied yet: any refusal stops everything before a schema moves); public (`--shared`); the template, under its
-advisory lock; then every organization, oldest first. It stops at the first schema that fails, naming it.
-`make preflight` runs only the preflight: run it with the new image before starting it.
+applied yet: any refusal stops everything before a schema moves); planned stops (each `PlannedStop` in
+`PLANNED_STOPS` not applied yet where its app has tables: the preflight alone fails naming them, and `migrate_all`
+refuses while another client is connected); public (`--shared`); the template, under its advisory lock; then every
+organization, oldest first. Each schema's row in `public.schema_releases` (`orgs/releases.py`) is set `migrating`
+before it moves and `ready` at this release after; it stops at the first schema that fails, naming it, logging
+`schema not migrated` at ERROR and leaving that row `migrating` (so a failed template refuses signups); a rerun
+applies what is left. `make releases` lists the rows and fails on any not `ready` here. `make preflight` runs only the
+preflight: run it with the new image before starting it. A release runs `migrate_all` with the new image while the
+previous release still serves, then replaces the code (ADR 0041).
 
 ## Writing one
+
+**The previous release runs on it** (ADR 0041). Between `migrate_all` and the new code starting, and after a
+rollback, the previous release's api, worker and beat use the new schema:
+
+- **Add** tables, nullable columns, columns with a constant `db_default` (Postgres adds those without a rewrite;
+  Django drops a plain `default=` from the database, so the old code's INSERT fails on `NOT NULL`), indexes, and
+  constraints the previous release's validation already enforces.
+- **Remove or rename in two releases.** Release N stops reading the column and removes it from the model state
+  only: `migrations.SeparateDatabaseAndState(state_operations=[migrations.RemoveField(...)])`, with no database
+  operation, after an `AlterField` to `null=True` or a `db_default` if it is `NOT NULL` (the code no longer writes
+  it). Release N+1 drops it: `migrations.RunSQL("ALTER TABLE ... DROP COLUMN ...", RunSQL.noop)  # contract: unread
+  since 0.4.0`. A rename is add, copy, then drop the old one. The second half is merged only after the first is
+  released: CI compares with the last release.
+- **Mark** each contracting operation (`RemoveField`, `DeleteModel`, `RenameField`, `RenameModel`,
+  `AlterModelTable`, `RemoveConstraint` of a `uq_` constraint, an `AddField` without `null=True` or `db_default`)
+  with `# contract: <why the previous release no longer needs it>` on its line or the line above.
+  `check-migrations.py` fails an unmarked one; `AlterField`, `AddConstraint`, `RunSQL` and `RunPython` get a
+  reminder to ask the same question.
+- **A planned stop** when it cannot be split (a volatile default, a type change, a repair under `LOCK TABLE` on a
+  large table): `PlannedStop(("<app>", "<migration>"), "<why>")` in `PLANNED_STOPS` in `migrate_all.py`, and the
+  release notes say so. README, Releases, "A planned stop" is the runbook.
+- **Tasks too**: a Celery task's name and arguments stay accepted for one release (`pulse-celery`).
 
 - Tenant apps (`monitors`, `teams`) migrate the template and every `org_<id>`; shared apps (`accounts`, `orgs`) public
   only. A `RunPython` in a tenant app runs once per schema; `schema_editor.connection.schema_name` names it in
@@ -62,7 +90,8 @@ call_command("migrate_all", "--no-input", verbosity=0)
 
 ## Going back
 
-README "Releases" lists, per version, the `migrate_schemas <app> <name> --schema=tenant_template` and then
-`migrate_schemas <app> <name>` commands, template first (in the other order an organization that signs up in between
-keeps the newer schema). A migration that cannot simply be unapplied adds its steps there. `make migrate-orgs-back
-TO=<n>` undoes `orgs` migrations with every process stopped.
+A rollback is the previous release's image (README, Releases, "Rolling back"): its `migrate_all` applies nothing,
+since the newer migrations work with its code. Unapplying migrations by hand is only for a planned stop: write its
+steps in the release notes (`migrate_schemas <app> <name> --schema=tenant_template`, then `migrate_schemas <app>
+<name>`, template first). `make migrate-orgs-back TO=<n>` undoes `orgs` migrations with every process stopped.
+`schema_releases` keeps naming the newer release after a rollback: the previous release migrated nothing.
