@@ -12,7 +12,8 @@ Raise a subclass of a `core.errors` class from the app's `errors.py`; `core/exce
 | A unique or exclusion constraint | `ConflictError` (`MonitorNameTaken`) | 409 |
 | A check constraint over fields the client sent | `InvalidInputError` (`TimeoutNotBelowInterval`) | 400 on the field, not 409 (ADR 0003 amendment) |
 | A row that still has dependents | `ConflictError` (`TeamHasMonitors`) | 409 |
-| The role refuses | `policy.require` raises `RoleNotAllowed` | 403 `{detail, code}`; codes: `role_not_allowed`, `reauth_required`, `invalid_password` |
+| The role refuses | `policy.require` raises `RoleNotAllowed`, or `KeyNotAllowed` for an API key and an action in `KEY_NEVER` | 403 `{detail, code}`; codes: `role_not_allowed`, `key_not_allowed`, `reauth_required`, `invalid_password` |
+| An organization limit is reached | `orgs.limits.require_below` raises `LimitReached` | 409 `{detail, code: limit_reached, limit, value}` |
 | A lock wait gave up, the template is behind the code | `UnavailableError` (`OrganizationsBusy`, `TemplateNotReady`) | 503 + `Retry-After`; never a 500 |
 
 The handler maps to 400, 401, 403, 404, 409, 429 and 503 (ADR 0002, amended 2026-12-07); 403 and 429 came later

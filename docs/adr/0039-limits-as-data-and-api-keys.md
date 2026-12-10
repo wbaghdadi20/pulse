@@ -2,12 +2,12 @@
 
 - Status: accepted, 2026-12-02. Decided by the owner, after a review of the
   open choices of the design (questions Q11 and Q12); open to the reviewer's
-  comments in this pull request. Not built: the pull requests that build it
-  ("API keys for scripts", which creates the limits function with defaults in
-  code; "Quotas per organization", which stores values per organization; "Rate
-  limits per person and limits on new organizations", which counts people
-  against the same organization ceiling) record what was built and measured
-  there. The reviewer's review the same day changed no decision and added three
+  comments in this pull request. API keys and the limits function, with
+  defaults in code, built 2026-12-10 by "API keys for scripts": see "Built
+  2026-12-10" below. Not built yet: "Quotas per organization", which stores
+  values per organization, and "Rate limits per person and limits on new
+  organizations", which counts people against the same organization ceiling;
+  each records what it built and measured. The reviewer's review the same day changed no decision and added three
   rules for keys: failed attempts counted per address, a key as an actor with no
   membership, and no team deleted while it has keys.
 - Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
@@ -238,3 +238,86 @@ is stopped by gitleaks; one who mistypes it gets a 401 without a database read.
 - **The first paying customer, or the first limit the operator does not want to
   raise by hand**: plans behind `limits_of()`, then an entitlement flag with the
   first gated feature.
+
+## Built 2026-12-10 ("API keys for scripts")
+
+What was built where it differs from the decision above or adds to it. The rest
+was built as decided.
+
+- **`core/ratelimit.py` gained `peek(key, limit)`**, which reads a minute's count
+  without adding to it; `fixed_window` did not change. A well-formed key is
+  checked against `badkey:<address>` with `peek` before the lookup, and only a
+  lookup that finds no usable key counts a failure. Counting first and giving
+  back on success, as `/login` does, would cost two writes on every key request
+  and refuse a runner whose valid requests in flight briefly passed 10. The cost
+  of `peek`: failures sent at once can pass 10 by the requests in flight between
+  the read and the count ([ADR 0016](0016-rate-limiting.md), built 2026-12-10).
+- **A key's 429 names the limit reached**: `limit` is
+  `api_key_requests_per_minute` or `organization_requests_per_minute`, next to
+  `detail`, with `Retry-After`. The 429 of an address over its failures has no
+  `limit`: it is a setting, not the organization's.
+- **The action is `MANAGE_API_KEYS`** (organization scope: the owner and
+  admins), for creating, listing and revoking alike: a key cannot list keys
+  either.
+- **What a key never does (`KEY_NEVER`)**: reading or changing the
+  organization's people (`SEE_MEMBERS`, the invites, `SET_ADMIN`, the people of
+  teams), managing keys, and the actions that ask for a recent password
+  (`INVITE_ADMIN`, `SET_ADMIN`). `SEE_MEMBERS` is in it by the coordinator's
+  decision (2026-12-10), for the owner to confirm (the member list with roles
+  is the admins' view, and a leaked admin key should not hand it over). The transfer of ownership (`TRANSFER_OWNERSHIP`) and naming a
+  monitor's contact by membership id (`NAME_CONTACT_BY_ID`, which reads a member's
+  email like the member list), both built alongside, are in it too; a key may
+  still set a contact by email, as a lead may (`SET_CONTACT`). Following the
+  same decision, a key reads people only as membership ids: a team's `leads` and
+  `roster` and a monitor's `contact` give `email` null to a key, in the same
+  shape a person gets, where `email` was already null for an account that is
+  gone. Leads and rosters come to a key in membership id order: the order of
+  emails is something of the emails. A shape of its own for keys (no `email` field) was set aside: two
+  schemas for every monitor and team answer, for no field a client could use.
+  The serializer decides from the request in its context and shows no email
+  without one, so a view that forgets the request fails closed.
+  `require` raises `KeyNotAllowed` (403 `key_not_allowed`)
+  before `RoleNotAllowed`, so a key is told that no role would help. A test
+  holds that every route asking for a recent password checks an action of
+  `KEY_NEVER`.
+- **An organization `admin` key may delete a team**, as the ticket reads:
+  `delete_team` takes the `Actor`, and its log line names the key.
+- **Keys that are expired but not revoked count toward the 50**, as the ticket
+  reads: an admin revokes an expired key to make room.
+  The team delete counts only keys neither revoked nor expired.
+- **Creating a team key locks the team row `FOR NO KEY UPDATE`**, as adding a
+  team member does; Django has no `FOR SHARE`, and the organization row, locked
+  first, already orders a creation and a team delete.
+- **Key management answers 403 before the body and the 404**, as the invites
+  do: whether a key id or a team id exists is for those who may manage keys to
+  learn.
+- **`GET /t/<slug>/` answers a key**: the same body, with `role` the key's
+  organization role, null for a team key, and `teams` its one team with its
+  role there, or `[]`. A script can check `organization_id` before acting, as a
+  person's can.
+- **The queries of a request made with a key**: a key failing its format or
+  checksum, none. A well-formed one: the lookup by sha256 among usable keys
+  (unique index), then the organization's row, read now (`orgs.lookup.serving`),
+  and, only when the lookup says it is due, an `UPDATE` of `last_used_at`, at
+  most once a minute. Then the counters in the `ratelimit` cache, before
+  permissions: the failure read, the key's and the organization's.
+- **Two counting points, not one** (changed 2026-12-10, after this PR's security
+  review, by the coordinator's decision, not the owner's): a person's request is
+  counted in the throttle; a key's when it is authenticated
+  (`apikeys.services.count_request`), before permissions, because in the
+  throttle, after permissions (DRF's order), a key's refused requests counted
+  nowhere: its 403s, 404s and 400s, so a key looping on a refused route had no
+  ceiling. Every request of a usable key counts, refused ones included. Metering
+  later reads both. The limits still come from `limits_of()`.
+- **Keys that end are kept 90 days, then deleted** by `delete_ended_keys`, daily
+  at 03:15 UTC in every organization.
+- **A restore brings back keys revoked since the dump**: a key lives in its
+  organization's schema, so restoring that schema restores the key as it was.
+  docs/RESTORE.md says how to revoke them again; SECURITY.md lists it.
+- **Not built**: the contract's `key_by_id` read function; revoking does its own
+  404 in one conditional `UPDATE`.
+
+When to revisit, beyond the list above: **restores of a single organization
+become routine** (more than one a quarter), or a revoked key is seen working
+after a restore: keep revocations in `public`, or revoke again from the logs in
+the restore itself.

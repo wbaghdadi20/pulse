@@ -2,7 +2,7 @@
 name: pulse-tenancy
 description: Pulse's schema-per-organization model (ADRs 0026, 0033) - where a new model goes, entering a schema only through orgs.tenancy, membership ids stored across schemas without a foreign key, ids and keys outside the schema, identity and the template, and the tests each kind of change must add to prove one organization cannot see or change another's data, with a script that lists boundary problems. Use when a change adds a model or app, stores a membership or organization id, switches schema, runs raw SQL, or touches signup, routing or lookups ("shared or tenant app", "which schema", "isolation test", "another organization's data"). Not for writing a task, cache entry or Redis key (pulse-celery), nor a migration (pulse-data).
 metadata:
-  sources: [config/settings.py, orgs/tenancy.py, orgs/lookup.py, orgs/members.py, orgs/template.py, backup/backup.py, tests/conftest.py, tests/orgs/test_every_route.py, tests/orgs/test_route_actions.py, docs/adr/0026-schema-per-tenant.md, docs/adr/0033-organization-identity-and-slug-lifecycle.md]
+  sources: [config/settings.py, orgs/tenancy.py, orgs/lookup.py, orgs/members.py, orgs/template.py, backup/backup.py, tests/conftest.py, tests/orgs/test_every_route.py, tests/orgs/test_route_actions.py, docs/adr/0026-schema-per-tenant.md, docs/adr/0033-organization-identity-and-slug-lifecycle.md, apikeys/models.py]
   verified-at: 4b6314430c9520fbcb218547dfc57ec537f83e19
 ---
 
@@ -45,10 +45,11 @@ SQL constant the diff changes, grep for its name to find the calls in other file
 
 ## Rules
 
-1. **Where a model goes.** About a person's account or an organization as a whole (who belongs, invites, keys,
-   limits): a shared app, and `backup/backup.py` restores it or lists it as left out. About what an organization
-   monitors or how it is organised: a tenant app. A shared model never points at a tenant one: the id means nothing
-   without a schema.
+1. **Where a model goes.** About a person's account or an organization as a whole (who belongs, invites, limits): a
+   shared app, and `backup/backup.py` restores it or lists it as left out. About what an organization monitors or
+   how it is organised: a tenant app. API keys are a tenant table (`apikeys`, ADR 0039): a team key references its
+   team with a real foreign key, and another organization's key is unknown by construction. A shared model never
+   points at a tenant one: the id means nothing without a schema.
 2. **A tenant model pointing at a shared one** is `ForeignKey(..., on_delete=models.DO_NOTHING, db_constraint=False)`
    (`Monitor.contact`, `TeamMember.membership`). Every write checks the row after the organization lock:
    `orgs.members.require_active_member(id)` or `active_member_with_email(email)`, both in the organization the
@@ -65,8 +66,10 @@ SQL constant the diff changes, grep for its name to find the calls in other file
 5. **A raw or second connection starts wherever it starts**: `TENANT_LIMIT_SET_CALLS = True` skips `SET search_path`
    when django-tenants believes it is already there. Enter the schema explicitly.
 6. **Ids repeat across organizations.** Anything keyed outside the schema (Redis and cache keys you build, file
-   names) carries the schema or the organization's public id (`pulse-celery` for keys). Logs name an organization by
-   public id and slug (`core.logs`), never by schema name or integer id.
+   names) carries the schema or the organization's public id (`pulse-celery` for keys). One exception, decided in
+   ADR 0039: the `ratelimit` counters of keys and organizations (`apikey:<org id>:<key id>`, `org:<org id>`) carry
+   the integer id, unique across organizations and never shown. Logs name an organization by public id and slug
+   (`core.logs`), never by schema name or integer id.
 7. **Identity (ADR 0033).** The integer id stays in the database and in schema names; clients see `public_id` as
    `organization_id`, next to the slug. Slug, public id and schema name never change. Lookups by slug or public id
    live only in `orgs/lookup.py`: `routable` (URLs, active only), `slug_is_held` (signup), `find` (operators, any

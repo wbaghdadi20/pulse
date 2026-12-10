@@ -8,7 +8,8 @@
   2026-12-03: the owner's own actions on people, with invites; then the team
   actions of creating, renaming and deleting teams and moving monitors, each
   checked in its service (below); then the routes that manage a team's people
-  (below). The shape, two
+  (below). 2026-12-10: the key constructor and `KEY_RULES`, as planned (in
+  the Decision). The shape, two
   scopes (option A below), was decided by the project owner on 2026-12-01
   (question Q1 of the design); what a member in no team, a team member and a
   lead may do on 2026-12-02 (question Q6). A review of the open choices the
@@ -161,7 +162,11 @@ choices) and engineering choices:
   roles, and for a key then applies `KEY_RULES`, which refuses what no key may
   do, so a key is allowed at most what a person with the same roles is. The
   shape is settled here, before keys exist, so keys add a constructor and their
-  rules, not a new shape.
+  rules, not a new shape. (2026-12-10: built so by "API keys for scripts":
+  `Actor.of_key`, `KeyKind` and `KEY_RULES`, with no other change to the shape;
+  `allows()` refuses an action of `KEY_NEVER` to a key before it reads any role,
+  and `require()` raises `KeyNotAllowed`, 403 `key_not_allowed`, for it before
+  `RoleNotAllowed`.)
   `allows(actor, action, team_id)` asks the organization table first, then,
   for a team action on a known team, the caller's role in that team.
   `require(...)` raises `RoleNotAllowed`, a `ForbiddenError` with code

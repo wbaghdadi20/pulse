@@ -12,11 +12,12 @@ Most diffs touch 2 to 4 areas; every area still gets its line.
 | `monitors/ssrf.py`, `clients.py`, `checks.py`, `validators.py`, `alerting.py`, a new outbound call | 4 |
 | A field that could hold a credential, URL fields, logs | 5 |
 | `accounts/`, `make end-sessions`, `make recovery-proof` | 6, 7 |
+| `apikeys/`, `orgs/limits.py`, `orgs/throttling.py` | 2, 5, 6, 7 |
 | `core/throttling.py`, `core/ratelimit.py`, the `ratelimit` cache | 7 |
 | `*/tasks.py`, `orgs/worker.py`, `monitors/locks.py`, `config/celery.py`, cache keys | 8 |
 | Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
 | `core/docs.py`, CORS headers, the status API, templates | 10 |
-| `requirements*.txt`, Dockerfiles, `compose*.yaml`, `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `AGENTS.md`, `CLAUDE.md` | 11 |
+| `requirements*.txt`, Dockerfiles, `compose*.yaml`, `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitleaks.toml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `AGENTS.md`, `CLAUDE.md` | 11 |
 | `backup/`, `docs/RESTORE.md`, the restore targets in `Makefile`, `*/migrations/*`, `migrate_all.py`, preflight | 12 (and 1 for migrations) |
 | A guard test in `sensitive-paths.txt` | Whatever property it holds: did it get weaker? |
 
@@ -37,15 +38,19 @@ background work runs in the schema its message names. Kept by `orgs/middleware.p
 ## 2. Object-level access inside an organization (ADRs 0014, 0035, 0036; SECURITY.md 2, 5)
 
 Every member reads everything; every change is decided by `orgs/policy.py`, by the organization role, then the team
-role for a team action on a known team.
+role for a team action on a known team. An API key holds a role in the organization or in one team, and never does
+an action of `KEY_NEVER` (people, keys, anything that needs a recent password), whatever its role (ADR 0039).
 
-- **Held by**: `tests/orgs/test_policy.py` (the table written twice), `test_route_actions.py` (each changing route ×
-  six callers), `tests/monitors/test_monitors_of_another_team.py`, `test_mass_assignment.py`,
-  `test_maintenance_limits.py`, `test_public_since.py`.
+- **Held by**: `tests/orgs/test_policy.py` (the table written twice, `KEY_NEVER` written twice, every action placed
+  for keys, every sensitive route's action in `KEY_NEVER`), `test_route_actions.py` (each changing route × six people
+  and five keys), `tests/apikeys/test_keys_through_the_api.py`, `tests/monitors/test_monitors_of_another_team.py`,
+  `test_mass_assignment.py`, `test_maintenance_limits.py`, `test_public_since.py`.
 - **Look for**: a write path that does not call `require`, or calls it with an action the view chose; a check only
   before the lock, where the role can change meanwhile; a role compared outside `policy.py`; a serializer field that
   lets the body set `contact`, `team`, `role`, `is_public` or an id the caller does not own; a new `Action` missing
-  from a table or the tests; a "members only" read added outside the read function.
+  from a table or the tests; a "members only" read added outside the read function; a view that reaches a key
+  through `request.user` instead of `current_actor` / `current_key`; a new action about people or keys left out of
+  `KEY_NEVER`.
 
 ## 3. What answers reveal (`disclosure-order.md`)
 
@@ -72,11 +77,15 @@ in `Host` and SNI, no cookies, no redirects, no proxy variables (`monitors/clien
 No credential is readable by members or written to logs; monitor URLs hold no user or password; later credential
 fields are write-only; tokens never in URLs; secrets only from the environment.
 
-- **Held by**: `tests/monitors/test_url_credentials.py`, `tests/core/test_request_id.py` (no password, token or query
-  string in any log line), `tests/accounts/test_sessions.py`, `tests/orgs/test_invites.py`, `test_joining.py`.
+- **Held by**: `tests/monitors/test_url_credentials.py`, `tests/core/test_request_id.py` (no password, token, key or
+  query string in any log line), `tests/apikeys/test_never_shown.py` (a key shown once, its hash never),
+  `tests/apikeys/test_gitleaks_rule.py`, `tests/accounts/test_sessions.py`, `tests/orgs/test_invites.py`,
+  `test_joining.py`.
 - **Look for**: a token, key or password in a URL or query parameter; a log call with a body, header or token; a
-  credential returned by a serializer; an alert payload with a secret; a secret default in `config/settings.py` or
-  `.env.example`; a real-looking value in a test; `detect-private-key` bypassed.
+  credential returned by a serializer (an API key's `key` outside the 201 that makes it, or its `key_hash`); an alert
+  payload with a secret; a secret default in `config/settings.py` or `.env.example`; a real-looking value in a test;
+  `detect-private-key` or gitleaks bypassed, or an allowlist in `.gitleaks.toml` / `.gitleaksignore` wider than one
+  exact value or fingerprint.
 
 ## 6. Authentication and sessions (ADRs 0013, 0030; SECURITY.md 1, 8)
 
@@ -85,7 +94,9 @@ Every endpoint needs a token unless it is a `PublicAPIView`; HS256 with the algo
 session; sensitive actions need a password typed in the last 5 minutes.
 
 - **Held by**: `tests/accounts/` (`test_authentication.py`, `test_refresh_race.py`, `test_reauth.py`,
-  `test_recent_password.py`, `test_logout.py`, `test_session_limit.py`) and the public routes in the every-route test.
+  `test_recent_password.py`, `test_logout.py`, `test_session_limit.py`), the public routes in the every-route test,
+  and for API keys `tests/apikeys/test_authentication.py`, `test_key_races.py` (a revoke on another connection ends
+  the key's next request) and the globex key caller in the every-route test (401 on every acme route).
 - **Look for**: a new `PublicAPIView` or `permission_classes = []`; the algorithm read from the token; a claim no
   longer required; a refresh that does not rotate; a sensitive action without `sensitive(...)`; a session check
   skipped for speed; a failure event written inside a transaction a 401 rolls back (keep `non_atomic_requests`).
@@ -100,13 +111,20 @@ only: the per-address throttle runs first, the password is always checked, at mo
 claimed by one `UPDATE ... WHERE attempts < 3` committed before the check; any proof that is not live for that email
 makes an ordinary login.
 
+API keys are counted per key and per organization when the key is authenticated, before permissions
+(`apikeys.services.count_request`, limits from `orgs/limits.py`), and a
+well-formed key that is no usable key counts against its address (`badkey:<address>`), read with `peek` before any
+lookup.
+
 - **Held by**: `tests/accounts/test_guessing_limit.py`, `tests/core/test_rate_limit.py`, `tests/core/test_docs_routes.py`,
-  `tests/accounts/test_recovery.py`, `tests/accounts/test_recovery_race.py`, `tests/accounts/test_issue_recovery_proof.py`.
+  `tests/accounts/test_recovery.py`, `tests/accounts/test_recovery_race.py`, `tests/accounts/test_issue_recovery_proof.py`,
+  `tests/apikeys/test_authentication.py`, `tests/apikeys/test_counting.py`.
 - **Look for**: a new route with no throttle or the wrong one; a count keyed on something the client chooses; a schema
   prefix added to the rate-limit key (one count per organization); a limit that fails open; a recovery proof's
   attempts read and then written, or counted after the password check; a proof that skips anything besides the
   per-email count, or is spent outside the session's transaction or before the person's row lock; the proof in a log
-  line, an answer or a stored column other than its sha256; a route that issues or lists proofs.
+  line, an answer or a stored column other than its sha256; a route that issues or lists proofs; a key
+  lookup before the address's failures are read; a limit literal outside `orgs/limits.py`.
 
 ## 8. Redis and Celery (ADRs 0005, 0006, 0008, 0021)
 
