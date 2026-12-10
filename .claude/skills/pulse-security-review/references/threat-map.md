@@ -16,7 +16,7 @@ Most diffs touch 2 to 4 areas; every area still gets its line.
 | `*/tasks.py`, `orgs/worker.py`, `monitors/locks.py`, `config/celery.py`, cache keys | 8 |
 | Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
 | `core/docs.py`, CORS headers, the status API, templates | 10 |
-| `requirements*.txt`, Dockerfiles, `compose*.yaml`, `.github/`, `gunicorn.conf.py`, `.env.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `AGENTS.md`, `CLAUDE.md` | 11 |
+| `requirements*.txt`, Dockerfiles, `compose*.yaml`, `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `AGENTS.md`, `CLAUDE.md` | 11 |
 | `backup/`, `docs/RESTORE.md`, the restore targets in `Makefile`, `*/migrations/*`, `migrate_all.py`, preflight | 12 (and 1 for migrations) |
 | A guard test in `sensitive-paths.txt` | Whatever property it holds: did it get weaker? |
 
@@ -59,7 +59,8 @@ only what their role already shows.
 
 A check or webhook connects only to an address resolved and judged once (`monitors/ssrf.safe_address`), with the name
 in `Host` and SNI, no cookies, no redirects, no proxy variables (`monitors/clients.py`). Only
-`PULSE_ALLOWED_PRIVATE_HOSTS`, from the environment, names a private host.
+`PULSE_ALLOWED_PRIVATE_HOSTS`, from the environment, names a private host; every organization shares it, so
+`.env.production.example` leaves it empty.
 
 - **Held by**: `tests/monitors/test_ssrf.py`, `test_clients.py`; every other test resolves through the fake `dns`.
 - **Look for**: a new outbound call that skips `safe_address`, resolves the name again, or uses another client;
@@ -92,11 +93,12 @@ session; sensitive actions need a password typed in the last 5 minutes.
 ## 7. Rate limits and guessing (ADR 0016; SECURITY.md 4)
 
 Per client address, with wrong passwords counted per email at `/login` and per session at `/reauth`;
-`X-Forwarded-For` ignored unless `PULSE_NUM_PROXIES` says a proxy is in front; with Redis down the API answers 500
-rather than run unlimited. An operator-issued recovery proof (`accounts/recovery.py`, ADR 0016 amended 2026-12-10)
-skips the per-email count only: the per-address throttle runs first, the password is always checked, at most 3
-attempts per proof, each claimed by one `UPDATE ... WHERE attempts < 3` committed before the check; any proof that is
-not live for that email makes an ordinary login.
+`X-Forwarded-For` ignored unless `PULSE_NUM_PROXIES` says a proxy is in front, and believed then only because the
+api is published on the host's loopback (ADR 0042); with Redis down the API answers 500 rather than run unlimited.
+An operator-issued recovery proof (`accounts/recovery.py`, ADR 0016 amended 2026-12-10) skips the per-email count
+only: the per-address throttle runs first, the password is always checked, at most 3 attempts per proof, each
+claimed by one `UPDATE ... WHERE attempts < 3` committed before the check; any proof that is not live for that email
+makes an ordinary login.
 
 - **Held by**: `tests/accounts/test_guessing_limit.py`, `tests/core/test_rate_limit.py`, `tests/core/test_docs_routes.py`,
   `tests/accounts/test_recovery.py`, `tests/accounts/test_recovery_race.py`, `tests/accounts/test_issue_recovery_proof.py`.
@@ -144,7 +146,12 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
 
 - **Look for**: a new or bumped dependency (needed, maintained, pinned like the rest, the runtime/dev split kept); a
   Dockerfile that runs as root or copies secrets (`.dockerignore` keeps the root `.env` out); a compose port on `0.0.0.0`
-  that should be `127.0.0.1`; broader CI permissions (only the publishing job in `release.yml` has
+  that should be `127.0.0.1` (the api's above all: with `PULSE_HTTPS` it believes `X-Forwarded-Proto`, with
+  `PULSE_NUM_PROXIES` above 0 `X-Forwarded-For`); a production floor below Docker Engine 28.3.3 (loopback publishes
+  reachable from the host's network segment); a container other than the proxy put on `pulse_default` or
+  `pulse-targets`;
+  `.env.production.example` gaining a default secret, `DEBUG` on, a demo host or `COMPOSE_PROFILES`; a health
+  check that asks `/ready` (ADR 0018); a silenced deploy check beyond `security.W005` and `W021` (ADR 0042); broader CI permissions (only the publishing job in `release.yml` has
   `packages: write`), `pull_request_target`, a secret echoed in a step; a new setting without a start-up bound; a reviewer agent's
   `disallowedTools` narrowed; a ruff banned API, a pre-commit hook, a review script or `sensitive-paths.txt` loosened; a review step or an `AGENTS.md`
   rule dropped or weakened.

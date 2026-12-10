@@ -3,7 +3,7 @@ name: pulse-gotchas
 description: The traps Pulse changes most often get wrong - migrations, tenancy, locks, roles, the order of answers, OpenAPI, tests, Celery, Redis and Python 3.14 typing - one line each with the rule, what catches it and where the how lives. Use first on every Pulse task, before planning, implementing or reviewing, and as the checklist a diff must pass ("what could go wrong", "what am I missing"). Not the how - each line points to the domain skill that holds it.
 metadata:
   sources: [compose.yaml, pyproject.toml, .pre-commit-config.yaml, core/db.py, core/system_checks.py, orgs/tenancy.py, orgs/policy.py, orgs/models.py, orgs/template.py, monitors/ssrf.py, tests/conftest.py, tests/orgs/test_every_route.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0036-visibility-inside-an-organization.md]
-  verified-at: d1d336fb32543369da46939ef419f206b263063f
+  verified-at: 4b6314430c9520fbcb218547dfc57ec537f83e19
 ---
 
 # Pulse gotchas
@@ -29,7 +29,8 @@ holds the how.
 | A deferred foreign key fails at COMMIT, outside the service's `try` | `check_at_each_statement(<constraint>)` first in the transaction; never `SET CONSTRAINTS ALL` outside tests | Race tests, review | ADR 0026 amendment 2026-12-02; `pulse-data` |
 | "Is the name free?" before inserting | Insert in a savepoint, map `violated_constraint(exc)` to a domain error; switch DRF's unique validators off | Tests | ADR 0003; `pulse-data` |
 | Plain `select_for_update()` on a row other rows reference | `no_key=True` unless the lock must block deletes or key changes: plain FOR UPDATE also blocks every child INSERT's FK check | Race tests, review | ADRs 0030, 0034 |
-| A new numeric setting with no bound | A bound in `core/system_checks.py` (next free `pulse.E0nn`) with its test; a line in `.env.example` and README "Configuration" | Review | ADR 0032 |
+| A new numeric setting with no bound | A bound in `core/system_checks.py` (next free `pulse.E0nn`) with its test; a line in `.env.example`, `.env.production.example` and README "Configuration" | Review | ADR 0032 |
+| A new required variable | Add it to `.env.example`, `.env.production.example`, both `collectstatic` lines of the `Dockerfile`, `config/settings_typecheck.py`, the `env:` of `ci.yml`, `base_env` in `tests/test_start_checks.py` and `loadtest/compose.compare.yaml`; a MINOR bump in 0.x | CI "Image builds", mypy, `test_start_checks.py`, `test_project_files.py` (the templates) | ADRs 0032, 0042 |
 | Django 6 has `django.tasks` | Pulse queues with Celery through `orgs.worker.OrganizationTask`; don't mix | Review | ADR 0005 |
 | A task queued from public runs in public | Queue from inside the organization; pass ids, load fresh | `tests/orgs/test_task_schemas.py` | ADR 0026; `pulse-celery` |
 | pre-commit's mypy hook is `language: system` with `pass_filenames: false` | Commit with the project venv on PATH. It checks every file in `[tool.mypy] files`, staged or not: move untracked Python files in those folders aside before a partial commit | Commit fails | `.pre-commit-config.yaml` |
