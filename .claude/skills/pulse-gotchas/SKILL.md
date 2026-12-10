@@ -3,7 +3,7 @@ name: pulse-gotchas
 description: The traps Pulse changes most often get wrong - migrations, tenancy, locks, roles, the order of answers, OpenAPI, tests, Celery, Redis and Python 3.14 typing - one line each with the rule, what catches it and where the how lives. Use first on every Pulse task, before planning, implementing or reviewing, and as the checklist a diff must pass ("what could go wrong", "what am I missing"). Not the how - each line points to the domain skill that holds it.
 metadata:
   sources: [compose.yaml, pyproject.toml, .pre-commit-config.yaml, core/db.py, core/system_checks.py, orgs/tenancy.py, orgs/policy.py, orgs/models.py, orgs/template.py, monitors/ssrf.py, tests/conftest.py, tests/orgs/test_every_route.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0036-visibility-inside-an-organization.md]
-  verified-at: 479bc394fc24e58367888a85b93e11bcf3f33354
+  verified-at: 49f82286c2c491da2355a63b2edcbb0b61f27416
 ---
 
 # Pulse gotchas
@@ -23,11 +23,11 @@ holds the how.
 | A new `Action` not placed for API keys | In `KEY_NEVER` (people, keys, a recent password) or in the "keys may" set of `tests/orgs/test_policy.py`; a service that takes a `Membership` cannot serve a key: take the `Actor` | `tests/orgs/test_policy.py` | ADR 0039; `pulse-django` |
 | A member's email shown in an answer | Through `orgs.serializers.shown_email(membership, self.context)`, the view passing `context={"request": request}`: a key gets `email` null, and without the request everyone does | `tests/apikeys/test_keys_through_the_api.py` (keys and a person) | ADR 0039; `pulse-django` |
 | A non-member's 404 differs from an unknown slug's | Same status, body and headers (no `Allow`); never a 403 or 401 there | `test_response_contract.py`, `test_every_route.py` | ADR 0026 |
-| Answer order inside an organization | 404 (the object), 400 (the body), then the role's 403; on the organization's people the 403 comes first | `test_route_actions.py`, `test_response_contract.py` | ADR 0036; `pulse-django` |
+| Answer order inside an organization | 404 (the object), 400 (the body), then the role's 403; on the organization's people the 403 comes first; for an API key, 403 `key_not_allowed` before `role_not_allowed` | `test_route_actions.py`, `test_response_contract.py` | ADR 0036; `pulse-django` |
 | Resolving a monitor's host twice | Connect to the address `ssrf.safe_address` returned, on every check; no redirects, `trust_env=False`, no cookies | `tests/monitors/test_ssrf.py`, `test_checks.py` | ADR 0015 |
 | Hand-made Redis keys have no tenant | Keys for `clients.redis_client()` carry `current_schema()`; the default cache prefixes the schema; `ratelimit` does not, on purpose | Review (tests use LocMem caches) | ADRs 0008, 0016; `pulse-celery` |
 | Taking locks in another order | Organization row, invites, memberships by id, then the team row, then team member rows; re-read the caller under the first lock | Race tests, review | ADRs 0034, 0040; `pulse-data` |
-| Cross-schema references have no foreign key | Writers of `monitors.contact_id` and `team_members.membership_id` call `require_active_member` / `active_member_with_email`; `contact_problems()`, `team_member_problems()` stay empty | Tests | ADR 0026; `pulse-tenancy` |
+| Cross-schema references have no foreign key | Writers of `monitors.contact_id` and `team_members.membership_id` call `require_active_member` / `active_member_with_email`; `api_keys.created_by_id` (nullable, may name an ended membership) is written only by `create_key` after the organization lock; `contact_problems()`, `team_member_problems()`, `api_key_creator_problems()` stay empty | Tests | ADR 0026; `pulse-tenancy` |
 | A deferred foreign key fails at COMMIT, outside the service's `try` | `check_at_each_statement(<constraint>)` first in the transaction; never `SET CONSTRAINTS ALL` outside tests | Race tests, review | ADR 0026 amendment 2026-12-02; `pulse-data` |
 | "Is the name free?" before inserting | Insert in a savepoint, map `violated_constraint(exc)` to a domain error; switch DRF's unique validators off | Tests | ADR 0003; `pulse-data` |
 | Plain `select_for_update()` on a row other rows reference | `no_key=True` unless the lock must block deletes or key changes: plain FOR UPDATE also blocks every child INSERT's FK check | Race tests, review | ADRs 0030, 0034 |
@@ -44,6 +44,7 @@ holds the how.
 | A new shared model that points at a user or an organization | `backup/backup.py` restores it or lists it as left out | `tests/orgs/test_backup_shared_tables.py` | ADR 0029 |
 | A new tenant route or method without its route tests | The list in `pulse-django`, "Add or change an endpoint", step 6 | `test_every_route.py`, `test_route_actions.py`, `tests/core/test_openapi.py` fail, naming it | ADR 0036; `pulse-django` |
 | `transaction=True` tests | Use the `committed` fixture; the transactional cleanup empties the shared tables | Review | `pulse-testing` |
+| A literal API key (`pulse_key_…`) in a file | Generate keys in tests (`create_api_key`, `keys.generate()`); only `apikeys/openapi.py`'s `EXAMPLE_KEY` is allowlisted (`.gitleaks.toml`) | gitleaks pre-commit hook, CI "Secrets (gitleaks)" | ADR 0039 |
 | Literal schema names in tests (`org_17`) | `schema_of("acme")` or `acme.schema_name`: ids differ per database | Flaky under xdist | `tests/conftest.py` |
 | `AddField` with `default=` only on a `NOT NULL` column | Django drops the database default, so the previous release's INSERT fails while it serves the new schema: `db_default` or `null=True` | `check-migrations.py` (CI `compat`), the release drill | ADR 0041; `pulse-data` |
 | A drop or rename in one release | Expand, then contract across two releases, or `# contract:` with the reason; a planned stop when it cannot be split | `check-migrations.py --since`, the release drill | ADR 0041; `pulse-data` |
@@ -53,7 +54,7 @@ holds the how.
 | Squashing tenant migrations | Don't: `check_template` ignores `replaces` and refuses every signup | Review | ADR 0026 |
 | Changing a slug or public id; naming a schema from the slug | Both are immutable (`Organization.save` refuses); the schema is `org_<id>` | Tests | ADR 0033 |
 | SQL identifiers built with f-strings | `psycopg.sql.Identifier` (`orgs.template._compose`); values as `%s` parameters | Review (`check-tenant-boundaries.py --changed <base> <sha>` lists every raw-SQL call site; `pulse-tenancy`) | SECURITY.md 6 |
-| Comparing times written by two processes | Compare on the database clock (`clock_timestamp()`, `monitors.services._database_clock`), not each process's `timezone.now()` | Review | ADR 0035 |
+| Comparing times written by two processes | Compare on the database clock (`core.db.database_clock()`, `clock_timestamp()`), not each process's `timezone.now()` | Review | ADR 0035 |
 | A status chosen in a view or service | Services raise `core.errors`; `core/exception_handler.py` is the only mapping; no `try/except` in views | Review | ADR 0002; `pulse-django` |
 
 ## Python 3.14 under ruff and mypy strict

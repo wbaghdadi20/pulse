@@ -40,7 +40,7 @@ Report the real numbers (passed, failed, skipped, time) in the PR's "How it was 
 | `committed` fails with rows in public | The test created users, memberships or organizations and did not delete them |
 | `assert_in_acme` fails | A default fixture (`user`, `monitor`) used outside acme: name your own member |
 | A 404 where a 403 was expected | The caller is not a member of that organization, or the role check runs before the lookup |
-| `TemplateNotReady` in a test that migrates | The template was left behind: migrate with `migrate_all`, or `--create-db` |
+| `TemplateNotReady` in a test that migrates | The template was left behind, or a test left its `schema_releases` row `migrating` or at another release: migrate with `migrate_all`, or `--create-db` |
 | Hypothesis `Flaky` or a deadline in CI only | Reproduce from the `print_blob` output; CI has no example database |
 | CI fails, local passes | An environment variable or a host name (README "Continuous integration") |
 

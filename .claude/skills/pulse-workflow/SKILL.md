@@ -3,7 +3,7 @@ name: pulse-workflow
 description: How a Pulse change moves from task to merge-ready - classify its risk (small, standard, high) with the steps and reviews each class needs, write or follow an implementation contract, self-verify before an independent review, when to escalate, and the bound on remediation rounds. Use when starting, planning, dispatching or closing a Pulse task ("plan this ticket", "does this need a security review", "write the contract", "is this ready to merge"). Not for doing a review (pulse-review, pulse-security-review); git, PR and report rules are in AGENTS.md.
 metadata:
   sources: [AGENTS.md, .github/pull_request_template.md]
-  verified-at: 6284430b559d6cf85548f1374a27f7a575234708
+  verified-at: 49f82286c2c491da2355a63b2edcbb0b61f27416
 ---
 
 # Workflow in Pulse

@@ -3,7 +3,7 @@ name: pulse-data
 description: How Pulse writes rows safely and changes its schema - insert-and-map with named constraints, savepoints, the lock order and lock strengths, deferred foreign keys, bounded lock waits, raw deletes, query shapes on the large tables, and writing, testing and undoing a migration across public, the template and every organization, with a script that checks migrations. Use when a change writes rows, takes a row lock, adds a constraint, index or migration, or queries checks or check hours ("add a migration", "race", "deadlock", "select_for_update", "row lock", "lock timeout", "IntegrityError", "slow query"). Not for Redis locks (pulse-celery), which schema a model lives in (pulse-tenancy), or race-test fixtures (pulse-testing).
 metadata:
   sources: [core/db.py, core/migration_operations.py, orgs/members.py, orgs/preflight.py, orgs/releases.py, orgs/management/commands/migrate_all.py, monitors/services.py, monitors/incident_rules.py, monitors/uptime.py, monitors/retention.py, teams/services.py, .claude/skills/pulse-data/scripts/check-migrations.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0011-keyset-pagination.md, docs/adr/0012-latest-check-without-n-plus-one.md, docs/adr/0022-uptime-covering-index.md, docs/adr/0024-check-retention.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0040-invites-without-email.md, docs/adr/0041-releases-that-stay-compatible.md]
-  verified-at: 6284430b559d6cf85548f1374a27f7a575234708
+  verified-at: 49f82286c2c491da2355a63b2edcbb0b61f27416
 ---
 
 # Data in Pulse
@@ -36,10 +36,11 @@ applied migration, and never add to that list to make a new migration pass.
    goes where: `references/constraints.md`.
 2. **Name every constraint and index.** The code maps violations by name, and clones of the template get its names
    back (`restore_constraint_names`).
-3. **The lock order** (ADRs 0034, 0040): the organization row (`orgs.members.lock_organization`), then invites, then
-   memberships by ascending id, then, in the organization's schema, the team row, then team member rows
-   (`select_for_update(of=("self",))`). After the first lock, re-read the caller (`members.read_again` /
-   `require_again`): a role changed since the request's own check is caught. A new service that locks more than
+3. **The lock order** (ADRs 0034, 0040): the organization row (`orgs.members.lock_organization`, or
+   `lock_this_organization()` for an `Actor` that may be an API key), then invites, then memberships by ascending id,
+   then, in the organization's schema, the team row, then team member rows (`select_for_update(of=("self",))`). After
+   the first lock, re-read the caller (`members.read_again` / `require_again`, or `members.again(actor)` then
+   `policy.require` for an `Actor`): a role changed since the request's own check is caught. A new service that locks more than
    one row follows this order, or its ADR says why it cannot deadlock.
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
    blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the

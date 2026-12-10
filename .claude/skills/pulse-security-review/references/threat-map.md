@@ -33,14 +33,15 @@ background work runs in the schema its message names. Kept by `orgs/middleware.p
 - **Look for**: a query in public that reads a tenant table, or the reverse; a schema switch outside `orgs.tenancy`
   (`check-tenant-boundaries.py`); Django's `on_commit` behind a `# noqa`; a task queued before commit or from the
   wrong schema; a hand-built key on the unprefixed `ratelimit` cache; a membership id written without
-  `require_active_member`; a route added to an exception list instead of the test's cases; a tenant app missing from
+  `require_active_member` (the one exception, `api_keys.created_by_id`, may name an ended membership: written only by
+  `create_key` after reading the caller again, checked by `api_key_creator_problems`); a route added to an exception list instead of the test's cases; a tenant app missing from
   `TENANT_APPS`.
 
 ## 2. Object-level access inside an organization (ADRs 0014, 0035, 0036; SECURITY.md 2, 5)
 
 Every member reads everything; every change is decided by `orgs/policy.py`, by the organization role, then the team
 role for a team action on a known team. An API key holds a role in the organization or in one team, and never does
-an action of `KEY_NEVER` (people, keys, anything that needs a recent password), whatever its role (ADR 0039).
+an action of `KEY_NEVER` (people, keys, ownership and naming a contact by id, anything that needs a recent password), whatever its role (ADR 0039).
 
 - **Held by**: `tests/orgs/test_policy.py` (the table written twice, `KEY_NEVER` written twice, every action placed
   for keys, every sensitive route's action in `KEY_NEVER`), `test_route_actions.py` (each changing route × six people
@@ -85,8 +86,9 @@ fields are write-only; tokens never in URLs; secrets only from the environment.
 - **Look for**: a token, key or password in a URL or query parameter; a log call with a body, header or token; a
   credential returned by a serializer (an API key's `key` outside the 201 that makes it, or its `key_hash`); an alert
   payload with a secret; a secret default in `config/settings.py` or `.env.example`; a real-looking value in a test;
-  `detect-private-key` or gitleaks bypassed, or an allowlist in `.gitleaks.toml` / `.gitleaksignore` wider than one
-  exact value or fingerprint.
+  `detect-private-key` or gitleaks bypassed, or an allowlist in `.gitleaks.toml` / `.gitleaksignore` other than one
+  exact value or fingerprint (the documented example key; the empty `PULSE_JWT_SECRET=` pair, scoped to
+  `.env.production.example`), or one applied by path alone (`gitleaks dir` then skips the whole file).
 
 ## 6. Authentication and sessions (ADRs 0013, 0030; SECURITY.md 1, 8)
 
@@ -194,4 +196,5 @@ after a full restore, sessions end and Redis is cleared.
 - **Held by**: `backup/test_backup.py`, `tests/orgs/test_backup_shared_tables.py`, `test_backup_clone_lock.py`.
 - **Look for**: a new table a single-organization restore must bring back or leave out (invites were one); a new
   secret given to the backup service; a restore step without `CONFIRM=yes` or its undo; a migration that changes
-  what a dump restores.
+  what a dump restores. A restore brings back API keys revoked since the dump: docs/RESTORE.md's step to revoke them
+  again (from the `api_key_revoked` lines) must stay.

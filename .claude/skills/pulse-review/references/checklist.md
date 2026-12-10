@@ -48,8 +48,10 @@ list disagree, the code and its ADR win, and the disagreement goes in the review
 
 - Each write service calls `policy.require` **itself**, with the action the service chooses; the view only passes
   the caller.
-- A new `Action` is in all four places (`pulse-django` policy-and-visibility.md, "Adding an action").
-- People changes check again under the organization's row lock (`members.require_again`); monitor changes re-read
+- A new `Action` goes through all five steps (`pulse-django` policy-and-visibility.md, "Adding an action"), including
+  whether a key may do it.
+- People changes check again under the organization's row lock (`members.require_again(caller)`, or for an actor that
+  may be a key `lock_this_organization()` + `again(actor)` + `policy.require`, logging `key_ids_of(actor)`); monitor changes re-read
   the team, name and `is_public` under the row lock, so the state judged is the committed one.
 - New routes go into `test_every_route.py`'s cases, not into an exception list.
 
@@ -70,7 +72,8 @@ list disagree, the code and its ADR win, and the disagreement goes in the review
   `db_default`, not `default=`; or it is registered in `PLANNED_STOPS` and the release notes say so. A task's name and
   arguments stay accepted for one release.
 - A refusal's preflight names the organization by slug and the monitor by id, never by URL.
-- `make migrate-orgs-back` still works; README "Releases" has the way back for what cannot simply be unapplied.
+- A rollback is the previous release's image (README "Rolling back", ADR 0041): the migration must leave it working;
+  `make migrate-orgs-back` stays only for going back before schemas were named after ids.
 
 ## 6. Tenancy (`pulse-tenancy`)
 
@@ -98,6 +101,9 @@ list disagree, the code and its ADR win, and the disagreement goes in the review
 
 - Every view method has its `extend_schema` (summary, description, example, errors, operation id), and
   `docs/openapi.yaml` is regenerated and committed.
+- Within a version line the API only adds; a removed or renamed operation, field or parameter was deprecated first
+  (`core.deprecation`, at least 90 days and one release, ADR 0041); an operation refused to keys is in
+  `REFUSED_TO_KEYS` in `tests/core/test_openapi.py`.
 
 ## 10. Settings (ADR 0032)
 

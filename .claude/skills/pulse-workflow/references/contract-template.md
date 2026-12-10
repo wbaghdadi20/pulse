@@ -34,15 +34,15 @@ Task source: <ticket or design doc>   Output paths: <where the implementer write
 | 1. Problem and objective | Who needs what and why, in plain words; the observable outcome |
 | 2. Relevant architecture | The path the change runs through today, traced end to end: route, view, service, ORM, task; public or tenant schema; the ADRs that bind it |
 | 3. Approved design | The decision, the options rejected and why, or the ADR or design doc that holds it. A new invariant needs an ADR or amendment in the same PR |
-| 4. Required behaviour | Each behaviour as request → answer or event → effect, with statuses, exact messages and the order of answers |
+| 4. Required behaviour | Each behaviour as request → answer or event → effect, with statuses, exact messages and the order of answers; for a change to the public API, how it follows the deprecation policy (ADR 0041 part B) |
 | 5. Affected components | Files and symbols to add or change, and those that must not change: tests, `docs/openapi.yaml`, README sections, ADRs, `core/system_checks.py` for a setting |
 | 6. Invariants | What must stay true, and what holds each (constraint, lock, test) |
-| 7. Database and transactions | Transactions, row locks in the lock order, constraints by name and their mapping, migrations (tenant or shared, data or schema), preflight, indexes, the way back |
+| 7. Database and transactions | Transactions, row locks in the lock order, constraints by name and their mapping, migrations (tenant or shared, data or schema; how each works with the previous release: expand, a `# contract:` step, or a planned stop, ADR 0041), preflight, indexes, the way back |
 | 8. Security constraints | The actions in the role table, what is never returned or logged, outbound rules, secrets; for High, the SECURITY.md sections touched |
 | 9. Failure scenarios | What happens when Postgres, Redis, the broker, the target or a lock wait fails |
 | 10. Concurrency | The races possible, which mechanism wins each, and the race test that proves it |
 | 11. Edge cases | Empty, maximum, null, deleted meanwhile, another organization's id, a member in no team, an ended membership: each with its answer |
-| 12. Acceptance criteria | Numbered, testable statements, each mapped to a test or a check; "CI green" and "`docs/openapi.yaml` regenerated" where they apply |
+| 12. Acceptance criteria | Numbered, testable statements, each mapped to a test or a check; "`ci` and `compat` green" and "`docs/openapi.yaml` regenerated" where they apply |
 | 13. Required test scenarios | The tests to write, by file, as sentences |
 | 14. Non-goals | What this change does not do, and where it goes instead (a follow-up ticket, never only chat) |
 | 15. Escalation conditions | When the implementer stops and asks: the code contradicts the contract; a needed change touches a High area not listed; a test needs weakening; a migration cannot be undone |
