@@ -585,7 +585,9 @@ a role.
   (above).
 - The design (7.3) gives the email's 400 to `NotAnActiveMember`; it is its own
   error, `NoActiveMemberWithEmail`, with its message and field, and
-  `NotAnActiveMember` stays for `contact`.
+  `NotAnActiveMember` stays for `contact` (2026-12-10: for the field the caller
+  names, `contact_id` by default, since the contact is set by that field; ADR
+  0035, amended 2026-12-10).
 
 **Left for later, with where it starts.**
 

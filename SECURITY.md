@@ -260,10 +260,14 @@ Who may change what (the whole table, one row per action, is `orgs/policy.py`):
 
 | Who | May change |
 | --- | ---------- |
-| The owner, an admin | every monitor, in every team and in none; the teams: creating, renaming and deleting them, moving a monitor into one or to organization level, making and unmaking leads, putting anyone in a team or taking them out; the organization's people: the member list, inviting members and revoking their invites. The owner alone invites an admin, revokes an admin's invite, promotes and demotes, each but revoking with a password typed in the last 5 minutes; transferring ownership and deleting the organization join these when built |
-| A team's lead | the team's monitors: as its members, and also deleting one, making one public or private, renaming a public one, opening an incident by hand on a public one; renaming the team, putting members in it by email and taking members out |
-| A team's member | the team's monitors: create, change (every field but `is_public`, and the name while public), check now, open an incident by hand on one that is not public |
-| A member in no team | nothing: in effect a viewer |
+| The owner, an admin | every monitor, in every team and in none; the teams: creating, renaming and deleting them, moving a monitor into one or to organization level, making and unmaking leads, putting anyone in a team or taking them out; the organization's people: the member list, inviting members and revoking their invites. The owner alone invites an admin, revokes an admin's invite, promotes and demotes, and transfers ownership to another admin, each but revoking with a password typed in the last 5 minutes; a transfer revokes the former owner's pending admin invites in its transaction. Deleting the organization joins these when built |
+| A team's lead | the team's monitors: as its members, and also deleting one, making one public or private, renaming a public one, opening an incident by hand on a public one, setting or clearing one's contact (any active member, by id or email), naming anyone as the contact of one they create; renaming the team, putting members in it by email and taking members out |
+| A team's member | the team's monitors: create (with themselves as contact, or none named), change (every field but `is_public`, and the name while public), check now, open an incident by hand on one that is not public |
+| A member in no team | nothing but stepping down as a monitor's contact: in effect a viewer |
+
+A monitor's contact, whatever their role, may step down (`DELETE
+/t/<slug>/monitors/<id>/contact/`); that needs a membership, so an API key never
+steps down. The contact gives no other right.
 
 A monitor in no team is the organization's: only the owner and admins change it.
 Anyone in a team may leave it; nobody else's place changes without the role
@@ -279,7 +283,8 @@ member reached only the monitors whose contact they were.
 **The fix.** Every service that changes a monitor takes the caller (an `Actor`)
 and checks its own action against the caller's roles on the monitor's team
 before writing: `create_monitor`, `update_monitor`, `delete_monitor`,
-`check_monitor_now`, `open_incident_by_hand`, `move_monitor`; so do the team
+`check_monitor_now`, `open_incident_by_hand`, `move_monitor`, `set_contact` and
+`clear_contact` (which lets the contact step down without the action); so do the team
 services, `create_team` and `change_team`, and `delete_team`,
 `add_team_member`, `change_team_member` and `remove_team_member`, which take the
 caller's membership, check the action before any lock, and check it again on the
@@ -303,9 +308,10 @@ and has no use there fails it, and so does a delete checked as a change. The
 tenancy test, `tests/orgs/test_every_route.py`, gains a fourth caller, a member
 of the organization in no team, who gets 403 `role_not_allowed` on every `POST`,
 `PUT`, `PATCH` and `DELETE` of every route under `/t/<slug>/`, except a written
-list (empty today; stepping down as a monitor's contact and personal
-destinations join it with their routes; a member in no team has no place in a
-team to leave): a route added without any check fails it. With the check of check-now removed, 8 tests of the suite fail,
+list (stepping down as the contact of the monitor in the test's paths, whose
+contact that member is; personal destinations join it with their routes; a member
+in no team has no place in a team to leave): a route added without any check fails
+it. With the check of check-now removed, 8 tests of the suite fail,
 in four files; with `DELETE` checked as a change, 2.
 
 Text on the public page. Only a lead or above makes a monitor public, renames a
@@ -381,11 +387,22 @@ every roster; a refused change confirms, inside the organization only, that a
 monitor exists; a monitor's `contact` (the assignee, renamed) is the person to
 ask and grants nothing. A team's lead adds people by email and so learns whether
 an email belongs to a member of the organization, as the owner and admins can
-from the member list. Nobody else can: on `POST /t/<slug>/teams/<id>/members/` a
-caller who may not add gets the role's 403 before the email is looked up, so the
+from the member list; setting a monitor's contact by email (`PUT
+/t/<slug>/monitors/<id>/contact/`) tells a lead the same. Nobody else can: there and
+on `POST /t/<slug>/teams/<id>/members/` a caller who may not act gets the role's
+403 before the email is looked up, so the
 400 for an email no active member has, the same for an email with no account and
 another organization's member's, reaches only those allowed to add
 (`tests/teams/test_team_members.py`, ADR 0036).
+
+A lead does not learn more than that. Setting a contact by membership id answers
+with that member's email, so a lead stepping through ids would read the member
+list. Naming someone else by id therefore takes the owner's or an admin's role
+(`NAME_CONTACT_BY_ID`), on `PUT .../contact/` and on `POST /t/<slug>/monitors/`.
+A lead whose organization role is member names others by email, and by id only
+themselves or `null`. Any other id gets the role's 403 before it is looked up, so a
+made-up id and a member's id answer alike
+(`tests/monitors/test_monitor_contact.py`, ADR 0036, amendment 2026-12-10).
 
 ## 3. Making Pulse call internal addresses (SSRF)
 
@@ -606,6 +623,10 @@ database constraint crosses from a tenant schema to `public`.
 
 **Since teams (2026-12-02).** `assignee` is `contact`, set from the caller's
 membership as before; the test sends `contact`, `contact_id` and the old names.
+Since the contact can be set (2026-12-10), `contact_id` is read when a monitor is
+created, and naming anyone but the caller needs `SET_CONTACT`, checked before the
+membership is looked up; a `PATCH` still ignores it, and the test still sends it
+there.
 `team` in a body is not read, and `team_id` is read when a monitor is created,
 never on a `PATCH`: a change cannot move a monitor to another team. Moving is its
 own call, `PUT /t/<slug>/monitors/<id>/team/`, for the owner and admins only.
@@ -1013,6 +1034,7 @@ A restore must not hand an organization's data or access to someone else
 | Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are the Limits task's |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
+| A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |
 | A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: every member of the organization. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve; the body is judged before the role, so a member whose role refuses the change learns it too, from a `POST` or a `PATCH` |

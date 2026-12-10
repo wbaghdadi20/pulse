@@ -627,3 +627,46 @@ A team may be left with no lead, as decided above: no check refuses it.
 
 **When to revisit**: as above for co-leads (an admin needed for every second
 lead) and for a team with no lead; and as ADR 0034's amendment for the lock.
+
+## Amended 2026-12-10: a monitor's contact and the transfer of ownership, built
+
+"Assign, release, transfer ownership" adds one organization action and uses one
+the table already held:
+
+| Action | What it covers | Who |
+| --- | --- | --- |
+| `SET_CONTACT` (team) | setting or clearing a monitor's contact; naming anyone but oneself, or nobody, as the contact of a monitor one creates | owner, admins, the lead of the monitor's team |
+| `NAME_CONTACT_BY_ID` (organization) | naming anyone but oneself as a contact by membership id, on setting it or on creation (added after the security review, [ADR 0036](0036-visibility-inside-an-organization.md) amendment 2026-12-10) | owner, admins |
+| `TRANSFER_OWNERSHIP` (organization) | handing the organization to another active admin | owner |
+
+`TRANSFER_OWNERSHIP` joins `_OWNER_ONLY`, as the amendment of 2026-12-03 said the
+owner's next actions would. It is checked in the view (`Allows`, then the recent
+password), before the body, as every action on the organization's people is, and
+again in the service under the organization's lock. When API keys land, it joins
+`KEY_NEVER`; `SET_CONTACT` does not: a key holding a lead's or an admin's role
+sets contacts as that role would.
+
+What concerns oneself, decided by `Actor.membership_id` as leaving a team is:
+
+- **Stepping down** needs no action: the caller is the monitor's contact, read
+  again under the monitor's row lock. An actor with no membership (a key) is
+  nobody's contact, so it never steps down; without that guard a key would "step
+  down" from every monitor with no contact.
+- **Creating with oneself as contact** needs only `CREATE_MONITOR`. The default
+  is the caller's own membership; any other `contact_id`, `null` included, is
+  setting the contact and needs `SET_CONTACT` on the target team, checked after
+  `CREATE_MONITOR` and before the membership is looked up.
+
+Options weighed while building it:
+
+| Choice | Options | Taken, and its cost |
+| --- | --- | --- |
+| The request field | `contact`, taking an id and answering an object under one name; `contact_id`, written, beside `contact`, read | `contact_id`, as `team_id` beside `team`: one schema component per serializer stays valid; the ticket's text changes in two places |
+| Clearing someone else's contact | its own action; `SET_CONTACT` | `SET_CONTACT`: clearing is setting to nobody, and a new action would be a second name for the same power |
+| What the contact services lock | the monitor's row; the organization's row first, as changes to people | the monitor's row only (`FOR NO KEY UPDATE`): a contact change is a change to a monitor, and taking the organization's lock would make every contact change wait behind invites and transfers. The race with removing that person stays open until removal exists; removal must then take its locks before the monitor's row |
+
+**When to revisit**: teams asking that contacts be in the monitor's team (a share
+of `monitor_contact_set` lines naming someone outside it that people complain
+about); a handover the colleague must accept (people stepping down from monitors
+handed to them without asking); when "Remove, leave, rejoin, deactivate" lands,
+its lock and the contacts it clears.

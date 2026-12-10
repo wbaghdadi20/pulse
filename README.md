@@ -485,14 +485,45 @@ so another organization's teams are out of reach (_Database_).
   A `PATCH` that sends `team_id` changes nothing: moving is the call above.
 - **Every monitor answer carries `team` and `contact`**: `team` is
   `{"id": 3, "name": "ERP"}`, or `null` for the organization's own; `contact` is
-  `{"id": <membership id>, "email"}`, the person to ask about the monitor, the
-  member who created it, or `null`. Being a monitor's contact gives no right
-  over it: who may change it depends on roles (_Roles_, below).
+  `{"id": <membership id>, "email"}`, the person to ask about the monitor (the
+  creator, unless creation named someone else or nobody), or `null`. Being a
+  monitor's contact gives no right over it: who may change it depends on roles (_Roles_, below).
+- **Setting the contact**: `PUT /t/<slug>/monitors/<id>/contact/` with
+  `{"contact_id": <membership id>}`, `{"email": "<email>"}` (a lead knows a
+  colleague's email, not their membership id), or `{"contact_id": null}` for
+  nobody, by the lead of the monitor's team, an admin or the owner; for a monitor
+  in no team, an admin or the owner. Any active member of the organization may be
+  the contact, in the team or not. A lead whose organization role is member names
+  someone else by email only (by id, only themselves or `null`; any other id is the
+  role's 403, before the id is looked up): the answer shows the contact's email, and
+  the member list is the owner's and admins'. The answer (200) is the monitor.
+  Sending both
+  keys or neither is a 400 on `non_field_errors`; an id that is no active member
+  here is a 400 on `contact_id`, an email no active member has a 400
+  `{"email": ["No active member of this organization has this email."]}`, the
+  same whatever the reason. Anyone else gets the role's 403 first, before anyone
+  is looked up. Only the contact changes: the team, checks, uptime, incidents and
+  alerts stay, and a monitor without a contact is still checked. No password is
+  asked again.
+- **Stepping down, or clearing it**: `DELETE /t/<slug>/monitors/<id>/contact/`
+  answers 204 and leaves the monitor without a contact. Its contact may always step
+  down, whatever their role, and still reads it; clearing someone else's takes what
+  setting it takes. On a monitor with no contact it changes nothing.
+- **Naming the contact on creation**: `POST /t/<slug>/monitors/` takes
+  `contact_id`, a membership id or `null`. Without it the creator is the contact
+  (nobody, for an API key). Naming anyone else, or nobody, takes what setting the
+  contact takes: a member of the team may only leave it out or name themselves,
+  anything else is a 403; a lead whose organization role is member may also send
+  `null`, and names someone else afterwards, by email. A `PATCH` that sends `contact_id` changes nothing.
+- Each change of contact writes one log line (`monitor_contact_set`,
+  `monitor_contact_cleared`, `monitor_contact_released`) with who did it, the
+  monitor, and the previous and new contact's membership ids.
 - **Filtering**: `GET /t/<slug>/monitors/?team=3` lists that team's monitors,
   `?team=none` those in no team; the answer's `count` is how many there are. A
   value that is neither a team's id nor `none`, or an id that is no team here, is
   a 400 on `team`. `?in_maintenance=true` lists the monitors in a maintenance
-  window now, `false` the others; the two filters combine.
+  window now, `false` the others; `?contact=none` the monitors without a contact
+  (any other value is a 400). The filters combine.
 - **Reading teams**: `GET /t/<slug>/teams/` lists every team by name with how
   many people are in it and its leads, 20 a page by default (`?limit`, `?offset`);
   `GET /t/<slug>/teams/<id>/` adds its roster, everyone in it with their role
@@ -621,14 +652,15 @@ On a monitor of a team:
 | Who | May |
 | --- | --- |
 | A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public, set maintenance ending at most 24 hours after the window's start, shorten or end any window; leave the team |
-| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance; rename the team and set its slow-response default, put members in it and take members out |
+| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance, set or clear one's contact (or name any contact on creation); rename the team and set its slow-response default, put members in it and take members out |
 | The owner, an admin | all of it, on every team's monitors; create and delete teams, make and unmake leads, put anyone in a team or take them out, move a monitor to another team or to organization level |
-| Anyone else in the organization | read them, nothing more |
+| Anyone else in the organization | read them, and step down as the contact of one they are the contact of; nothing more |
 
 A monitor in no team (`"team": null`) is the organization's: only the owner and
-admins create, change, check now, delete or open an incident on it. A member in no
-team, as every new member is until a lead or an admin puts them in one (_Teams_),
-reads everything and changes nothing. `make seed` gives `acme` one account of each
+admins create, change, check now, delete, open an incident on it or set its
+contact. A member in no team, as every new member is until a lead or an admin puts
+them in one (_Teams_), reads everything and changes nothing but stepping down as a
+monitor's contact. `make seed` gives `acme` one account of each
 kind to try (_Shortcuts_).
 
 A change the caller's roles do not allow answers 403
@@ -647,7 +679,7 @@ hours after the window's start, a lead or above further; anyone who may change
 the monitor shortens or ends any window; nobody sets one more than 92 days ahead
 (_Maintenance windows_).
 
-### People: invites, the member list, promotion and demotion
+### People: invites, the member list, roles and ownership
 
 An organization starts with its owner alone. The owner and admins bring people in
 with invites; Pulse sends no email, so an invite is a token the inviter hands over
@@ -681,11 +713,22 @@ with invites; Pulse sends no email, so an invite is a token the inviter hands ov
   owner alone, with a recent password. A demoted admin has a member's access from
   their next request, and the invites they made that are still pending are
   revoked. `owner`, or the owner's own entry, is a 400: ownership moves only by a
-  transfer, which is not built yet. Teams and team roles do not change.
+  transfer, below. Teams and team roles do not change.
+- **Transfer of ownership.** `POST /t/<slug>/ownership/` with
+  `{"membership_id": <id>}`, `<id>` from the member list: the owner alone, with a
+  recent password, to another active admin. The answer (200) is the new owner's
+  entry, as the member list shows it. The former owner is an admin from their next
+  request and keeps their sessions, teams, team roles and the monitors they are
+  the contact of; the invites to be an admin they made and that are still pending
+  are revoked with it, their invites to be a member still work. A member, the
+  owner themselves, someone whose account is gone and anyone not in this
+  organization answer one 400 on `membership_id`: make a member an admin first.
+  There is never more or less than one owner, also when two transfers run at once
+  ([ADR 0040](docs/adr/0040-invites-without-email.md)).
 
 Each of these changes writes one log line (`invite_created`, `invite_revoked`,
-`invite_accepted`, `member_role_changed`) with who did it and where, never the
-token.
+`invite_accepted`, `member_role_changed`, `ownership_transferred` with the number
+of invites it revoked) with who did it and where, never the token.
 
 As the owner of `my-team`, with `$TOKEN` from a login of the last 5 minutes
 (_Quick start_, step 8), invite a colleague as a member and keep the token:
@@ -739,6 +782,20 @@ curl -s -X PATCH localhost:8100/t/my-team/members/2/ -H "Authorization: Bearer $
 More than 5 minutes after the login, the `PATCH` answers 403
 `{"detail": "Confirm your password.", "code": "reauth_required"}`: confirm it with
 `POST /reauth` (_API_, _A recent password_) and send it again with the new token.
+
+Then hand the organization to the colleague, now an admin, with the same `id`:
+
+```bash
+curl -s -X POST localhost:8100/t/my-team/ownership/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"membership_id": 2}' | python3 -m json.tool
+curl -s localhost:8100/t/my-team/ -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+The first answers the colleague's entry with `"role": "owner"`; the second shows
+your own `"role": "admin"`. Sending the first again answers 403
+`{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`: you are
+no longer the owner. To undo it, the colleague, logged in as themselves, hands it
+back with your `id` from `GET /t/my-team/members/`.
 
 ### The expected status
 
