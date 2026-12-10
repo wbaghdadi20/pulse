@@ -330,12 +330,10 @@ paths:
   /login:
     post:
       operationId: login
-      description: 'Opens a session of 30 days and answers its first tokens. Send
-        the access token on every other call as `Authorization: Bearer <access_token>`;
-        on `/docs`, paste it into Authorize. It is valid for `expires_in` seconds,
-        15 minutes unless the server is set otherwise. Before it expires, send the
-        refresh token to `POST /token/refresh` for new ones. The session ends 30 days
-        after this login however often it is refreshed: then log in again.'
+      description: |-
+        Opens a session of 30 days and answers its first tokens. Send the access token on every other call as `Authorization: Bearer <access_token>`; on `/docs`, paste it into Authorize. It is valid for `expires_in` seconds, 15 minutes unless the server is set otherwise. Before it expires, send the refresh token to `POST /token/refresh` for new ones. The session ends 30 days after this login however often it is refreshed: then log in again.
+
+        While someone sends wrong passwords for your email, every login for it answers 429 until the minute ends, the right password included. If that keeps you out, the server's operator can give you a `recovery_proof`, after checking it is you: send it with your email and password. The password is still checked, and so is the limit per address.
       summary: 'Log in: tokens for an email and password'
       tags:
       - accounts
@@ -343,12 +341,18 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CredentialsRequest'
+              $ref: '#/components/schemas/LoginRequest'
             examples:
               Acme:
                 value:
                   email: owner@acme.example
                   password: a long passphrase only Acme knows
+              WithARecoveryProof:
+                value:
+                  email: owner@acme.example
+                  password: a long passphrase only Acme knows
+                  recovery_proof: pr00f...
+                summary: With a recovery proof
         required: true
       responses:
         '200':
@@ -381,7 +385,8 @@ paths:
                     email:
                     - Enter a valid email address.
                   summary: not an email
-          description: A field is missing or not an email.
+          description: A field is missing or not an email, or `recovery_proof` is
+            blank or too long.
         '401':
           content:
             application/json:
@@ -392,7 +397,8 @@ paths:
                   value:
                     detail: Invalid email or password.
                   summary: refused
-          description: 'An unknown email and a wrong password: the same answer.'
+          description: 'An unknown email and a wrong password: the same answer. A
+            wrong password with a recovery proof uses one of its 3 attempts.'
         '429':
           headers:
             Retry-After:
@@ -409,9 +415,10 @@ paths:
                     detail: Request was throttled. Expected available in 42 seconds.
                   summary: throttled
           description: 'Over the limit of `/login`, `/reauth` and `/signup` together
-            from this address, or too many wrong passwords for this email this minute,
-            from any address: then even the right one waits. `Retry-After` says in
-            how many seconds to try again, at the latest the next minute.'
+            from this address, whatever the body holds. Or too many wrong passwords
+            for this email this minute, from any address: then even the right one
+            waits, unless it comes with a live `recovery_proof`. `Retry-After` says
+            in how many seconds to try again, at the latest the next minute.'
   /token/refresh:
     post:
       operationId: token_refresh
@@ -5699,8 +5706,10 @@ components:
           readOnly: true
           description: '`login`, `login_failed` (a wrong password on `/login`), `logout`
             (one session or all), `refresh_reused` (a refresh token sent twice: the
-            session was ended), `reauth` (the password confirmed) or `reauth_failed`
-            (a wrong password on `/reauth`, from one of your sessions).'
+            session was ended), `reauth` (the password confirmed), `reauth_failed`
+            (a wrong password on `/reauth`, from one of your sessions), `recovery_issued`
+            (the server''s operator gave someone a recovery proof for your email)
+            or `recovery_login` (a login with that proof, after its `login`).'
         address:
           type: string
           readOnly: true
@@ -5754,6 +5763,8 @@ components:
       - refresh_reused
       - reauth
       - reauth_failed
+      - recovery_issued
+      - recovery_login
       type: string
     AdminOrMemberEnum:
       enum:
@@ -5942,23 +5953,6 @@ components:
       required:
       - code
       - detail
-    CredentialsRequest:
-      type: object
-      description: An account's email and password.
-      properties:
-        email:
-          type: string
-          format: email
-          minLength: 1
-          maxLength: 254
-        password:
-          type: string
-          writeOnly: true
-          minLength: 1
-          maxLength: 128
-      required:
-      - email
-      - password
     DaysEnum:
       enum:
       - 7
@@ -6316,6 +6310,34 @@ components:
       - ok
       - outcome
       - status_code
+    LoginRequest:
+      type: object
+      description: |-
+        An account's email and password, and the recovery proof the operator gave if
+        wrong passwords on the email keep you out.
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 254
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+        recovery_proof:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: 'Only if the server''s operator gave you one: during a flood
+            of wrong passwords on your email, with it and your password the login
+            skips the email''s count. It works once, for 15 minutes, for at most 3
+            passwords; any other value makes this an ordinary login.'
+          maxLength: 128
+      required:
+      - email
+      - password
     Member:
       type: object
       description: A member of this organization.

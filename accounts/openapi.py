@@ -21,8 +21,8 @@ from orgs.openapi import ACME_ID
 from .serializers import (
     AccessTokenSerializer,
     AccountEventPageSerializer,
-    CredentialsSerializer,
     InviteSignupSerializer,
+    LoginSerializer,
     PasswordSerializer,
     RefreshSerializer,
     SessionSerializer,
@@ -54,9 +54,10 @@ AUTH_THROTTLED = openapi.error(
 )
 LOGIN_THROTTLED = openapi.error(
     "Over the limit of `/login`, `/reauth` and `/signup` together from this "
-    "address, or too many wrong passwords for this email this minute, from any "
-    "address: then even the right one waits. `Retry-After` says in how many "
-    "seconds to try again, at the latest the next minute.",
+    "address, whatever the body holds. Or too many wrong passwords for this email "
+    "this minute, from any address: then even the right one waits, unless it comes "
+    "with a live `recovery_proof`. `Retry-After` says in how many seconds to try "
+    "again, at the latest the next minute.",
     throttled="Request was throttled. Expected available in 42 seconds.",
 )
 REAUTH_THROTTLED = openapi.error(
@@ -198,20 +199,27 @@ login = extend_schema(
         "`/docs`, paste it into Authorize. It is valid for `expires_in` seconds, 15 "
         "minutes unless the server is set otherwise. Before it expires, send the "
         "refresh token to `POST /token/refresh` for new ones. The session ends 30 "
-        "days after this login however often it is refreshed: then log in again."
+        "days after this login however often it is refreshed: then log in again.\n\n"
+        "While someone sends wrong passwords for your email, every login for it "
+        "answers 429 until the minute ends, the right password included. If that "
+        "keeps you out, the server's operator can give you a `recovery_proof`, "
+        "after checking it is you: send it with your email and password. The "
+        "password is still checked, and so is the limit per address."
     ),
     tags=["accounts"],
     auth=[],
-    request=CredentialsSerializer,
+    request=LoginSerializer,
     parameters=[NO_STORE, openapi.RETRY_AFTER],
     responses={
         200: TokenSerializer,
         400: openapi.field_errors(
-            "A field is missing or not an email.",
+            "A field is missing or not an email, or `recovery_proof` is blank or "
+            "too long.",
             not_an_email={"email": ["Enter a valid email address."]},
         ),
         401: openapi.error(
-            "An unknown email and a wrong password: the same answer.",
+            "An unknown email and a wrong password: the same answer. A wrong "
+            "password with a recovery proof uses one of its 3 attempts.",
             refused="Invalid email or password.",
         ),
         429: LOGIN_THROTTLED,
@@ -223,6 +231,15 @@ login = extend_schema(
             value={
                 "email": "owner@acme.example",
                 "password": "a long passphrase only Acme knows",
+            },
+        ),
+        OpenApiExample(
+            "With a recovery proof",
+            request_only=True,
+            value={
+                "email": "owner@acme.example",
+                "password": "a long passphrase only Acme knows",
+                "recovery_proof": "pr00f...",
             },
         ),
         OpenApiExample(

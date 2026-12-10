@@ -23,7 +23,7 @@ from orgs import invites, members
 from orgs import services as orgs
 from orgs.models import Membership
 
-from . import tokens
+from . import recovery, tokens
 from .errors import (
     EmailTaken,
     InvalidCredentials,
@@ -100,13 +100,23 @@ class Issued:
 
 
 def login(
-    email: str, password: str, label: str = "", address: str | None = None
+    email: str,
+    password: str,
+    label: str = "",
+    address: str | None = None,
+    recovery_proof: str | None = None,
 ) -> Issued:
     """authenticate() hashes a password even when the email is unknown, so the two
     failures give the same answer in about the same time; a known email's also
-    writes login_failed, about 2 ms more (SECURITY.md)."""
+    writes login_failed, about 2 ms more (SECURITY.md). A live recovery proof of the
+    email skips its wrong-password count; any other is an ordinary login."""
     email = User.objects.normalize_email(email)
-    attempt = _password_attempt(_email_key(email))
+    claim = (
+        recovery.claim_attempt(recovery_proof, email, timezone.now())
+        if recovery_proof is not None
+        else None
+    )
+    attempt = None if claim else _password_attempt(_email_key(email))
     user = authenticate(email=email, password=password)
     if user is None:
         known = User.objects.filter(email=email).values_list("pk", flat=True).first()
@@ -115,7 +125,15 @@ def login(
                 known, AccountEvent.Action.LOGIN_FAILED, address, timezone.now()
             )
         raise InvalidCredentials
-    _not_a_failure(attempt)
+    if attempt is not None:
+        _not_a_failure(attempt)
+    if claim is not None:
+        try:
+            return start_session(user, label, address, proof=claim)
+        except recovery.ProofGone:
+            # Spent or ended since the claim: from here an ordinary login, so the
+            # proof works once.
+            _not_a_failure(_password_attempt(_email_key(email)))
     return start_session(user, label, address)
 
 
@@ -151,12 +169,20 @@ def _not_a_failure(attempt: _Attempt) -> None:
 
 
 def start_session(
-    user: User, label: str = "", address: str | None = None, now: datetime | None = None
+    user: User,
+    label: str = "",
+    address: str | None = None,
+    now: datetime | None = None,
+    *,
+    proof: recovery.Claim | None = None,
 ) -> Issued:
-    """A session for a user whose password was just checked."""
+    """A session for a user whose password was just checked, spending the recovery
+    proof it was claimed with, if any: recovery.ProofGone if that is no longer live."""
     now = now or timezone.now()
     with transaction.atomic():
         _lock_person(user.pk)
+        if proof is not None:
+            recovery.spend(proof, user.pk, now)
         evicted = _make_room(user.pk, now)
         session = Session.objects.create(
             user=user,
@@ -168,6 +194,10 @@ def start_session(
         )
         refresh_token, row = _new_refresh_token(session.pk, session.expires_at, now)
         record_event(user.pk, AccountEvent.Action.LOGIN, address, now)
+        if proof is not None:
+            record_event(user.pk, AccountEvent.Action.RECOVERY_LOGIN, address, now)
+    if proof is not None:
+        recovery.log_used(proof, session.pk)
     for session_id in evicted:
         log.info(
             "session ended by the limit of %d",

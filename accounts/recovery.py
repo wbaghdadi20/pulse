@@ -6,14 +6,21 @@ operator-issued recovery."""
 import hashlib
 import logging
 import secrets
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from .errors import NoAccountToRecover
-from .models import RECOVERY_PROOF_LIFETIME, AccountEvent, RecoveryProof, User
+from .models import (
+    RECOVERY_PROOF_ATTEMPTS,
+    RECOVERY_PROOF_LIFETIME,
+    AccountEvent,
+    RecoveryProof,
+    User,
+)
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +81,72 @@ def end(email: str, operator: str, ran_by: str, now: datetime | None = None) -> 
         },
     )
     return ended
+
+
+@dataclass(frozen=True)
+class Claim:
+    proof_id: int
+    user_id: int
+
+
+class ProofGone(Exception):
+    """The claimed proof was used or ended between the claim and the spend."""
+
+
+# Takes one of the proof's attempts before the password is checked, committed on its
+# own, so that however many requests send the proof at once, at most
+# RECOVERY_PROOF_ATTEMPTS passwords are checked with it. The conditions on
+# recovery_proofs are on the row being updated: Postgres checks them again on its
+# newest version after waiting for another claim's lock.
+_CLAIM_ATTEMPT = """
+UPDATE recovery_proofs AS p SET attempts = p.attempts + 1
+FROM users AS u
+WHERE p.proof_hash = %(hash)s AND u.id = p.user_id AND u.email = %(email)s
+  AND p.used_at IS NULL AND p.ended_at IS NULL
+  AND p.expires_at > %(now)s AND p.attempts < %(attempts)s
+RETURNING p.id, p.user_id
+"""
+
+
+def claim_attempt(proof: str, email: str, now: datetime) -> Claim | None:
+    """None for a proof that is not a live one of this email's: the login is then an
+    ordinary one. Never inside a transaction of the caller's."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            _CLAIM_ATTEMPT,
+            {
+                "hash": _hash(proof),
+                "email": email,
+                "now": now,
+                "attempts": RECOVERY_PROOF_ATTEMPTS,
+            },
+        )
+        claimed = cursor.fetchone()
+    return Claim(*claimed) if claimed is not None else None
+
+
+def spend(claim: Claim, user_id: int, now: datetime) -> None:
+    """Inside the session's transaction, after the person's lock. A proof is spent
+    only on a login of the person it was claimed for."""
+    spent = RecoveryProof.objects.filter(
+        pk=claim.proof_id,
+        user_id=user_id,
+        used_at__isnull=True,
+        ended_at__isnull=True,
+    ).update(used_at=now)
+    if not spent:
+        raise ProofGone
+
+
+def log_used(claim: Claim, session_id: uuid.UUID) -> None:
+    log.info(
+        "recovery proof used",
+        extra={
+            "user_id": claim.user_id,
+            "proof_id": claim.proof_id,
+            "session_id": str(session_id),
+        },
+    )
 
 
 def _lock_account(email: str) -> User:
