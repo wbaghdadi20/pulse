@@ -1,4 +1,5 @@
-"""Gives every request an id, and logs one line when the request has been answered."""
+"""Gives every request an id, and logs one line when the request has been answered.
+Marks the answers of a deprecated operation (docs/adr/0041)."""
 
 import logging
 import re
@@ -10,6 +11,7 @@ from typing import Any
 from django.core.signals import request_finished
 from django.http import HttpRequest, HttpResponse
 
+from .deprecation import ATTRIBUTE, Deprecation
 from .logs import api_key, organization, request_id
 
 log = logging.getLogger(__name__)
@@ -61,3 +63,32 @@ def forget_request_id(**kwargs: Any) -> None:
 
 
 request_finished.connect(forget_request_id)
+
+
+class DeprecationMiddleware:
+    """Adds a deprecated operation's headers to its answers below 400. Never to an
+    error: a non-member's 404 must stay an unknown slug's, headers included."""
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        response = self.get_response(request)
+        notice = deprecation_of(request) if response.status_code < 400 else None
+        if notice is not None:
+            for name, value in notice.headers().items():
+                if name == "Link" and name in response:
+                    value = f"{response[name]}, {value}"
+                response[name] = value
+        return response
+
+
+def deprecation_of(request: HttpRequest) -> Deprecation | None:
+    match = request.resolver_match
+    view_class = getattr(match.func, "view_class", None) if match else None
+    method = (request.method or "").lower()
+    if method == "head" and not hasattr(view_class, "head"):
+        # Django's View answers HEAD with get when the view has no head.
+        method = "get"
+    notice = getattr(getattr(view_class, method, None), ATTRIBUTE, None)
+    return notice if isinstance(notice, Deprecation) else None
