@@ -13,9 +13,12 @@ from datetime import datetime
 from django.db import connection, transaction
 from django.utils import timezone
 
+from core.db import delete_at_once
+
 from .errors import NoAccountToRecover
 from .models import (
     RECOVERY_PROOF_ATTEMPTS,
+    RECOVERY_PROOF_KEPT,
     RECOVERY_PROOF_LIFETIME,
     AccountEvent,
     RecoveryProof,
@@ -169,3 +172,14 @@ def _end_live(user_id: int, now: datetime) -> int:
 
 def _hash(proof: str) -> str:
     return hashlib.sha256(proof.encode()).hexdigest()
+
+
+def delete_old(now: datetime | None = None) -> int:
+    """Proofs whose end passed RECOVERY_PROOF_KEPT ago: every proof is used or ended
+    by its expiry, or expires."""
+    now = now or timezone.now()
+    deleted = delete_at_once(
+        RecoveryProof.objects.filter(expires_at__lt=now - RECOVERY_PROOF_KEPT)
+    )
+    log.info("deleted %d recovery proofs", deleted)
+    return deleted
