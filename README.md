@@ -236,7 +236,7 @@ the commands it runs, and they are the ones in the table above and in
 
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
 (_Running one_), `make up`, `down`, `migrate`, `preflight`, `logs`, `end-sessions`,
-`recovery-proof`, `recovery-proof-end` and the backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
+`recovery-proof`, `recovery-proof-end`, `operator-log` and the backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
 the released images, and leave `shop` alone.
 
 | Shortcut | What it does |
@@ -252,7 +252,8 @@ the released images, and leave `shop` alone.
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
-| `make end-sessions` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_, and after a full restore ([docs/RESTORE.md](docs/RESTORE.md), A7). Run twice, the second ends nothing |
+| `make end-sessions OPERATOR=<your name>` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. It writes `sessions.ended` to the operator log with your name (without `OPERATOR`, your login) and your login (_What is recorded_). When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_, and after a full restore ([docs/RESTORE.md](docs/RESTORE.md), A7). Run twice, the second ends nothing |
+| `make operator-log` | `manage.py operator_log` in the running `api` container: prints the operator log, oldest first, one event a line: the time (UTC), the action, the organization's slug (or `-`), `actor=` and `ran_by=`, the request id and what changed as JSON. `ORG=<slug>` keeps one organization's, a deleted one's too; `SINCE=<YYYY-MM-DD>` those from that day on: `make operator-log ORG=acme SINCE=2026-12-01`. Reads only |
 | `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof. `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
 | `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
@@ -267,7 +268,7 @@ the released images, and leave `shop` alone.
 | `make restore-check FILE=<dump>` | Restores a dump into a new database, `pulse_restore_check`, prints every organization in it (schema, slug and public id) and the rows of every table next to Pulse's, and drops it again. Pulse is not touched |
 | `make restore FILE=<dump>`, `make restore-undo`, `make restore-done` | The whole database from a dump, with Pulse stopped: [docs/RESTORE.md](docs/RESTORE.md), A. The undo and the drop of the old database say what they would do, and do it with `CONFIRM=yes`. **Undo: `make restore-undo CONFIRM=yes`** until `make restore-done CONFIRM=yes` |
 | `make restore-clear-redis` | After `make restore`, before `make up`: stops `api`, `worker` and `beat` and empties the Redis databases of `CELERY_BROKER_URL` and `PULSE_REDIS_URL` (0 and 1: the task queue, the cache and the locks), so nothing from after the dump reaches the restored data ([docs/RESTORE.md](docs/RESTORE.md), A6) |
-| `make restore-tenant FILE=<dump> ORG_ID=<public id>` | Prints the plan for restoring one organization whose schema is gone into the running database, its conflicts included, and changes nothing. With `CONFIRM=yes`, applies it: [docs/RESTORE.md](docs/RESTORE.md), B. **Undo: `make restore-tenant-undo ORG_ID=<public id> CONFIRM=yes`** |
+| `make restore-tenant FILE=<dump> ORG_ID=<public id>` | Prints the plan for restoring one organization whose schema is gone into the running database, its conflicts included, and changes nothing. With `CONFIRM=yes`, applies it: [docs/RESTORE.md](docs/RESTORE.md), B. Applied, it and its undo each write an event to the operator log with `OPERATOR=<your name>` (without it, your login). **Undo: `make restore-tenant-undo ORG_ID=<public id> CONFIRM=yes`** |
 | `make demo-ready` | Checks what an outage demo needs: Pulse, `worker` and `beat`, the three `shop` containers, the catcher, every monitor on `acme`'s status page up (`make seed` puts them there). Each line is `ok`, or `FAIL` with the command that fixes it |
 | `make demo-break` | Stops `shop-redis`. The deep monitor on `shop` fails while the shallow one stays up (_shop_). **Undo: `make demo-fix`** |
 | `make demo-fix` | Starts `shop-redis` again |
@@ -2132,9 +2133,80 @@ Run twice, the second deletes nothing.
 ### Invites
 
 Invites are not deleted: a used, revoked or expired one stays in `invites`, with
-the invitee's email, until its organization is deleted. It is the record of who
-invited whom until audit recording keeps one
+the invitee's email, until its organization is deleted. Who invited whom is in the
+audit log (_What is recorded_); deleting old invites is later
 ([ADR 0040](docs/adr/0040-invites-without-email.md), _When to revisit_).
+
+### Audit entries and operator events
+
+Neither is deleted yet: an organization's audit entries stay until its schema is
+deleted, and operator events stay for good (_What is recorded_).
+
+## What is recorded
+
+Every change a person, an API key or Pulse itself makes to an organization writes
+one audit entry in that organization's schema (`audit_events`), in the change's own
+transaction: the change and its entry commit together, or neither does. A refused
+change (400, 403, 404, 409, 429, 503) and a read write nothing; a change that
+changes nothing (a `PATCH` sending the stored values) writes nothing either
+([ADR 0044](docs/adr/0044-audit-log.md)).
+
+| Actions | When |
+| --- | --- |
+| `monitor.created`, `monitor.updated`, `monitor.moved`, `monitor.deleted` | a monitor is made, changed (its maintenance window included), moved to another team or deleted |
+| `monitor.contact_set`, `monitor.contact_cleared` | its contact is set, cleared, or steps down |
+| `incident.opened` | an incident is opened by hand (automatic incidents are monitoring data, not recorded) |
+| `team.created`, `team.updated`, `team.deleted` | a team is made, renamed or given a threshold, or deleted |
+| `team.member_added`, `team.member_role_changed`, `team.member_removed`, `team.member_left` | a team's people |
+| `invite.created`, `invite.revoked`, `member.joined` | an invite made, revoked (by a person, or by Pulse when a demotion or a transfer revokes it), used |
+| `member.promoted`, `member.demoted`, `organization.ownership_transferred` | roles and the transfer of ownership |
+| `api_key.created`, `api_key.revoked` | an API key made or revoked (never the key) |
+| `organization.created` | a signup, in the new organization's log |
+
+Each entry says who acted (a person's email and account id, `key:<prefix>` for an
+API key, or `system`) with their organization role and their role in the target's
+team then; the action; the target (`monitor`, `team`, `member`, `invite`,
+`api_key`, `organization`) and its id as the API shows it; the person the change is
+about; the fields that changed, each with its before and after; the request id; and
+the time on the database's clock. Logins, sessions and other account events are in
+`GET /me/activity`, not here. Passwords, tokens, keys and recovery proofs are never
+recorded ([SECURITY.md](SECURITY.md), _In the audit log_).
+
+Nothing reads entries through the API yet: an operator reads them with SQL, in the
+organization's schema (its name is `org_` and the organization's id):
+
+```bash
+make psql
+```
+
+then, in `psql`, for Acme (`slug = 'acme'`), the newest twenty:
+
+```sql
+SELECT format('SET search_path TO %I', schema_name) FROM organizations WHERE slug = 'acme' \gexec
+SELECT at, actor_email, actor_role, action, target_type, target_id, changes FROM audit_events ORDER BY at DESC, id DESC LIMIT 20;
+```
+
+Operator acts go to `public.operator_events`, which outlives the organization they
+concern: an organization created (`organization.created`, actor `signup`,
+`seed_demo` or `loadtest`), a recovery proof issued or ended (`recovery.issued`,
+`recovery.ended`), every session ended (`sessions.ended`), an organization restored
+from a dump or its restore undone (`organization.restored_from_dump`,
+`organization.restore_undone`). Each names the operator (`OPERATOR=`, else the
+login) and the login that ran it. `make operator-log` prints them; on a fresh
+`make seed`, then `make end-sessions OPERATOR="Ops Carol"`:
+
+```text
+2026-12-11T02:46:09.778497+00:00  organization.created  acme  actor=seed_demo ran_by=  request=  {"name":"Acme","slug":"acme"}
+2026-12-11T02:46:10.145613+00:00  organization.created  globex  actor=seed_demo ran_by=  request=  {"name":"Globex","slug":"globex"}
+2026-12-11T02:46:10.754485+00:00  sessions.ended  -  actor=Ops Carol ran_by=carol  request=  {"sessions_ended":0}
+```
+
+Known limits: anyone with database access can change or delete entries and
+operator events, and they are kept without end (an append-only trigger and
+retention come with reading them over the API); a request id may be chosen by the
+caller, so grouping by it is a hint; a whole-database restore rewinds the operator
+log to the dump; changes made with SQL or outside the services write no entry
+(`make seed` writes its people and team directly; its monitors are recorded). [ARCHITECTURE.md](ARCHITECTURE.md), _Known limits_, lists them all.
 
 ## Logs
 

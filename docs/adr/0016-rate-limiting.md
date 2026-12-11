@@ -331,7 +331,7 @@ Attempts are claimed before the password is checked, as the per-email count is:
 Consequences: whoever can run commands in the `api` container can issue a proof,
 and `issued_by` and `ran_by` are what they typed and the host's login (the host's
 own audit trail is the authority); the row that names them is deleted 30 days after
-the proof's end, until audit recording keeps an entry of its own; a request with the field runs one indexed statement more than one
+the proof's end (the operator log keeps the act, amendment 2026-12-10); a request with the field runs one indexed statement more than one
 without, which tells its sender only that it sent the field.
 
 When to revisit:
@@ -342,3 +342,11 @@ When to revisit:
   common enough that the operator's step costs more than self-service recovery.
 - A proof reported intercepted, or handed over through the channel the request came
   from: shorten its life, or send it only through a channel tied to the account.
+
+## Amended 2026-12-10: audit recording
+
+Issuing and ending a recovery proof now also write an operator event
+(`recovery.issued`, `recovery.ended`) in `public.operator_events`, with the
+operator's name, the host login and the proof's id, never the proof: the act is
+on record after the proof's row is deleted 30 days after its end. Ending every
+session writes `sessions.ended` ([ADR 0044](0044-audit-log.md)).

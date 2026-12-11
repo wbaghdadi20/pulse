@@ -302,3 +302,35 @@ curl -s 'localhost:8100/t/my-team/api-keys/?revoked=true' -H "Authorization: Bea
 No entry with that prefix: the key is another organization's, or was deleted 90
 days after it ended (README, _Ended API keys_). `revoked_at` or a past `expires_at`:
 make a new key. `last_used_at` moves at most once a minute.
+
+## Every change answers 500 in one organization
+
+Reads work, but every change in one organization (a monitor, a team, an invite, a
+key) answers 500, and the api's log has an ERROR line from `django.request` with
+that request id whose `exc_info` ends with `relation "audit_events" does not exist`. Every change writes an audit entry
+in the organization's schema, in its own transaction
+([ADR 0044](docs/adr/0044-audit-log.md)): a schema that has not been migrated to
+the code that runs lacks the table, so the change rolls back.
+
+**Which schemas are behind.** On the host, in the checkout the stack runs from:
+
+```bash
+make releases
+```
+
+One line per schema, `<schema> (<slug>): <release>, <state>`, as
+`org_2 (acme): 0.2.0, ready`. The organization's line shows an older release than
+the others, or `migrating`, and the command ends with an error counting them.
+
+**Fix.** Migrate every schema that is behind, oldest first; schemas already at the
+code's release are left as they are:
+
+```bash
+make migrate
+```
+
+It prints each schema it migrates and stops at the first that fails, naming it.
+Run `make releases` again: every line `ready` at the release that runs. Changes in
+that organization work again at once; nothing is lost, since the refused changes
+were rolled back. No undo is needed: the migration only adds tables, which the
+previous release ignores ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)).
