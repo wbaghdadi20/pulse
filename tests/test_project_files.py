@@ -85,11 +85,12 @@ def test_every_pulse_service_restarts_unless_stopped():
 
 
 def test_the_demo_services_run_only_in_the_demo_profile():
-    """catcher and flaky are development targets: a production host never builds them."""
+    """catcher, flaky and mailpit are development targets: a production host never
+    starts them."""
     services = load("compose.yaml")["services"]
     demo = {name for name, service in services.items() if "profiles" in service}
 
-    assert demo == {"catcher", "flaky"}
+    assert demo == {"catcher", "flaky", "mailpit"}
     for name in demo:
         assert services[name]["profiles"] == ["demo"]
         assert "restart" not in services[name], name
@@ -105,6 +106,20 @@ def test_make_starts_the_demo_services_in_development():
 def test_the_api_is_published_on_the_hosts_loopback_only():
     """Behind the proxy, whoever reaches gunicorn directly could forge X-Forwarded-*."""
     assert compose_service("api")["ports"] == ["127.0.0.1:8100:8000"]
+
+
+def test_mailpits_page_is_on_the_hosts_loopback_only_and_its_smtp_unpublished():
+    """Every message of development is readable there, without a login."""
+    assert compose_service("mailpit")["ports"] == ["127.0.0.1:8025:8025"]
+
+
+def test_development_mail_goes_to_mailpit():
+    development = env_file(".env.example")
+
+    assert (development["PULSE_EMAIL_HOST"], development["PULSE_EMAIL_PORT"]) == (
+        "mailpit",
+        "1025",
+    )
 
 
 def test_the_api_worker_and_beat_have_health_checks_that_wait_for_their_start():

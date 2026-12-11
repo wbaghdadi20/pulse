@@ -110,6 +110,14 @@ services:
     ports:
       - "8200:8000"
 
+  mailpit:
+    # Catches every message Pulse sends (.env.example's PULSE_EMAIL_HOST): its page
+    # is http://127.0.0.1:8025. Its SMTP port, 1025, stays on the compose network.
+    image: axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    profiles: ["demo"]
+    ports:
+      - "127.0.0.1:8025:8025"
+
   postgres:
     image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     # A backup's pg_dump holds a lock on every table and sequence until it ends:
