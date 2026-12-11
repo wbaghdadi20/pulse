@@ -1,7 +1,8 @@
 # 20. Every pull request passes CI; a version tag publishes the image
 
-- Status: accepted, amended 2026-11-25 (API documentation, then the release check) and
-  2026-12-07 (no check is enforced by GitHub)
+- Status: accepted, amended 2026-11-25 (API documentation, then the release check),
+  2026-12-07 (no check is enforced by GitHub) and 2026-12-10 (the release after a bad
+  one takes the number it needs)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -56,7 +57,8 @@ author's machine, and "the version of Pulse" meant whatever `main` was that day.
   (option 3). The base image or a wheel could differ between the two builds.
 - Nothing stops a tag on a commit that is not on `main`. CI still has to pass on it.
 - A tag is never moved: a published version would change under whoever runs it.
-  A bad release is followed by the next patch version.
+  A bad release is followed by the next release, numbered by the README's _Which
+  number_ (amended 2026-12-10; this line first said "the next patch version").
 - Rolling back means running the previous tag. It does not undo migrations the
   newer version applied.
 - The actions are pinned to major versions (`actions/checkout@v7`), as GitHub's

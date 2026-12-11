@@ -2921,7 +2921,12 @@ and `docker pull` ignores it.
   release has a planned stop or a risky migration. It goes to a host of its own
   restored from a production backup ([docs/RESTORE.md](docs/RESTORE.md)), or through
   `.github/compat_drill.sh` (_Continuous integration_), never to production:
-  production goes from the previous release straight to the final one.
+  production goes from the previous release straight to the final one. That host
+  has its own `.env`, whose `PULSE_WEBHOOK_URL` is a receiver nobody on call reads,
+  never production's: it holds copies of production's monitors, checks the same
+  URLs, and its alerts would look like production's. Its `PULSE_WEBHOOK_SECRET` is
+  its own too: a signature covers the body only, so an alert signed with
+  production's secret could be replayed to production's receiver.
 - 1.0.0 when Pulse is released to its users or handed over (_Which number_).
 
 Every release is cut from `main` once `ci` and `compat` are green on it, and has
@@ -2988,7 +2993,8 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
 Tag `main`, after the pull request is merged. "Rebase and merge" gives the
 commits new hashes, so a tag made on the branch names commits that never reach
 `main`. Never move or reuse a tag: a published version would change under whoever
-runs it. A bad release is followed by the next patch version.
+runs it. A bad release is followed by the next release, numbered as _Which number_
+says.
 
 ### Which number
 
