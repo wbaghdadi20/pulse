@@ -159,7 +159,7 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
             actor,
             Audited.MONITOR_CREATED,
             Target.monitor(monitor),
-            after=audited(monitor),
+            after=_audited(monitor),
             subject=contact,
         )
     if monitor.is_public:
@@ -185,7 +185,7 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
             Audited.MONITOR_UPDATED,
             Target.monitor(monitor),
             before,
-            audited(monitor),
+            _audited(monitor),
         )
     # A monitor made private must leave the page now, not when the cache expires.
     if was_public or monitor.is_public:
@@ -422,7 +422,7 @@ AUDITED_FIELDS = (
 )
 
 
-def audited(monitor: Monitor) -> dict[str, Any]:
+def _audited(monitor: Monitor) -> dict[str, Any]:
     return {field: getattr(monitor, field) for field in AUDITED_FIELDS}
 
 

@@ -1,0 +1,197 @@
+"""No entry and no operator event holds a password, an access or refresh token, an
+invite token, an API key or a recovery proof, nor any of their sha256s, after every
+action the logs record has been done once with known secrets."""
+
+import hashlib
+import json
+from datetime import timedelta
+from io import StringIO
+from typing import Any
+
+import pytest
+from django.core.management import call_command
+from django.db import connection
+from django.utils import timezone
+from psycopg import sql
+from rest_framework.test import APIClient
+
+from accounts import recovery
+from accounts.models import User
+from audit.actions import Action
+from orgs.models import Membership, Organization
+from orgs.operator_log import OperatorAction
+from tests.accounts.test_signup_organization import SIGNUP
+from tests.conftest import MONITOR_PAYLOAD, TenantClient, membership_of
+
+pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
+
+SLUG = SIGNUP["slug"]
+PASSWORDS = {
+    SIGNUP["email"]: SIGNUP["password"],
+    "dan@example.com": "dan's long passphrase",
+    "frank@example.com": "frank's long passphrase",
+}
+# backup.py writes these, in its own tests (backup/test_backup.py).
+WRITTEN_BY_BACKUP = {
+    OperatorAction.ORGANIZATION_RESTORED,
+    OperatorAction.ORGANIZATION_RESTORE_UNDONE,
+}
+
+
+class Secrets:
+    """Every secret the run hands out, and a client per person."""
+
+    def __init__(self, anon: APIClient) -> None:
+        self.anon = anon
+        self.seen: set[str] = set(PASSWORDS.values())
+
+    def logged_in(self, email: str) -> TenantClient:
+        tokens = self.anon.post(
+            "/login", {"email": email, "password": PASSWORDS[email]}, format="json"
+        ).json()
+        self.seen |= {tokens["access_token"], tokens["refresh_token"]}
+        client = TenantClient(SLUG)
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}")
+        return client
+
+    def invite(self, by: TenantClient, email: str, role: str) -> Any:
+        made = ok(by.post("/invites/", {"email": email, "role": role}, format="json"))
+        self.seen.add(made["token"])
+        return made
+
+
+def ok(response: Any) -> Any:
+    assert response.status_code < 300, (response.status_code, response.content)
+    return response.json() if response.content else None
+
+
+def member(email: str) -> int:
+    return Membership.objects.get(user__email=email, organization__slug=SLUG).pk
+
+
+def everything_written(schemas: list[str]) -> list[str]:
+    """Every audit entry of these schemas and every operator event, as JSON text."""
+    rows = sql.SQL("SELECT row_to_json(e)::text FROM {} e")
+    written = []
+    with connection.cursor() as cursor:
+        for table in [*(sql.Identifier(s, "audit_events") for s in schemas)]:
+            cursor.execute(rows.format(table))
+            written += [text for (text,) in cursor.fetchall()]
+        cursor.execute(rows.format(sql.Identifier("public", "operator_events")))
+        written += [text for (text,) in cursor.fetchall()]
+    return written
+
+
+def forms(secret: str) -> set[str]:
+    return {secret, hashlib.sha256(secret.encode()).hexdigest()}
+
+
+def test_no_secret_is_ever_recorded(anon, acme, globex):
+    run = Secrets(anon)
+
+    # Signing up, inviting, joining by signup and by accepting, revoking.
+    ok(anon.post("/signup", SIGNUP, format="json"))
+    owner = run.logged_in(SIGNUP["email"])
+    dans = run.invite(owner, "dan@example.com", "admin")
+    ok(
+        anon.post(
+            "/signup",
+            {
+                "email": "dan@example.com",
+                "password": PASSWORDS["dan@example.com"],
+                "invite_token": dans["token"],
+            },
+            format="json",
+        )
+    )
+    frank = User.objects.create_user(
+        "frank@example.com", PASSWORDS["frank@example.com"]
+    )
+    membership_of(frank, acme)
+    franks = run.invite(owner, "frank@example.com", "member")
+    frank_client = run.logged_in("frank@example.com")
+    ok(frank_client.post("/invites/accept", {"token": franks["token"]}, format="json"))
+    erins = run.invite(owner, "erin@example.com", "member")
+    ok(owner.delete(f"/invites/{erins['id']}/"))
+
+    # Roles: a promotion, then a demotion that revokes the invite made meanwhile.
+    ok(owner.patch(f"/members/{member('frank@example.com')}/", {"role": "admin"}))
+    run.invite(frank_client, "gail@example.com", "member")
+    ok(owner.patch(f"/members/{member('frank@example.com')}/", {"role": "member"}))
+
+    # An API key, and a monitor made with it.
+    made = ok(
+        owner.post(
+            "/api-keys/",
+            {"name": "deploy", "team_id": None, "role": "admin", "expires_in_days": 30},
+            format="json",
+        )
+    )
+    run.seen.add(made["key"])
+    with_key = TenantClient(SLUG)
+    with_key.credentials(HTTP_AUTHORIZATION=f"Bearer {made['key']}")
+    monitor = ok(with_key.post("/monitors/", MONITOR_PAYLOAD, format="json"))["id"]
+
+    # A team and its people.
+    team = ok(owner.post("/teams/", {"name": "ERP"}, format="json"))["id"]
+    ok(owner.patch(f"/teams/{team}/", {"name": "Billing"}, format="json"))
+    for email in ("frank@example.com", "dan@example.com"):
+        ok(
+            owner.post(
+                f"/teams/{team}/members/",
+                {"email": email, "role": "member"},
+                format="json",
+            )
+        )
+    franks_place = f"/teams/{team}/members/{member('frank@example.com')}/"
+    ok(owner.patch(franks_place, {"role": "lead"}, format="json"))
+    ok(frank_client.delete(franks_place))
+    ok(owner.delete(f"/teams/{team}/members/{member('dan@example.com')}/"))
+
+    # The monitor: an incident, changes, a move, its contact, then gone.
+    path = f"/monitors/{monitor}/"
+    ok(
+        owner.post(
+            f"{path}incidents/",
+            {"kind": "availability", "cause": "DNS provider down"},
+            format="json",
+        )
+    )
+    end = (timezone.now() + timedelta(hours=1)).isoformat()
+    ok(owner.patch(path, {"maintenance_until": end}, format="json"))
+    ok(owner.patch(path, {"is_public": True}, format="json"))
+    ok(owner.put(f"{path}team/", {"team_id": team}, format="json"))
+    contact = {"contact_id": member("dan@example.com")}
+    ok(owner.put(f"{path}contact/", contact, format="json"))
+    ok(owner.delete(f"{path}contact/"))
+    ok(owner.delete(path))
+    ok(owner.delete(f"/teams/{team}/"))
+    ok(owner.delete(f"/api-keys/{made['id']}/"))
+
+    # The operator's acts.
+    issued = recovery.issue(SIGNUP["email"], "Ops Carol", "carol")
+    run.seen.add(issued.proof)
+    recovery.end(SIGNUP["email"], "Ops Carol", "carol")
+    call_command("end_sessions", "--ran-by", "carol", stdout=StringIO())
+
+    # Last, as the owner is an admin after it: a transfer that revokes an invite.
+    owner = run.logged_in(SIGNUP["email"])
+    run.invite(owner, "hank@example.com", "admin")
+    ok(
+        owner.post(
+            "/ownership/", {"membership_id": member("dan@example.com")}, format="json"
+        )
+    )
+
+    org = Organization.objects.get(slug=SLUG)
+    rows = everything_written([org.schema_name, acme.schema_name, globex.schema_name])
+    recorded = [json.loads(row) for row in rows]
+    actions = {row["action"] for row in recorded if "target_type" in row}
+    operator_actions = {row["action"] for row in recorded if "ran_by" in row}
+    assert actions == set(Action), "every audit action is done once"
+    assert operator_actions == set(OperatorAction) - WRITTEN_BY_BACKUP
+    joins = [row for row in recorded if row["action"] == "member.joined"]
+    assert len(joins) == 2, "by signing up and by accepting"
+    written = "\n".join(rows)
+    found = {form for secret in run.seen for form in forms(secret) if form in written}
+    assert found == set()
