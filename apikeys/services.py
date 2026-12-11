@@ -10,6 +10,9 @@ from django.db import IntegrityError, transaction
 from django.db.models import BooleanField, ExpressionWrapper, Q, QuerySet
 from django.db.models.functions import Now
 
+from audit import recording as audit
+from audit.actions import Action as Audited
+from audit.recording import Target
 from core import ratelimit
 from core.db import (
     check_at_each_statement,
@@ -40,6 +43,8 @@ ENDED_KEY_KEPT = timedelta(days=90)
 # times in all: past that the generator is broken, and the error says so.
 ATTEMPTS = 3
 _UNIQUE = {"uq_api_key_prefix", "uq_api_key_hash"}
+# What an audit entry keeps of a key (docs/adr/0044): never its hash.
+AUDITED_FIELDS = ("name", "prefix", "team_id", "role", "expires_at")
 
 
 class _UseIsDue(TypedDict):
@@ -76,6 +81,12 @@ def create_key(caller: Membership, data: dict[str, Any]) -> Created:
                 created_at=created_at,
                 expires_at=expires_at,
             )
+        )
+        audit.record(
+            Actor.of(fresh),
+            Audited.API_KEY_CREATED,
+            Target.api_key(key),
+            after={field: getattr(key, field) for field in AUDITED_FIELDS},
         )
     _log("api_key_created", fresh, key, org)
     return Created(key, secret)
@@ -121,13 +132,23 @@ def list_keys(include_revoked: bool) -> QuerySet[ApiKey]:
 def revoke_key(caller: Membership, pk: int) -> None:
     """The key stops working at its next request. A key revoked already stays as it
     was; an id that is no key of this organization is a 404."""
-    policy.require(Actor.of(caller), Action.MANAGE_API_KEYS)
-    changed = ApiKey.objects.filter(pk=pk, revoked_at__isnull=True).update(
-        revoked_at=Now()
-    )
-    key = ApiKey.objects.filter(pk=pk).first()
-    if key is None:
-        raise ApiKeyNotFound(pk)
+    actor = Actor.of(caller)
+    policy.require(actor, Action.MANAGE_API_KEYS)
+    with transaction.atomic():
+        changed = ApiKey.objects.filter(pk=pk, revoked_at__isnull=True).update(
+            revoked_at=Now()
+        )
+        key = ApiKey.objects.filter(pk=pk).first()
+        if key is None:
+            raise ApiKeyNotFound(pk)
+        if changed:
+            audit.record(
+                actor,
+                Audited.API_KEY_REVOKED,
+                Target.api_key(key),
+                {"revoked_at": None},
+                {"revoked_at": key.revoked_at},
+            )
     if changed:
         _log("api_key_revoked", caller, key, caller.organization)
 
