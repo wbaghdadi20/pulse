@@ -44,7 +44,7 @@ def next_id() -> int:
 
 
 def test_an_organization_comes_with_its_schema_named_after_its_id(db):
-    org = services.create_organization("Initech", "initech")
+    org = services.create_organization("Initech", "initech", by="test")
 
     assert (org.name, org.slug, org.schema_name) == (
         "Initech",
@@ -57,8 +57,8 @@ def test_an_organization_comes_with_its_schema_named_after_its_id(db):
 
 
 def test_its_public_id_is_a_random_uuid(db):
-    first = services.create_organization("Initech", "initech")
-    second = services.create_organization("Umbrella", "umbrella")
+    first = services.create_organization("Initech", "initech", by="test")
+    second = services.create_organization("Umbrella", "umbrella", by="test")
 
     assert isinstance(first.public_id, uuid.UUID)
     assert first.public_id.version == second.public_id.version == 4
@@ -79,7 +79,7 @@ def test_a_row_whose_schema_is_not_named_after_its_id_is_refused(db):
 @pytest.mark.parametrize("slug", ["acme", "globex"])
 def test_a_taken_slug_is_refused(slug):
     with pytest.raises(SlugTaken):
-        services.create_organization("Again", slug)
+        services.create_organization("Again", slug, by="test")
 
 
 @pytest.mark.parametrize("slug", ["acme", "globex"])
@@ -88,7 +88,7 @@ def test_a_taken_slug_is_refused_without_waiting_for_the_clone_lock(
 ):
     """Waiting, it would give up with OrganizationsBusy instead."""
     with pytest.raises(SlugTaken):
-        services.create_organization("Again", slug)
+        services.create_organization("Again", slug, by="test")
 
 
 def test_a_slug_taken_a_moment_ago_by_another_signup_is_refused_by_the_constraint(
@@ -99,13 +99,13 @@ def test_a_slug_taken_a_moment_ago_by_another_signup_is_refused_by_the_constrain
     monkeypatch.setattr(lookup, "slug_is_held", lambda slug: False)
 
     with pytest.raises(SlugTaken):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
 
 def test_a_signup_asks_two_statements_more_than_before(db):
     """Whether the slug is held, before any lock; then the id, before the row."""
     with CaptureQueriesContext(connection) as queries:
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
     statements = [query["sql"] for query in queries.captured_queries]
     held = [n for n, sql in enumerate(statements) if '"slug" = ' in sql]
@@ -129,7 +129,7 @@ def test_a_schema_left_under_the_next_ids_name_is_not_a_taken_slug(db, caplog):
         cursor.execute(f"CREATE SCHEMA {stray}")
 
     with pytest.raises(SchemaNameTaken):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
     (line,) = [r for r in caplog.records if r.levelname == "ERROR"]
     assert stray in line.getMessage()
@@ -138,7 +138,7 @@ def test_a_schema_left_under_the_next_ids_name_is_not_a_taken_slug(db, caplog):
 
 def test_an_id_handed_out_again_is_not_a_taken_slug_either(db, caplog):
     """The sequence moved back: the next id's schema name is an organization's."""
-    newest = services.create_organization("Initech", "initech")
+    newest = services.create_organization("Initech", "initech", by="test")
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT setval(pg_get_serial_sequence('organizations', 'id'), %s, false)",
@@ -146,7 +146,7 @@ def test_an_id_handed_out_again_is_not_a_taken_slug_either(db, caplog):
         )
 
     with pytest.raises(SchemaNameTaken):
-        services.create_organization("Umbrella", "umbrella")
+        services.create_organization("Umbrella", "umbrella", by="test")
 
     assert any(
         newest.schema_name in r.getMessage()
@@ -169,10 +169,10 @@ def test_a_failed_signups_id_is_never_given_again(monkeypatch):
     monkeypatch.setattr(schemas, "schema_name", noted)
     monkeypatch.setattr(CloneSchema, "clone_schema", broken)
     with pytest.raises(RuntimeError, match="clone failed"):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
     monkeypatch.undo()
 
-    org = services.create_organization("Initech", "initech")
+    org = services.create_organization("Initech", "initech", by="test")
 
     assert org.pk > taken[0]
 
@@ -184,7 +184,7 @@ def test_the_schema_failing_to_be_created_leaves_no_organization(monkeypatch):
     monkeypatch.setattr(CloneSchema, "clone_schema", broken)
 
     with pytest.raises(RuntimeError, match="clone failed"):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
     assert nothing_was_created()
 
@@ -196,14 +196,14 @@ def test_a_failure_after_the_clone_takes_the_schema_back_too(monkeypatch):
     monkeypatch.setattr(template, "restore_constraint_names", fails)
 
     with pytest.raises(RuntimeError, match="renames failed"):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
     assert nothing_was_created()
 
 
 def test_a_later_failure_in_the_callers_transaction_takes_it_all_back(db):
     with pytest.raises(RuntimeError), transaction.atomic():
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
         raise RuntimeError("the caller's next step failed")
 
     assert nothing_was_created()
@@ -217,7 +217,7 @@ def test_the_clones_own_error_is_the_one_raised(monkeypatch):
     monkeypatch.setattr(CloneSchema, "clone_schema", broken)
 
     with pytest.raises(ProgrammingError, match="no_such_table_in_the_clone"):
-        services.create_organization("Broken", "broken")
+        services.create_organization("Broken", "broken", by="test")
 
 
 def test_a_template_that_is_behind_the_code_is_never_cloned(monkeypatch):
@@ -229,7 +229,7 @@ def test_a_template_that_is_behind_the_code_is_never_cloned(monkeypatch):
     )
 
     with pytest.raises(TemplateNotReady) as refused:
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
     assert "lacks [('monitors', '9999_not_applied')]" in refused.value.detail
 
@@ -245,7 +245,7 @@ def migrations_in(schema: str) -> set[tuple[str, str]]:
 
 
 def test_a_template_ahead_of_the_code_is_cloned(template_ahead):
-    org = services.create_organization("Initech", "initech")
+    org = services.create_organization("Initech", "initech", by="test")
 
     with connection.cursor() as cursor:
         cursor.execute("SELECT to_regclass(%s)", [f"{org.schema_name}.monitors"])
@@ -253,7 +253,7 @@ def test_a_template_ahead_of_the_code_is_cloned(template_ahead):
 
 
 def test_a_clone_of_a_template_ahead_records_its_migrations(template_ahead):
-    org = services.create_organization("Initech", "initech")
+    org = services.create_organization("Initech", "initech", by="test")
 
     cloned = migrations_in(org.schema_name)
     assert NEWER in cloned
@@ -261,7 +261,7 @@ def test_a_clone_of_a_template_ahead_records_its_migrations(template_ahead):
 
 
 def test_a_clone_of_a_current_template_records_each_migration_once():
-    org = services.create_organization("Initech", "initech")
+    org = services.create_organization("Initech", "initech", by="test")
 
     with connection.cursor() as cursor:
         cursor.execute(
@@ -286,7 +286,7 @@ def test_the_refusal_names_only_what_the_template_lacks(
     )
 
     with pytest.raises(TemplateNotReady):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
     assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == [
         "organization not created: tenant_template lacks [('monitors', "
@@ -301,7 +301,7 @@ def test_a_clone_waits_for_a_template_migration_and_then_gives_up(
     started = time.monotonic()
 
     with pytest.raises(OrganizationsBusy):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
     assert 0.15 < time.monotonic() - started < 2, "the lock timeout, not forever"
     assert nothing_was_created()
@@ -310,7 +310,7 @@ def test_a_clone_waits_for_a_template_migration_and_then_gives_up(
 @pytest.mark.parametrize("slug", HOSTILE)
 def test_a_hostile_slug_is_refused_before_any_sql(slug, django_assert_num_queries):
     with django_assert_num_queries(0), pytest.raises(InvalidSlug):
-        services.create_organization("Evil", slug)
+        services.create_organization("Evil", slug, by="test")
 
 
 def test_a_slug_never_changes(acme):
@@ -321,7 +321,7 @@ def test_a_slug_never_changes(acme):
 
 
 def test_a_slug_never_changes_on_the_instance_that_created_it_either(db):
-    org = services.create_organization("Fresh", "fresh")
+    org = services.create_organization("Fresh", "fresh", by="test")
     org.slug = "fresh-two"
 
     with pytest.raises(SlugChanged):
@@ -336,7 +336,7 @@ def test_a_public_id_never_changes(acme):
 
 
 def test_a_public_id_never_changes_on_the_instance_that_created_it_either(db):
-    org = services.create_organization("Fresh", "fresh")
+    org = services.create_organization("Fresh", "fresh", by="test")
     org.public_id = uuid.uuid4()
 
     with pytest.raises(PublicIdChanged):

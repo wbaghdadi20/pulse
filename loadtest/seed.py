@@ -52,7 +52,7 @@ with transaction.atomic():
     )
     # All in one organization, so each table is as big as before organizations and a
     # difference in the numbers is the cost of entering the organization's schema.
-    org = orgs.create_organization("Load test", SLUG)
+    org = orgs.create_organization("Load test", SLUG, by="loadtest")
     # One owner per organization; the load test logs in as the members only.
     owner = User.objects.create(email="loadtest-owner@example.com", password=password)
     add_member(org, owner, Membership.Role.OWNER)

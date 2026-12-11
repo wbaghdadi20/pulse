@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
-from celery import current_task
 from django.db import connection
 
 from apikeys.models import ApiKey
@@ -99,7 +98,7 @@ def record(
         target_id=target.id,
         subject_email=_email(subject),
         changes=changes,
-        request_id=_request_id(),
+        request_id=logs.request_or_task_id(),
     )
 
 
@@ -147,14 +146,3 @@ def _email(subject: Membership | str | None) -> str:
     if isinstance(subject, str):
         return subject
     return "" if subject.user is None else subject.user.email
-
-
-def _request_id() -> str:
-    """The request's id; in a task, the request's it was queued from, else the
-    task's own; else none."""
-    current = logs.request_id.get()
-    if current is not None:
-        return current
-    if current_task and current_task.request.id:
-        return str(current_task.request.id)
-    return ""

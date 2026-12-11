@@ -79,7 +79,9 @@ class Command(BaseCommand):
     @staticmethod
     @transaction.atomic
     def _organization(slug: str, name: str, email: str, password: str) -> Membership:
-        org = lookup.routable(slug) or services.create_organization(name, slug)
+        org = lookup.routable(slug) or services.create_organization(
+            name, slug, by="seed_demo"
+        )
         return _member(org, email, password, Membership.Role.OWNER)
 
     def _demo(self, owner: Membership) -> None:

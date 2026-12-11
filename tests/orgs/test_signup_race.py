@@ -12,7 +12,7 @@ from accounts import services as accounts
 from accounts.errors import EmailTaken
 from accounts.models import User
 from orgs.errors import SlugTaken
-from orgs.models import Organization
+from orgs.models import OperatorEvent, Organization
 from tests.accounts.test_signup_organization import SIGNUP
 from tests.conftest import on_test_database
 
@@ -32,6 +32,7 @@ def clean_up() -> None:
                 .as_string()
             )
     Organization.objects.filter(slug__in=SLUGS).delete()  # rows only: no schema left
+    OperatorEvent.objects.filter(organization_slug__in=SLUGS).delete()
     User.objects.filter(email__in=[SIGNUP["email"], *EMAILS]).delete()
 
 

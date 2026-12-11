@@ -47,7 +47,7 @@ def test_a_name_is_taken_whatever_its_case(name):
 def test_a_new_organization_refuses_a_taken_name_by_the_same_constraint():
     """A unique index on lower(name): the clone keeps its name, so the error a
     service maps it to is the same in every organization."""
-    org = orgs.create_organization("Later", "later")
+    org = orgs.create_organization("Later", "later", by="test")
 
     with org:
         create_team("ERP")
@@ -145,7 +145,7 @@ def test_the_foreign_key_name_is_djangos_and_names_it_in_the_template():
 
 
 def test_a_new_organization_keeps_the_foreign_key_name():
-    org = orgs.create_organization("Later", "later")
+    org = orgs.create_organization("Later", "later", by="test")
 
     assert constraint_named(org.schema_name, TEAM_FOREIGN_KEY) == (
         "monitors",

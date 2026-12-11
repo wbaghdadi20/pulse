@@ -73,7 +73,7 @@ def has_public_id() -> bool:
 def three_organizations(acme, globex) -> dict[str, tuple[int, str]]:
     """acme, acme-eu and globex, each with a monitor and a check, as the code before
     0003 named their schemas. The test's rollback takes it all back."""
-    services.create_organization("Acme EU", "acme-eu")
+    services.create_organization("Acme EU", "acme-eu", by="test")
     for org in Organization.objects.filter(slug__in=SLUGS):
         with org:
             Check.objects.create(

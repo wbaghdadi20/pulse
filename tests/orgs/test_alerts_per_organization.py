@@ -62,7 +62,7 @@ def test_alerts_with_equal_ids_in_acme_and_globex_say_which_is_which(
 
 
 def test_a_slug_with_a_hyphen_is_in_the_payload_as_it_is(received):
-    org = orgs.create_organization("Acme EU", "acme-eu")
+    org = orgs.create_organization("Acme EU", "acme-eu", by="test")
     alert = alert_in(org, 1)
 
     as_the_worker(tasks.send_alert, org.schema_name, alert.pk)
