@@ -169,6 +169,17 @@ def env_file(name: str) -> dict[str, str]:
     return values
 
 
+def test_the_load_test_api_starts_with_mail_off():
+    """It runs the development .env with DEBUG off, where mail without TLS stops the
+    start (pulse.E021)."""
+    overrides = load("loadtest/compose.loadtest.yaml")["services"]["api"]["environment"]
+    env = env_file(".env.example") | overrides
+
+    assert env["DJANGO_DEBUG"] == "false"
+    assert env["PULSE_EMAIL_HOST"] == ""
+    assert env["PULSE_EMAIL_SECURITY"] != "none"
+
+
 def test_the_production_template_names_every_variable_development_has():
     """A variable added to .env.example and forgotten here takes its default in production."""
     development = set(env_file(".env.example")) - {"COMPOSE_PROFILES"}
@@ -202,6 +213,9 @@ def test_the_production_template_is_a_production_one():
     # What Docker's health check of the api sends as its Host.
     assert "localhost" in production["DJANGO_ALLOWED_HOSTS"].split(",")
     assert "COMPOSE_PROFILES" not in production
+    # Mail in clear is for the development catcher only (pulse.E021).
+    assert production["PULSE_EMAIL_SECURITY"] in {"starttls", "tls"}
+    assert production["PULSE_EMAIL_HOST"] != "mailpit"
 
 
 def test_the_image_copies_every_package_the_app_runs():

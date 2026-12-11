@@ -746,6 +746,20 @@ def local_cache(settings) -> None:
     caches["ratelimit"].clear()
 
 
+@pytest.fixture(autouse=True)
+def mail_off(settings) -> None:
+    """Every test starts with mail off and the production template's other mail
+    settings, whatever .env says: tests run with DEBUG false, where the development
+    catcher's settings fail the start checks. A test that sends turns mail on."""
+    settings.PULSE_EMAIL_HOST = ""
+    settings.PULSE_EMAIL_PORT = 587
+    settings.PULSE_EMAIL_USER = ""
+    settings.PULSE_EMAIL_PASSWORD = ""
+    settings.PULSE_EMAIL_SECURITY = "starttls"
+    settings.PULSE_EMAIL_FROM = ""
+    settings.PULSE_EMAIL_MAX_PER_MINUTE = 60
+
+
 class FakeDNS:
     """Stand-in for ssrf.resolve. Every name is on a public address unless a test
     gives it others: dns["postgres"] = ["172.18.0.3"]. An empty list means the name

@@ -11,8 +11,9 @@ from typing import Any
 
 from django.apps import AppConfig
 from django.conf import settings
-from django.core.checks import Error, register
+from django.core.checks import CheckMessage, Error, Warning, register
 
+from core.mail import sender_address
 from core.startup import SETTINGS_TAG
 from monitors.models import MAX_INTERVAL_S
 
@@ -47,6 +48,12 @@ MAX_SIGNUP_LOCK_TIMEOUT_MS = 30_000
 MAX_HSTS_SECONDS = 63_072_000
 # PULSE_RAW_CHECK_DAYS in seconds, to compare with threshold x MAX_INTERVAL_S.
 DAY_S = 86_400
+MAX_PORT = 65_535
+EMAIL_SECURITY = ("starttls", "tls", "none")
+# Above that the installation lock every message takes becomes the bottleneck.
+MAX_EMAILS_PER_MINUTE = 10_000
+# The development and demo mail catcher's service name in compose.yaml.
+DEVELOPMENT_CATCHER = "mailpit"
 
 
 @register(SETTINGS_TAG)
@@ -167,6 +174,87 @@ def check_bounded_settings(
     errors += _fits_raw_checks("PULSE_FAIL_THRESHOLD", never="open an incident")
     errors += _fits_raw_checks("PULSE_OK_THRESHOLD", never="resolve its incident")
     return errors
+
+
+@register(SETTINGS_TAG)
+def check_outgoing_mail(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[CheckMessage]:
+    messages: list[CheckMessage] = []
+    messages += _in_range(
+        "PULSE_EMAIL_PORT",
+        1,
+        MAX_PORT,
+        id="pulse.E017",
+        hint="Set it in .env: usually 587 with starttls, 465 with tls.",
+    )
+    security = settings.PULSE_EMAIL_SECURITY
+    if security not in EMAIL_SECURITY:
+        messages.append(
+            Error(
+                f"PULSE_EMAIL_SECURITY={security!r} must be starttls, tls or none.",
+                hint="Set it in .env: starttls or tls, as the relay says; none only "
+                "for the development catcher.",
+                id="pulse.E018",
+            )
+        )
+    if settings.PULSE_EMAIL_HOST and sender_address(settings.PULSE_EMAIL_FROM) is None:
+        messages.append(
+            Error(
+                "PULSE_EMAIL_FROM must be one address, such as alerts@example.com or "
+                "Pulse <alerts@example.com>, when PULSE_EMAIL_HOST is set.",
+                hint="Set PULSE_EMAIL_FROM in .env to an address of a domain the "
+                "relay may send for, or leave PULSE_EMAIL_HOST blank to turn mail off.",
+                id="pulse.E019",
+            )
+        )
+    if security == "none" and settings.PULSE_EMAIL_PASSWORD:
+        messages.append(
+            Error(
+                "PULSE_EMAIL_SECURITY=none with PULSE_EMAIL_PASSWORD set: the password "
+                "would cross the network in clear.",
+                hint="Set PULSE_EMAIL_SECURITY to starttls or tls.",
+                id="pulse.E020",
+            )
+        )
+    if security == "none" and not settings.DEBUG:
+        messages.append(
+            Error(
+                "PULSE_EMAIL_SECURITY=none outside development: mail would cross the "
+                "network in clear.",
+                hint="Set PULSE_EMAIL_SECURITY to starttls or tls.",
+                id="pulse.E021",
+            )
+        )
+    for name in ("PULSE_EMAIL_USER", "PULSE_EMAIL_PASSWORD"):
+        if not getattr(settings, name).isascii():
+            messages.append(
+                Error(
+                    f"{name} holds a character that is not ASCII: smtplib sends the "
+                    "relay login in ASCII only, so Pulse could never log in.",
+                    hint=f"Set {name} in .env to the relay's login in ASCII "
+                    "characters; most relays let you choose or generate one.",
+                    id="pulse.E023",
+                )
+            )
+    messages += _in_range(
+        "PULSE_EMAIL_MAX_PER_MINUTE",
+        1,
+        MAX_EMAILS_PER_MINUTE,
+        id="pulse.E022",
+        hint="Set it in .env. Messages a minute from the whole installation; above "
+        "it, a message waits for the next free slot.",
+    )
+    if not settings.DEBUG and settings.PULSE_EMAIL_HOST == DEVELOPMENT_CATCHER:
+        messages.append(
+            Warning(
+                f"PULSE_EMAIL_HOST={DEVELOPMENT_CATCHER} outside development: "
+                "production mail would go to the development catcher.",
+                hint="Set PULSE_EMAIL_HOST in .env to the relay's host name.",
+                id="pulse.W001",
+            )
+        )
+    return messages
 
 
 def _fits_raw_checks(name: str, *, never: str) -> list[Error]:

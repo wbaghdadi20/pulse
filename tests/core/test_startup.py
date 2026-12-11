@@ -97,3 +97,13 @@ def test_every_check_in_system_checks_runs_at_start():
 
     assert checks
     assert all(SETTINGS_TAG in check.tags for check in checks)
+
+
+def test_mail_without_tls_in_production_stops_the_start(settings):
+    settings.DEBUG = False
+    settings.PULSE_EMAIL_HOST = "smtp.relay.test"
+    settings.PULSE_EMAIL_FROM = "alerts@pulse.test"
+    settings.PULSE_EMAIL_SECURITY = "none"
+
+    with pytest.raises(ImproperlyConfigured, match=r"pulse\.E021"):
+        check_settings_at_start()

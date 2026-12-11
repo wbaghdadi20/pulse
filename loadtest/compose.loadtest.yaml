@@ -12,6 +12,10 @@ services:
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
       # Seeded by loadtest/seed.py. The dev database is not touched.
       POSTGRES_DB: pulse_loadtest
+      # Mail off: the development .env sends it to mailpit without TLS, which
+      # DJANGO_DEBUG false refuses at start (pulse.E021).
+      PULSE_EMAIL_HOST: ""
+      PULSE_EMAIL_SECURITY: starttls
       # The rate limit at its highest allowed value, and one trusted proxy: each
       # Locust user sends its own X-Forwarded-For address, so it is counted as its
       # own client instead of all fifty sharing one address and one limit.
