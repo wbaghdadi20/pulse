@@ -39,7 +39,8 @@ rollback, the previous release's api, worker and beat use the new schema:
   reminder to ask the same question.
 - **A planned stop** when it cannot be split (a volatile default, a type change, a repair under `LOCK TABLE` on a
   large table): `PlannedStop(("<app>", "<migration>"), "<why>")` in `PLANNED_STOPS` in `migrate_all.py`, and the
-  release notes say so. README, Releases, "A planned stop" is the runbook.
+  release notes say so, under "Database and migration" (`.github/release-notes-template.md`). README, Releases,
+  "A planned stop" is the runbook.
 - **Tasks too**: a Celery task's name and arguments stay accepted for one release (`pulse-celery`).
 
 - Tenant apps (`monitors`, `teams`) migrate the template and every `org_<id>`; shared apps (`accounts`, `orgs`) public

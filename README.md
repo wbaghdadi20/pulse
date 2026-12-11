@@ -2965,11 +2965,25 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
 3. If the job `version` fails with `The tag v0.2.0 is not v0.1.0, ...`, step 1
    was skipped. Nothing was published, because `publish` waits for it: delete
    the tag (undo of step 2), do step 1, then step 2 again.
-4. Write its notes on the release's page on GitHub (_Releases_, the tag, _Edit_).
-   They always have a _Deprecated_ section, `None.` when empty: each operation,
-   field or request parameter deprecated in this release, with what replaces it;
-   each one given a sunset, with its date; each one removed. A planned stop, and
-   anything clients must do, come first. Undo: edit them again.
+4. Publish its notes. The release workflow publishes the image but makes no
+   release page on GitHub: this step makes it. In the checkout, on your machine,
+   copy the template outside the checkout, fill it in by its comments (and delete
+   them), then publish it:
+
+   ```bash
+   cp .github/release-notes-template.md /tmp/notes-v0.2.0.md
+   gh release create v0.2.0 --verify-tag --title v0.2.0 --notes-file /tmp/notes-v0.2.0.md
+   ```
+
+   `--verify-tag` stops if the tag is not on GitHub, `--title` names the page and
+   `--notes-file` is its text. A pre-release adds `--prerelease`, so the page is
+   never shown as the latest release. Undo: `gh release delete v0.2.0 --yes`,
+   which deletes the page and keeps the tag and the image.
+   Every statement in the notes is checked against the code at the tag; links go to
+   README sections at the tag (`https://github.com/wbaghdadi20/pulse/blob/v0.2.0/README.md#<section>`);
+   a guarantee is in precise words (what is automated and what is not, what was
+   tested, what can be undone); the tone is factual. Data loss, a planned stop and
+   anything clients must do come first; the _Deprecated_ section is always there.
 
 Tag `main`, after the pull request is merged. "Rebase and merge" gives the
 commits new hashes, so a tag made on the branch names commits that never reach
