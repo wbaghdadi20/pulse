@@ -1886,7 +1886,7 @@ table after them lists every record.
 | [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker; amended: lines name their organization by public id and slug |
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them |
 | [0019](docs/adr/0019-image-stages-and-requirements.md) | One Dockerfile with a dev and a runtime target, and requirements split the same way |
-| [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image; amended: the `compat` job, and rolling back is running the previous tag (ADR 0041) |
+| [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image; amended: the `compat` job, and rolling back is running the previous tag (ADR 0041); amended: the release after a bad one takes the number _Which number_ gives |
 | [0021](docs/adr/0021-early-ack-and-grace-period.md) | Tasks are acknowledged when taken; stopping waits for them instead |
 | [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index; amended: the index carries the outcome and the maintenance mark, swapped concurrently (ADR 0037) |
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code |
