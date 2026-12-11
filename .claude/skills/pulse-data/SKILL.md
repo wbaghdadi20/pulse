@@ -34,8 +34,8 @@ applied migration, and never add to that list to make a new migration pass.
 
 1. **A rule that can race is a named constraint** (ADR 0003), never "is it free?" then insert. The how and which rule
    goes where: `references/constraints.md`.
-2. **Name every constraint and index.** The code maps violations by name, and clones of the template get its names
-   back (`restore_constraint_names`).
+2. **Name every constraint and index.** The code maps violations by name, and clones of the template keep its names
+   (django-tenants 4.1+; `restore_constraint_names` is the guard that gives back any a clone did not keep).
 3. **The lock order** (ADRs 0034, 0040): the organization row (`orgs.members.lock_organization`, or
    `lock_this_organization()` for an `Actor` that may be an API key), then invites, then memberships by ascending id,
    then, in the organization's schema, the team row, then team member rows (`select_for_update(of=("self",))`). After

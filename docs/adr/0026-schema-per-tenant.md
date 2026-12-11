@@ -39,7 +39,7 @@ For the reference from a tenant row (a monitor) to a person, decided in the Tena
 
 ## Decision
 
-**Schema per organization** with `django-tenants==4.0.6` and
+**Schema per organization** with `django-tenants==4.1.3` (4.0.6 until 2026-12-10) and
 `tenant-schemas-celery==5.0.0`, path routing under `/t/<slug>/`, tenants created by
 **cloning** a template schema.
 
@@ -77,11 +77,12 @@ For the reference from a tenant row (a monitor) to a person, decided in the Tena
 
 With these changes to the library's defaults:
 
-1. **After a clone, restore the template's constraint names.** The clone function
-   (pg-clone-schema, in django-tenants) gives UNIQUE constraints Postgres's default
-   names (`uq_monitor_name` becomes `monitors_name_key`), and violations are mapped
-   to 409s by name: a duplicate name was a 500. `restore_constraint_names` renames
-   them back; `tests/orgs/test_schemas.py` compares a clone with the template.
+1. **After a clone, restore the template's constraint names** (amended 2026-12-10,
+   below: fixed upstream, the step stays as a guard). Up to django-tenants 4.0.x the
+   clone function (pg-clone-schema) gave UNIQUE constraints Postgres's default names
+   (`uq_monitor_name` became `monitors_name_key`), and violations are mapped to 409s
+   by name: a duplicate name was a 500. `restore_constraint_names` renames them back;
+   `tests/orgs/test_schemas.py` compares a clone with the template.
 2. **Clone, not migrate**, because signup is one transaction.
 3. **Clone only a template that matches the code exactly, and never one being
    migrated.** A clone records the code's migrations without running them
@@ -438,3 +439,29 @@ migration that does not is a planned stop, with nothing running.
 When to revisit: a rollback past one release (not supported by ADR 0041), or a
 migration that a new organization must run rather than inherit (none exists: the
 template holds no rows).
+
+## Amended 2026-12-10: django-tenants 4.1.3 keeps constraint names
+
+From 4.1.0 a clone keeps its source's unique constraint names. Cloning the template
+under 4.1.3 left 0 constraints for `restore_constraint_names` to rename (6 under
+4.0.6), so point 1's step now changes nothing.
+
+| Option | Gives | Costs |
+|---|---|---|
+| Remove `restore_constraint_names` and its call | Less code on the signup path | A library regression is a 500 on every duplicate name in new organizations until a fix ships |
+| **Keep it as a guard (chosen)** | A regression in a later release is repaired at signup, and the test below reports it | One catalog query per signup that renames nothing |
+
+Point 1 now reads: the clone keeps the template's constraint names;
+`restore_constraint_names` still runs after it and renames any it did not keep.
+The guard would hide a regression from the catalog test, which signs up through
+it, so `test_the_clone_itself_keeps_the_templates_names` in
+`tests/orgs/test_schemas.py` signs up with the guard switched off and compares the
+new schema's constraints and indexes with the template's. It fails under 4.0.6
+(the six UNIQUE constraints get default names, `monitors_name_key` among them) and
+passes under 4.1.3. Organizations created before 4.1.3 already carry the template's names,
+because the step renamed them at signup.
+
+When to revisit: that test fails after a django-tenants update (the guard is then
+what keeps signups right: keep it, and report the regression upstream); or it has
+passed through a few django-tenants releases and the guard's query shows in signup
+time (remove the guard with its call in `orgs.template.clone_into`).

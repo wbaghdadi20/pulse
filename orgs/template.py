@@ -154,9 +154,9 @@ def _tenant_migrations() -> frozenset[tuple[str, str]]:
     return frozenset(node for node in graph.nodes if node[0] in labels)
 
 
-# The clone function (pg-clone-schema, inside django-tenants) recreates UNIQUE
-# constraints under Postgres's default names (uq_monitor_name -> monitors_name_key).
-# The code maps violations to errors by name, so each gets the template's name back.
+# django-tenants before 4.1 cloned UNIQUE constraints under Postgres's default names
+# (uq_monitor_name -> monitors_name_key). The code maps violations to errors by name,
+# so this guard gives back any name a clone did not keep.
 _RENAMED_CONSTRAINTS = """
 SELECT cls.relname, made.conname, orig.conname
 FROM pg_constraint orig

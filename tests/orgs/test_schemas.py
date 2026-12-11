@@ -83,8 +83,8 @@ def test_the_clone_itself_keeps_the_templates_names(monkeypatch):
 
 
 def test_constraint_names_are_restored_after_the_clone():
-    """Without the renames the clone function's names would stand, and a duplicate
-    monitor name would be a 500 in every new organization."""
+    """The guard for a clone that renames a constraint again (django-tenants before
+    4.1 did): a duplicate monitor name would be a 500 in every new organization."""
     org = services.create_organization("Renamed", "renamed", by="test")
 
     assert restore_constraint_names(org.schema_name) == 0, "already done"
