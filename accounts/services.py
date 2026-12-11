@@ -16,6 +16,9 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
+from audit import recording as audit
+from audit.actions import Action as Audited
+from audit.recording import Target
 from core import logs, ratelimit
 from core.db import delete_at_once, violated_constraint
 from core.errors import TooManyAttemptsError
@@ -23,6 +26,8 @@ from orgs import invites, members, operator_log
 from orgs import services as orgs
 from orgs.models import Membership
 from orgs.operator_log import OperatorAction
+from orgs.policy import Actor
+from orgs.tenancy import in_schema
 
 from . import recovery, tokens
 from .errors import (
@@ -68,7 +73,16 @@ def signup(email: str, password: str, organization_name: str, slug: str) -> Memb
             org = orgs.create_organization(
                 organization_name, slug, by="signup", owner_user_id=user.pk
             )
-            return members.add_member(org, user, Membership.Role.OWNER)
+            membership = members.add_member(org, user, Membership.Role.OWNER)
+            with in_schema(org.schema_name):
+                audit.record(
+                    Actor.of(membership),
+                    Audited.ORGANIZATION_CREATED,
+                    Target.organization(),
+                    after={"name": org.name, "slug": org.slug},
+                    subject=user.email,
+                )
+            return membership
     except IntegrityError as exc:
         if violated_constraint(exc) == "uq_user_email":
             raise EmailTaken from exc
