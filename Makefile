@@ -4,7 +4,7 @@
 # hand instead: README.md and LOADTEST.md say what each part means. A value is
 # given as NAME=value after the target: make logs SERVICE=worker
 
-# The demo profile: catcher and flaky, whatever an older .env says.
+# The demo profile's services (catcher, flaky, mailpit), whatever an older .env says.
 DEV      := docker compose --profile demo
 SHOP     := docker compose -f shop/compose.yaml
 # Naming the files leaves compose.override.yaml out: api is then the runtime image
@@ -257,6 +257,8 @@ demo-ready: ## Before the demo: is everything it needs running? Each line says o
 		&& echo "ok    shop, shop-db and shop-redis are running" || echo "FAIL  part of shop is stopped.        Run: make demo-fix, or make up"
 	@curl -fs -o /dev/null localhost:8400/ \
 		&& echo "ok    catcher answers" || echo "FAIL  catcher does not answer.      Run: make up"
+	@curl -fs -o /dev/null localhost:8025/livez \
+		&& echo "ok    mailpit answers" || echo "FAIL  mailpit does not answer.      Run: make up"
 	@curl -s localhost:8100/t/$(ORG)/status | python3 -c 'import json, sys; m = json.load(sys.stdin)["monitors"]; d = [x["name"] for x in m if x["state"] == "down"]; print("ok    %d monitors, all up" % len(m) if m and not d else "FAIL  down: %s. Run: make demo-fix, wait 30 s, make demo-ready" % (", ".join(d) or "no public monitor at all"))' 2>/dev/null \
 		|| echo "FAIL  no status page for $(ORG).      Run: make up, then make seed"
 
