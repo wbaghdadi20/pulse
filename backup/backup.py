@@ -25,6 +25,7 @@ docs/RESTORE.md. Why: docs/adr/0029-backups.md.
 """
 
 import fcntl
+import getpass
 import json
 import os
 import re
@@ -95,6 +96,44 @@ class Setting:
 
 INTERVAL_HOURS = Setting("PULSE_BACKUP_INTERVAL_HOURS", 24, 1, 168)
 KEEP_DAYS = Setting("PULSE_BACKUP_KEEP_DAYS", 7, 1, 365)
+NAME_MAX_LENGTH = 100
+
+
+@dataclass(frozen=True)
+class Operator:
+    """Who restores, for Pulse's operator log (docs/adr/0044): the name given in
+    PULSE_OPERATOR, else the login; and the login, PULSE_RAN_BY, which make passes
+    from the host."""
+
+    actor: str
+    ran_by: str
+
+    @classmethod
+    def of(cls, environ: Mapping[str, str]) -> "Operator":
+        ran_by = one_line(
+            "PULSE_RAN_BY", environ.get("PULSE_RAN_BY") or getpass.getuser()
+        )
+        given = environ.get("PULSE_OPERATOR", "").strip()
+        return cls(one_line("PULSE_OPERATOR", given) if given else ran_by, ran_by)
+
+
+def one_line(name: str, value: str) -> str:
+    value = value.strip()
+    if not 1 <= len(value) <= NAME_MAX_LENGTH or not value.isprintable():
+        raise Refused(f"{name}: 1 to {NAME_MAX_LENGTH} characters, on one line")
+    return value
+
+
+def operator_event(by: Operator, action: str, organization: str, changes: str) -> str:
+    """The INSERT of one operator event, in the transaction of what it records.
+    `organization` is a query giving the organization's id and slug, copied."""
+    return f"""
+INSERT INTO public.operator_events
+    (actor, ran_by, action, organization_id, organization_slug, changes)
+SELECT {literal(by.actor)}, {literal(by.ran_by)}, {literal(action)}, o.id, o.slug,
+    {changes}
+FROM ({organization}) o;
+"""
 
 
 def utcnow() -> datetime:
@@ -995,7 +1034,9 @@ def restore_tenant(
     *,
     confirm: bool,
     say: Callable[[str], None] = print,
+    by: Operator | None = None,
 ) -> str:
+    by = by or Operator.of(os.environ)
     path = dump_named(directory, name)
     public_id = public_id_of(public_id)
     db = database()
@@ -1028,7 +1069,7 @@ def restore_tenant(
             tenant_prelude(org.schema, rows),
             ["pg_restore", "--no-owner", "--no-privileges", f"--schema={org.schema}"],
             path,
-            tenant_postlude(org.schema, token),
+            tenant_postlude(org.schema, token, restored_event(by, org, name)),
         )
         result = tenant_result(output)
         write_record(record_path, {**record, **result})
@@ -1268,7 +1309,21 @@ def restored_mark(token: str) -> str:
     return f"restored by backup.py, {token}"
 
 
-def tenant_postlude(schema: str, token: str) -> str:
+def restored_event(by: Operator, org: DumpedOrganization, name: str) -> str:
+    added = (
+        "SELECT coalesce(jsonb_object_agg(kind, ids), '{}') FROM (SELECT kind,"
+        " jsonb_agg(id ORDER BY id) AS ids FROM pg_temp.restore_added GROUP BY kind) a"
+    )
+    return operator_event(
+        by,
+        "organization.restored_from_dump",
+        f"SELECT {int(org.id)} AS id, {literal(org.slug)} AS slug",
+        f"jsonb_build_object('dump', {literal(name)}, 'public_id',"
+        f" {literal(org.public_id)}, 'added', ({added}))",
+    )
+
+
+def tenant_postlude(schema: str, token: str, event: str = "") -> str:
     """After the schema's SQL, which turns lock_timeout off: under Pulse's clone
     lock, the conflicts again, then the shared rows, then what was added."""
     inserts = "".join(
@@ -1295,6 +1350,7 @@ BEGIN
     END IF;
 END $$;
 {inserts}
+{event}
 DO $$
 DECLARE
     t text;
@@ -1335,7 +1391,9 @@ def tenant_result(output: str) -> dict[str, Any]:
     return result
 
 
-def restore_tenant_undo(directory: Path, public_id: str, *, confirm: bool) -> str:
+def restore_tenant_undo(
+    directory: Path, public_id: str, *, confirm: bool, by: Operator | None = None
+) -> str:
     """Drop the schema restore_tenant created, with what Pulse wrote to it since,
     and delete the shared rows it added. Refused when that schema or organization
     is no longer the one it restored, or when someone joined it since."""
@@ -1364,6 +1422,13 @@ def restore_tenant_undo(directory: Path, public_id: str, *, confirm: bool) -> st
         )
         if not confirm:
             return f"This {what}. Nothing was changed. To do it, add CONFIRM=yes."
+        event = operator_event(
+            by or Operator.of(os.environ),
+            "organization.restore_undone",
+            f"SELECT id, slug FROM public.organizations WHERE id = {organization_id}",
+            f"jsonb_build_object('dump', {literal(record['dump'])}, 'public_id',"
+            f" {literal(public_id)}, 'deleted', {literal(json.dumps(added))}::jsonb)",
+        )
 
         def ids(table: str) -> str:
             return ", ".join(str(int(i)) for i in added[table]) or "NULL"
@@ -1404,6 +1469,7 @@ BEGIN
             since;
     END IF;
 END $$;
+{event}
 DROP SCHEMA {ident(schema)} CASCADE;
 DELETE FROM public.memberships WHERE id IN ({ids("memberships")});
 DELETE FROM public.organizations WHERE id IN ({ids("organizations")});
