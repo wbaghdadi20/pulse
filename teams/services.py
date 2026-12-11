@@ -13,6 +13,9 @@ from django.db.models.functions import Lower
 
 from accounts.models import User
 from apikeys.models import API_KEY_TEAM_FOREIGN_KEY, ApiKey
+from audit import recording as audit
+from audit.actions import Action as Audited
+from audit.recording import Target
 from core.db import check_at_each_statement, delete_at_once, violated_constraint
 from monitors.models import TEAM_FOREIGN_KEY
 from orgs import members, policy
@@ -40,6 +43,13 @@ REMOVE_ACTION: dict[str, Action] = {
     TeamRole.LEAD: Action.SET_TEAM_LEAD,
     TeamRole.MEMBER: Action.REMOVE_TEAM_MEMBER,
 }
+
+
+AUDITED_FIELDS = ("name", "degraded_latency_ms")
+
+
+def _audited(team: Team) -> dict[str, Any]:
+    return {field: getattr(team, field) for field in AUDITED_FIELDS}
 
 
 def _teams() -> QuerySet[Team]:
@@ -119,19 +129,40 @@ def teams_of(membership: Membership) -> QuerySet[TeamMember]:
 
 def create_team(actor: Actor, name: str) -> Team:
     policy.require(actor, Action.CREATE_TEAM)
-    with _name_taken_as_conflict(name):
-        team = Team.objects.create(name=name)
+    with transaction.atomic():
+        with _name_taken_as_conflict(name):
+            team = Team.objects.create(name=name)
+        audit.record(
+            actor, Audited.TEAM_CREATED, Target.team(team.pk), after=_audited(team)
+        )
     return team
 
 
 def change_team(actor: Actor, team: Team, changes: dict[str, Any]) -> None:
+    """The team's row is locked before it changes: its audit entry's "before" is
+    what any change before this one left."""
     policy.require(actor, Action.CHANGE_TEAM, team.pk)
     if not changes:
         return
-    with _name_taken_as_conflict(changes.get("name", team.name)):
-        changed = _teams().filter(pk=team.pk).update(**changes)
-    if not changed:
-        raise TeamNotFound(team.pk)
+    with transaction.atomic():
+        before = (
+            _teams()
+            .select_for_update(no_key=True)
+            .filter(pk=team.pk)
+            .values(*AUDITED_FIELDS)
+            .first()
+        )
+        if before is None:
+            raise TeamNotFound(team.pk)
+        with _name_taken_as_conflict(changes.get("name", team.name)):
+            _teams().filter(pk=team.pk).update(**changes)
+        audit.record(
+            actor,
+            Audited.TEAM_UPDATED,
+            Target.team(team.pk),
+            before,
+            {**before, **changes},
+        )
 
 
 def delete_team(actor: Actor, pk: int) -> None:
@@ -153,6 +184,9 @@ def delete_team(actor: Actor, pk: int) -> None:
         if usable:
             raise TeamHasKeys(usable)
         delete_at_once(ApiKey.objects.filter(team=team))
+        audit.record(
+            actor, Audited.TEAM_DELETED, Target.team(team.pk), before=_audited(team)
+        )
         _delete_unless_in_use(team)
     members.log_change(
         "team_deleted",
@@ -189,8 +223,10 @@ def add_team_member(
     policy.require(Actor.of(caller), action, team.pk)
     with transaction.atomic():
         org, fresh, team = _lock(caller, team.pk)
-        policy.require(Actor.of(fresh), action, team.pk)
+        actor = Actor.of(fresh)
+        policy.require(actor, action, team.pk)
         person = members.active_member_with_email(email)
+        _record_place(actor, Audited.TEAM_MEMBER_ADDED, team, person, after=role)
         try:
             with transaction.atomic():
                 entry = TeamMember.objects.create(
@@ -212,9 +248,18 @@ def change_team_member(caller: Membership, entry: TeamMember, role: str) -> Team
     with transaction.atomic():
         org, fresh, team = _lock(caller, entry.team_id)
         entry = _locked_place(team, entry.membership_id, active=True)
-        policy.require(Actor.of(fresh), Action.SET_TEAM_LEAD)
+        actor = Actor.of(fresh)
+        policy.require(actor, Action.SET_TEAM_LEAD)
         if entry.role == role:
             return entry
+        _record_place(
+            actor,
+            Audited.TEAM_MEMBER_ROLE_CHANGED,
+            team,
+            entry.membership,
+            before=entry.role,
+            after=role,
+        )
         TeamMember.objects.filter(pk=entry.pk).update(role=role)
         entry.role = role
     _log_change(
@@ -230,15 +275,44 @@ def remove_team_member(caller: Membership, entry: TeamMember) -> None:
     with transaction.atomic():
         org, fresh, team = _lock(caller, entry.team_id)
         entry = _locked_place(team, entry.membership_id)
-        _require_to_remove(Actor.of(fresh), entry)
+        actor = Actor.of(fresh)
+        _require_to_remove(actor, entry)
+        leaving = entry.membership_id == fresh.pk
+        _record_place(
+            actor,
+            Audited.TEAM_MEMBER_LEFT if leaving else Audited.TEAM_MEMBER_REMOVED,
+            team,
+            entry.membership,
+            before=entry.role,
+        )
         delete_at_once(TeamMember.objects.filter(pk=entry.pk))
-    leaving = entry.membership_id == fresh.pk
     _log_change(
         "team_left" if leaving else "team_member_removed",
         fresh,
         entry,
         f"from {_named(team)}, was {entry.role}",
         org,
+    )
+
+
+def _record_place(
+    actor: Actor,
+    action: Audited,
+    team: Team,
+    person: Membership,
+    *,
+    before: str | None = None,
+    after: str | None = None,
+) -> None:
+    """Before the team member row changes: the actor's role in the team is the one
+    they acted with, even on their own place."""
+    audit.record(
+        actor,
+        action,
+        Target.team(team.pk),
+        {} if before is None else {"role": before},
+        {} if after is None else {"role": after},
+        subject=person,
     )
 
 
