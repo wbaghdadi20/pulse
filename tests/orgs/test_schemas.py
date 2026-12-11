@@ -4,7 +4,7 @@ import pytest
 from django.db import connection
 
 from apikeys.models import API_KEY_TEAM_FOREIGN_KEY
-from orgs import services
+from orgs import services, template
 from orgs.template import TEMPLATE_SCHEMA, restore_constraint_names
 
 pytestmark = pytest.mark.django_db
@@ -70,6 +70,16 @@ def test_a_new_organizations_schema_matches_the_template():
         "audit_events_subject_at_idx",
         "audit_events_target_at_idx",
     } <= indexes
+
+
+def test_the_clone_itself_keeps_the_templates_names(monkeypatch):
+    """Without the guard, so a django-tenants release that renames constraints on
+    clone again (as before 4.1) fails here instead of being repaired unseen."""
+    monkeypatch.setattr(template, "restore_constraint_names", lambda schema: 0)
+
+    org = services.create_organization("Unguarded", "unguarded", by="test")
+
+    assert catalog(org.schema_name) == catalog(TEMPLATE_SCHEMA)
 
 
 def test_constraint_names_are_restored_after_the_clone():
