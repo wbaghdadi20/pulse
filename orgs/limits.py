@@ -10,7 +10,10 @@ from core.errors import LimitReached
 from .models import Organization
 
 LimitName: TypeAlias = Literal[  # noqa: UP040
-    "max_api_keys", "api_key_requests_per_minute", "organization_requests_per_minute"
+    "max_api_keys",
+    "api_key_requests_per_minute",
+    "organization_requests_per_minute",
+    "emails_per_hour",
 ]
 
 
@@ -21,6 +24,8 @@ class Limits:
     # Requests a minute made with one key, and with every key of the organization.
     api_key_requests_per_minute: int = 120
     organization_requests_per_minute: int = 600
+    # Messages sent for the organization in the last hour (core/mail.py).
+    emails_per_hour: int = 100
 
 
 def limits_of(organization: Organization) -> Limits:
