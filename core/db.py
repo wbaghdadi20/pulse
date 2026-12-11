@@ -3,7 +3,14 @@ from typing import Any
 
 from django.db import IntegrityError, connection
 from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.models import Aggregate, CharField, FloatField, QuerySet
+from django.db.models import (
+    Aggregate,
+    CharField,
+    DateTimeField,
+    FloatField,
+    Func,
+    QuerySet,
+)
 from django.db.models.expressions import Combinable
 from psycopg import errors, sql
 
@@ -30,6 +37,21 @@ class PercentileCont(Aggregate):
             raise ValueError("fraction must be between 0 and 1")
         # float() guarantees only a number ever reaches the SQL template.
         super().__init__(expression, fraction=float(fraction), **extra)
+
+
+class ClockTimestamp(Func):
+    """clock_timestamp(), for a column's db_default: database_clock() in SQL."""
+
+    function = "clock_timestamp"
+    template = "%(function)s()"
+    output_field = DateTimeField()
+
+
+class JsonbTypeof(Func):
+    """jsonb_typeof(value): 'object', 'array', 'string'... for a CHECK."""
+
+    function = "jsonb_typeof"
+    output_field = CharField()
 
 
 def database_clock() -> datetime:

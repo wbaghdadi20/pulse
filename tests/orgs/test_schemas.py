@@ -57,9 +57,19 @@ def test_a_new_organizations_schema_matches_the_template():
         "uq_api_key_hash",
         "ck_api_key_role",
         API_KEY_TEAM_FOREIGN_KEY,
+        "ck_audit_event_actor_role",
+        "ck_audit_event_team_role",
+        "ck_audit_event_changes_object",
     } <= names
     indexes = {name for _, name, _ in cloned["indexes"]}
-    assert {"uq_team_name", "monitors_team_id_idx"} <= indexes
+    assert {
+        "uq_team_name",
+        "monitors_team_id_idx",
+        "audit_events_at_id_idx",
+        "audit_events_actor_at_idx",
+        "audit_events_subject_at_idx",
+        "audit_events_target_at_idx",
+    } <= indexes
 
 
 def test_constraint_names_are_restored_after_the_clone():
