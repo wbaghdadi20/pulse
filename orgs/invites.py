@@ -13,11 +13,15 @@ from django.utils import timezone
 
 from accounts.errors import ReauthRequired
 from accounts.models import User
+from audit import recording as audit
+from audit.actions import Action as Audited
+from audit.recording import Target
 
 from . import members, policy
 from .errors import AlreadyAMember, InvalidInvite, InviteNotFound, OwnerRoleFixed
 from .models import INVITE_ROLES, Invite, Membership, Organization
 from .policy import Action
+from .tenancy import in_schema
 
 INVITE_TTL = timedelta(days=7)
 
@@ -78,6 +82,14 @@ def create_invite(
             created_at=now,
             expires_at=now + INVITE_TTL,
         )
+        with in_schema(org.schema_name):
+            audit.record(
+                policy.Actor.of(actor),
+                Audited.INVITE_CREATED,
+                Target.invite(invite),
+                after={"email": email, "role": role, "expires_at": invite.expires_at},
+                subject=email,
+            )
     members.log_change(
         "invite_created", actor.user_id, f"invite {invite.pk} as {role}", org
     )
@@ -109,10 +121,11 @@ def revoke_invite(caller: Membership, pk: int, now: datetime | None = None) -> N
         )
         if invite is None:
             raise InviteNotFound(pk)
-        policy.require(
-            policy.Actor.of(actor), INVITE_ACTION[Membership.Role(invite.role)]
-        )
+        acting = policy.Actor.of(actor)
+        policy.require(acting, INVITE_ACTION[Membership.Role(invite.role)])
         Invite.objects.filter(pk=invite.pk).update(revoked_at=now)
+        with in_schema(org.schema_name):
+            members.record_revoked(acting, invite.pk, invite.email, now)
     members.log_change(
         "invite_revoked", actor.user_id, f"invite {invite.pk} as {invite.role}", org
     )
@@ -156,6 +169,14 @@ def join(invite: Invite, user: User, now: datetime) -> Membership:
         org, user, Membership.Role(invite.role), invited_by_id=invite.created_by_id
     )
     Invite.objects.filter(pk=invite.pk).update(used_at=now)
+    with in_schema(org.schema_name):
+        audit.record(
+            policy.Actor.of(membership),
+            Audited.MEMBER_JOINED,
+            Target.member(membership),
+            after={"role": membership.role, "invite_id": invite.pk},
+            subject=user.email,
+        )
     return membership
 
 

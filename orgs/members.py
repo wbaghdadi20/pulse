@@ -15,6 +15,9 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from accounts.models import User, session_is_open
+from audit import recording as audit
+from audit.actions import Action as Audited
+from audit.recording import Target
 
 from . import policy
 from .errors import (
@@ -26,7 +29,7 @@ from .errors import (
     RoleNotAllowed,
 )
 from .models import INVITE_ROLES, Invite, Membership, Organization
-from .tenancy import current_schema, in_organization
+from .tenancy import current_schema, in_organization, in_schema
 
 log = logging.getLogger(__name__)
 
@@ -175,8 +178,9 @@ def log_change(
     org: Organization,
     **ids: int,
 ) -> None:
-    """Until "Audit recording": one line per change, who did what to what, where,
-    with the ids of what it changed. Never a token."""
+    """One line per change, who did what to what, where, with the ids of what it
+    changed. Never a token. The audit log's entry is the record; the line is for
+    whoever reads the logs."""
     log.info(
         "%s: %s",
         action,
@@ -214,19 +218,34 @@ def change_role(
             raise OwnerRoleFixed
         if target.role == role:
             return target
-        revoked = 0
+        before: dict[str, object] = {"role": target.role}
+        after: dict[str, object] = {"role": role}
+        revoked: list[tuple[int, str]] = []
         if role == Membership.Role.MEMBER:
-            revoked = (
-                Invite.objects.pending(now)
-                .filter(organization=org, created_by_id=target.user_id)
-                .update(revoked_at=now)
+            revoked = _revoke(
+                Invite.objects.pending(now).filter(
+                    organization=org, created_by_id=target.user_id
+                ),
+                now,
             )
+            after["invites_revoked"] = [pk for pk, _ in revoked]
         Membership.objects.filter(pk=target.pk).update(role=role)
+        promoted = role == Membership.Role.ADMIN
+        with in_schema(org.schema_name):
+            audit.record(
+                policy.Actor.of(actor),
+                Audited.MEMBER_PROMOTED if promoted else Audited.MEMBER_DEMOTED,
+                Target.member(target),
+                before,
+                after,
+                subject=target,
+            )
+            _record_revoked(revoked, now)
         target.role = role
     log_change(
         "member_role_changed",
         actor.user_id,
-        f"membership {target.pk} to {role}, {revoked} invites revoked",
+        f"membership {target.pk} to {role}, {len(revoked)} invites revoked",
         org,
     )
     return target
@@ -243,14 +262,13 @@ def transfer_ownership(
     with transaction.atomic():
         org = lock_organization(caller.organization_id)
         actor = require_again(caller, policy.Action.TRANSFER_OWNERSHIP)
-        revoked = (
-            Invite.objects.pending(now)
-            .filter(
+        revoked = _revoke(
+            Invite.objects.pending(now).filter(
                 organization=org,
                 created_by_id=actor.user_id,
                 role=Membership.Role.ADMIN,
-            )
-            .update(revoked_at=now)
+            ),
+            now,
         )
         # User.delete() empties user_id without the organization's lock.
         locked = {
@@ -278,13 +296,54 @@ def transfer_ownership(
         Membership.objects.filter(pk=owner.pk).update(role=Membership.Role.ADMIN)
         Membership.objects.filter(pk=target.pk).update(role=Membership.Role.OWNER)
         new_owner = members_of(org).get(pk=target.pk)
+        assert actor.user is not None and new_owner.user is not None
+        with in_schema(org.schema_name):
+            audit.record(
+                policy.Actor.of(actor),
+                Audited.OWNERSHIP_TRANSFERRED,
+                Target.organization(),
+                {"owner": actor.user.email},
+                {
+                    "owner": new_owner.user.email,
+                    "invites_revoked": [pk for pk, _ in revoked],
+                },
+                subject=new_owner,
+            )
+            _record_revoked(revoked, now)
     log_change(
         "ownership_transferred",
         actor.user_id,
-        f"membership {target.pk}, {revoked} admin invites revoked",
+        f"membership {target.pk}, {len(revoked)} admin invites revoked",
         org,
         previous_owner_membership_id=owner.pk,
         owner_membership_id=target.pk,
-        invites_revoked=revoked,
+        invites_revoked=len(revoked),
     )
     return new_owner
+
+
+def _revoke(pending: QuerySet[Invite], now: datetime) -> list[tuple[int, str]]:
+    """The invites revoked, with their emails, by id. Under the organization's lock:
+    no invite is made, used or revoked between the read and the UPDATE."""
+    revoked = list(pending.order_by("pk").values_list("pk", "email"))
+    Invite.objects.filter(pk__in=[pk for pk, _ in revoked]).update(revoked_at=now)
+    return revoked
+
+
+def _record_revoked(revoked: list[tuple[int, str]], now: datetime) -> None:
+    """Pulse's own entries for the invites a change revoked with it (docs/adr/0044):
+    the same request id as the change's."""
+    for pk, email in revoked:
+        record_revoked(audit.SYSTEM, pk, email, now)
+
+
+def record_revoked(actor: audit.Acting, pk: int, email: str, now: datetime) -> None:
+    """The caller is in the invite's organization's schema."""
+    audit.record(
+        actor,
+        Audited.INVITE_REVOKED,
+        Target("invite", pk),
+        {"revoked_at": None},
+        {"revoked_at": now},
+        subject=email,
+    )

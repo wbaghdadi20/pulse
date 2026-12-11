@@ -28,6 +28,7 @@ class _System(Enum):
 
 # Pulse itself, acting as a consequence of someone's change (docs/adr/0044, D9).
 SYSTEM = _System.SYSTEM
+type Acting = Actor | Literal[_System.SYSTEM]
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ _ABSENT = object()
 
 
 def record(
-    actor: Actor | Literal[_System.SYSTEM],
+    actor: Acting,
     action: Action,
     target: Target,
     before: dict[str, Any] | None = None,
@@ -117,9 +118,7 @@ def _changes(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     return changes
 
 
-def _identity(
-    actor: Actor | Literal[_System.SYSTEM], target: Target
-) -> tuple[int | None, str, str, str]:
+def _identity(actor: Acting, target: Target) -> tuple[int | None, str, str, str]:
     """Who acted, as an entry keeps it: the account's id and email, or the key's
     prefix; the organization role then; the role in the target's team."""
     if actor is SYSTEM:
