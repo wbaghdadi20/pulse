@@ -3,7 +3,7 @@ name: pulse-celery
 description: How Pulse writes background work - a task that runs in the schema it was queued from, ids not objects, queueing after commit, at-least-once effects made idempotent, retries with backoff, hard time limits and the grace period they need, beat entries run per organization, and Redis keys, locks and caches that carry the schema. Use when adding or changing a Celery task, a beat entry, a retry, a cache entry, a Redis lock or key ("add a task", "periodic job", "queue after commit", "retry", "Redis lock", "cache key"). Not for row locks, select_for_update or deadlocks (pulse-data), the schema model itself (pulse-tenancy) or test fixtures (pulse-testing).
 metadata:
   sources: [config/celery.py, orgs/worker.py, monitors/tasks.py, monitors/locks.py, monitors/alerting.py, monitors/clients.py, compose.yaml, tests/test_project_files.py, tests/orgs/test_task_schemas.py, docs/adr/0005-scheduling.md, docs/adr/0006-alert-delivery.md, docs/adr/0008-one-check-per-interval.md, docs/adr/0021-early-ack-and-grace-period.md, apikeys/tasks.py]
-  verified-at: 4b6314430c9520fbcb218547dfc57ec537f83e19
+  verified-at: 3f6a33d89fe217766e270ac758487b9c9763b78f
 ---
 
 # Tasks and Redis in Pulse
@@ -32,8 +32,9 @@ that schema. Called directly (in a test or a service), a task runs in place. No 
    `raise self.retry(exc=exc, countdown=alerting.retry_delay(n)) from exc` (exponential, with jitter). A retry keeps
    the headers, so it stays in its organization. No retry on a domain error or a missing row.
 7. **A setting it reads** gets a bound in `core/system_checks.py`; worker and beat refuse to start on a bad value.
-8. **Tests**, the one list of what a task needs (how to write each: `pulse-testing` recipes, "A task"): the count in
-   `tests/orgs/test_task_schemas.py::test_every_task_is_checked` bumped for a `monitors.` task; where and from which
+8. **Tests**, the one list of what a task needs (how to write each: `pulse-testing` recipes, "A task"): its name in
+   the list in `tests/orgs/test_task_schemas.py::test_every_task_is_checked` (every `monitors.` and `apikeys.` task; a
+   new app's tasks add its prefix there and import its `tasks` module, as `apikeys.tasks` is); where and from which
    schema it is queued; a run as the worker in globex that changes only globex.
 9. **Messages cross releases** (ADR 0041): during a release the new worker runs what the old beat queued, and after a
    rollback the old worker runs the new ones. A task's name and arguments stay accepted for one release: a new
