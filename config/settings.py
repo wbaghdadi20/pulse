@@ -442,4 +442,8 @@ CELERY_BEAT_SCHEDULE = {
         # After the three deletions in public, so the daily ones never overlap.
         "schedule": crontab(hour="3", minute="15"),
     },
+    "delete-old-outgoing-mail": {
+        "task": "core.tasks.delete_old_outgoing_mail",
+        "schedule": crontab(hour="3", minute="20"),
+    },
 }

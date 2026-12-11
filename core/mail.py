@@ -28,8 +28,14 @@ from django.core.mail.backends.smtp import EmailBackend
 from django.core.validators import validate_email
 from django.db import OperationalError, connection, transaction
 from django.db.models import QuerySet
+from django.utils import timezone
 
-from core.db import database_clock, lock_not_granted, time_out_lock_waits
+from core.db import (
+    database_clock,
+    delete_at_once,
+    lock_not_granted,
+    time_out_lock_waits,
+)
 from core.middleware import serving_request
 from core.models import MailKind, MailResult, OutgoingMail
 from orgs.limits import limits_of
@@ -314,6 +320,15 @@ def record(row: OutgoingMail, result: MailResult, code: int | None) -> None:
     if code is not None and not 200 <= code <= 599:
         code = None  # smtplib's -1, or a relay outside the protocol
     OutgoingMail.objects.filter(pk=row.pk).update(result=result, reply_code=code)
+
+
+def delete_old(now: datetime | None = None) -> int:
+    now = now or timezone.now()
+    deleted = delete_at_once(
+        OutgoingMail.objects.filter(created_at__lt=now - OUTGOING_MAIL_KEPT)
+    )
+    log.info("deleted %d outgoing mail records", deleted)
+    return deleted
 
 
 def recipient_domain(to: str) -> str:
