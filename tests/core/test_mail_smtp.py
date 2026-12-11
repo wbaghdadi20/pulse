@@ -15,6 +15,7 @@ from django.core.mail import mailers
 
 from core import mail
 from core.mail import MailRefused, MailUnavailable, SMTPBackend
+from core.models import OutgoingMail
 
 PASSWORD = "relay-password-0123"
 USER = "pulse-relay-user"
@@ -312,3 +313,59 @@ def test_no_log_line_holds_the_address_the_content_or_the_login(
     for secret in ("bob@", "Down: shop", "three checks", USER, PASSWORD):
         assert secret not in text
     assert lines[0]["recipient_domain"] == "globex.test"
+
+
+# --- What send records of each outcome ---
+
+
+def send_for(organization) -> mail.SentMail:
+    return mail.send(
+        "bob@globex.test",
+        "Down: shop",
+        "Failed.",
+        kind=OutgoingMail.Kind.ALERT,
+        organization=organization,
+        timeout=1,
+    )
+
+
+def test_an_accepted_message_is_recorded_with_the_relays_code(relay, acme):
+    relay()
+
+    send_for(acme)
+
+    assert list(OutgoingMail.objects.values_list("result", "reply_code")) == [
+        ("sent", 250)
+    ]
+
+
+@pytest.mark.parametrize(
+    "answers, result, code",
+    [
+        ({"RCPT": "550 5.1.1 Recipient address rejected"}, "refused_permanent", 550),
+        ({"RCPT": "451 4.3.0 Try again later"}, "refused_temporary", 451),
+        ({"MAIL": "553 5.7.1 Sender address rejected"}, "refused_temporary", 553),
+    ],
+)
+def test_a_refused_message_is_recorded_with_the_relays_code(
+    relay, acme, answers, result, code
+):
+    relay(answers)
+
+    with pytest.raises(MailRefused):
+        send_for(acme)
+
+    assert list(OutgoingMail.objects.values_list("result", "reply_code")) == [
+        (result, code)
+    ]
+
+
+def test_a_message_the_relay_never_answered_is_recorded_without_a_code(relay, acme):
+    relay(greets=False)
+
+    with pytest.raises(MailUnavailable):
+        send_for(acme)
+
+    assert list(OutgoingMail.objects.values_list("result", "reply_code")) == [
+        ("unavailable", None)
+    ]

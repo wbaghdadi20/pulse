@@ -1,8 +1,12 @@
 """Outgoing mail through the one SMTP relay the operator configures (docs/adr/0045).
 
-`transport` sends one plain-text message, one connection each, and tells a final
-refusal from a temporary one. Nothing passed in can add a header. The timeout is
-smtplib's: it bounds each step of the conversation, not the whole of it.
+`send` is how Pulse mails anyone: from a task, never in a request or inside the
+caller's transaction. It reserves a slot under the installation's and the
+organization's limits, hands the message to `transport`, and records the outcome
+without the address or the content. `transport` sends one plain-text message, one
+connection each, and tells a final refusal from a temporary one; nothing passed in
+can add a header. The timeout is smtplib's: it bounds each step of the
+conversation, not the whole of it.
 """
 
 import email.policy
@@ -13,6 +17,7 @@ import ssl
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from email.utils import parseaddr
 from typing import Any
 
@@ -21,6 +26,15 @@ from django.core.exceptions import ValidationError
 from django.core.mail import EmailMessage, mailers, make_msgid
 from django.core.mail.backends.smtp import EmailBackend
 from django.core.validators import validate_email
+from django.db import OperationalError, connection, transaction
+from django.db.models import QuerySet
+
+from core.db import database_clock, lock_not_granted, time_out_lock_waits
+from core.middleware import serving_request
+from core.models import MailKind, MailResult, OutgoingMail
+from orgs.limits import limits_of
+from orgs.models import Organization
+from orgs.tenancy import current_schema, in_organization
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +60,13 @@ RESERVED_HEADERS = frozenset(
     }
 )
 REPLY_CHARS_SHOWN = 200
+# Taken around every reservation, by nothing else.
+MAIL_LOCK = 7_011_987
+# How long a reservation waits for the lock before the relay counts as unavailable.
+LOCK_WAIT_MS = 2000
+OUTGOING_MAIL_KEPT = timedelta(days=30)
+MINUTE = timedelta(minutes=1)
+HOUR = timedelta(hours=1)
 
 
 class MailError(Exception):
@@ -68,7 +89,15 @@ class MailRefused(MailError):
 
 class MailUnavailable(MailError):
     """No answer from the relay: it could not be reached, did not answer in time,
-    or the connection could not be secured."""
+    or the connection could not be secured. Or the limits' lock was not free."""
+
+
+class MailRateLimited(MailError):
+    """Over the installation's limit a minute or the organization's an hour."""
+
+    def __init__(self, retry_after: timedelta) -> None:
+        super().__init__(f"over a mail limit: a slot frees in {retry_after}")
+        self.retry_after = retry_after
 
 
 class NoLoginOffered(smtplib.SMTPNotSupportedError):
@@ -113,33 +142,31 @@ class SMTPBackend(EmailBackend):
 
     def _converse(self, message: EmailMessage) -> tuple[int, str]:
         """smtplib's sendmail, for one recipient, returning the answer to DATA."""
-        connection = self.connection
-        assert connection is not None
+        smtp = self.connection
+        assert smtp is not None
         sender = self.prep_address(message.from_email)
         (recipient,) = [self.prep_address(r) for r in message.recipients()]
-        connection.ehlo_or_helo_if_needed()
-        code, text = connection.mail(sender)
+        smtp.ehlo_or_helo_if_needed()
+        code, text = smtp.mail(sender)
         if code != 250:
             raise smtplib.SMTPSenderRefused(code, text, sender)
-        code, text = connection.rcpt(recipient)
+        code, text = smtp.rcpt(recipient)
         if code not in (250, 251):
             raise smtplib.SMTPRecipientsRefused({recipient: (code, text)})
-        code, text = connection.data(
-            message.message(policy=email.policy.SMTP).as_bytes()
-        )
+        code, text = smtp.data(message.message(policy=email.policy.SMTP).as_bytes())
         if code != 250:
             raise smtplib.SMTPDataError(code, text)
         return code, text.decode(errors="replace")
 
     def _hang_up(self) -> None:
         """QUIT, or just close: the outcome is already decided."""
-        for connection in (self._partial_connection, self.connection):
-            if connection is None:
+        for smtp in (self._partial_connection, self.connection):
+            if smtp is None:
                 continue
             try:
-                connection.quit()
+                smtp.quit()
             except OSError:
-                connection.close()
+                smtp.close()
         self._partial_connection = None
         self.connection = None
 
@@ -168,6 +195,127 @@ def sender_address(value: str) -> str | None:
     return address
 
 
+def send(
+    to: str,
+    subject: str,
+    body: str,
+    *,
+    kind: MailKind,
+    organization: Organization | None,
+    headers: Mapping[str, str] | None = None,
+    timeout: float,
+) -> SentMail:
+    """Send one message for `organization` (None: for the installation, from public
+    only), within the limits, and record what happened. At least once: a message
+    the relay accepted is sent again if recording that fails and the caller retries."""
+    refuse_in_a_request()
+    require_mail_on()
+    message = message_for(to, subject, body, headers)
+    if in_organization() and (
+        organization is None or organization.schema_name != current_schema()
+    ):
+        raise ValueError(
+            f"in {current_schema()}, mail is sent for that organization only"
+        )
+    row = reserve(kind, organization, recipient_domain(to))
+    try:
+        sent = deliver(message, timeout=timeout, kind=kind)
+    except MailRefused as exc:
+        final = (
+            MailResult.REFUSED_PERMANENT
+            if exc.permanent
+            else MailResult.REFUSED_TEMPORARY
+        )
+        record(row, final, exc.code)
+        raise
+    except MailUnavailable:
+        record(row, MailResult.UNAVAILABLE, None)
+        raise
+    record(row, MailResult.SENT, sent.reply_code)
+    return sent
+
+
+def reserve(
+    kind: MailKind, organization: Organization | None, domain: str
+) -> OutgoingMail:
+    """A `sending` row, if both limits have room; otherwise a `rate_limited` one and
+    MailRateLimited. Under MAIL_LOCK, so no two workers take the same last slot.
+    Durable: inside the caller's transaction it would hold the lock until that
+    commits, so it refuses to run there."""
+    try:
+        with transaction.atomic(durable=True):
+            time_out_lock_waits(connection, LOCK_WAIT_MS, transaction_only=True)
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(%s)", [MAIL_LOCK])
+            wait = wait_for_a_slot(database_clock(), organization)
+            row = OutgoingMail.objects.create(
+                kind=kind,
+                organization=organization,
+                recipient_domain=domain,
+                result=MailResult.SENDING if wait is None else MailResult.RATE_LIMITED,
+            )
+    except OperationalError as exc:
+        if not lock_not_granted(exc):
+            raise
+        log.warning("mail held back: the limits' lock was busy", extra={"kind": kind})
+        raise MailUnavailable("the mail limits' lock was busy") from exc
+    if wait is not None:
+        log.warning(
+            "mail held back: over a limit",
+            extra={
+                "kind": kind,
+                "recipient_domain": domain,
+                "retry_after_s": wait.total_seconds(),
+            },
+        )
+        raise MailRateLimited(wait)
+    return row
+
+
+def wait_for_a_slot(
+    now: datetime, organization: Organization | None
+) -> timedelta | None:
+    """How long until both limits have room again; None when they have it now."""
+    waits = [
+        wait_in(
+            OutgoingMail.objects.all(), settings.PULSE_EMAIL_MAX_PER_MINUTE, MINUTE, now
+        )
+    ]
+    if organization is not None:
+        waits.append(
+            wait_in(
+                OutgoingMail.objects.filter(organization=organization),
+                limits_of(organization).emails_per_hour,
+                HOUR,
+                now,
+            )
+        )
+    full = [wait for wait in waits if wait is not None]
+    return max(full) if full else None
+
+
+def wait_in(
+    rows: QuerySet[OutgoingMail], limit: int, window: timedelta, now: datetime
+) -> timedelta | None:
+    """Messages held back never count: retrying callers cannot keep a limit closed.
+    Full, it has room again when its limit-th newest message leaves the window."""
+    counted = rows.filter(created_at__gt=now - window).exclude(
+        result=MailResult.RATE_LIMITED
+    )
+    newest = counted.order_by("-created_at").values_list("created_at", flat=True)
+    if limit < 1:
+        return window
+    for edge in newest[limit - 1 : limit]:
+        return max(edge + window - now, timedelta(seconds=1))
+    return None
+
+
+def record(row: OutgoingMail, result: MailResult, code: int | None) -> None:
+    if code is not None and not 200 <= code <= 599:
+        code = None  # smtplib's -1, or a relay outside the protocol
+    OutgoingMail.objects.filter(pk=row.pk).update(result=result, reply_code=code)
+
+
 def recipient_domain(to: str) -> str:
     return to.rpartition("@")[2].lower()
 
@@ -183,8 +331,14 @@ def transport(
 ) -> SentMail:
     """Send one message now, unrecorded and outside every limit: the operator's test
     message. Everything else goes through `send`."""
+    refuse_in_a_request()
     require_mail_on()
     return deliver(message_for(to, subject, body, headers), timeout=timeout, kind=kind)
+
+
+def refuse_in_a_request() -> None:
+    if serving_request.get():
+        raise RuntimeError("mail is never sent while serving a request: queue a task")
 
 
 def require_mail_on() -> None:

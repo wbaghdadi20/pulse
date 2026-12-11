@@ -4,9 +4,12 @@ import pytest
 from django.core import mail as django_mail
 from django.core.mail import mailers
 from django.core.mail.backends.locmem import EmailBackend as InMemory
+from django.db import transaction
 
 from core import mail
 from core.mail import MailOff
+from core.models import OutgoingMail
+from core.views import HealthView
 
 TO = "bob@globex.test"
 
@@ -158,3 +161,122 @@ def test_with_mail_off_nothing_is_sent(settings):
         transport()
 
     assert django_mail.outbox == []
+
+
+# --- send: the record and the guards ---
+
+
+def send(organization, to: str = TO, **kw):
+    return mail.send(
+        to,
+        "Down: shop",
+        "Failed.",
+        kind=OutgoingMail.Kind.ALERT,
+        organization=organization,
+        timeout=5,
+        **kw,
+    )
+
+
+def test_a_sent_message_is_recorded_without_who_or_what(mail_on, acme):
+    send(acme, to="Bob.Smith@Globex.TEST")
+
+    (row,) = OutgoingMail.objects.all()
+    assert (row.kind, row.organization, row.recipient_domain, row.result) == (
+        "alert",
+        acme,
+        "globex.test",
+        "sent",
+    )
+    assert row.reply_code is None, "the in-memory mailer has no relay to answer"
+    assert row.created_at is not None
+
+
+def test_the_record_has_no_column_for_an_address_or_the_content():
+    """A new column is a decision: this test names every one there is."""
+    assert {field.name for field in OutgoingMail._meta.concrete_fields} == {
+        "id",
+        "created_at",
+        "kind",
+        "organization",
+        "recipient_domain",
+        "result",
+        "reply_code",
+    }
+
+
+def test_with_mail_off_nothing_is_sent_or_recorded(settings, acme):
+    with pytest.raises(MailOff):
+        send(acme)
+
+    assert django_mail.outbox == []
+    assert not OutgoingMail.objects.exists()
+
+
+@pytest.mark.parametrize("to", [f"{TO}\r\nBcc: x@y.test", "no-at-sign"])
+def test_a_bad_recipient_is_refused_before_anything_is_recorded(mail_on, acme, to):
+    with pytest.raises(ValueError):
+        send(acme, to=to)
+
+    assert not OutgoingMail.objects.exists()
+
+
+def test_a_bad_header_is_refused_before_anything_is_recorded(mail_on, acme):
+    with pytest.raises(ValueError):
+        send(acme, headers={"Bcc": "x@y.test"})
+
+    assert not OutgoingMail.objects.exists()
+
+
+@pytest.mark.parametrize("sending", ["send", "transport"])
+def test_mail_is_never_sent_while_serving_a_request(
+    mail_on, acme, anon, monkeypatch, sending
+):
+    def sends(self, request):
+        send(acme) if sending == "send" else transport()
+
+    monkeypatch.setattr(HealthView, "get", sends)
+
+    with pytest.raises(RuntimeError, match="request"):
+        anon.get("/health")
+
+    assert django_mail.outbox == []
+    assert not OutgoingMail.objects.exists()
+
+
+def test_after_a_request_a_task_in_the_same_thread_may_send(mail_on, acme, anon):
+    anon.get("/health")
+
+    send(acme)
+
+    assert len(django_mail.outbox) == 1
+
+
+def test_mail_is_never_sent_inside_the_callers_transaction(mail_on, committed):
+    with pytest.raises(RuntimeError, match="durable"):
+        with transaction.atomic():
+            send(committed)
+
+    assert django_mail.outbox == []
+    assert not OutgoingMail.objects.exists()
+
+
+def test_a_task_of_one_organization_cannot_send_for_another(mail_on, globex):
+    with pytest.raises(ValueError):
+        send(globex)
+    with pytest.raises(ValueError):
+        send(None)
+
+    assert django_mail.outbox == []
+    assert not OutgoingMail.objects.exists()
+
+
+@pytest.mark.starts_in_public
+def test_from_public_mail_is_sent_for_any_organization_or_none(mail_on, globex):
+    send(globex)
+    send(None)
+
+    assert [row.organization for row in OutgoingMail.objects.order_by("id")] == [
+        globex,
+        None,
+    ]

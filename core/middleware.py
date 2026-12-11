@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 from django.core.signals import request_finished
@@ -22,6 +23,9 @@ HEADER = "X-Request-ID"
 # back out in a response header, so anything else is replaced, not cleaned up.
 ACCEPTABLE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
+# True from the start of a request until it has finished: core.mail never sends then.
+serving_request: ContextVar[bool] = ContextVar("serving_request", default=False)
+
 
 def id_for(sent: str | None) -> str:
     """The caller's id if it sent an acceptable one, otherwise a new uuid4."""
@@ -37,6 +41,7 @@ class RequestIDMiddleware:
     def __call__(self, request: HttpRequest) -> HttpResponse:
         current = id_for(request.headers.get(HEADER))
         request_id.set(current)
+        serving_request.set(True)
         started = time.perf_counter()
         response = self.get_response(request)
         response[HEADER] = current
@@ -57,10 +62,11 @@ class RequestIDMiddleware:
 def forget_request_id(**kwargs: Any) -> None:
     """This process serves the next request too. Not done when the middleware
     returns: Django logs its own line for a 4xx or 5xx after that. The
-    organization and the API key go with it."""
+    organization, the API key and the request's ban on mail go with it."""
     request_id.set(None)
     organization.set(None)
     api_key.set(None)
+    serving_request.set(False)
 
 
 request_finished.connect(forget_request_id)

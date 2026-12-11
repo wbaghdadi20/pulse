@@ -25,6 +25,7 @@ def test_every_organization_has_the_defaults_today(acme, globex):
         max_api_keys=50,
         api_key_requests_per_minute=120,
         organization_requests_per_minute=600,
+        emails_per_hour=100,
     )
 
 

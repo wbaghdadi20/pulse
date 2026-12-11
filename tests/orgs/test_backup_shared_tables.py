@@ -10,6 +10,7 @@ from django.conf import settings
 from django.db import models
 
 from accounts.models import AccountEvent, RecoveryProof, RefreshToken, Session, User
+from core.models import OutgoingMail
 from orgs.models import Invite, Membership, OperatorEvent, Organization
 
 BACKUP = Path(__file__).resolve().parents[2] / "backup" / "backup.py"
@@ -33,15 +34,17 @@ NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
 # A restored account comes back logged out and without its account events or recovery
 # proofs, so that no refresh token or proof from before the dump works again. A restored organization comes
 # back without its invites, so that no invite used or revoked since the dump works
-# again (docs/adr/0029, amended for invites). Undoing the restore deletes the
-# organization and the account with SQL, and the database deletes or empties these
-# rows' references with them.
+# again (docs/adr/0029, amended for invites). Its outgoing mail records stay where
+# they are: they say what the installation sent, kept 30 days (docs/adr/0045).
+# Undoing the restore deletes the organization and the account with SQL, and the
+# database deletes or empties these rows' references with them.
 LEFT_OUT: set[type[models.Model]] = {
     Session,
     RefreshToken,
     AccountEvent,
     RecoveryProof,
     Invite,
+    OutgoingMail,
 }
 
 
@@ -96,8 +99,9 @@ def test_every_shared_table_holding_an_account_or_an_organization_is_restored():
 
 
 # An invite's maker may be another account than the ones the undo deletes: its
-# invites stay, without their maker.
-EMPTIED_BY_THE_UNDO = {(Invite, "created_by")}
+# invites stay, without their maker. A message sent for the organization still
+# counts toward the installation's limit: it stays, without its organization.
+EMPTIED_BY_THE_UNDO = {(Invite, "created_by"), (OutgoingMail, "organization")}
 
 
 def test_what_a_restore_leaves_out_never_stops_its_undo():
