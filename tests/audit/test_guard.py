@@ -1,0 +1,215 @@
+"""Every public function of the modules that change people, teams, monitors, keys and
+organizations is either mapped to the actions it records or exempt with a reason; and
+every action is recorded somewhere. A new service that is neither fails here, naming
+itself (docs/adr/0044)."""
+
+import importlib
+import inspect
+from collections.abc import Mapping
+from pathlib import Path
+from types import ModuleType
+
+from audit.actions import Action
+from orgs.operator_log import OperatorAction
+
+GUARDED = [
+    "monitors.services",
+    "teams.services",
+    "orgs.services",
+    "orgs.members",
+    "orgs.invites",
+    "accounts.services",
+    "accounts.recovery",
+    "apikeys.services",
+]
+
+AUDITED: dict[str, set[Action | OperatorAction]] = {
+    "monitors.services.create_monitor": {Action.MONITOR_CREATED},
+    "monitors.services.update_monitor": {Action.MONITOR_UPDATED},
+    "monitors.services.move_monitor": {Action.MONITOR_MOVED},
+    "monitors.services.delete_monitor": {Action.MONITOR_DELETED},
+    "monitors.services.set_contact": {
+        Action.MONITOR_CONTACT_SET,
+        Action.MONITOR_CONTACT_CLEARED,
+    },
+    "monitors.services.clear_contact": {Action.MONITOR_CONTACT_CLEARED},
+    "monitors.services.open_incident_by_hand": {Action.INCIDENT_OPENED},
+    "teams.services.create_team": {Action.TEAM_CREATED},
+    "teams.services.change_team": {Action.TEAM_UPDATED},
+    "teams.services.delete_team": {Action.TEAM_DELETED},
+    "teams.services.add_team_member": {Action.TEAM_MEMBER_ADDED},
+    "teams.services.change_team_member": {Action.TEAM_MEMBER_ROLE_CHANGED},
+    "teams.services.remove_team_member": {
+        Action.TEAM_MEMBER_REMOVED,
+        Action.TEAM_MEMBER_LEFT,
+    },
+    "orgs.services.create_organization": {OperatorAction.ORGANIZATION_CREATED},
+    "orgs.members.change_role": {
+        Action.MEMBER_PROMOTED,
+        Action.MEMBER_DEMOTED,
+        Action.INVITE_REVOKED,
+    },
+    "orgs.members.transfer_ownership": {
+        Action.OWNERSHIP_TRANSFERRED,
+        Action.INVITE_REVOKED,
+    },
+    "orgs.members.record_revoked": {Action.INVITE_REVOKED},
+    "orgs.invites.create_invite": {Action.INVITE_CREATED},
+    "orgs.invites.revoke_invite": {Action.INVITE_REVOKED},
+    "orgs.invites.join": {Action.MEMBER_JOINED},
+    "orgs.invites.accept_invite": {Action.MEMBER_JOINED},
+    "accounts.services.signup": {
+        Action.ORGANIZATION_CREATED,
+        OperatorAction.ORGANIZATION_CREATED,
+    },
+    "accounts.services.signup_by_invite": {Action.MEMBER_JOINED},
+    "accounts.services.end_every_session": {OperatorAction.SESSIONS_ENDED},
+    "accounts.recovery.issue": {OperatorAction.RECOVERY_ISSUED},
+    "accounts.recovery.end": {OperatorAction.RECOVERY_ENDED},
+    "apikeys.services.create_key": {Action.API_KEY_CREATED},
+    "apikeys.services.revoke_key": {Action.API_KEY_REVOKED},
+}
+
+READS = "reads only"
+LOCKS = "takes a lock, or reads again under one, for its caller"
+CHECKS = "checks data, writes nothing"
+MONITORING = "monitoring data or Pulse's bookkeeping, which the ticket leaves out"
+ACCOUNT = "a person's own account and sessions: account_events, GET /me/activity"
+RETENTION = "deletes what its retention period ended (ticket 61)"
+BY_CALLER = "its caller records the change"
+
+EXEMPT: dict[str, str] = {
+    "monitors.services.check_monitor": MONITORING,
+    "monitors.services.check_monitor_now": MONITORING,
+    "monitors.services.claim_due_monitors": MONITORING,
+    "monitors.services.get_breakdown": READS,
+    "monitors.services.get_monitor": READS,
+    "monitors.services.get_uptime": READS,
+    "monitors.services.list_monitors": READS,
+    "teams.services.get_team": READS,
+    "teams.services.given_team": READS,
+    "teams.services.list_teams": READS,
+    "teams.services.team_by_id": READS,
+    "teams.services.team_member": READS,
+    "teams.services.teams_of": READS,
+    "orgs.services.active_tenants": READS,
+    "orgs.services.bounded_lock_waits": LOCKS,
+    "orgs.services.check_slug": CHECKS,
+    "orgs.services.has_tables_from_before_organizations": READS,
+    "orgs.members.active_member_with_email": READS,
+    "orgs.members.active_membership": READS,
+    "orgs.members.add_member": BY_CALLER,
+    "orgs.members.again": LOCKS,
+    "orgs.members.key_ids_of": READS,
+    "orgs.members.lock_organization": LOCKS,
+    "orgs.members.lock_this_organization": LOCKS,
+    "orgs.members.log_change": "a log line, not a change",
+    "orgs.members.members_of": READS,
+    "orgs.members.memberships_of": READS,
+    "orgs.members.read_again": LOCKS,
+    "orgs.members.read_again_by_id": LOCKS,
+    "orgs.members.require_active_member": READS,
+    "orgs.members.require_again": LOCKS,
+    "orgs.invites.claim": LOCKS,
+    "orgs.invites.log_joined": "a log line, not a change",
+    "orgs.invites.new_token": CHECKS,
+    "orgs.invites.pending_invites": READS,
+    "orgs.invites.token_hash": CHECKS,
+    "accounts.services.activity": READS,
+    "accounts.services.delete_ended_sessions": RETENTION,
+    "accounts.services.delete_old_account_events": RETENTION,
+    "accounts.services.end_session": ACCOUNT,
+    "accounts.services.log_out": ACCOUNT,
+    "accounts.services.log_out_everywhere": ACCOUNT,
+    "accounts.services.login": ACCOUNT,
+    "accounts.services.open_sessions": READS,
+    "accounts.services.password_is_recent": CHECKS,
+    "accounts.services.reauth": ACCOUNT,
+    "accounts.services.record_event": ACCOUNT,
+    "accounts.services.refresh": ACCOUNT,
+    "accounts.services.require_recent_password": CHECKS,
+    "accounts.services.start_session": ACCOUNT,
+    "accounts.recovery.claim_attempt": ACCOUNT,
+    "accounts.recovery.delete_old": RETENTION,
+    "accounts.recovery.log_used": "a log line, not a change",
+    "accounts.recovery.spend": ACCOUNT,
+    "apikeys.services.count_request": MONITORING,
+    "apikeys.services.delete_ended_keys": RETENTION,
+    "apikeys.services.list_keys": READS,
+    "apikeys.services.usable_key": MONITORING,
+}
+
+# backup.py runs without Django and writes its operator events in its own SQL.
+BACKUP = Path(__file__).resolve().parents[2] / "backup" / "backup.py"
+WRITTEN_BY_BACKUP = {
+    OperatorAction.ORGANIZATION_RESTORED,
+    OperatorAction.ORGANIZATION_RESTORE_UNDONE,
+}
+
+
+def public_functions(module: ModuleType) -> set[str]:
+    """Defined in the module, not imported into it."""
+    return {
+        f"{module.__name__}.{name}"
+        for name, function in inspect.getmembers(module, inspect.isfunction)
+        if function.__module__ == module.__name__ and not name.startswith("_")
+    }
+
+
+def unplaced(
+    modules: list[ModuleType], audited: Mapping[str, object], exempt: Mapping[str, str]
+) -> list[str]:
+    """Each public function neither mapped nor exempt, or both."""
+    problems = []
+    for module in modules:
+        for name in sorted(public_functions(module)):
+            if (name in audited) == (name in exempt):
+                problems.append(name)
+    return problems
+
+
+def test_every_public_function_is_mapped_or_exempt():
+    modules = [importlib.import_module(name) for name in GUARDED]
+
+    assert unplaced(modules, AUDITED, EXEMPT) == [], (
+        "map each to the actions it records in AUDITED, or give the reason it records "
+        "nothing in EXEMPT"
+    )
+
+
+def test_every_mapped_or_exempt_function_exists():
+    known = set().union(
+        *(public_functions(importlib.import_module(name)) for name in GUARDED)
+    )
+
+    assert (set(AUDITED) | set(EXEMPT)) - known == set()
+
+
+def test_every_action_is_recorded_somewhere():
+    mapped = set().union(*AUDITED.values())
+
+    assert set(Action) - mapped == set()
+    assert set(OperatorAction) - mapped - WRITTEN_BY_BACKUP == set()
+
+
+def test_backup_writes_its_operator_actions():
+    source = BACKUP.read_text()
+
+    for action in WRITTEN_BY_BACKUP:
+        assert f'"{action.value}"' in source, action
+
+
+def test_the_check_names_a_new_function_that_is_neither():
+    fake = ModuleType("fake.services")
+
+    def remove_everyone() -> None: ...
+
+    def list_people() -> None: ...
+
+    remove_everyone.__module__ = list_people.__module__ = "fake.services"
+    fake.remove_everyone = remove_everyone  # type: ignore[attr-defined]
+    fake.list_people = list_people  # type: ignore[attr-defined]
+
+    assert unplaced([fake], {}, {"fake.services.list_people": READS}) == [
+        "fake.services.remove_everyone"
+    ]
