@@ -3,7 +3,7 @@ name: pulse-gotchas
 description: The traps Pulse changes most often get wrong - migrations, tenancy, locks, roles, the order of answers, OpenAPI, tests, Celery, Redis and Python 3.14 typing - one line each with the rule, what catches it and where the how lives. Use first on every Pulse task, before planning, implementing or reviewing, and as the checklist a diff must pass ("what could go wrong", "what am I missing"). Not the how - each line points to the domain skill that holds it.
 metadata:
   sources: [compose.yaml, pyproject.toml, .pre-commit-config.yaml, core/db.py, core/system_checks.py, orgs/tenancy.py, orgs/policy.py, orgs/models.py, orgs/template.py, monitors/ssrf.py, tests/conftest.py, tests/orgs/test_every_route.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0036-visibility-inside-an-organization.md]
-  verified-at: 49f82286c2c491da2355a63b2edcbb0b61f27416
+  verified-at: 3f6a33d89fe217766e270ac758487b9c9763b78f
 ---
 
 # Pulse gotchas
@@ -67,7 +67,7 @@ holds the how.
 | `except A, B:` (PEP 758, 3.14) | The formatter writes it without parentheses when there is no `as`; with `as` they are required. backup/ stays 3.13 (`per-file-target-version`), so code moved into backup/ needs the parentheses. An editor that formats through stdin ignores `per-file-target-version` and writes the 3.14 form into backup/ | ruff format; in backup/, CI's `backup` job (backup's tests in its own 3.13 image) | `pyproject.toml`, ADR 0020 |
 | `uuid.uuid7()` for an id a client sees | `uuid4` (public ids, sessions, lock tokens, request ids): uuid7 carries its creation time | ruff TID251 | `orgs/models.py`, `accounts/models.py` |
 | Calling django-tenants or tenant-schemas-celery from app code | Both are untyped (`ignore_missing_imports`, so every call is `Any`): keep them behind `orgs/tenancy.py` and `orgs/worker.py` | Schema switches: ruff TID251 and `check-tenant-boundaries.py` in CI. Other calls: review | `pyproject.toml`; `pulse-tenancy` |
-| A new top-level package | Add it to `[tool.mypy] files` (else the modules nothing imports are never type-checked) and `known-first-party` | `tests/test_project_files.py` | `pyproject.toml` |
+| A new top-level package | Add it to `[tool.mypy] files` (else the modules nothing imports are never type-checked) and `known-first-party`, and a `COPY <package>/ <package>/` line to the Dockerfile's runtime stage | `tests/test_project_files.py` | `pyproject.toml`, `Dockerfile` |
 
 Add a line when a review finds a mistake that could repeat; drop one when a lint or test starts enforcing it (then
 change "Caught by").
