@@ -141,11 +141,13 @@ def test_an_invalid_name_is_a_400_before_the_role(reader):
     assert reader.post("/teams/", {"name": ""}, format="json").status_code == 400
 
 
-def test_creating_a_team_takes_eight_queries(admin, django_assert_num_queries):
+def test_creating_a_team_takes_thirteen_queries(admin, django_assert_num_queries):
     """SET search_path into the organization, the token's user with their
-    membership, a savepoint around the INSERT and its release, then the team as
-    GET /teams/<id>/ reads it: the team, its leads, its roster."""
-    with django_assert_num_queries(8):
+    membership, a savepoint for the transaction and one around the INSERT, the
+    audit entry (the creator's team roles, their account, its INSERT), the
+    releases, then the team as GET /teams/<id>/ reads it: the team, its leads, its
+    roster."""
+    with django_assert_num_queries(13):
         assert admin.post("/teams/", {"name": "new"}, format="json").status_code == 201
 
 
@@ -418,14 +420,15 @@ def test_renaming_takes_the_same_queries_however_many_people(
     django_assert_num_queries, people
 ):
     """SET search_path, the token's user with their membership, the team, the lead's
-    team roles, the UPDATE in a savepoint, then the team as GET /teams/<id>/ reads
-    it."""
+    team roles, a savepoint, the team's row locked, the UPDATE in a savepoint, the
+    audit entry (the lead's account, its INSERT), the releases, then the team as
+    GET /teams/<id>/ reads it."""
     lead = person("erin@example.com")
     others = {person(f"p{n}@example.com"): TeamRole.MEMBER for n in range(people)}
     erp = create_team("ERP", {lead: TeamRole.LEAD, **others})
     client = client_of(lead)
 
-    with django_assert_num_queries(10):
+    with django_assert_num_queries(15):
         response = client.patch(f"/teams/{erp.pk}/", {"name": "x"}, format="json")
 
     assert response.json()["members"] == people + 1
@@ -438,13 +441,14 @@ def test_deleting_takes_the_same_queries_however_many_people(
     """SET search_path, the token's user with their membership, the team, a
     savepoint, SET CONSTRAINTS for monitors and for API keys, the organization's row
     locked, the caller's membership again, the team's row locked, its usable keys
-    counted, its ended keys deleted, the DELETE in a savepoint of its own (Postgres
-    deletes the team's people with it), and the two releases."""
+    counted, its ended keys deleted, the audit entry (the admin's team roles and
+    account, its INSERT), the DELETE in a savepoint of its own (Postgres deletes the
+    team's people with it), and the two releases."""
     erp = create_team(
         "ERP", {person(f"p{n}@example.com"): TeamRole.MEMBER for n in range(people)}
     )
 
-    with django_assert_num_queries(15):
+    with django_assert_num_queries(18):
         assert admin.delete(f"/teams/{erp.pk}/").status_code == 204
 
     assert not TeamMember.objects.exists()

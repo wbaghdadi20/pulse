@@ -607,10 +607,11 @@ def test_adding_takes_the_same_queries_however_many_people(
     """SET search_path, the token's user with their membership, the team, the
     lead's team roles, a savepoint, the organization's row locked, the caller's
     membership again, the team's row locked, their team roles again, the person by
-    email, the INSERT in a savepoint of its own, and the two releases."""
+    email, the audit entry (the lead's account, its INSERT), the INSERT in a
+    savepoint of its own, and the two releases."""
     lead, team, _ = crowd(people)
 
-    with django_assert_num_queries(14):
+    with django_assert_num_queries(16):
         assert add(lead, team, "dan@example.com").status_code == 201
 
 
@@ -621,11 +622,12 @@ def test_removing_takes_the_same_queries_however_many_people(
     """SET search_path, the token's user with their membership, the team, the
     person's place in it, the lead's team roles, a savepoint, the organization's row
     locked, the caller's membership again, the team's row locked, the place locked,
-    their team roles again, the DELETE, and the release."""
+    their team roles again, the audit entry (the lead's account, its INSERT), the
+    DELETE, and the release."""
     lead, team, dan = crowd(people)
     TeamMember.objects.create(team=team, membership=dan, role=TeamRole.MEMBER)
 
-    with django_assert_num_queries(13):
+    with django_assert_num_queries(15):
         assert remove(lead, team, dan).status_code == 204
 
 
@@ -635,11 +637,12 @@ def test_changing_a_role_takes_the_same_queries_however_many_people(
 ):
     """SET search_path, the token's user with their membership, the team, the
     person's place in it, a savepoint, the organization's row locked, the caller's
-    membership again, the team's row locked, the place locked, the UPDATE, and the
-    release: an admin's team roles are never read."""
+    membership again, the team's row locked, the place locked, the audit entry (the
+    admin's team roles, read for it alone, their account, its INSERT), the UPDATE,
+    and the release."""
     _, team, dan = crowd(people)
     TeamMember.objects.create(team=team, membership=dan, role=TeamRole.MEMBER)
     admin = client_of(bob)
 
-    with django_assert_num_queries(11):
+    with django_assert_num_queries(14):
         assert set_role(admin, team, dan, "lead").status_code == 200
