@@ -222,8 +222,9 @@ def test_moving_takes_the_same_queries_however_long_its_history(
 ):
     """SET search_path, the token's user with their membership, the monitor as a
     read loads it, a savepoint, SET CONSTRAINTS, the monitor's row locked, the
-    team, the UPDATE in a savepoint of its own, and the two releases: nothing
-    about its checks or incidents is read or written."""
+    team, the UPDATE in a savepoint of its own, the two releases, and the audit
+    entry (the mover's account, the INSERT): nothing about its checks or incidents
+    is read or written."""
     monitor = create_monitor()
     Check.objects.bulk_create(
         Check(monitor=monitor, outcome="up", latency_ms=10) for _ in range(count)
@@ -231,5 +232,5 @@ def test_moving_takes_the_same_queries_however_long_its_history(
     for _ in range(count):
         incident_rules.resolve_incident(incident_rules.open_incident_for(monitor))
 
-    with django_assert_num_queries(11):
+    with django_assert_num_queries(13):
         assert move(admin, monitor, team.pk).status_code == 200

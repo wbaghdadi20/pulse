@@ -30,9 +30,13 @@ from django.db.models.functions import JSONObject
 from django.db.models.lookups import GreaterThan
 from django.utils import timezone
 
+from audit import recording as audit
+from audit.actions import Action as Audited
+from audit.recording import Target
 from core.db import check_at_each_statement, database_clock, violated_constraint
 from orgs import policy
 from orgs.members import active_member_with_email, require_active_member
+from orgs.models import Membership
 from orgs.policy import Action, Actor
 from teams.errors import UnknownTeam
 from teams.services import given_team
@@ -151,6 +155,13 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
             policy.require(actor, Action.PUBLISH_MONITOR, team_id)
             monitor.public_since = timezone.now()
         _save(monitor)
+        audit.record(
+            actor,
+            Audited.MONITOR_CREATED,
+            Target.monitor(monitor),
+            after=audited(monitor),
+            subject=contact,
+        )
     if monitor.is_public:
         status_page.invalidate()
     return monitor
@@ -158,7 +169,7 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
 
 def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> Monitor:
     with transaction.atomic():
-        _read_again_locked(monitor)
+        before = _read_again_locked(monitor)
         changes = _with_window_start(changes, monitor)
         _require_to_change(actor, monitor, changes)
         was_public = monitor.is_public
@@ -169,6 +180,13 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
             monitor.public_since = database_clock() if monitor.is_public else None
             fields.append("public_since")
         _save(monitor, update_fields=fields)
+        audit.record(
+            actor,
+            Audited.MONITOR_UPDATED,
+            Target.monitor(monitor),
+            before,
+            audited(monitor),
+        )
     # A monitor made private must leave the page now, not when the cache expires.
     if was_public or monitor.is_public:
         status_page.invalidate()
@@ -223,9 +241,11 @@ def _changes_the_public_page(monitor: Monitor, changes: dict[str, Any]) -> bool:
 
 def delete_monitor(actor: Actor, monitor: Monitor) -> None:
     with transaction.atomic():
-        _read_again_locked(monitor)
+        before = _read_again_locked(monitor)
         policy.require(actor, Action.DELETE_MONITOR, monitor.team_id)
+        target = Target.monitor(monitor)
         monitor.delete()  # its checks and incidents go too (on_delete=CASCADE)
+        audit.record(actor, Audited.MONITOR_DELETED, target, before=before)
     if monitor.is_public:
         status_page.invalidate()
 
@@ -244,15 +264,18 @@ def set_contact(
         _read_again_locked(monitor)
         policy.require(actor, Action.SET_CONTACT, monitor.team_id)
         _require_to_name_by_id(actor, contact_id)
+        contact = None
         if email is not None:
-            contact_id = active_member_with_email(email).pk
+            contact = active_member_with_email(email)
         elif contact_id is not None:
-            contact_id = require_active_member(contact_id).pk
+            contact = require_active_member(contact_id)
+        contact_id = None if contact is None else contact.pk
         previous = monitor.contact_id
         if contact_id == previous:
             return monitor
         monitor.contact_id = contact_id
         _save(monitor, update_fields=["contact"])
+        _record_contact(actor, monitor, previous, contact)
     action = "monitor_contact_set" if contact_id else "monitor_contact_cleared"
     _log_contact(action, actor, monitor, previous)
     return monitor
@@ -280,8 +303,30 @@ def clear_contact(actor: Actor, monitor: Monitor) -> None:
             return
         monitor.contact_id = None
         _save(monitor, update_fields=["contact"])
+        _record_contact(actor, monitor, previous, None)
     action = "monitor_contact_released" if stepping_down else "monitor_contact_cleared"
     _log_contact(action, actor, monitor, previous)
+
+
+def _record_contact(
+    actor: Actor, monitor: Monitor, previous: int | None, contact: Membership | None
+) -> None:
+    """Set when someone is the contact now; cleared when nobody is, about whoever
+    was."""
+    if contact is None:
+        assert previous is not None, "clearing nobody changes nothing"
+        action = Audited.MONITOR_CONTACT_CLEARED
+        subject = Membership.objects.select_related("user").filter(pk=previous).first()
+    else:
+        action, subject = Audited.MONITOR_CONTACT_SET, contact
+    audit.record(
+        actor,
+        action,
+        Target.monitor(monitor),
+        {"contact_id": previous},
+        {"contact_id": monitor.contact_id},
+        subject=subject,
+    )
 
 
 def _log_contact(
@@ -312,8 +357,16 @@ def move_monitor(actor: Actor, monitor: Monitor, team_id: int | None) -> Monitor
         team = None if team_id is None else given_team(team_id, "team_id")
         policy.require(actor, Action.MOVE_MONITOR)
         if team_id != monitor.team_id:
+            target, before = Target.monitor(monitor), monitor.team_id
             monitor.team = team
             _save(monitor, update_fields=["team"])
+            audit.record(
+                actor,
+                Audited.MONITOR_MOVED,
+                target,
+                {"team_id": before},
+                {"team_id": team_id},
+            )
     return monitor
 
 
@@ -336,34 +389,58 @@ def open_incident_by_hand(
         policy.require(actor, Action.OPEN_INCIDENT, monitor.team_id)
         if monitor.is_public:
             policy.require(actor, Action.PUBLISH_MONITOR, monitor.team_id)
-        return incident_rules.open_incident_for(
+        incident = incident_rules.open_incident_for(
             monitor, cause=cause, kind=kind, opened_at=database_clock()
         )
+        audit.record(
+            actor,
+            Audited.INCIDENT_OPENED,
+            Target.monitor(monitor),
+            after={"incident_id": incident.pk, "kind": kind, "cause": cause},
+        )
+    return incident
 
 
-_GUARDED = (
-    "team_id",
-    "contact_id",
-    "is_public",
+# What an audit entry keeps of a monitor (docs/adr/0044); never Pulse's own
+# bookkeeping (created_at, last_checked_at, next_check_at).
+AUDITED_FIELDS = (
     "name",
+    "url",
+    "method",
+    "is_public",
+    "public_since",
+    "expected_status_classes",
+    "expected_status_codes",
+    "timeout_s",
+    "interval_s",
+    "degraded_latency_ms",
+    "assertions",
     "maintenance_until",
     "maintenance_started_at",
+    "team_id",
+    "contact_id",
 )
 
 
-def _read_again_locked(monitor: Monitor) -> None:
-    """Read what decides who may change the monitor again, locking its row until
-    the transaction ends: a change waits for, or is judged on, any other one."""
-    current = (
+def audited(monitor: Monitor) -> dict[str, Any]:
+    return {field: getattr(monitor, field) for field in AUDITED_FIELDS}
+
+
+def _read_again_locked(monitor: Monitor) -> dict[str, Any]:
+    """Read the monitor again, locking its row until the transaction ends: a change
+    waits for, or is judged on, any other one, and its audit entry's "before" is
+    what that one left."""
+    current: dict[str, Any] | None = (
         Monitor.objects.select_for_update(no_key=True)
         .filter(pk=monitor.pk)
-        .values(*_GUARDED)
+        .values(*AUDITED_FIELDS)
         .first()
     )
     if current is None:
         raise MonitorNotFound(monitor.pk)
     for field, value in current.items():
         setattr(monitor, field, value)
+    return current
 
 
 def claim_due_monitors(now: datetime | None = None) -> list[tuple[int, int]]:

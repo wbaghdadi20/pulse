@@ -9,11 +9,12 @@ from monitors.models import Monitor
 from orgs.errors import KeyNotAllowed, NotAnActiveMember, RoleNotAllowed
 from orgs.members import require_active_member
 from orgs.models import Membership, Organization
-from orgs.policy import Actor, KeyKind
-from teams.models import TeamRole
+from orgs.policy import Actor
+from teams.models import Team, TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
     contact_problems,
+    create_api_key,
     create_monitor,
     create_team,
     membership_of,
@@ -51,7 +52,7 @@ def test_the_contact_is_the_same_in_a_team_or_in_none(alice, team):
 
 
 def test_a_monitor_created_with_a_key_has_no_contact(db):
-    key = Actor(Membership.Role.ADMIN, {}, None, key_id=1, key_kind=KeyKind.SERVICE)
+    key = key_actor(Membership.Role.ADMIN, {})
 
     assert services.create_monitor(key, {**MONITOR_PAYLOAD}).contact is None
     assert contact_problems() == []
@@ -86,7 +87,14 @@ def test_a_change_of_the_monitor_never_changes_its_contact(alice, acme):
 
 
 def key_actor(role: str, team_roles: dict[int, str]) -> Actor:
-    return Actor(role, team_roles, None, key_id=1, key_kind=KeyKind.SERVICE)
+    """A saved key, which an audit entry names: of the organization with `role`, or
+    of the one team in `team_roles` with its role there."""
+    if team_roles:
+        ((team_id, team_role),) = team_roles.items()
+        key, _ = create_api_key(team_role, team=Team.objects.get(pk=team_id))
+    else:
+        key, _ = create_api_key(role)
+    return Actor.of_key(key)
 
 
 def test_a_member_role_key_may_not_name_a_contact(alice, acme, team):
