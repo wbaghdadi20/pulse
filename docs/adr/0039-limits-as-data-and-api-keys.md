@@ -263,8 +263,9 @@ was built as decided.
   organization's people (`SEE_MEMBERS`, the invites, `SET_ADMIN`, the people of
   teams), managing keys, and the actions that ask for a recent password
   (`INVITE_ADMIN`, `SET_ADMIN`). `SEE_MEMBERS` is in it by the coordinator's
-  decision (2026-12-10), for the owner to confirm (the member list with roles
-  is the admins' view, and a leaked admin key should not hand it over). The transfer of ownership (`TRANSFER_OWNERSHIP`) and naming a
+  decision (2026-12-10), confirmed by the owner on 2026-12-10: API keys never read
+  the member list or people's emails (the member list with roles is the admins'
+  view, and a leaked admin key should not hand it over). The transfer of ownership (`TRANSFER_OWNERSHIP`) and naming a
   monitor's contact by membership id (`NAME_CONTACT_BY_ID`, which reads a member's
   email like the member list), both built alongside, are in it too; a key may
   still set a contact by email, as a lead may (`SET_CONTACT`). Following the
