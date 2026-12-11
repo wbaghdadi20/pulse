@@ -1,18 +1,158 @@
-"""Outgoing mail through the one SMTP relay the operator configures (docs/adr/0045)."""
+"""Outgoing mail through the one SMTP relay the operator configures (docs/adr/0045).
 
+`transport` sends one plain-text message, one connection each, and tells a final
+refusal from a temporary one. Nothing passed in can add a header. The timeout is
+smtplib's: it bounds each step of the conversation, not the whole of it.
+"""
+
+import email.policy
+import logging
+import re
+import smtplib
+import ssl
 import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from email.utils import parseaddr
+from typing import Any
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.mail import EmailMessage, mailers, make_msgid
+from django.core.mail.backends.smtp import EmailBackend
 from django.core.validators import validate_email
+
+log = logging.getLogger(__name__)
 
 # Control characters and the Unicode line and paragraph separators: any of them in a
 # header could start a new one.
 LINE_BREAKING = frozenset({"Cc", "Zl", "Zp"})
+HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
+# Set by Pulse alone: the sender, the recipients, the message's identity and its
+# encoding.
+RESERVED_HEADERS = frozenset(
+    {
+        "from",
+        "to",
+        "cc",
+        "bcc",
+        "sender",
+        "reply-to",
+        "return-path",
+        "message-id",
+        "date",
+        "subject",
+        "mime-version",
+    }
+)
+REPLY_CHARS_SHOWN = 200
+
+
+class MailError(Exception):
+    """A message that was not sent."""
+
+
+class MailOff(MailError):
+    """PULSE_EMAIL_HOST is blank."""
+
+
+class MailRefused(MailError):
+    """The relay answered no. Permanent only when it refused the recipient for good."""
+
+    def __init__(self, code: int, text: str, *, permanent: bool) -> None:
+        super().__init__(f"the relay refused: {code} {text}")
+        self.code = code
+        self.text = text
+        self.permanent = permanent
+
+
+class MailUnavailable(MailError):
+    """No answer from the relay: it could not be reached, did not answer in time,
+    or the connection could not be secured."""
+
+
+class NoLoginOffered(smtplib.SMTPNotSupportedError):
+    """The relay offers no AUTH, and Pulse has a login to give it."""
+
+
+@dataclass(frozen=True)
+class SentMail:
+    message_id: str
+    # The relay's answer to the message; None when no relay was involved (tests).
+    reply_code: int | None
+    reply_text: str | None
+
+
+class SMTPBackend(EmailBackend):
+    """Django's SMTP backend, keeping the relay's answer to the message, which
+    Django's drops. One message per connection."""
+
+    last_reply: tuple[int, str] | None = None
+    _partial_connection: smtplib.SMTP | None
+
+    def send_messages(self, email_messages: Sequence[EmailMessage]) -> int:
+        (message,) = email_messages
+        with self._lock:
+            try:
+                self.open()
+                self.last_reply = self._converse(message)
+            finally:
+                self._hang_up()
+        return 1
+
+    def open(self) -> bool | None:
+        try:
+            return super().open()
+        except smtplib.SMTPNotSupportedError as exc:
+            # smtplib raises this for a missing STARTTLS and a missing AUTH alike;
+            # only login can raise it once the socket is TLS, or with STARTTLS off.
+            socket = getattr(self._partial_connection, "sock", None)
+            if not self.use_tls or isinstance(socket, ssl.SSLSocket):
+                raise NoLoginOffered(str(exc)) from exc
+            raise
+
+    def _converse(self, message: EmailMessage) -> tuple[int, str]:
+        """smtplib's sendmail, for one recipient, returning the answer to DATA."""
+        connection = self.connection
+        assert connection is not None
+        sender = self.prep_address(message.from_email)
+        (recipient,) = [self.prep_address(r) for r in message.recipients()]
+        connection.ehlo_or_helo_if_needed()
+        code, text = connection.mail(sender)
+        if code != 250:
+            raise smtplib.SMTPSenderRefused(code, text, sender)
+        code, text = connection.rcpt(recipient)
+        if code not in (250, 251):
+            raise smtplib.SMTPRecipientsRefused({recipient: (code, text)})
+        code, text = connection.data(
+            message.message(policy=email.policy.SMTP).as_bytes()
+        )
+        if code != 250:
+            raise smtplib.SMTPDataError(code, text)
+        return code, text.decode(errors="replace")
+
+    def _hang_up(self) -> None:
+        """QUIT, or just close: the outcome is already decided."""
+        for connection in (self._partial_connection, self.connection):
+            if connection is None:
+                continue
+            try:
+                connection.quit()
+            except OSError:
+                connection.close()
+        self._partial_connection = None
+        self.connection = None
 
 
 def breaks_lines(value: str) -> bool:
     return any(unicodedata.category(c) in LINE_BREAKING for c in value)
+
+
+def one_line(value: str) -> str:
+    """Every control character and line or paragraph separator becomes a space."""
+    return "".join(
+        " " if unicodedata.category(c) in LINE_BREAKING else c for c in value
+    )
 
 
 def sender_address(value: str) -> str | None:
@@ -26,3 +166,167 @@ def sender_address(value: str) -> str | None:
     except ValidationError:
         return None
     return address
+
+
+def recipient_domain(to: str) -> str:
+    return to.rpartition("@")[2].lower()
+
+
+def transport(
+    to: str,
+    subject: str,
+    body: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout: float,
+    kind: str = "test",
+) -> SentMail:
+    """Send one message now, unrecorded and outside every limit: the operator's test
+    message. Everything else goes through `send`."""
+    require_mail_on()
+    return deliver(message_for(to, subject, body, headers), timeout=timeout, kind=kind)
+
+
+def require_mail_on() -> None:
+    if not settings.PULSE_EMAIL_HOST:
+        raise MailOff("mail is off: PULSE_EMAIL_HOST is empty")
+
+
+def message_for(
+    to: str, subject: str, body: str, headers: Mapping[str, str] | None
+) -> EmailMessage:
+    """ValueError for anything but one plain address, or a header Pulse does not let
+    a caller set."""
+    if breaks_lines(to):
+        raise ValueError("the recipient holds a control character or a line break")
+    try:
+        validate_email(to)
+    except ValidationError:
+        raise ValueError("the recipient is not one plain address") from None
+    extra: dict[str, str] = {}
+    for name, value in (headers or {}).items():
+        lowered = name.lower()
+        if (
+            not HEADER_NAME.fullmatch(name)
+            or lowered in RESERVED_HEADERS
+            or lowered.startswith("content-")
+        ):
+            raise ValueError(f"Pulse does not let a caller set the header {name!r}")
+        extra[name] = one_line(value)
+    sender = settings.PULSE_EMAIL_FROM
+    domain = (sender_address(sender) or "").rpartition("@")[2]
+    extra["Message-ID"] = make_msgid(domain=domain)
+    return EmailMessage(
+        subject=one_line(subject),
+        body=body,
+        from_email=sender,
+        to=[to],
+        headers=extra,
+    )
+
+
+def deliver(message: EmailMessage, *, timeout: float, kind: str) -> SentMail:
+    """Hand the message to the relay; log one line, whatever the outcome."""
+    (to,) = message.to
+    backend = mailers.default
+    if isinstance(backend, SMTPBackend):
+        backend.timeout = timeout
+    about = {
+        "message_id": message.extra_headers["Message-ID"],
+        "recipient_domain": recipient_domain(to),
+        "kind": kind,
+    }
+    try:
+        backend.send_messages([message])
+    except Exception as exc:
+        failed = failure(exc, to)
+        if failed is None:
+            raise
+        log.log(failed.level, failed.line, extra=about | failed.details)
+        if isinstance(failed.error, MailRefused):
+            raise failed.error from None  # smtplib's error holds the relay's raw words
+        raise failed.error from exc
+    code, text = getattr(backend, "last_reply", None) or (None, None)
+    log.info("mail sent", extra=about | {"reply_code": code})
+    return SentMail(
+        about["message_id"], code, None if text is None else shown(text, to)
+    )
+
+
+@dataclass(frozen=True)
+class Failure:
+    error: MailRefused | MailUnavailable
+    level: int
+    line: str
+    details: dict[str, Any]
+
+
+def failure(exc: Exception, to: str) -> Failure | None:
+    """The MailError for what smtplib or the socket raised, with its log line; None
+    for anything else, which is a bug and goes up as it is."""
+    match exc:
+        case smtplib.SMTPRecipientsRefused():
+            ((code, text),) = exc.recipients.values()
+            return refusal(code, text, to, permanent=500 <= code < 600)
+        case smtplib.SMTPSenderRefused() | smtplib.SMTPAuthenticationError():
+            failed = refusal(exc.smtp_code, exc.smtp_error, to, permanent=False)
+            return Failure(
+                failed.error,
+                logging.ERROR,
+                "mail refused: the relay refused Pulse's login or sender; check "
+                "PULSE_EMAIL_USER, PULSE_EMAIL_PASSWORD and PULSE_EMAIL_FROM",
+                failed.details,
+            )
+        case smtplib.SMTPConnectError():
+            return unavailable(exc, to, logging.WARNING)
+        case smtplib.SMTPResponseException():
+            return refusal(exc.smtp_code, exc.smtp_error, to, permanent=False)
+        case NoLoginOffered():
+            return unavailable(
+                exc,
+                to,
+                logging.ERROR,
+                "the relay offers no login; check PULSE_EMAIL_HOST and "
+                "PULSE_EMAIL_PORT, or leave PULSE_EMAIL_USER and PULSE_EMAIL_PASSWORD "
+                "blank",
+            )
+        case smtplib.SMTPNotSupportedError() | ssl.SSLError():
+            return unavailable(exc, to, logging.ERROR, "no secure connection")
+        case OSError():
+            return unavailable(exc, to, logging.WARNING)
+    return None
+
+
+def refusal(code: int, text: bytes | str, to: str, *, permanent: bool) -> Failure:
+    raw = text.decode(errors="replace") if isinstance(text, bytes) else text
+    error = MailRefused(code, shown(raw, to), permanent=permanent)
+    return Failure(
+        error,
+        logging.WARNING,
+        "mail refused",
+        {"reply_code": code, "reply_text": error.text, "permanent": permanent},
+    )
+
+
+def unavailable(exc: Exception, to: str, level: int, why: str = "") -> Failure:
+    detail = shown(str(exc), to)
+    line = f"mail relay unavailable: {why}" if why else "mail relay unavailable"
+    return Failure(
+        MailUnavailable(f"{line}: {type(exc).__name__} {detail}"),
+        level,
+        line,
+        {"error": type(exc).__name__, "detail": detail},
+    )
+
+
+def shown(text: str, to: str) -> str:
+    """The relay's words, fit for a log line: one line, at most REPLY_CHARS_SHOWN
+    characters, without the recipient's address or Pulse's login. The login only
+    where it stands alone: a short one would cut words apart."""
+    for secret in (to, settings.PULSE_EMAIL_PASSWORD):
+        if secret:
+            text = re.sub(re.escape(secret), "[...]", text, flags=re.IGNORECASE)
+    if user := settings.PULSE_EMAIL_USER:
+        alone = rf"(?<![A-Za-z0-9]){re.escape(user)}(?![A-Za-z0-9])"
+        text = re.sub(alone, "[...]", text, flags=re.IGNORECASE)
+    return one_line(text)[:REPLY_CHARS_SHOWN]
