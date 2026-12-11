@@ -2912,6 +2912,21 @@ whose `buildDefinition` names the Dockerfile and the git commit. The registry al
 lists an `unknown/unknown` platform per tag: that entry holds these two documents,
 and `docker pull` ignores it.
 
+### When to release
+
+- A MINOR release when a milestone delivers something people can use.
+- Fixes in a release of their own, numbered as _Which number_ says; a security fix
+  as soon as it is merged.
+- A release candidate first (`v0.3.0-rc.1`, `-rc.2` if it needs another) when the
+  release has a planned stop or a risky migration. It goes to a host of its own
+  restored from a production backup ([docs/RESTORE.md](docs/RESTORE.md)), or through
+  `.github/compat_drill.sh` (_Continuous integration_), never to production:
+  production goes from the previous release straight to the final one.
+- 1.0.0 when Pulse is released to its users or handed over (_Which number_).
+
+Every release is cut from `main` once `ci` and `compat` are green on it, and has
+its notes (_Cutting one_, step 4).
+
 ### Cutting one
 
 CI's `compat` job has compared every pull request with the last release: its API
