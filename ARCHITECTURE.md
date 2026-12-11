@@ -384,7 +384,7 @@ at the top right. Both meet in `services`.
 flowchart TB
     http(["HTTP request"])
     task(["Celery task message"])
-    command(["Operator command<br/>(make recovery-proof)"])
+    command(["Operator command<br/>(make recovery-proof, end-sessions,<br/>operator-log)"])
 
     subgraph around ["Around every request: Django middleware"]
         reqid["<b>core/middleware.py</b><br/>[Django middleware]<br/>Picks the request id, returns it in<br/>X-Request-ID, logs one line per request"]
@@ -412,6 +412,7 @@ flowchart TB
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
         tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization)"]
         recoverycmd["<b>accounts/management/commands/<br/>issue_recovery_proof.py</b><br/>[Django command]<br/>checks --operator and --ran-by,<br/>prints the proof once; --end"]
+        oplogcmd["<b>orgs/management/commands/<br/>operator_log.py</b><br/>[Django command]<br/>prints operator events oldest first,<br/>--org, --since"]
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
@@ -440,6 +441,8 @@ flowchart TB
         incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide: open, resolve or nothing"]
         alerting["<b>monitors/alerting.py</b><br/>Record an alert, sign it, deliver it,<br/>retry policy"]
         checks["<b>monitors/checks.py</b><br/>probe: one HTTP call with a deadline,<br/>what came back as an Observation,<br/>no verdict"]
+        audit["<b>audit/recording.py</b><br/>record: one entry in the organization's<br/>schema, in the change's transaction;<br/>the actor's email or key prefix read once;<br/>only the fields that changed"]
+        oplog["<b>orgs/operator_log.py</b><br/>record: one operator event in public,<br/>in the act's transaction"]
     end
 
     subgraph infra ["Infrastructure"]
@@ -484,6 +487,19 @@ flowchart TB
     accservices -- "claim, spend" --> accrecovery
     command --> recoverycmd
     recoverycmd -- "issue, end" --> accrecovery
+    command --> oplogcmd
+    oplogcmd --> orgmodels
+    services -- "each change" --> audit
+    teamservices -- "each change" --> audit
+    keyservices -- "each change" --> audit
+    orgmembers -- "each change" --> audit
+    orginvites -- "each change" --> audit
+    accservices -- "signup, in the new schema" --> audit
+    audit --> db
+    orgservices -- "organization.created" --> oplog
+    accrecovery -- "issued, ended" --> oplog
+    accservices -- "sessions.ended" --> oplog
+    oplog --> orgmodels
     accrecovery --> accmodels
     tasks -- "delete old proofs" --> accrecovery
     accservices --> orgservices
@@ -598,6 +614,7 @@ flowchart TB
 | A team with monitors, or with keys neither revoked nor expired, is not deleted | `delete_team` counts the team's usable keys under the organization's lock and the team's row lock: 409 `TeamHasKeys`, before the monitors' 409; its ended keys are deleted with it. The deferred foreign keys `monitors.team_id` and `api_keys.team_id`, checked at each statement by name, refuse a monitor or a key written into the team meanwhile (Django's `PROTECT` plays no part: teams are deleted in SQL) |
 | A key is `pulse_key_` + 46 base62 characters, the last 6 a CRC32 checksum | `apikeys.keys.is_well_formed` is checked before any database read; the key is stored as its sha256 and shown once, in the answer that makes it; a gitleaks rule finds it in pre-commit and in CI |
 | Kinds of keys are rows of `KEY_RULES[kind]`, next to the role tables in `orgs/policy.py` | one row, the service key of the organization or a team: who creates it (`MANAGE_API_KEYS`), its longest chosen expiry (365 days), its rate limit's name, `KEY_NEVER` |
+| Every change an organization's people, keys or Pulse make writes one audit entry, in the change's transaction | `audit.record()` refuses outside a transaction and in `public`; each service calls it after its checks, so a refusal writes nothing; `tests/audit/test_guard.py` fails naming a public service function that neither records nor is exempt with its reason (ADR 0044) |
 | Every log line can be tied to the request or task it came from, and to its organization | one handler with `ContextFilter`; the middlewares, the task class, the loop over organizations and Celery's signals set what it reads, so no call site passes an id |
 | `/health` never depends on Postgres or Redis                | it calls nothing; `/ready` is where `core/readiness.py` is asked, and a test fails if `/health` runs a query |
 | Every endpoint is in the OpenAPI schema, with its errors and an example | `extend_schema` on every view method (missing on a plain `APIView`, it is a schema warning); CI regenerates `docs/openapi.yaml` and fails on a warning or a difference; `tests/core/test_openapi.py` walks the URLconfs and fails naming a route that is not in it, and fails for an operation without its summary, description, example or listed id (ADR 0028) |
@@ -610,7 +627,9 @@ documentation: `core/docs.py` serves it, `core/openapi.py` holds what
 every operation shares). Each app's `openapi.py` documents its own views;
 `orgs/openapi.py` also holds the `slug` parameter of every `/t/<slug>/` operation.
 `accounts/` is users, their sessions and tokens. `orgs/` is organizations, their
-schemas and memberships, and the tenant middleware. `teams/` is the teams of an
+schemas and memberships, the tenant middleware, and the operator log
+(`orgs/operator_log.py`). `audit/` is the audit log, a tenant app: its table is in
+each organization's schema, and `audit.recording.record()` is the only writer. `teams/` is the teams of an
 organization and who is in them, in its schema. `config/` is the project:
 settings, the public and the tenant URLs, `config/urls_schema.py` (both, the tenant
 ones under `t/<slug>/`, used only to build the schema), the schema's description,
@@ -670,7 +689,8 @@ built, by "Quotas per organization" and "Rate limits per person"
 ## Data model
 
 `users`, `sessions`, `refresh_tokens`, `account_events`, `recovery_proofs`,
-`organizations`, `memberships`, `invites` and `schema_releases` are in `public`.
+`organizations`, `memberships`, `invites`, `schema_releases` and `operator_events`
+are in `public`.
 `schema_releases` holds, per schema, the release whose `migrate_all` last finished
 it, the newest release that ever did, the release that newest one was proven
 against, and `migrating` or `ready`; a clone reads the template's (ADR 0041).
@@ -897,6 +917,9 @@ erDiagram
 | `incidents` | `uq_one_open_incident_per_kind` unique `(monitor_id, kind)` where `resolved_at IS NULL` | at most one open incident per monitor and kind |
 | `incidents` | `ck_incident_kind` check `availability` or `latency`                         | no writer stores a kind no rule judges          |
 | `alerts`    | `uq_alert_incident_kind` unique `(incident_id, kind)`                        | one alert per incident event, however often it is queued |
+| `audit_events` | `ck_audit_event_actor_role` check `owner`, `admin`, `member` or `system`; `ck_audit_event_team_role` check empty, `lead` or `member`; `ck_audit_event_changes_object` check `jsonb_typeof(changes) = 'object'`; no check on `action` (every ticket adds actions) | no writer stores a role the role table has not, or changes that are not field to before and after |
+| `audit_events` | `audit_events_at_id_idx` on `(at DESC, id DESC)`; indexes on `(actor_id, at)`, `(subject_email, at)`, `(target_type, target_id, at)` | the newest first, and "what did this person do", "what happened to this person", "everything about monitor 4" (ticket 60's filters); `at` is the database's `clock_timestamp()`, so the api and the worker order on one clock |
+| `operator_events` | `ck_operator_event_changes_object`; `operator_events_org_at_idx` on `(organization_id, at)`; no foreign key to `organizations` | `make operator-log ORG=<slug>`, for an organization that is gone too: the slug is copied |
 
 Nothing in `public` reaches into a tenant schema: deleting a user deletes their
 sessions, refresh tokens and account events (in the database: `ON DELETE
@@ -915,6 +938,16 @@ lifetime, and never more than 20. A check is kept
 for a week and its hour's sums for 91 days, so `checks` and `check_hours` depend on
 the number of monitors and not on how long Pulse has run
 ([ADR 0024](docs/adr/0024-check-retention.md)).
+
+An audit entry (`audit_events`, in the organization's schema) copies who acted (a
+`users` id and email, or `key:<prefix>`, or `system`), their organization and team
+role then, the action, the target's type and id, the person it is about, the fields
+that changed with their before and after, and the request id. It references
+nothing: deleting a monitor, a team or an account leaves its entries as they were,
+and deleting the organization's schema deletes them all. An operator event
+(`operator_events`, in `public`) copies the organization's id and slug, so it
+outlives the organization ([ADR 0044](docs/adr/0044-audit-log.md)). Neither is
+deleted yet (Known limits).
 
 ### Existing rows, as the teams and signals work migrated them (ADRs 0034, 0037 and 0038)
 
@@ -1571,6 +1604,40 @@ locks are held: 403. Removal from the organization ("Remove, leave, rejoin,
 deactivate") will take the organization's row first too, so it never interleaves
 with an add. Leaving needs no action: the caller's own place.
 
+### A change and its audit entry (ADR 0044)
+
+Carol, a lead of the ERP team in Acme, moves the end of a monitor's maintenance
+window. The entry is written by the service, in the change's transaction: both
+commit, or neither.
+
+```mermaid
+sequenceDiagram
+    actor Carol as Carol, lead of ERP in Acme
+    participant V as MonitorDetailView.patch
+    participant S as monitors.services
+    participant A as audit.record
+    participant DB as Postgres, schema of Acme
+
+    Carol->>V: PATCH /t/acme/monitors/4/ maintenance_until
+    V->>S: update_monitor(actor, monitor, changes)
+    S->>DB: BEGIN; SELECT the monitor's fields FOR NO KEY UPDATE
+    Note over S: require(actor, CHANGE_MONITOR, team): 403; the limits: 400. Refusals write nothing
+    S->>DB: UPDATE monitors SET maintenance_until, maintenance_started_at
+    S->>A: record(actor, monitor.updated, Target.monitor, before (read under the lock), after)
+    A->>DB: SELECT the user's id and email of Carol's membership
+    A->>DB: INSERT INTO audit_events (only the fields that changed)
+    S->>DB: COMMIT
+    V-->>Carol: 200, the monitor as GET shows it
+```
+
+The "before" is read under the row lock, so a second PATCH waiting on it records
+what the first left. A change that changes nothing writes no entry. A service that
+runs in `public` (signup, signup with an invite, accepting an invite) enters the
+organization's schema with `orgs.tenancy.in_schema` to record. An API key is
+recorded as `key:<prefix>` with no read of a person; Pulse itself (invites revoked
+by a demotion) as `system`. `record()` outside a transaction, or in `public`, raises
+at once: a programming error.
+
 ### A check judged (ADRs 0037 and 0038)
 
 The probe only observes; `verdict.judge`, a pure function, decides, and the
@@ -1909,6 +1976,7 @@ table after them lists every record.
 | [0041](docs/adr/0041-releases-that-stay-compatible.md) | Accepted, built: (A) releases migrate first and roll the code after; every migration works with the previous release (expand, then contract; destructive steps one release later), a rollback is the previous image, checked by a release drill in CI; a planned stop for one that cannot; `schema_releases` records each schema's release, signups clone a template at most one release ahead. (B) the serializers are the API contract, additive within a version line; a deprecation is at least 90 days and one release, carries `Deprecation`, and `Sunset` once removal is decided from logged use; oasdiff and a removal check against the last release; no `/v1/` |
 | [0042](docs/adr/0042-production-defaults-on-one-compose-host.md) | Accepted, built: one Compose host as the production path until where Pulse runs is decided: `restart: unless-stopped`, health checks that gate `up --wait` and restart nothing, Redis kept with an append-only file in a named volume, HTTPS ended at a proxy with one switch (`PULSE_HTTPS`), HSTS without includeSubDomains or preload, the api on loopback, no email backend, the alert receiver required, catcher and flaky in the `demo` profile, a production env template and `make deploy-check` |
 | [0043](docs/adr/0043-supply-chain-checks.md) | Accepted, built: supply-chain checks: Dependabot for pip, Dockerfiles, compose images and actions; pip-audit and a Grype scan of the runtime and backup images in CI, weekly too; actions pinned by commit, base images by digest; SBOM and provenance on released images; rotating DJANGO_SECRET_KEY |
+| [0044](docs/adr/0044-audit-log.md) | Accepted, built: one audit entry per change in the organization's schema, written by the service in the change's transaction, with who acted (email or key prefix, organization and team role then), the target, the fields that changed with before and after, and the request id; cascades as one entry plus one `system` entry per row; operator acts (organizations created, recovery proofs, ending every session, restoring an organization and its undo) in `public.operator_events`, read with `make operator-log`; a guard test maps every public service function |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -1971,12 +2039,18 @@ request.
 | Every member reads everything (ADR 0036) | every member, one in no team included, reads every monitor's URL and assertions and every team roster's emails: a token in a URL's query string is seen by the whole organization; a user name or password in the URL is refused | accepted: the `url` help text warns; later, the per-team "members only" switch, and credentials in write-only fields (ADR 0036) |
 | A monitor in no team is changed by the owner and admins only | a team member on call cannot adjust the website's monitor at night | accepted: an admin moves it into a team (`PUT /t/<slug>/monitors/<id>/team/`); `?team=none` shows them (ADR 0034) |
 | A team member's maintenance is limited to 24 hours from the window's start, and anyone's to 92 days ahead | a longer window needs a lead, an admin or the owner, and renewing one does not get around it; a client move longer than 92 days needs its window renewed | accepted: ADR 0035, with the signal to raise it; pausing is later |
-| The maintenance limit stops mistakes, not a member set on silencing a monitor | a team member can end a window and open another, or change a monitor's URL, interval or expected status instead | accepted (ADR 0035); a public monitor's status page shows `maintenance` during a window; the audit trail, which will show the rest, is planned |
+| The maintenance limit stops mistakes, not a member set on silencing a monitor | a team member can end a window and open another, or change a monitor's URL, interval or expected status instead | accepted (ADR 0035); a public monitor's status page shows `maintenance` during a window; every change is in the audit log (ADR 0044), read with SQL until ticket 60 serves it |
 | A team may have no lead | its lead-only work (adding members, publishing, deleting monitors) waits for the owner or an admin; `"leads": []` is the only sign | accepted (ADR 0035): a count of teams with no lead in the organization summary, when admins do such work more than once a week |
 | A monitor moved to another team brings its past hours | a report per team over 90 days would count them for the new team | later, with per-team targets: the team written into each hourly row (ADR 0034) |
 | A deleted team cannot be brought back | its roster goes with it; only a restore of the whole organization returns it | accepted: only the owner and admins delete, and never a team with monitors; ADR 0034 has the signal for a soft delete |
 | An invite's token is the only proof that the invitee is who the inviter meant | whoever holds the token and controls an account with its email joins; nothing verifies the email | accepted: Pulse sends no email (ADR 0040, SECURITY.md); an email system is the signal to verify it |
 | `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's claim gives up after 1 s, `migrate_all` after 5 s and the roll-up after 1 s (ADR 0029), but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | the Reliability task: a lock timeout on the worker's connections, or the tick on its own queue |
+| Audit entries and operator events can be changed or deleted by anyone with database access, and are kept without end | the log is evidence only as far as the database's access is | Audit reading (ticket 60): an append-only trigger and retention; ADR 0044 |
+| Nobody reads audit entries through the API | owners and admins ask an operator, who reads them with `make psql`; operator events with `make operator-log` | Audit reading (ticket 60) |
+| An entry's `request_id` may be chosen by the caller (`X-Request-ID`) | grouping entries by it is a hint, not proof | accepted: ADR 0044 |
+| A whole-database restore rewinds the operator log to the dump; `restore-tenant` brings an organization's audit entries back as of the dump | the entries after the dump are lost with the rows they describe; the restore itself is an operator event | accepted: ADR 0044 |
+| Changes made with SQL or outside the services write no audit entry | a change made in the database shell leaves no trace in the log; `seed_demo` writes its people and team directly (its monitors are recorded) | accepted: ADR 0044, with the signal for triggers |
+| Removals, deleting and restoring organizations and monitors, limits, secret rotation and private targets have no actions yet | none of them exists; the guard test makes each ticket that builds one add its actions | tickets 45 to 48, 58, 37 and 54 |
 | Backups are daily `pg_dump`s on the same disk | a restore loses up to a day of writes; locally a lost disk takes the dumps too | accepted: production copies them elsewhere (README, _Backups_); WAL archiving is a research note (ADR 0029) |
 | A dump holds a lock on every table and sequence | 16 per organization and 197 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 3,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
 | Nobody outside Docker is told when dumps fail | `backup` turns unhealthy from a failed dump until one succeeds, or after two intervals without a dump, and restarts if it stops; nothing watches either | until a monitor of the host exists (ADR 0029, amended 2026-12-01) |

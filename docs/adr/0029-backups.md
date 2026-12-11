@@ -454,3 +454,14 @@ and the database login. The upgrade may move the `postgresql-16` client to a
 newer minor; pg_dump only needs the server's major, which Dependabot never moves
 (its ignore rules). CI scans the image and fails on a fixable High or Critical
 ([ADR 0043](0043-supply-chain-checks.md)).
+
+## Amended 2026-12-10: the operator log
+
+`public.operator_events` comes back with `public` at a whole-database restore,
+rewinding it to the dump. `restore-tenant` does not copy the dump's operator
+events: the live log outlived the organization and only grows. It writes one
+event itself, `organization.restored_from_dump` (the dump, the public id, the
+shared rows it added), and its undo writes `organization.restore_undone`, each
+in the transaction of what it records, naming `PULSE_OPERATOR` or the login
+`make` passes. An organization's audit entries are in its schema and come back
+with it as of the dump ([ADR 0044](0044-audit-log.md)).

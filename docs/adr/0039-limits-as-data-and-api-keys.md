@@ -322,3 +322,10 @@ When to revisit, beyond the list above: **restores of a single organization
 become routine** (more than one a quarter), or a revoked key is seen working
 after a restore: keep revocations in `public`, or revoke again from the logs in
 the restore itself.
+
+## Amended 2026-12-10: keys in the audit log
+
+Creating and revoking a key are audited (name, prefix, team, role, expiry,
+revocation; never the hash), and a change made with a key names it as
+`key:<prefix>`, with the key's role (a team key records `member` and its team
+role) ([ADR 0044](0044-audit-log.md)).

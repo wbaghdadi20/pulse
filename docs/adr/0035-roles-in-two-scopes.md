@@ -222,7 +222,7 @@ choices) and engineering choices:
   tells incidents opened before a window from those opened during it
   ([ADR 0037](0037-check-outcomes-and-expected-status.md)). Every
   change of `maintenance_until` is audited with the window's start and its old
-  and new end, once "Audit recording" is built.
+  and new end (built, [ADR 0044](0044-audit-log.md)).
 - **A team may be left with no lead**: the owner and admins act for it (the
   options above).
 - **Leads are made by admins and the owner. A lead adds a member by email**, as
@@ -675,3 +675,12 @@ of `monitor_contact_set` lines naming someone outside it that people complain
 about); a handover the colleague must accept (people stepping down from monitors
 handed to them without asking); when "Remove, leave, rejoin, deactivate" lands,
 its lock and the contacts it clears.
+
+## Amended 2026-12-10: the audit trail, built
+
+Every change of a monitor, its maintenance window included (the window's start,
+its old and new end), of a team, a team's people, roles and the transfer of
+ownership writes one audit entry in the organization's schema, in the change's
+transaction, with who acted and with which organization and team role. The
+signals named under "When to revisit" are read from `audit_events` with SQL
+until ticket 60 serves them ([ADR 0044](0044-audit-log.md)).

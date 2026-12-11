@@ -134,7 +134,7 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    Undo: none, and none needed: what it removes belongs to after the dump. After
    A5's undo, the tasks queued before A1 are gone too: an alert whose delivery was
    queued stays `pending`, since nothing sends pending alerts again yet.
-8. **A7. `make up`, then at once `make end-sessions`.** `make up` applies the
+8. **A7. `make up`, then at once `make end-sessions OPERATOR=<your name>`.** `make up` applies the
    migrations the code has and the dump lacks (`migrate_all`: the release's with
    `PULSE_VERSION`, the checkout's without), then starts Pulse and `backup` (built
    again from the checkout). `backup` dumps the restored database at once if its
@@ -144,9 +144,13 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    session the dump brought back and prints how many: a session ended since the
    dump, a thief's for instance, would be open again, and a refresh token used
    since would work once more. Everyone logs in again. It runs in the running
-   `api`, so it comes after `make up`; until it ends, those sessions work. A release
-   from before sessions (in `PULSE_VERSION` after A0) has no `end_sessions`: run it
-   as soon as Pulse runs a release that has it. Invites come back as the dump had
+   `api`, so it comes after `make up`; until it ends, those sessions work. It writes
+   `sessions.ended` to the operator log with your name and your login
+   (`make operator-log`). On a release from before the operator log (v0.2.0, in
+   `PULSE_VERSION` after A0) it still ends every session, and writes no event: note
+   who ran it, and when, with the restore's other notes. A release from before
+   sessions has no `end_sessions`: run it as soon as Pulse runs a release that has
+   it. Invites come back as the dump had
    them: one revoked since works again until it expires, at most 7 days after it
    was made, so tell each organization's owner to check its pending invites
    (`GET /t/<slug>/invites/`) and revoke any they had revoked. API keys come back
@@ -206,11 +210,13 @@ dump.
    A refused plan has no way through here: find out with the people concerned
    whether the other organization or account is the one to keep; otherwise A brings
    every organization back to the dump. Undo: nothing changed.
-4. **B4. `make restore-tenant FILE=<dump> ORG_ID=<public id> CONFIRM=yes`.**
+4. **B4. `make restore-tenant FILE=<dump> ORG_ID=<public id> CONFIRM=yes OPERATOR=<your name>`.**
    Prints the plan again and applies it, in one transaction, while Pulse runs:
    checks the conflicts again, creates the schema, restores it from the dump with
    `pg_restore --schema=org_<id>`, moves its sequences `ID_GAP` ahead, and marks
-   the schema with a comment naming this restore, for its undo. If the
+   the schema with a comment naming this restore, for its undo, and writes
+   `organization.restored_from_dump` to the operator log with your name and your
+   login (without `OPERATOR`, the login alone). If the
    organization's row is gone too, the row comes back with its public id, its
    memberships, and those of its members' accounts that are missing, all with their
    ids; an account that comes back has no sessions and no account events, and logs
@@ -223,7 +229,8 @@ dump.
    `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s). Until B5, Pulse checks the organization on
    the dump's tables. If B4 is stopped or fails halfway, nothing is kept.
    Undo: `make restore-tenant-undo ORG_ID=<public id>` prints what it drops;
-   with `CONFIRM=yes` it drops the schema, with everything Pulse wrote to it since
+   with `CONFIRM=yes OPERATOR=<your name>` it writes `organization.restore_undone` to
+   the operator log and drops the schema, with everything Pulse wrote to it since
    B4, and deletes the shared rows B4 added, nothing else; an account that joined
    another organization since is kept. Refused if the schema or the organization is
    no longer the one B4 restored, or if someone joined the organization since B4.

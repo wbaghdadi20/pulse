@@ -223,3 +223,11 @@ so the step is the smallest. A member is made an admin first.
 (requests for it, or transfers following a promotion within minutes in the logs);
 a handover the receiver must accept; "Rate limits per person" applying its limit
 on organizations one person owns to a transfer.
+
+## Amended 2026-12-10: the invite lifecycle, audited
+
+Creating, revoking and accepting an invite, a role change and the transfer of
+ownership each write an audit entry; invites revoked by a demotion or a transfer
+get one each, by `system`, with the same request id. Used, revoked and expired
+invite rows are still kept until the organization is deleted (their retention is
+ticket 61's); the record of who invited whom is now the audit log ([ADR 0044](0044-audit-log.md)).

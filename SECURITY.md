@@ -354,8 +354,10 @@ the window and open another, or change its URL, its interval or its expected
 status. What makes such a silence visible: a public monitor shows `maintenance`
 on the status page while its window lasts, and members list the monitors in a
 window with `?in_maintenance=true` (ADR 0038,
-`tests/monitors/test_latency_incidents.py`); the audit entry (who, the window's
-start, the old end, the new end) once audit recording is built.
+`tests/monitors/test_latency_incidents.py`); and every change writes an audit
+entry (who, with which role, the window's start, the old end, the new end) in the
+organization's schema ([ADR 0044](docs/adr/0044-audit-log.md),
+`tests/audit/test_monitor_actions.py`).
 Built too: checks run during maintenance are stored, marked as such, and
 left out of uptime with `maintenance_percent` shown next to it, so a long window
 cannot quietly raise the figure, and a check made while an availability incident
@@ -1085,6 +1087,20 @@ One real-looking value is in the history: the `django-insecure-...` key that
 `startproject` generates, committed and replaced by `DJANGO_SECRET_KEY` on the
 first day. It is not in use.
 
+### In the audit log
+
+Audit entries (`audit_events`, in each organization's schema) and operator events
+(`public.operator_events`) never hold a password, an invite token, an API key, a
+refresh or access token, a recovery proof, nor any of their sha256s: an invite is
+recorded by its email, role and expiry, a key by its name, prefix, team, role and
+expiry, a recovery proof by its id. They do hold emails (the actor's, the person a
+change is about, an invitee's) and a monitor's URL as written.
+`tests/audit/test_no_secrets.py` signs up, invites, joins, makes and revokes a key,
+changes a team and a monitor, issues and ends a recovery proof and ends every
+session, then looks for each secret and its sha256 in every row of both tables.
+Entries are in the organization's schema and nowhere else
+(`tests/audit/test_isolation.py`).
+
 ### In the logs and in CI
 
 The logs are JSON on stdout and are read by whoever operates Pulse, so they must
@@ -1187,6 +1203,9 @@ every dump.
   can list them before starting the new code (`make preflight`; README,
   _Running one_ and _Troubleshooting_). None is kept silently, and none is
   rewritten without its organization knowing, since its target may need them.
+- The URL is in the audit entries of the monitor's creation, its changes and its
+  deletion, as written: whoever reads the organization's audit log (ticket 60)
+  reads it, and it stays there after the URL is changed. Entries are not masked.
 - A check that needs credentials has nowhere to put them yet. When authenticated
   checks are built, their fields are write-only: never returned (`"set": true`
   instead), kept when an update sends `null`, never logged or sent in an alert,
@@ -1252,7 +1271,7 @@ A restore must not hand an organization's data or access to someone else
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). There is no self-service recovery and no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
-| Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Audit recording, when built, makes issuing an entry that outlives the row |
+| Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Issuing and ending a proof also write an operator event, with the same two names and the proof's id, which outlives the row ([ADR 0044](docs/adr/0044-audit-log.md)) |
 | Any valid token can read its owner's activity | someone holding a stolen session, refreshed or not, sees the addresses the owner logged in from until that session ends |
 | Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause on a known email, up to 10 a minute (14,400 a day), and `reauth_failed`, up to 10 a minute per session a thief holds, pile up in the owner's activity until the daily deletion takes them at 90 days |
 | An event's `request_id` is the client's if it sent one | it helps find the request in the logs; it proves nothing about who sent it |
@@ -1262,7 +1281,7 @@ A restore must not hand an organization's data or access to someone else
 | A client that refreshes twice at once logs itself out | strict reuse detection cannot tell that from a theft; clients must refresh one at a time ([ADR 0030](docs/adr/0030-sessions.md)) |
 | Signup answers 409 for a registered email | it reveals who has an account. Hiding that needs email verification |
 | An invite's token is the only proof | whoever holds the token and controls an account with the invite's email joins; nothing verifies that the invitee owns the email. The inviter carries the token to the person, and a token sent where others read it (a shared channel) can be used by them with that email ([ADR 0040](docs/adr/0040-invites-without-email.md)) |
-| Used, revoked and expired invites are kept | each keeps the invitee's email until the organization is deleted, as the record of who invited whom until audit recording keeps one |
+| Used, revoked and expired invites are kept | each keeps the invitee's email until the organization is deleted; the record of who invited whom is now the audit log, and deleting old invite rows is ticket 61's |
 | After a full restore, an invite revoked since the dump works again | until it expires, at most 7 days after it was made; the runbook's A7 tells owners to check their pending invites ([ADR 0029](docs/adr/0029-backups.md), amended 2026-12-03) |
 | Nothing caps the invites of an organization | an owner or admin can make as many as the request limit of their address allows; no email is sent, so it costs only rows |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
@@ -1279,7 +1298,11 @@ A restore must not hand an organization's data or access to someone else
 | `api` is allow-listed in development, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. See [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | The API's docs are public | anyone can list every route, its fields and its errors, as the repository already shows; building the schema costs CPU, bounded by the rate limit ([ADR 0028](docs/adr/0028-api-documentation.md)) |
 | `/ready` is public | anyone can learn that Postgres or Redis is down, and each call opens a connection to both. The reason for a failure is logged, not returned |
-| A caller chooses its own request id | two requests can share one, and a caller can make its lines look like part of another request's. Only ids of 1 to 64 characters from `[A-Za-z0-9._-]` are accepted |
+| Audit entries and operator events can be changed or deleted by anyone with database access, and are kept without end | the log is as trustworthy as the database's access; emails and monitor URLs in it stay until the organization is deleted (operator events: for good). An append-only trigger and retention are ticket 60's ([ADR 0044](docs/adr/0044-audit-log.md)) |
+| Nobody reads audit entries through the API | an operator reads them with SQL (`make psql`) and operator events with `make operator-log`, until ticket 60 serves them with their visibility rules |
+| A whole-database restore rewinds the operator log to the dump | the events written after the dump are lost with the database; `restore-tenant` and its undo write their own event ([ADR 0029](docs/adr/0029-backups.md), amended 2026-12-10) |
+| Changes made with SQL or outside the services write no audit entry | a change made in the database shell, or the people and team `seed_demo` writes directly, leave no trace in the log ([ADR 0044](docs/adr/0044-audit-log.md), _When to revisit_) |
+| A caller chooses its own request id | two requests can share one, and a caller can make its lines, and its audit entries, look like part of another request's. Only ids of 1 to 64 characters from `[A-Za-z0-9._-]` are accepted |
 | The fixed window resets on the minute | 5 attempts at :59 and 5 at :00 are all allowed: twice the limit across a boundary |
 | Limits are per address, and wrong passwords per email and per session | users behind one NAT share a count; an attacker with many addresses gets many counts on the API, but 10 wrong passwords a minute at `/login` on any one email, plus 10 a minute at `/reauth` on each session they hold |
 | No lockout per account | see below |

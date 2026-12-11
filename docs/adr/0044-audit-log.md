@@ -1,0 +1,232 @@
+# 44. Audit log: one entry per change, in the change's transaction
+
+- Status: accepted and built, 2026-12-10. Engineering choices, each with its options
+  below; the two product questions were decided on 2026-12-10 (end of this file).
+- Builds on: [ADR 0002](0002-layering.md) (services hold the rules),
+  [ADR 0003](0003-database-enforced-rules.md) (rules the database can hold),
+  [ADR 0026](0026-schema-per-tenant.md) (one schema per organization),
+  [ADR 0035](0035-roles-in-two-scopes.md) and [ADR 0039](0039-limits-as-data-and-api-keys.md)
+  (actors: people and API keys), [ADR 0041](0041-releases-that-stay-compatible.md)
+  (compatible migrations). Amends ADRs 0016, 0029, 0035, 0039 and 0040.
+
+## Context
+
+Owners and admins could not answer "who changed this monitor's maintenance window,
+from what to what" or "who made this person an admin". Changes left log lines only
+(`orgs.members.log_change`, `teams.services._log_change`,
+`monitors.services._log_contact`, `apikeys.services._log`), which Pulse does not keep
+and customers cannot read. ADRs 0035, 0036 and 0039 already leaned on "the audit
+trail" as the guard against a team member silencing monitors.
+
+Operators act too, outside any organization: they create organizations (signup, the
+demo seed), issue and end recovery proofs, end every session, restore one
+organization from a dump and undo that restore. Those acts must survive the
+organization they concern.
+
+The ticket lists actions for code that does not exist yet (removing a member,
+deleting an organization, limits, secret rotation, private targets). This ADR records
+every change the code can make today and fixes the pattern the later tickets follow.
+
+## Options
+
+### Where the entry is written (D1)
+
+| Option | Gives | Costs |
+|---|---|---|
+| **In the service, in its transaction, after the change and before commit** | no change without its entry and no entry without its change; the service knows the actor and the before | every service calls `record()`; a new service can forget (the guard test, below) |
+| `orgs.tenancy.on_commit` | the change's transaction stays as it was | a crash between commit and write loses the entry |
+| Django signals | no call in the services | `queryset.update()` and `delete_at_once` skip them, and Pulse uses both |
+| A Postgres trigger per table | catches raw SQL too | knows no actor without a `set_config` per transaction; records noise columns (`next_check_at`, `last_used_at`); cannot group a cascade |
+
+### Who the actor is (D2)
+
+| Option | Gives | Costs |
+|---|---|---|
+| **`record()` takes `orgs.policy.Actor` or `SYSTEM` and reads the identity itself** (a membership's user id and email, or a key's prefix) | services and `Actor` unchanged; `orgs.policy` untouched | one indexed read per change |
+| Email and prefix fields on `Actor` | no extra read | changes the role table's type and every `Actor.of` caller |
+| Callers pass the email | nothing new | easy to get wrong |
+
+The organization role recorded is the actor's role then (a team key: `member`); the
+team role is the actor's role in the target's team, or empty.
+
+### Where the entries live (ticket, kept)
+
+In the organization's schema (`audit_events`), with copied emails and roles and no
+foreign key to `public`: deleting an organization's schema deletes its log, and a
+query can never read another organization's entries. Operator acts go to
+`public.operator_events`, which outlives a purged organization.
+
+### Signup in the operator log (D6)
+
+| Option | Gives | Costs |
+|---|---|---|
+| **Actor `signup`; `changes` holds the name, the slug and the owner's users id** | who signed up stays identifiable while the account exists; no email copied into a table that outlives the organization | the email is found through `users`, not in the event |
+| The signer's email as actor | readable at once | personal data kept past the organization |
+| No event for signup | nothing to write | an organization's existence leaves no trace after a purge |
+
+`create_organization(name, slug, *, by, owner_user_id=None)` writes the event itself,
+and `by` is required: every creation path names itself (`signup`, `seed_demo`,
+`loadtest`, `test`), and a later one cannot forget.
+
+### Operator columns (D7)
+
+`operator_events` has the ticket's columns plus `ran_by`, the host login. Recovery
+commands already take both a typed name (`--operator`) and the login (`--ran-by`);
+folding them into one string loses which is which. `make end-sessions` and
+`make restore-tenant` pass the login from the host (`id -un`) and the name from
+`OPERATOR=`; without it, the login is the name.
+
+### Cascades (D9)
+
+A change that changes other rows writes its own entry listing their ids, then one
+entry per other row, actor `system`, with the same request id. Built here for the
+invites a demotion or a transfer of ownership revokes: `member.demoted` and
+`organization.ownership_transferred` carry `invites_revoked`, and each invite gets
+`invite.revoked` by `system`. Removing a member (ticket 46) reuses it for the
+monitors it stops contacting and the teams it leaves.
+
+### Database rules (D10)
+
+Checks the database can hold (ADR 0003): `ck_audit_event_actor_role` (owner, admin,
+member, system), `ck_audit_event_team_role` ('', lead, member) and
+`ck_audit_event_changes_object` (`changes` is a JSON object), and the same object
+check on `operator_events`. `action` has no check: every later ticket adds actions,
+and each would need a constraint swap in every schema (ADR 0041); the enums and the
+guard test hold it. `at` is `clock_timestamp()` from the database, so entries from
+the api and the worker order on one clock; ties break on `id`.
+
+## Decision
+
+- `audit.record(actor, action, target, before, after, subject=None)` writes one row
+  of `audit_events` in the schema the connection is in. It refuses (a
+  `RuntimeError`, a programming error) outside a transaction and in `public`.
+  `changes` keeps only the fields whose values differ, as
+  `{"field": {"before": x, "after": y}}` (only `after` on creation, only `before` on
+  deletion), with `DjangoJSONEncoder` (times to the millisecond, UTC). An update or
+  a role change that changes nothing writes nothing.
+- **The target** is the thing whose page a reader would open (D4): a team's people
+  target the team, a monitor's contact and a hand-opened incident target the
+  monitor. "Everything about monitor 4" is one filter on `(target_type, target_id)`;
+  the person an entry is about is `subject_email`.
+- **Ids** (D5): `actor_id` is a `users` id (null for keys and `system`); `target_id`
+  is the id the API shows (a membership id for `member.*`). Both are plain numbers
+  kept as history: never joined, never checked, no constraint. The organization
+  itself has no target id: its integer id is never shown ([ADR 0033](0033-organization-identity-and-slug-lifecycle.md)).
+- **Fields** are recorded by their model names, the ones the services change:
+  monitors' fifteen editable fields, never `created_at`, `last_checked_at` or
+  `next_check_at`; teams' name and latency threshold; keys' name, prefix, team,
+  role, expiry and revocation, never the hash; invites' email, role, expiry and
+  revocation, never the token's hash. Where the API's answers name a field
+  otherwise, or do not show it:
+  - monitors: `expected_status_classes` and `expected_status_codes` are
+    `expected_status` with `classes` and `codes`; `team_id` and `contact_id` are
+    shown as the objects `team` and `contact` (and written as `team_id` and
+    `contact_id`); `public_since` is not shown;
+  - API keys: `team_id` is shown as the object `team` (written as `team_id`);
+    `expires_at` is shown, and written as `expires_in_days`;
+  - invites: `revoked_at` is not shown.
+
+  Teams' fields, a member's `role` and the organization's `name` and `slug` are
+  the API's names. Some keys of `changes` name the change rather than a field:
+  `invites_revoked`, `invite_id`, `incident_id` (with the incident's `kind` and
+  `cause`), and `owner` (the owner's email before and after a transfer). API
+  names were set aside: they belong to a version of the API and may be deprecated
+  and renamed (ADR 0041), while an entry is kept for as long as the organization;
+  a reader (ticket 60) maps these names when it shows them.
+- **The before** of an update is read under the row lock the change takes, so two
+  changes at once each record what the other left. `change_team` takes a row lock
+  for that (`FOR NO KEY UPDATE`); monitors already had one.
+- **Request id**: the request's, else the running Celery task's id, else empty.
+- **Services in `public`** that change an organization (signup, signup with an
+  invite, accepting an invite) enter its schema with `orgs.tenancy.in_schema` to
+  record. So do invites, role changes and the transfer of ownership: their requests
+  run there already, but a second connection (the race tests) starts in `public`.
+- **Operator acts** go through `orgs.operator_log.record()` (in the act's
+  transaction, in `public`): `organization.created`, `recovery.issued`,
+  `recovery.ended` (when a proof was live), `sessions.ended`.
+  `backup.py`, which runs without Django, writes `organization.restored_from_dump`
+  and `organization.restore_undone` in its own SQL, in the restore's transaction.
+  A plan, or a refused restore or undo, writes none. `make operator-log` prints
+  them oldest first (`ORG=`, `SINCE=`).
+- **A guard test** (`tests/audit/test_guard.py`) maps every public function of the
+  services that change people, teams, monitors, keys and organizations to the
+  actions it records, or to the reason it records none, and fails naming a new one
+  that is neither. Every action appears in that map.
+
+Monitoring data (checks, automatic incidents, alerts, roll-ups, a key's last use)
+and a person's own account (logins, sessions: `account_events`) are not audited.
+
+### Where the ticket met the code
+
+- Removal, leaving and deactivation do not exist: ticket 46 builds them and records
+  them with the cascade pattern above; the criterion "a removal records which
+  monitors and teams were the person's" moved there.
+- Organization deletion, restoring and purging, soft-deleted monitors, limits,
+  secret rotation and private targets do not exist: tickets 45, 47, 48, 58, 37 and 54
+  add their actions to the enums, and the guard test makes them.
+- A contact stepping down is `monitor.contact_cleared` with the contact as actor.
+- `restore-tenant` brings an organization's entries back as of the dump (they are in
+  its schema) and does not touch `operator_events`: the live log outlived the
+  organization and is append-only; copying the dump's rows back would duplicate or
+  rewind it. It writes an event of its own instead.
+
+### Built differently from the contract
+
+- `audit/__init__.py` is empty: importing the models in the package's `__init__`
+  breaks Django's app registry, so callers import `audit.recording`.
+- A team's people are recorded before the row changes, so a lead leaving the team
+  records the team role they acted with.
+
+## Consequences
+
+- Every change writes one more row and reads the actor's identity once: query counts
+  of the writing services grew by two to five (the identity read, the insert, the
+  team-role read and, for team changes, the new row lock).
+- An organization whose schema lacks `audit_events` answers 500 to every change
+  until `make migrate` completes; reads keep working (DEBUGGING.md).
+- Entries hold monitor URLs as written, invitee emails and the actor's email:
+  readers of the log (ticket 60) see them, and an API key reads none of the emails
+  ([ADR 0039](0039-limits-as-data-and-api-keys.md): a key never reads people's
+  emails). Credentials in URLs are already refused.
+- `create_organization` takes `by`: every caller names itself.
+
+## Known limits
+
+1. Entries and operator events can be changed or deleted by anyone with database
+   access, and are kept without end, until ticket 60 adds the append-only trigger
+   and retention.
+2. Nobody reads entries through the API until ticket 60: they are read with SQL or
+   `make psql`; operator events with `make operator-log`.
+3. `request_id` may be chosen by the caller (`X-Request-ID`): grouping by it is a
+   hint, not proof.
+4. A whole-database restore rewinds the operator log to the dump; `restore-tenant`
+   brings an organization's entries back as of the dump (entries after it are lost
+   with the rows they describe).
+5. Changes made with SQL or outside the services write no entry: `seed_demo` writes
+   its people and its team directly (its monitors go through the service and are
+   recorded).
+6. Removals, deleting and restoring organizations and monitors, limits, rotation
+   and private targets are recorded when tickets 45-48, 58, 37 and 54 build them.
+
+## When to revisit
+
+- **A write path outside the services appears** (a bulk import, a migration that
+  changes people's data, an admin site): consider triggers (D1's fourth option) for
+  that table, with the actor set per transaction.
+- **An organization writes more than about 100,000 entries a day**, or the
+  `audit_events` table passes a few GB in one schema: partition by month, or move
+  old entries out before ticket 60's retention removes them.
+- **A customer's auditors require a log the application cannot change**: a separate
+  database role that may only insert (ticket 60's second option), or shipping
+  entries to a write-once store.
+- **A reader needs the actor's name after their account is deleted**: entries copy
+  the email; copy the name too.
+- **Readers ask for changes grouped by request across organizations**: the request
+  id is a hint (limit 3); a server-made id per request would be needed.
+
+## Decided 2026-12-10
+
+- `make end-sessions`, `make restore-tenant` and its undo write operator events:
+  ending every session and restoring an organization are security-sensitive
+  administrative operations, which the owner's brief says must be audited.
+- The removal criterion moves to ticket 46 (above).
