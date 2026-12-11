@@ -232,7 +232,7 @@ def test_a_proof_claimed_for_one_person_is_never_spent_on_anothers_login(
     assert not carol.sessions.exists()
 
 
-def test_the_limit_per_address_still_holds(bob, clock):
+def test_the_limit_per_address_still_holds(bob, clock, one_clock_minute):
     proof = proof_for()
     for i in range(5):
         log_in(f"wrong {i}", n=60)
