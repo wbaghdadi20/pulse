@@ -13,6 +13,10 @@ updates:
     ignore:
       # Kept equal to the ruff-pre-commit rev by tests/test_project_files.py: bump both by hand.
       - dependency-name: ruff
+      # celery 5.7 requires python-dateutil==2.9.0.post0, so a new major cannot install.
+      # Revisit when a celery release allows it.
+      - dependency-name: python-dateutil
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: docker
     directories: ["/", "/backup", "/catcher", "/flaky", "/shop"]
