@@ -16,6 +16,7 @@ from accounts import recovery, services
 from accounts.errors import InvalidCredentials
 from accounts.models import AccountEvent, RecoveryProof, User
 from core.errors import TooManyAttemptsError
+from orgs.models import OperatorEvent
 from tests.conftest import on_test_database
 
 EMAIL = "recovery-racer@acme.example"
@@ -30,11 +31,18 @@ def racer(django_db_setup, django_db_blocker, monkeypatch) -> Iterator[User]:
     monkeypatch.setattr(services, "attempts_clock", lambda: MINUTE + 30)
     with django_db_blocker.unblock():
         assert on_test_database(), connection.settings_dict["NAME"]
-        User.objects.filter(email=EMAIL).delete()
+        forget_racer()
         try:
             yield User.objects.create_user(EMAIL, PASSWORD)
         finally:
-            User.objects.filter(email=EMAIL).delete()
+            forget_racer()
+
+
+def forget_racer() -> None:
+    """The account, and the operator events of its proofs."""
+    for pk in User.objects.filter(email=EMAIL).values_list("pk", flat=True):
+        OperatorEvent.objects.filter(changes__user_id=pk).delete()
+    User.objects.filter(email=EMAIL).delete()
 
 
 def in_thread(work: Callable[[], Any], outcomes: list[str]) -> threading.Thread:

@@ -117,7 +117,7 @@ def test_a_name_taken_ignoring_case_is_a_409(api, sent):
 
 def test_a_name_is_taken_the_same_way_in_a_new_organization(acme):
     """uq_team_name is a unique index, which the clone keeps under its name."""
-    org = orgs.create_organization("Later", "later")
+    org = orgs.create_organization("Later", "later", by="test")
     owner = membership_of(User.objects.create_user("later@example.com"), org)
 
     with org:

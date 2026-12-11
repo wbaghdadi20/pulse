@@ -332,7 +332,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         create_monitor(theirs, name="globex-api", is_public=True)
     initech_owner = membership_of(
         User.objects.create_user("initech-owner@example.com"),
-        create_organization("Initech", "initech"),
+        create_organization("Initech", "initech", by="test"),
         Membership.Role.OWNER,
     )
     tokens = {

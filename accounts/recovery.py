@@ -14,6 +14,8 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from core.db import delete_at_once
+from orgs import operator_log
+from orgs.operator_log import OperatorAction
 
 from .errors import NoAccountToRecover
 from .models import (
@@ -55,6 +57,17 @@ def issue(
         AccountEvent.objects.create(
             user=user, action=AccountEvent.Action.RECOVERY_ISSUED, at=now
         )
+        operator_log.record(
+            operator,
+            OperatorAction.RECOVERY_ISSUED,
+            organization=None,
+            changes={
+                "user_id": user.pk,
+                "proof_id": row.pk,
+                "expires_at": row.expires_at,
+            },
+            ran_by=ran_by,
+        )
     log.warning(
         "recovery proof issued",
         extra={
@@ -74,6 +87,14 @@ def end(email: str, operator: str, ran_by: str, now: datetime | None = None) -> 
     with transaction.atomic():
         user = _lock_account(email)
         ended = _end_live(user.pk, now)
+        if ended:
+            operator_log.record(
+                operator,
+                OperatorAction.RECOVERY_ENDED,
+                organization=None,
+                changes={"user_id": user.pk, "proofs_ended": ended},
+                ran_by=ran_by,
+            )
     log.warning(
         "recovery proof ended",
         extra={

@@ -128,7 +128,7 @@ def constraints_named(schema: str, name: str) -> int:
 
 @pytest.mark.django_db
 def test_an_organization_created_later_has_the_constraint_by_its_name():
-    org = services.create_organization("Later", "later")
+    org = services.create_organization("Later", "later", by="test")
 
     assert constraints_named(template.TEMPLATE_SCHEMA, CONSTRAINT) == 1
     assert constraints_named(org.schema_name, CONSTRAINT) == 1

@@ -154,9 +154,16 @@ def repair_kept_test_database() -> None:
                 sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
             )
         conn.execute("DELETE FROM memberships")
-        # Before the users they reference. Kept from before the migration that made
-        # them, the tables may not exist.
-        for table in ("refresh_tokens", "sessions", "account_events", "invites"):
+        # Before the users they reference; operator events too, which committed
+        # signups and recovery proofs leave. Kept from before the migration that
+        # made them, the tables may not exist.
+        for table in (
+            "refresh_tokens",
+            "sessions",
+            "account_events",
+            "invites",
+            "operator_events",
+        ):
             if conn.execute(
                 "SELECT to_regclass(%s)", [f"public.{table}"]
             ).fetchone() != (None,):
@@ -199,7 +206,7 @@ def django_db_setup(
             template.migrate_template()
         for slug in TENANT_SLUGS:
             if not lookup.slug_is_held(slug):
-                orgs.create_organization(slug.title(), slug)
+                orgs.create_organization(slug.title(), slug, by="test")
             _schemas[slug] = organization(slug).schema_name
             # Known to this process from the start, so no test's queries depend on
             # whether an earlier test already asked for the slug.

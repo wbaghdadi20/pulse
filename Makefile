@@ -25,6 +25,9 @@ else
 STACK    := $(DEV)
 DOWN     := $(DEV) down
 endif
+# For a command the operator log records: who ran it on the host, and the name given
+# with OPERATOR=. In the environment, which a release from before the log ignores.
+OPERATOR_ENV = --env PULSE_RAN_BY="$$(id -un)" $(if $(OPERATOR),--env PULSE_OPERATOR=$(call quote,$(OPERATOR)))
 # A new container of the backup service for one command: it alone mounts the dumps'
 # volume. Compose starts Postgres first if it is not running.
 BACKUP   := $(STACK) run --rm backup python3 backup.py
@@ -103,7 +106,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions recovery-proof recovery-proof-end logs psql explain status rollup \
+.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions operator-log recovery-proof recovery-proof-end logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
@@ -155,8 +158,11 @@ release-check: ## Before tagging: is TAG the API version in docs/openapi.yaml? m
 	@test -n "$(TAG)" || { echo "Name the tag: make release-check TAG=v0.2.0"; exit 1; }
 	$(DEV) exec api python .github/release_version.py $(TAG)
 
-end-sessions: ## End every session, everyone logs in again: after changing a leaked PULSE_JWT_SECRET, or a theft
-	$(STACK) exec api python manage.py end_sessions
+end-sessions: ## End every session, everyone logs in again: after changing a leaked PULSE_JWT_SECRET, or a theft. OPERATOR=<your name> names you in the operator log
+	$(STACK) exec $(OPERATOR_ENV) api python manage.py end_sessions
+
+operator-log: ## What operators did, oldest first, read-only: make operator-log [ORG=<slug>] [SINCE=<YYYY-MM-DD>]
+	$(STACK) exec api python manage.py operator_log $(if $(ORG),--org $(call quote,$(ORG))) $(if $(SINCE),--since $(call quote,$(SINCE)))
 
 recovery-proof: ## For someone kept out by wrong passwords on their email, once verified: make recovery-proof EMAIL=<email> OPERATOR=<your name>. Undo: make recovery-proof-end
 	$(call typed_here,EMAIL)

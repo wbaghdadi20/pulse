@@ -643,6 +643,7 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
         "memberships",
         "invites",
         "schema_releases",
+        "operator_events",
     }
     assert table_names("tenant_template") == {
         "django_migrations",

@@ -41,7 +41,7 @@ def catalog(schema: str) -> dict[str, set[tuple[object, ...]]]:
 
 
 def test_a_new_organizations_schema_matches_the_template():
-    org = services.create_organization("Catalog", "catalog")
+    org = services.create_organization("Catalog", "catalog", by="test")
 
     template, cloned = catalog(TEMPLATE_SCHEMA), catalog(org.schema_name)
 
@@ -75,7 +75,7 @@ def test_a_new_organizations_schema_matches_the_template():
 def test_constraint_names_are_restored_after_the_clone():
     """Without the renames the clone function's names would stand, and a duplicate
     monitor name would be a 500 in every new organization."""
-    org = services.create_organization("Renamed", "renamed")
+    org = services.create_organization("Renamed", "renamed", by="test")
 
     assert restore_constraint_names(org.schema_name) == 0, "already done"
     with connection.cursor() as cursor:

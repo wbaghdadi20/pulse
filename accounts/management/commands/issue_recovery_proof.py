@@ -1,4 +1,3 @@
-import getpass
 from datetime import UTC
 from typing import Any
 
@@ -6,9 +5,8 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from accounts import recovery
 from accounts.errors import NoAccountToRecover
+from accounts.management.commands._operator import one_line, ran_by
 from accounts.models import RECOVERY_PROOF_ATTEMPTS, User
-
-NAME_MAX_LENGTH = 100
 
 
 class Command(BaseCommand):
@@ -31,16 +29,15 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
-        operator = _one_line("--operator", options["operator"])
-        ran_by = options["ran_by"]
-        ran_by = _one_line("--ran-by", getpass.getuser() if ran_by is None else ran_by)
+        operator = one_line("--operator", options["operator"])
+        login = ran_by(options["ran_by"])
         email = User.objects.normalize_email(options["email"])
         try:
             if options["end"]:
-                ended = recovery.end(email, operator, ran_by)
+                ended = recovery.end(email, operator, login)
                 self.stdout.write(f"Recovery proofs ended: {ended}")
                 return
-            issued = recovery.issue(email, operator, ran_by)
+            issued = recovery.issue(email, operator, login)
         except NoAccountToRecover as exc:
             raise CommandError(str(exc)) from exc
         until = issued.expires_at.astimezone(UTC)
@@ -49,10 +46,3 @@ class Command(BaseCommand):
             f"for one login and at most {RECOVERY_PROOF_ATTEMPTS} passwords:\n"
             f"{issued.proof}"
         )
-
-
-def _one_line(option: str, value: str) -> str:
-    value = value.strip()
-    if not 1 <= len(value) <= NAME_MAX_LENGTH or not value.isprintable():
-        raise CommandError(f"{option}: 1 to {NAME_MAX_LENGTH} characters, on one line.")
-    return value

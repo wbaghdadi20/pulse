@@ -5,12 +5,14 @@ import uuid
 from datetime import datetime
 from typing import Any, TypeAlias
 
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models
 from django.db.models.functions import Cast, Concat, Lower, Now
+from django.db.models.lookups import Exact
 from django_tenants.models import TenantMixin
 
 from accounts.models import User
-from core.db import FixedCharField
+from core.db import ClockTimestamp, FixedCharField, JsonbTypeof
 
 from .errors import PublicIdChanged, SlugChanged
 from .schemas import PREFIX
@@ -237,3 +239,40 @@ class SchemaRelease(models.Model):
 
     def __str__(self) -> str:
         return f"{self.schema_name}: {self.release or 'unknown'} ({self.state})"
+
+
+class OperatorEvent(models.Model):
+    """What an operator, or a path that creates an organization, did (docs/adr/0044).
+    In public, so it outlives the organization: its id and slug are copied, without a
+    foreign key. Never a proof, a hash or an email."""
+
+    id = models.BigAutoField(primary_key=True)
+    at = models.DateTimeField(db_default=ClockTimestamp())
+    # The name the operator gave, or the path that acted (signup).
+    actor = models.CharField(max_length=100)
+    # The login that ran the command; empty for a request.
+    ran_by = models.CharField(max_length=100, db_default="")
+    action = models.CharField(max_length=64)
+    organization_id = models.BigIntegerField(null=True, blank=True)
+    organization_slug = models.CharField(max_length=63, db_default="")
+    changes = models.JSONField(encoder=DjangoJSONEncoder)
+    request_id = models.CharField(max_length=64, db_default="")
+
+    class Meta:
+        db_table = "operator_events"
+        constraints = [
+            models.CheckConstraint(
+                condition=Exact(
+                    JsonbTypeof(models.F("changes")), models.Value("object")
+                ),
+                name="ck_operator_event_changes_object",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization_id", "at"], name="operator_events_org_at_idx"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.action} by {self.actor} at {self.at}"

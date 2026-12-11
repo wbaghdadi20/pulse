@@ -163,7 +163,7 @@ class _Task:
 
 
 def test_without_a_request_the_running_tasks_id(membership, monkeypatch):
-    monkeypatch.setattr(recording, "current_task", _Task())
+    monkeypatch.setattr(logs, "current_task", _Task())
 
     record(Actor.of(membership), Action.TEAM_CREATED, Target.team(7), after={})
 

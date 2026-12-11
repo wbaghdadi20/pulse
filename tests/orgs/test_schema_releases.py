@@ -424,7 +424,7 @@ def test_a_rerun_after_a_schema_failed_partway_completes(acme, globex, monkeypat
 def test_a_template_at_this_release_or_the_next_is_cloned(release, newest, base):
     record(TEMPLATE_SCHEMA, release, newest, base)
 
-    org = services.create_organization("Initech", "initech")
+    org = services.create_organization("Initech", "initech", by="test")
 
     assert releases.recorded(org.schema_name) == Recorded(
         release, newest, base, "ready"
@@ -435,7 +435,7 @@ def test_a_template_migrated_twice_past_this_release_is_refused(caplog):
     record(TEMPLATE_SCHEMA, "99.1.0", "99.1.0", "99.0.0")
 
     with pytest.raises(TemplateNotReady):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
     assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == [
         f"organization not created: {TEMPLATE_SCHEMA} holds the migrations of 99.1.0, "
@@ -448,7 +448,7 @@ def test_after_two_rollbacks_the_template_is_refused(monkeypatch):
     0.4.0's migrations, which 0.2.0 was never proven to run on."""
     for release in ("0.2.0", "0.3.0", "0.4.0", "0.3.0"):
         run_as(monkeypatch, release, TEMPLATE_SCHEMA)
-    services.create_organization("Initech", "initech")
+    services.create_organization("Initech", "initech", by="test")
 
     run_as(monkeypatch, "0.2.0", TEMPLATE_SCHEMA)
 
@@ -456,14 +456,14 @@ def test_after_two_rollbacks_the_template_is_refused(monkeypatch):
         "0.2.0", "0.4.0", "0.3.0", "ready"
     )
     with pytest.raises(TemplateNotReady):
-        services.create_organization("Globex Two", "globex-two")
+        services.create_organization("Globex Two", "globex-two", by="test")
 
 
 def test_a_template_being_migrated_or_left_half_migrated_is_refused(caplog):
     record(TEMPLATE_SCHEMA, RELEASE, RELEASE, "", state="migrating")
 
     with pytest.raises(TemplateNotReady):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
     assert any(
         "last migration did not finish" in r.getMessage()
@@ -476,7 +476,7 @@ def test_a_template_never_recorded_is_refused():
     forget(TEMPLATE_SCHEMA)
 
     with pytest.raises(TemplateNotReady):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
 
 def test_a_failed_template_migration_leaves_it_refused(monkeypatch):
@@ -490,7 +490,7 @@ def test_a_failed_template_migration_leaves_it_refused(monkeypatch):
 
     assert (releases.recorded(TEMPLATE_SCHEMA) or UNKNOWN).state == "migrating"
     with pytest.raises(TemplateNotReady):
-        services.create_organization("Initech", "initech")
+        services.create_organization("Initech", "initech", by="test")
 
 
 # --- listed ------------------------------------------------------------------------

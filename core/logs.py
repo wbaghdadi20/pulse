@@ -20,6 +20,17 @@ LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 
+def request_or_task_id() -> str:
+    """What a record of a change keeps as its request id: the request's (in a task,
+    the one it was queued from), else the running task's own, else none."""
+    current = request_id.get()
+    if current is not None:
+        return current
+    if current_task and current_task.request.id:
+        return str(current_task.request.id)
+    return ""
+
+
 @dataclass(frozen=True)
 class ServedOrganization:
     public_id: str

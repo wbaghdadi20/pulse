@@ -19,9 +19,10 @@ from django.utils.crypto import salted_hmac
 from core import logs, ratelimit
 from core.db import delete_at_once, violated_constraint
 from core.errors import TooManyAttemptsError
-from orgs import invites, members
+from orgs import invites, members, operator_log
 from orgs import services as orgs
 from orgs.models import Membership
+from orgs.operator_log import OperatorAction
 
 from . import recovery, tokens
 from .errors import (
@@ -64,7 +65,9 @@ def signup(email: str, password: str, organization_name: str, slug: str) -> Memb
         # signup's uncommitted row with the same email.
         with transaction.atomic(), orgs.bounded_lock_waits():
             user = User.objects.create_user(email, password)
-            org = orgs.create_organization(organization_name, slug)
+            org = orgs.create_organization(
+                organization_name, slug, by="signup", owner_user_id=user.pk
+            )
             return members.add_member(org, user, Membership.Role.OWNER)
     except IntegrityError as exc:
         if violated_constraint(exc) == "uq_user_email":
@@ -435,10 +438,18 @@ def delete_old_account_events(now: datetime | None = None) -> int:
     return deleted
 
 
-def end_every_session(now: datetime | None = None) -> int:
+def end_every_session(operator: str, ran_by: str, now: datetime | None = None) -> int:
     now = now or timezone.now()
-    ended = Session.objects.filter(revoked_at__isnull=True, expires_at__gt=now)
-    count = ended.update(revoked_at=now)
+    with transaction.atomic():
+        ended = Session.objects.filter(revoked_at__isnull=True, expires_at__gt=now)
+        count = ended.update(revoked_at=now)
+        operator_log.record(
+            operator,
+            OperatorAction.SESSIONS_ENDED,
+            organization=None,
+            changes={"sessions_ended": count},
+            ran_by=ran_by,
+        )
     log.warning("every open session ended: %d", count)
     return count
 

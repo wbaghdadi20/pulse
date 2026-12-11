@@ -107,7 +107,7 @@ def test_every_line_of_a_task_in_globex_carries_globex(globex, receiver, logged)
 
 @pytest.mark.starts_in_public
 def test_a_slug_with_a_hyphen_is_in_the_logs_as_it_is(receiver, logged):
-    org = orgs.create_organization("Acme EU", "acme-eu")
+    org = orgs.create_organization("Acme EU", "acme-eu", by="test")
     with org:
         incident = Incident.objects.create(monitor=create_monitor(None))
         alert = Alert.objects.create(incident=incident, kind=Alert.Kind.OPENED)

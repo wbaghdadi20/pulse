@@ -11,9 +11,10 @@ from django.db import IntegrityError, OperationalError, connection, transaction
 
 from core.db import lock_not_granted, time_out_lock_waits, violated_constraint
 
-from . import lookup, schemas, slugs, template
+from . import lookup, operator_log, schemas, slugs, template
 from .errors import InvalidSlug, OrganizationsBusy, SchemaNameTaken, SlugTaken
 from .models import Organization
+from .operator_log import OperatorAction
 from .tenancy import in_public
 
 SLUG_CONSTRAINTS = {"uq_organization_slug"}
@@ -27,9 +28,12 @@ def check_slug(slug: str) -> None:
         raise InvalidSlug(problem)
 
 
-def create_organization(name: str, slug: str) -> Organization:
-    """The row and its schema cloned from the template. In the caller's transaction
-    if there is one: a later failure there takes the schema back too."""
+def create_organization(
+    name: str, slug: str, *, by: str, owner_user_id: int | None = None
+) -> Organization:
+    """The row and its schema cloned from the template, and its operator event naming
+    `by`, whoever or whatever created it. In the caller's transaction if there is one:
+    a later failure there takes the schema back too."""
     check_slug(slug)
     with in_public():
         # Most taken slugs answer here, without waiting for the clone lock; a race
@@ -40,6 +44,15 @@ def create_organization(name: str, slug: str) -> Organization:
             template.lock_for_clone()
             org = _insert(name, slug)
             template.clone_into(org)
+            changes: dict[str, object] = {"name": name, "slug": slug}
+            if owner_user_id is not None:
+                changes["owner_user_id"] = owner_user_id
+            operator_log.record(
+                by,
+                OperatorAction.ORGANIZATION_CREATED,
+                organization=org,
+                changes=changes,
+            )
     return org
 
 
