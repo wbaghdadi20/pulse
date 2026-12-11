@@ -44,12 +44,14 @@ flowchart TB
     pulse["<b>Pulse</b><br/>[Software system]<br/>One Postgres schema per organization.<br/>Checks HTTP services on a schedule,<br/>records every result, opens and resolves<br/>incidents, sends signed alerts,<br/>serves a status page per organization"]
     targets["<b>Monitored services</b><br/>[External systems]<br/>flaky and shop today"]
     receiver["<b>Alert receiver</b><br/>[External system]<br/>catcher, standing in for<br/>Slack or PagerDuty"]
+    relay["<b>SMTP relay</b><br/>[External system]<br/>The operator's choice (a workspace's<br/>relay, SES, Postmark); Mailpit<br/>in development"]
 
     operator -- "/signup, /login, /token/refresh, /reauth, /logout, /me/...,<br/>then /t/{slug}/...<br/>[JSON over HTTP, bearer token]" --> pulse
     visitor -- "GET /t/{slug}/status, no login:<br/>public monitors only, CORS for<br/>every website [JSON over HTTP]" --> pulse
     pulse -- "checks, public addresses and<br/>allow-listed targets only<br/>[HTTP GET or HEAD]" --> targets
     pulse -- "incident opened or resolved<br/>[signed webhook, HTTP POST]" --> receiver
     oncall -- "reads alerts<br/>[HTTP]" --> receiver
+    pulse -- "mail, plain text, one connection each<br/>[SMTP, STARTTLS or TLS, verified certificate]" --> relay
     pulseop -- "make targets<br/>[shell on the host,<br/>docker compose exec]" --> pulse
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
@@ -57,10 +59,11 @@ flowchart TB
     classDef external fill:#6b6b6b,stroke:#4a4a4a,color:#ffffff
     class operator,oncall,visitor,pulseop person
     class pulse system
-    class targets,receiver external
+    class targets,receiver,relay external
 ```
 
-Pulse only reaches services over HTTP. It never sees a target's database or cache:
+Pulse only reaches services over HTTP, and sends mail only to the one relay its
+operator configures (README, _Sending mail_). It never sees a target's database or cache:
 it learns about them through the target's own deep health check.
 
 Trust boundaries: a person is whoever holds a valid token. The Pulse operator is
@@ -147,15 +150,16 @@ flowchart TB
 
     subgraph pulse ["Pulse"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page, API keys"]
-        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10<br/>and delete_ended_keys at 03:15"]
+        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10,<br/>delete_ended_keys at 03:15<br/>and delete_old_outgoing_mail at 03:20"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The tick visits every one;<br/>the session cleanup runs in public"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
-        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships<br/>tenant_template, and one schema per<br/>organization: monitors, teams, API keys,<br/>checks, incidents, alerts")]
+        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships,<br/>outgoing_mail<br/>tenant_template, and one schema per<br/>organization: monitors, teams, API keys,<br/>checks, incidents, alerts")]
         backup["<b>backup</b><br/>[Container: Python, pg_dump 16]<br/>Dumps the whole database at 02:00 UTC,<br/>keeps a week of dumps in its own volume;<br/>the restores run in it"]
     end
 
     targets["<b>flaky, shop</b><br/>[External systems: FastAPI, Django]<br/>Monitored services"]
     catcher["<b>catcher</b><br/>[External system: FastAPI]<br/>Alert inbox, verifies signatures"]
+    relay["<b>SMTP relay</b><br/>[External system]<br/>The operator's; mailpit in development"]
 
     operator -- "REST calls with a bearer token<br/>or an API key<br/>[JSON over HTTP, host port 8100]" --> api
     visitor -- "GET /t/{slug}/status, CORS for every website<br/>[JSON over HTTP]" --> api
@@ -163,11 +167,12 @@ flowchart TB
     api -- "public, then SET search_path to the<br/>organization's schema [SQL, psycopg]" --> postgres
     api -- "queues send_alert, the schema<br/>in a header [Redis protocol]" --> redis
     api -- "check now<br/>[HTTP]" --> targets
-    beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>the three daily deletions<br/>[Redis protocol]" --> redis
+    beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>the daily deletions<br/>[Redis protocol]" --> redis
     worker -- "takes tasks, queues run_check and send_alert,<br/>locks a monitor while checking it,<br/>drops the cached page [Redis protocol]" --> redis
     worker -- "the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     worker -- "scheduled checks<br/>[HTTP]" --> targets
     worker -- "signed alert<br/>[HTTP POST, HMAC-SHA256]" --> catcher
+    worker -- "core.mail.send from a task<br/>[SMTP, STARTTLS or TLS]" --> relay
     backup -- "pg_dump, pg_restore<br/>[SQL]" --> postgres
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
@@ -177,8 +182,11 @@ flowchart TB
     class operator,visitor person
     class api,beat,worker,backup container
     class redis,postgres store
-    class targets,catcher external
+    class targets,catcher,relay external
 ```
+
+Mail is sent by tasks in `worker`, never by a request (`core/mail.py`); the
+operator's `make send-test-email` sends one from the `api` container.
 
 | Container  | Scales how                                   | State                         |
 | ---------- | -------------------------------------------- | ----------------------------- |
@@ -226,8 +234,8 @@ foreign key ([ADR 0034](docs/adr/0034-teams.md)).
 
 ### Deployment: every service, and who talks to whom
 
-Eleven services in two Compose projects. `flaky` and `catcher` are services of the
-`pulse` project for convenience, in its Compose profile `demo`, which development
+Twelve services in two Compose projects. `flaky`, `catcher` and `mailpit` are
+services of the `pulse` project for convenience, in its Compose profile `demo`, which development
 starts and a production host never has; Pulse treats them as outsiders. `shop` is a
 separate project, like a service another team operates.
 
@@ -241,6 +249,7 @@ flowchart LR
         postgres[("<b>postgres</b><br/>host port 127.0.0.1:5433")]
         flaky["<b>flaky</b><br/>host port 8200, profile demo"]
         catcher["<b>catcher</b><br/>host port 8400, profile demo"]
+        mailpit["<b>mailpit</b><br/>host port 127.0.0.1:8025, profile demo"]
         backup["<b>backup</b>"]
     end
 
@@ -258,6 +267,7 @@ flowchart LR
     api -- "check now" --> flaky
     worker -- "scheduled checks" --> flaky
     worker -- "signed alerts" --> catcher
+    worker -- "mail, SMTP on 1025" --> mailpit
     backup -- "dumps, restores" --> postgres
     api -. "check now" .-> shop
     worker -. "scheduled checks" .-> shop
@@ -275,7 +285,7 @@ points at `shop-db` or `shop-redis`.
 
 | Network         | Members                                                   | Purpose                                 |
 | --------------- | --------------------------------------------------------- | --------------------------------------- |
-| `pulse_default` | api, worker, beat, redis, postgres, flaky, catcher, backup | Pulse's own traffic                    |
+| `pulse_default` | api, worker, beat, redis, postgres, flaky, catcher, mailpit, backup | Pulse's own traffic             |
 | `pulse-targets` | api, worker, shop                                         | the only path from Pulse to shop        |
 | `shop_default`  | shop, shop-db, shop-redis                                 | shop's private dependencies             |
 
@@ -291,7 +301,8 @@ health check restarts nothing ([ADR 0042](docs/adr/0042-production-defaults-on-o
 README _Health and readiness_). Redis keeps the queue in the named volume `redisdata`
 with an append-only file, so a crash loses at most about a second of it. On a
 production host a TLS proxy reaches `api` on the host's loopback (README _Behind a TLS
-proxy_).
+proxy_), and mail goes to the operator's relay, outside both projects, instead of
+`mailpit` (README _Sending mail_).
 
 ### Build and release
 
@@ -410,7 +421,7 @@ flowchart TB
         keyviews["<b>apikeys/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/api-keys/,<br/>DELETE /t/{slug}/api-keys/{id}/;<br/>MANAGE_API_KEYS checked before the body"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
-        tasks["<b>monitors/tasks.py, accounts/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization)"]
+        tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public"]
         recoverycmd["<b>accounts/management/commands/<br/>issue_recovery_proof.py</b><br/>[Django command]<br/>checks --operator and --ran-by,<br/>prints the proof once; --end"]
         oplogcmd["<b>orgs/management/commands/<br/>operator_log.py</b><br/>[Django command]<br/>prints operator events oldest first,<br/>--org, --since"]
     end
@@ -456,6 +467,7 @@ flowchart TB
         cache["<b>Django cache framework</b><br/>[Redis backend]"]
         db["<b>core/db.py</b><br/>PercentileCont, violated_constraint,<br/>check_at_each_statement"]
         logs["<b>core/logs.py</b><br/>[logging, ContextVar, Celery signals]<br/>JSON on stdout; request id, organization<br/>and task id added to every record"]
+        mail["<b>core/mail.py</b><br/>[Django mail, smtplib]<br/>send: never in a request or the caller's<br/>transaction; a slot under both limits<br/>(advisory lock), the relay, the outcome in<br/>outgoing_mail. transport: one plain-text<br/>message, headers made safe"]
     end
 
     http --> reqid
@@ -537,6 +549,8 @@ flowchart TB
     keyservices -- "the organization, read now" --> orgmodels
     keyservices -- "the organization's lock,<br/>the caller again" --> orgmembers
     keyservices -- "at most 50" --> limits
+    mail -- "emails_per_hour" --> limits
+    mail -. "refuses while the request<br/>middleware serves" .-> reqid
     keyservices -- "require(actor, MANAGE_API_KEYS)" --> policy
     keymodels -- "team" --> teammodels
     keyservices -. "raises InvalidKey, ApiKeyNotFound,<br/>LimitReached, TooManyAttemptsError" .-> handler
@@ -616,13 +630,16 @@ flowchart TB
 | Kinds of keys are rows of `KEY_RULES[kind]`, next to the role tables in `orgs/policy.py` | one row, the service key of the organization or a team: who creates it (`MANAGE_API_KEYS`), its longest chosen expiry (365 days), its rate limit's name, `KEY_NEVER` |
 | Every change an organization's people, keys or Pulse make writes one audit entry, in the change's transaction | `audit.record()` refuses outside a transaction and in `public`; each service calls it after its checks, so a refusal writes nothing; `tests/audit/test_guard.py` fails naming a public service function that neither records nor is exempt with its reason (ADR 0044) |
 | Every log line can be tied to the request or task it came from, and to its organization | one handler with `ContextFilter`; the middlewares, the task class, the loop over organizations and Celery's signals set what it reads, so no call site passes an id |
+| Mail is sent only from a task: never while serving a request, never inside the caller's transaction, and within the installation's and the organization's limits | `core.mail.send` raises in a request (a flag the request id middleware sets and clears) and opens its reservation `durable`; the limits are counted in `outgoing_mail` under one advisory lock (`MAIL_LOCK`), so two workers never take the same last slot (ADR 0045) |
 | `/health` never depends on Postgres or Redis                | it calls nothing; `/ready` is where `core/readiness.py` is asked, and a test fails if `/health` runs a query |
 | Every endpoint is in the OpenAPI schema, with its errors and an example | `extend_schema` on every view method (missing on a plain `APIView`, it is a schema warning); CI regenerates `docs/openapi.yaml` and fails on a warning or a difference; `tests/core/test_openapi.py` walks the URLconfs and fails naming a route that is not in it, and fails for an operation without its summary, description, example or listed id (ADR 0028) |
 
 `core/` holds what any app could use (errors, pagination, the exception handler,
 database helpers, startup checks of settings (which read the apps' limits, such
 as `MAX_INTERVAL_S`), the public view base class, rate limiting, the logging
-setup, the request id middleware, `/health` and `/ready`, and the API's
+setup, the request id middleware, outgoing mail (`core/mail.py`, which reads an
+organization's `emails_per_hour` through `orgs.limits`, and its `outgoing_mail`
+table in `public`), `/health` and `/ready`, and the API's
 documentation: `core/docs.py` serves it, `core/openapi.py` holds what
 every operation shares). Each app's `openapi.py` documents its own views;
 `orgs/openapi.py` also holds the `slug` parameter of every `/t/<slug>/` operation.
@@ -689,8 +706,8 @@ built, by "Quotas per organization" and "Rate limits per person"
 ## Data model
 
 `users`, `sessions`, `refresh_tokens`, `account_events`, `recovery_proofs`,
-`organizations`, `memberships`, `invites`, `schema_releases` and `operator_events`
-are in `public`.
+`organizations`, `memberships`, `invites`, `schema_releases`, `operator_events` and
+`outgoing_mail` are in `public`.
 `schema_releases` holds, per schema, the release whose `migrate_all` last finished
 it, the newest release that ever did, the release that newest one was proven
 against, and `migrating` or `ready`; a clone reads the template's (ADR 0041).
@@ -919,6 +936,7 @@ erDiagram
 | `alerts`    | `uq_alert_incident_kind` unique `(incident_id, kind)`                        | one alert per incident event, however often it is queued |
 | `audit_events` | `ck_audit_event_actor_role` check `owner`, `admin`, `member` or `system`; `ck_audit_event_team_role` check empty, `lead` or `member`; `ck_audit_event_changes_object` check `jsonb_typeof(changes) = 'object'`; no check on `action` (every ticket adds actions) | no writer stores a role the role table has not, or changes that are not field to before and after |
 | `audit_events` | `audit_events_at_id_idx` on `(at DESC, id DESC)`; indexes on `(actor_id, at)`, `(subject_email, at)`, `(target_type, target_id, at)` | the newest first, and "what did this person do", "what happened to this person", "everything about monitor 4" (ticket 60's filters); `at` is the database's `clock_timestamp()`, so the api and the worker order on one clock |
+| `outgoing_mail` | `ck_outgoing_mail_kind`, `ck_outgoing_mail_result` and `ck_outgoing_mail_reply_code` (null or 200 to 599); `ix_outgoing_mail_created` on `(created_at)`, `ix_outgoing_mail_org_created` on `(organization_id, created_at)`; `organization_id` `ON DELETE SET NULL` | the installation's last minute and an organization's last hour, counted at each message; the daily deletion |
 | `operator_events` | `ck_operator_event_changes_object`; `operator_events_org_at_idx` on `(organization_id, at)`; no foreign key to `organizations` | `make operator-log ORG=<slug>`, for an organization that is gone too: the slug is copied |
 
 Nothing in `public` reaches into a tenant schema: deleting a user deletes their
@@ -948,6 +966,13 @@ and deleting the organization's schema deletes them all. An operator event
 (`operator_events`, in `public`) copies the organization's id and slug, so it
 outlives the organization ([ADR 0044](docs/adr/0044-audit-log.md)). Neither is
 deleted yet (Known limits).
+
+An outgoing mail row (`outgoing_mail`, in `public`) says what one message became:
+its kind (`alert`, `invite`, `password_reset`, `account_notice`), the
+organization it was sent for or none, the recipient's domain, the result and the
+relay's code, at the database's time. Never the address, the subject or the body.
+It is kept 30 days, outlives its organization without it, and a restore leaves it
+out ([ADR 0045](docs/adr/0045-outgoing-email.md)).
 
 ### Existing rows, as the teams and signals work migrated them (ADRs 0034, 0037 and 0038)
 
@@ -1977,6 +2002,7 @@ table after them lists every record.
 | [0042](docs/adr/0042-production-defaults-on-one-compose-host.md) | Accepted, built: one Compose host as the production path until where Pulse runs is decided: `restart: unless-stopped`, health checks that gate `up --wait` and restart nothing, Redis kept with an append-only file in a named volume, HTTPS ended at a proxy with one switch (`PULSE_HTTPS`), HSTS without includeSubDomains or preload, the api on loopback, no email backend, the alert receiver required, catcher and flaky in the `demo` profile, a production env template and `make deploy-check` |
 | [0043](docs/adr/0043-supply-chain-checks.md) | Accepted, built: supply-chain checks: Dependabot for pip, Dockerfiles, compose images and actions; pip-audit and a Grype scan of the runtime and backup images in CI, weekly too; actions pinned by commit, base images by digest; SBOM and provenance on released images; rotating DJANGO_SECRET_KEY |
 | [0044](docs/adr/0044-audit-log.md) | Accepted, built: one audit entry per change in the organization's schema, written by the service in the change's transaction, with who acted (email or key prefix, organization and team role then), the target, the fields that changed with before and after, and the request id; cascades as one entry plus one `system` entry per row; operator acts (organizations created, recovery proofs, ending every session, restoring an organization and its undo) in `public.operator_events`, read with `make operator-log`; a guard test maps every public service function |
+| [0045](docs/adr/0045-outgoing-email.md) | Accepted, built: outgoing email through one SMTP relay the operator configures (`MAILERS`, Pulse's backend keeping the relay's answer); TLS with a verified certificate outside development; plain text, one connection a message, headers made safe in one place; limits for the installation a minute and each organization an hour, exact under an advisory lock with a reserved row; each outcome in `public.outgoing_mail` without address or content, 30 days; never in a request or the caller's transaction; Mailpit in development; `make send-test-email` |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2055,6 +2081,13 @@ request.
 | A dump holds a lock on every table and sequence | 16 per organization and 197 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 3,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
 | Nobody outside Docker is told when dumps fail | `backup` turns unhealthy from a failed dump until one succeeds, or after two intervals without a dump, and restarts if it stops; nothing watches either | until a monitor of the host exists (ADR 0029, amended 2026-12-01) |
 | A dump is told from another stack's by its name only | its prefix is `POSTGRES_DB`, `pulse` everywhere: a development dump imported on the production host would be restored there | until a second environment's dumps can reach the host (ADR 0029, amended 2026-12-01); `make restore-check` names every organization in the dump first |
+| A message's timeout bounds each read from the relay, not the conversation | a relay, or anyone on the path before STARTTLS, that sends reply lines just inside the timeout holds a sending task until its hard time limit (ADR 0045) | accepted: the calling task's hard time limit is the bound; a task that sends sizes it as a whole-attempt deadline |
+| A message the relay accepted is sent again if recording that fails and its caller retries | a mailbox can get the same mail twice when Postgres fails at that moment | accepted: at least once (ADR 0045) |
+| A worker killed between reserving a message and recording its outcome leaves a `sending` row | it counts like a sent message inside each window (a minute, an hour), and reads as unknown until it is deleted, 30 days on | accepted (ADR 0045); DEBUGGING.md, _Mail is not arriving_, finds them |
+| One organization can fill the installation's mail minute | its 100 an hour is above the installation's 60 a minute, so its burst holds back every organization's mail for up to a minute | before email destinations send (ticket 33): a share of the minute per organization, or account mail first (ADR 0045) |
+| `sent` means the relay accepted the message | bounces and complaints after that stay in the relay's dashboards | until bounces must reach Pulse: a provider's HTTP API (ADR 0045, _When to revisit_) |
+| Every message's reservation takes one advisory lock | messages are reserved one at a time across the installation | until volume nears the 10,000 a minute `PULSE_EMAIL_MAX_PER_MINUTE` allows (ADR 0045) |
+| The operator's test message is neither limited nor recorded | `make send-test-email` run in a loop is not counted | accepted: it is the operator's tool (ADR 0045) |
 
 ### Planned: limits the planned design keeps (ADRs 0034 to 0039)
 

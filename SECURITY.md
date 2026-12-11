@@ -514,6 +514,15 @@ http://flaky:8000/   -> {"ok":true,"status_code":200,"latency_ms":2,"error_type"
 https://example.com/ -> {"ok":true,"status_code":200,"latency_ms":79,"error_type":null}
 ```
 
+**Mail is not a way in.** Pulse sends mail to one place: the relay in
+`PULSE_EMAIL_HOST`, the operator's configuration, which no API call can change.
+A customer chooses a recipient (later: email destinations, invites), never where
+Pulse connects, so the SSRF guard does not judge the relay. A recipient is one
+plain address and no value passed in can add a header (a line break or other
+control character becomes a space; Bcc, From and the rest of Pulse's own are
+refused), so a monitor's name in a subject cannot add a recipient
+(`tests/core/test_mail.py`).
+
 **The test.** `tests/monitors/test_ssrf.py`: monitors for `postgres:5432`,
 `redis:6379`, `169.254.169.254` and `127.0.0.1` are rejected, the allow-listed
 targets are created and checked, a host that turns internal after creation is not
@@ -1119,6 +1128,11 @@ through a login, a refresh and a reuse. A line written for an organization
 names it by its public id and its slug, as in its URLs, never by a member's email,
 its integer id or its schema name.
 
+Mail is logged by its `Message-ID`, the recipient's domain, its kind and the
+relay's code; never the address, the subject, the body, the relay's login or its
+password. `outgoing_mail` keeps the same and no more
+(`tests/core/test_mail.py::test_the_record_has_no_column_for_an_address_or_the_content`).
+
 An API key and its hash are never logged and never returned after the answer that
 makes it; a request made with a key logs its id and its 8 shown characters
 (`tests/core/test_request_id.py`, `tests/apikeys/test_never_shown.py`). A key that
@@ -1146,6 +1160,34 @@ last release's image for the release drill; the drill's env file is written on t
 runner from those same values and never printed. The oasdiff binary it downloads
 is checked against a pinned SHA-256 before it runs
 ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)).
+
+### The relay's password
+
+`PULSE_EMAIL_PASSWORD` is the login Pulse sends mail with (README, _Sending
+mail_). It is in `.env` only: the production template leaves it blank, the
+development one has none (Mailpit takes mail without a login), and no test or file
+holds a real one. It is never logged, never in an error Pulse raises, and never
+printed by `make send-test-email`; the relay's own words are logged with the
+login and the password replaced by `[...]`
+(`tests/core/test_mail_smtp.py::test_no_log_line_holds_the_address_the_content_or_the_login`).
+It must be ASCII (`pulse.E023`): smtplib sends the login in ASCII only, and
+its error for another character names that character and its position. It
+crosses the network only inside TLS: `PULSE_EMAIL_SECURITY=none` with a password
+stops Pulse at start (`pulse.E020`), and so does `none` with `DJANGO_DEBUG` false
+(`pulse.E021`); `starttls` refuses a relay that does not offer it, and the relay's
+certificate is verified against its host name, so a man in the middle gets neither
+the login nor the mail.
+
+Rotating it, on the production host:
+
+1. At the relay's provider, create the new password (or a second login), keeping
+   the old one working.
+2. In `.env`, `PULSE_EMAIL_PASSWORD=<the new one>` (and `PULSE_EMAIL_USER` for a new
+   login), then `make up`: `api`, `worker` and `beat` start again with it.
+3. `make send-test-email TO=<your address>`: it prints `relay answered 250`.
+4. At the provider, delete the old password.
+
+Undo before step 4: the old value in `.env`, then `make up`.
 
 ### Rotating DJANGO_SECRET_KEY
 
@@ -1323,6 +1365,10 @@ A restore must not hand an organization's data or access to someone else
 | CI's service containers and the pre-commit hooks are pinned by tag | Dependabot does not update a workflow's service images; they run for one CI run. The hooks run on developers' machines |
 | The scanner itself is fetched by tag | `anchore/scan-action` is pinned by commit, but downloads Grype v0.122.1 from GitHub when it runs; a tampered release could pass an image falsely. It runs with a read-only token and no secret, never in the publishing job ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
 | Dependabot alerts and GitHub's refusal of unpinned actions are off | they are repository settings, the owner's; the tests and the weekly run hold the same rules without them |
+| The SMTP relay is trusted | whoever controls the relay, or its DNS name inside the network, reads every message Pulse sends; the certificate check stops anyone in between, not the relay itself |
+| One organization can fill the installation's mail minute | its 100 messages an hour are above the installation's 60 a minute, so a burst from one organization holds back every organization's mail for up to a minute; nothing sends mail yet, and email destinations (ticket 33) decide how the minute is shared ([ADR 0045](docs/adr/0045-outgoing-email.md)) |
+| Mailpit's page has no login | whoever reaches 127.0.0.1:8025 on a development machine reads its mail; it is in the `demo` profile only, so a production host never runs it, and `mailpit` as the relay outside development is a warning at start (`pulse.W001`) |
+| A relay's refusal may echo the address | Pulse replaces the recipient's full address and the login in what it logs, not a part of it the relay rewrote |
 | GitHub enforces no check on `main` | a pull request with a red or unfinished `ci`, or with no review, can be merged; only the rule in [AGENTS.md](AGENTS.md), _Git and pull requests_, stops it. Branch protection needs a paid plan or a public repository ([ADR 0020](docs/adr/0020-ci-and-releases.md), amended 2026-12-07) |
 
 ## Account lockout

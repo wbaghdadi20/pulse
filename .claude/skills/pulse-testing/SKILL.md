@@ -25,6 +25,11 @@ Tests live in `tests/<app>/`; shared fixtures in `tests/conftest.py`.
 - No real network: the autouse `dns` fixture answers every lookup (`dns["host"] = ["10.0.0.1"]`; `[]` does not
   resolve; other names get a public address); probes go through `fake_check` or `httpx.MockTransport`.
 - Caches are LocMem (autouse `local_cache`); real Redis only through `redis_db` (db 15, a file lock across workers).
+- Mail is off (autouse `mail_off`, whatever `.env` says): a test that sends sets `PULSE_EMAIL_HOST` and
+  `PULSE_EMAIL_FROM`, and reads `django.core.mail.outbox` (Django's in-memory backend replaces every mailer). The
+  relay's side: the `relay` fixture of `tests/core/test_mail_smtp.py`, a scripted SMTP server on a local port.
+  `outgoing_mail` is in public: a `committed` test that sends deletes its rows (`mail_rows` in
+  `tests/core/test_mail_limits.py`).
 - A second connection sees only committed rows: the `committed` fixture, never `transaction=True`.
 - Defaults (`user`, `api`, `monitor`) grant access in acme only (`assert_in_acme`): a test expecting a 404 elsewhere
   names its own member.
