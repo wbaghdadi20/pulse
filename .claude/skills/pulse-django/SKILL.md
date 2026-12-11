@@ -18,6 +18,9 @@ purpose.
    (`current_membership`) and plain values or the validated dict, never the request; imports nothing from DRF.
    Opens its own `transaction.atomic()` (no `ATOMIC_REQUESTS`) and lets a named constraint decide races
    (`pulse-data`). Calls `policy.require(actor, Action.X, team_id)` itself (`references/policy-and-visibility.md`).
+   Records a change with `audit.recording.record(actor, Audited.X, Target.x(...), before, after)` (`from audit.actions import Action as Audited`) after its
+   checks, inside its atomic, with the "before" read under the row's lock (ADR 0044); a new public function goes in
+   `AUDITED` or `EXEMPT` of `tests/audit/test_guard.py`, a new action in `audit.actions.Action`.
    Queues work with `orgs.tenancy.on_commit`. Raises the app's errors (`references/errors-and-statuses.md`). Reads
    go through the app's one read function (`monitors.services._monitors(caller)`, `teams.services.get_team` /
    `list_teams`), which `select_related`s what the serializer needs.
@@ -51,7 +54,8 @@ purpose.
    - the behaviour and the order of answers;
    - a `Case` in `TENANT_CASES` (`tests/orgs/test_every_route.py`) for a tenant route or method, and an entry in
      `READER_MAY_CHANGE`, with its reason, only if a member in no team may call an unsafe method;
-   - a `Use` in `tests/orgs/test_route_actions.py` if it changes something;
+   - a `Use` in `tests/orgs/test_route_actions.py` if it changes something, and its audit entry in `tests/audit/`
+     (one entry with the right actor, roles and changes; none when refused or when nothing changes);
    - its operation in `OPERATIONS` (`tests/core/test_openapi.py`);
    - `django_assert_num_queries` on list and detail reads;
    - a public route that returns organization data: check that `test_every_public_route_shows_no_other_organization`

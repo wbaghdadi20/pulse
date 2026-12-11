@@ -9,7 +9,7 @@ metadata:
 # Tenancy in Pulse
 
 One database: `public` holds the shared apps (`core`, `accounts`, `orgs`: users, organizations, memberships,
-invites); each organization has a schema `org_<id>` with the tenant apps (`monitors`, `teams`, `apikeys`); `tenant_template` is
+invites); each organization has a schema `org_<id>` with the tenant apps (`monitors`, `teams`, `apikeys`, `audit`); `tenant_template` is
 the schema every new organization is cloned from (ADR 0026).
 
 ## Before review
@@ -49,7 +49,10 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    shared app, and `backup/backup.py` restores it or lists it as left out. About what an organization monitors or
    how it is organised: a tenant app. API keys are a tenant table (`apikeys`, ADR 0039): a team key references its
    team with a real foreign key, and another organization's key is unknown by construction. A shared model never
-   points at a tenant one: the id means nothing without a schema.
+   points at a tenant one: the id means nothing without a schema. A record of an organization's changes is in its
+   schema (`audit_events`); one that must outlive the organization is in `public` with the slug copied
+   (`operator_events`, ADR 0044). A service running in `public` that changes an organization (signup, joining)
+   records in it with `in_schema(org.schema_name)`.
 2. **A tenant model pointing at a shared one** is `ForeignKey(..., on_delete=models.DO_NOTHING, db_constraint=False)`
    (`Monitor.contact`, `TeamMember.membership`). Every write checks the row after the organization lock:
    `orgs.members.require_active_member(id)` or `active_member_with_email(email)`, both in the organization the
