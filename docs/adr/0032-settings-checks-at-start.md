@@ -73,7 +73,8 @@ which runs only the checks tagged `pulse_settings`.**
   prints the message, and exits with 3 (`Reason: Worker failed to boot.`). When
   two workers fail at the same moment, gunicorn 26.2 raises that same stop again
   while stopping and exits with 1 and a traceback instead: 12 of 20 tries with 4
-  workers. Either way it exits, with the message. A
+  workers (measured on 26.2; not repeated on 27, pinned since 2026-12-10). Either
+  way it exits, with the message. A
   `SystemExit` there would be wrong: a worker that exits with any other code is
   replaced by a new one, which fails the same way, for ever (tried: 107 workers
   started in 6 s).
