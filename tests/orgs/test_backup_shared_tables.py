@@ -10,16 +10,24 @@ from django.conf import settings
 from django.db import models
 
 from accounts.models import AccountEvent, RecoveryProof, RefreshToken, Session, User
-from orgs.models import Invite, Membership, Organization
+from orgs.models import Invite, Membership, OperatorEvent, Organization
 
 BACKUP = Path(__file__).resolve().parents[2] / "backup" / "backup.py"
 
 # The columns backup.py names in its SQL (shared_rows, conflicts, tenant_postlude,
-# ACCESS, restore_tenant_undo).
+# ACCESS, restore_tenant_undo, operator_event).
 NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
     User: {"id", "email", "created_at"},
     Organization: {"id", "public_id", "slug", "name", "schema_name"},
     Membership: {"id", "role", "user_id", "organization_id"},
+    OperatorEvent: {
+        "actor",
+        "ran_by",
+        "action",
+        "organization_id",
+        "organization_slug",
+        "changes",
+    },
 }
 
 # A restored account comes back logged out and without its account events or recovery

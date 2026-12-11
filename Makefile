@@ -31,6 +31,8 @@ OPERATOR_ENV = --env PULSE_RAN_BY="$$(id -un)" $(if $(OPERATOR),--env PULSE_OPER
 # A new container of the backup service for one command: it alone mounts the dumps'
 # volume. Compose starts Postgres first if it is not running.
 BACKUP   := $(STACK) run --rm backup python3 backup.py
+# The same, naming who ran it in the operator log.
+BACKUP_BY = $(STACK) run --rm $(OPERATOR_ENV) backup python3 backup.py
 
 SERVICE  ?= api
 DB       ?=
@@ -229,16 +231,16 @@ restore-clear-redis: ## After make restore, before make up: stop api, worker and
 	$(STACK) stop api worker beat
 	$(STACK) run --rm api python manage.py flush_redis
 
-restore-tenant: ## The plan for restoring one organization into the running database: make restore-tenant FILE=<dump> ORG_ID=<public id>; CONFIRM=yes applies it
+restore-tenant: ## The plan for restoring one organization into the running database: make restore-tenant FILE=<dump> ORG_ID=<public id>; CONFIRM=yes applies it, OPERATOR=<your name> names you in the operator log
 	$(require_file)
 	$(require_org_id)
 	$(confirmed)
-	$(BACKUP) restore-tenant $(call quote,$(FILE)) $(call quote,$(ORG_ID)) $(if $(filter yes,$(CONFIRM)),--confirm)
+	$(BACKUP_BY) restore-tenant $(call quote,$(FILE)) $(call quote,$(ORG_ID)) $(if $(filter yes,$(CONFIRM)),--confirm)
 
-restore-tenant-undo: ## What undoing an organization's restore drops: make restore-tenant-undo ORG_ID=<public id>; CONFIRM=yes does it
+restore-tenant-undo: ## What undoing an organization's restore drops: make restore-tenant-undo ORG_ID=<public id>; CONFIRM=yes does it, OPERATOR=<your name> names you in the operator log
 	$(require_org_id)
 	$(confirmed)
-	$(BACKUP) restore-tenant-undo $(call quote,$(ORG_ID)) $(if $(filter yes,$(CONFIRM)),--confirm)
+	$(BACKUP_BY) restore-tenant-undo $(call quote,$(ORG_ID)) $(if $(filter yes,$(CONFIRM)),--confirm)
 
 demo-ready: ## Before the demo: is everything it needs running? Each line says ok, or what to run
 	@curl -fs -o /dev/null localhost:8100/ready \
