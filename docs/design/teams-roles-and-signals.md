@@ -615,7 +615,7 @@ Names follow ADR 0003: every constraint is named, `uq_` for unique, `ck_` for ch
 |---|---|---|
 | `id` | `bigint`, primary key | Used in URLs, like monitors |
 | `name` | `varchar(100)`, not null; `ck_team_name_trimmed` (`name = btrim(name) AND name <> ''`) | The serializer trims; the database refuses an untrimmed or empty name from any writer, so `uq_team_name` cannot be dodged with a space |
-| `uq_team_name` | unique on `lower(name)` | "ERP" and "erp" are one team; 409 on a clash. Being on an expression, it is a unique index, like the partial `uq_one_open_incident_per_kind`: cloning keeps index names, while plain UNIQUE constraints are renamed by the clone and put back by `restore_constraint_names`. A test asserts the 409 in a cloned organization |
+| `uq_team_name` | unique on `lower(name)` | "ERP" and "erp" are one team; 409 on a clash. Being on an expression, it is a unique index, like the partial `uq_one_open_incident_per_kind`: cloning keeps index names, while plain UNIQUE constraints are renamed by the clone (django-tenants before 4.1) and put back by `restore_constraint_names`. A test asserts the 409 in a cloned organization |
 | `degraded_latency_ms` | `integer`, null; `ck_team_degraded_latency_range` (null or 1 to 29,999) | The team's default slow-response threshold (5.4). Added by "Slow responses: a degraded state and its own incident" |
 | `created_at` | `timestamptz` | |
 
@@ -628,7 +628,7 @@ Names follow ADR 0003: every constraint is named, `uq_` for unique, `ck_` for ch
 | `membership_id` | `bigint`, not null, a `public.memberships` id, no foreign key (`ForeignKey(..., db_constraint=False, on_delete=DO_NOTHING)`) | Same pattern as the monitor's contact (`monitors.assignee_id` today, ADR 0026); joins work, Postgres enforces nothing |
 | `role` | `varchar(16)`, `lead` or `member`; `ck_team_member_role` | The team role |
 | `created_at` | `timestamptz` | "Added on", in the roster |
-| `uq_team_member` | unique `(team_id, membership_id)` | One role per person per team. A plain UNIQUE constraint: `restore_constraint_names` gives it its name back in each clone, as it does for `uq_monitor_name` |
+| `uq_team_member` | unique `(team_id, membership_id)` | One role per person per team. A plain UNIQUE constraint: `restore_constraint_names` gives it its name back in each clone (django-tenants before 4.1), as it does for `uq_monitor_name` |
 | `team_members_membership_idx` | index on `(membership_id)`, the field declared with `db_index=False` so there is one index, as `Check.monitor` is | The caller's team roles, read on writes (4.4), and removal of a person |
 
 **`monitors`** (changed):
