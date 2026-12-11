@@ -334,3 +334,60 @@ Run `make releases` again: every line `ready` at the release that runs. Changes 
 that organization work again at once; nothing is lost, since the refused changes
 were rolled back. No undo is needed: the migration only adds tables, which the
 previous release ignores ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)).
+
+## Mail is not arriving
+
+Pulse hands each message to one SMTP relay and records what the relay said
+(README, _Sending mail_). Find which side it stopped on.
+
+**Try the relay now**, from the host, in the repository's folder:
+
+```bash
+make send-test-email TO=<your address>
+```
+
+| It ends with | What happened | What to do |
+| --- | --- | --- |
+| `mail is off: PULSE_EMAIL_HOST is empty` | no relay is set | README, _Sending mail_, steps 3 and 4 |
+| `relay answered 250` and the relay's words, then a `Message-ID` | the relay took it | not in the mailbox: look in its spam folder, then the relay's dashboard for that Message-ID (a bounce after acceptance is only there); a spam verdict is the domain's SPF, DKIM or DMARC (step 6) |
+| `MailRefused: 535` and the relay's words, or any `MailRefused` with the ERROR line `mail refused: the relay refused Pulse's login or sender` | the relay refused Pulse's login or its sender | `PULSE_EMAIL_USER`, `PULSE_EMAIL_PASSWORD`, `PULSE_EMAIL_FROM`: the sender must be an address the relay lets this login send as |
+| `MailRefused: 550` (any 5xx) and the relay's words | the relay refused that recipient for good | the address, or the relay's rules for it |
+| `MailRefused: 450` (any 4xx) and the relay's words | the relay said "not now" | send again later; a relay limit is often the cause |
+| `MailUnavailable: mail relay unavailable: no secure connection: SMTPNotSupportedError STARTTLS extension not supported by server.` | `starttls` against a relay, or a port, that does not offer it | the relay's port for STARTTLS (usually 587), or `tls` with its TLS port (usually 465) |
+| `MailUnavailable: mail relay unavailable: no secure connection: SSLCertVerificationError` and the reason | the relay's certificate is not valid for `PULSE_EMAIL_HOST` (another name, expired, or not signed by a known authority) | `PULSE_EMAIL_HOST` must be the name on the relay's certificate, not an address or an alias |
+| `MailUnavailable: mail relay unavailable: the relay offers no login`, then what to check | the relay answered but offers no AUTH, while `PULSE_EMAIL_USER` and `PULSE_EMAIL_PASSWORD` are set: often a port meant for other servers (25), or a relay that lets this host send without a login | the relay's submission port (`PULSE_EMAIL_PORT`), or leave the login and password blank if the relay allows this host without one |
+| `MailUnavailable: mail relay unavailable:` then `ConnectionRefusedError`, `TimeoutError` or `gaierror` | nothing listens there, nothing answered within 10 s, or the name does not resolve | `PULSE_EMAIL_HOST`, `PULSE_EMAIL_PORT`, and whether the host may reach the relay out (a firewall often blocks 25 and 465) |
+
+The relay's words are cut to 200 characters, with the recipient's address and the
+login replaced by `[...]`.
+
+**What Pulse's own messages became.** Each `core.mail` line, in the worker's log
+(the test command's are in the `api` log):
+
+```bash
+docker compose logs --no-log-prefix worker | jq -R -c 'fromjson? | select(.logger == "core.mail")'
+```
+
+`mail sent` has the `Message-ID`, the recipient's domain, the kind and the relay's
+`reply_code`; `mail refused` adds `reply_text` and `permanent`; `mail relay
+unavailable` adds `error` and `detail`; `mail held back: over a limit` has
+`retry_after_s`. A refused login or sender, a missing STARTTLS, a certificate
+that fails and a relay that offers no login are at `ERROR`.
+
+**The record.** `make psql`, then:
+
+```sql
+SELECT result, reply_code, count(*) FROM outgoing_mail WHERE created_at > now() - interval '1 hour' GROUP BY result, reply_code ORDER BY result, reply_code;
+```
+
+Many `rate_limited`: `PULSE_EMAIL_MAX_PER_MINUTE`, or one organization's 100 an
+hour (add `organization_id` to the query). `mail held back: the limits' lock was
+busy` in the log: other messages held the reservation lock 2 s; nothing was
+recorded. A `sending` row more than a few minutes old: a worker was killed while
+the relay talked, or reached its hard time limit; it counts like a sent message
+for its minute and its hour, and stays until it is deleted, 30 days on. `\q`
+leaves `psql`.
+
+**In development** every message is on Mailpit's page, http://127.0.0.1:8025, and
+nothing reaches a real mailbox. No page: `make up` (`mailpit` is in the `demo`
+profile).

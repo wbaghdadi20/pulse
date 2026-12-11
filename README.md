@@ -191,14 +191,15 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
 | `worker`   | Celery worker: runs the scheduled checks and sends alerts | no port |
 | `beat`     | Celery beat: the clock that queues due checks every 10 s  | no port |
 | `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
+| `mailpit`  | catches every mail Pulse sends (_Sending mail_); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
 | `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
 
 Host ports 8100 / 8200 / 8400 / 5433 are used instead of 8000 / 5432 so Pulse can run
 alongside other local stacks. The `shop` target is a separate Compose project
 (`shop/compose.yaml`) on http://localhost:8300.
 
-`catcher` and `flaky` are in the Compose profile `demo`: they start only when it is
-asked for. `.env.example` asks for it (`COMPOSE_PROFILES=demo`), and so does every
+`catcher`, `flaky` and `mailpit` are in the Compose profile `demo`: they start only
+when it is asked for. `.env.example` asks for it (`COMPOSE_PROFILES=demo`), and so does every
 `make` target of the development stack, whatever `.env` says. A production `.env`
 never has it, so a production host neither builds nor starts them.
 
@@ -215,9 +216,9 @@ name, without the braces. `<...>` is something you fill in.
 | ---------------------------------------------------- | ------------------------------------------------ |
 | `docker compose up --build -d --wait --wait-timeout 180` | Build and start everything in the background, and return once every service is healthy; fail if one is not within 180 s |
 | `docker compose ps`                                  | Show running services and their health           |
-| `docker compose logs -f {api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run |
+| `docker compose logs -f {api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run |
 | `docker compose exec {api\|worker\|beat} python manage.py <command>` | Run a Django management command inside a running container. The three run the same code, so any of them works |
-| `docker compose restart {api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Stop and start one service              |
+| `docker compose restart {api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Stop and start one service              |
 | `docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'` | Open `psql` on Pulse's database (`\q` leaves) |
 | `docker compose -f shop/compose.yaml {stop\|start} {shop\|shop-db\|shop-redis}` | Stop or start one part of the `shop` target, a separate Compose project |
 | `docker compose down`                                | Stop everything (database data is kept)          |
@@ -241,7 +242,7 @@ the released images, and leave `shop` alone.
 
 | Shortcut | What it does |
 | --- | --- |
-| `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`, and waits up to 180 s for every service to be healthy. In development it starts `catcher` and `flaky` too (profile `demo`). Needs `.env` (Quick start, steps 2 and 3) |
+| `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`, and waits up to 180 s for every service to be healthy. In development it starts `catcher`, `flaky` and `mailpit` too (profile `demo`). Needs `.env` (Quick start, steps 2 and 3) |
 | `make down` | Stops Pulse and `shop`. Database and Redis data are kept |
 | `make deploy-check` | On a production host, after editing `.env` and before `make up`: Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
@@ -256,7 +257,8 @@ the released images, and leave `shop` alone.
 | `make operator-log` | `manage.py operator_log` in the running `api` container: prints the operator log, oldest first, one event a line: the time (UTC), the action, the organization's slug (or `-`), `actor=` and `ran_by=`, the request id and what changed as JSON. `ORG=<slug>` keeps one organization's, a deleted one's too; `SINCE=<YYYY-MM-DD>` those from that day on: `make operator-log ORG=acme SINCE=2026-12-01`. Reads only |
 | `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof. `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
 | `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
-| `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
+| `make send-test-email TO=<address>` | `manage.py send_test_email --to <address>` in the running `api` container: sends one message, `[Pulse] test`, through the relay `PULSE_EMAIL_*` name, now, and prints `relay answered <code> <text>` and its `Message-ID`; on a refusal, or a relay it cannot reach or secure, it ends naming it (_Sending mail_). `TO` counts only when typed on the command line. Records nothing and is outside the mail limits. No undo: the message is sent |
+| `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query over raw checks (`monitors/uptime.py`) in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. Over 7 days it is the whole uptime query; over 30 and 90, once the hourly roll-up has reached into the window, the API reads the hourly sums and runs this query only on the checks since (_Data retention_). On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
 | `make status` | Prints the state (`up`, `degraded`, `maintenance` or `down`) and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
@@ -2142,6 +2144,27 @@ audit log (_What is recorded_); deleting old invites is later
 Neither is deleted yet: an organization's audit entries stay until its schema is
 deleted, and operator events stay for good (_What is recorded_).
 
+### Outgoing mail records
+
+Each message Pulse sends or holds back leaves one row in `outgoing_mail`, in
+`public` (_Sending mail_), kept 30 days. Beat queues the job every day at 03:20
+UTC (`core.tasks.delete_old_outgoing_mail`), after the others, and a worker runs
+it in `public`. Its one line per run, in the worker's log:
+
+```bash
+docker compose logs worker | grep "outgoing mail records"
+```
+
+It prints lines such as `deleted 12 outgoing mail records`. To run it now, as
+above, from any of `{api|worker|beat}` (type one of them):
+
+```bash
+docker compose exec {api|worker|beat} celery -A config call core.tasks.delete_old_outgoing_mail
+```
+
+Run twice, the second deletes nothing. 30 days is a constant
+(`core.mail.OUTGOING_MAIL_KEPT`).
+
 ## What is recorded
 
 Every change a person, an API key or Pulse itself makes to an organization writes
@@ -2276,6 +2299,12 @@ is turned off. `tests/core/test_request_id.py` logs in and makes a request with 
 token and a query string, then checks none of the three is in any line, and
 `tests/apikeys/test_never_shown.py` makes, uses and revokes a key and checks it is
 in no line and in no later answer.
+
+Mail is logged by its `Message-ID`, the recipient's domain, its kind and the
+relay's code: never the address, the subject, the body, the relay's login or its
+password. The relay's own words are cut to 200 characters, with the recipient's
+address and the login replaced by `[...]`. `tests/core/test_mail_smtp.py` sends,
+is refused and fails to log in, and looks for each in every line.
 
 ## Health and readiness
 
@@ -2607,12 +2636,19 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. `1` behind one TLS proxy; `2` with a load balancer or CDN in front of that proxy (_Behind a TLS proxy_). |
 | `PULSE_HTTPS`          | `true` only behind a TLS proxy that sets `X-Forwarded-Proto` (_Behind a TLS proxy_): plain HTTP is then redirected to HTTPS, except `/health` and `/ready`, and answers carry HSTS. Default `false`. |
 | `PULSE_HSTS_SECONDS`   | With `PULSE_HTTPS`, seconds browsers keep to HTTPS for this host once they saw it. 0–63,072,000, default `31536000` (a year); `0` sends no HSTS. Without `includeSubDomains` or `preload` ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)). |
-| `COMPOSE_PROFILES`     | Read by Docker Compose, not Pulse. `demo` (in `.env.example`) also starts `catcher` and `flaky`. Never on a production host. |
+| `PULSE_EMAIL_HOST`     | The SMTP relay every message goes through (_Sending mail_). Blank (the default) turns mail off: nothing that sends mail works, and `make send-test-email` says so. `mailpit` in development. With `DJANGO_DEBUG` false, `mailpit` is a warning at start (`pulse.W001`). |
+| `PULSE_EMAIL_PORT`     | The relay's port. 1–65,535, default `587`; usually `587` with `starttls`, `465` with `tls`; `1025` for Mailpit. |
+| `PULSE_EMAIL_USER`     | The relay's login. Blank for none; Pulse logs in only when both it and the password are set. ASCII characters only (`pulse.E023`): SMTP sends the login in ASCII. |
+| `PULSE_EMAIL_PASSWORD` | The relay's password: a secret, never logged ([SECURITY.md](SECURITY.md), _Secrets_, _The relay's password_). ASCII characters only (`pulse.E023`). |
+| `PULSE_EMAIL_SECURITY` | `starttls` (default: plain connection, then STARTTLS, refused if the relay does not offer it), `tls` (encrypted from the first byte) or `none`. The relay's certificate is checked against its host name. `none` only with `DJANGO_DEBUG` true and no password (`pulse.E020`, `pulse.E021`). |
+| `PULSE_EMAIL_FROM`     | The sender of every message: `alerts@example.com` or `Pulse <alerts@example.com>`, on a domain whose SPF, DKIM and DMARC name the relay. Required when `PULSE_EMAIL_HOST` is set. Quote it in `.env` when it has a space. |
+| `PULSE_EMAIL_MAX_PER_MINUTE` | Messages a minute from the whole installation, every organization together; set it to the relay's own limit. 1–10,000, default `60`. Each organization also has `emails_per_hour`, 100 (`orgs/limits.py`). Over either, a message is held back and its caller told how long to wait. |
+| `COMPOSE_PROFILES`     | Read by Docker Compose, not Pulse. `demo` (in `.env.example`) also starts `catcher`, `flaky` and `mailpit`. Never on a production host. |
 
 A production host starts from `.env.production.example` instead
 (`cp .env.production.example .env`): the same variables, with `DEBUG` off, an empty
-private-host allow-list, `PULSE_HTTPS=true`, one proxy, and the secrets and
-`PULSE_WEBHOOK_URL` blank. Until each blank one is set, `api`, `worker` and `beat`
+private-host allow-list, `PULSE_HTTPS=true`, one proxy, mail off until a relay is
+set (`starttls`), and the secrets and `PULSE_WEBHOOK_URL` blank. Until each blank one is set, `api`, `worker` and `beat`
 stop at start, naming it. `make deploy-check` then says whether `.env` is fit for
 production.
 
@@ -2715,6 +2751,72 @@ from Pulse). The second prints the HSTS line. The third, with an access token
 prints a `next` link that starts with `https://`. An `http://` link there means the
 proxy does not send `X-Forwarded-Proto`.
 
+## Sending mail
+
+Pulse sends mail through one SMTP relay the operator chooses: a company
+workspace's relay, Amazon SES, Postmark or another; every provider speaks SMTP
+([ADR 0045](docs/adr/0045-outgoing-email.md)). Nothing in Pulse sends mail yet but
+`make send-test-email`; email destinations, invites and password reset will.
+Without a relay (`PULSE_EMAIL_HOST` blank, the production template's default) mail
+is off.
+
+Every message goes through `core.mail.send`, from a background task: never while
+serving a request, never inside the caller's transaction. It is plain text, one
+connection a message, and nothing passed in can add a header. Before sending it
+reserves a slot under two limits, counted in Postgres: `PULSE_EMAIL_MAX_PER_MINUTE`
+for the installation and `emails_per_hour` (100) for the organization; over one,
+the message is held back and its caller told when a slot frees. Each message
+leaves one row in `outgoing_mail`: its kind, organization, the recipient's domain,
+the result (`sent`, `refused_permanent`, `refused_temporary`, `unavailable`,
+`rate_limited`, or `sending` while the relay talks) and the relay's code. Never
+the address, the subject or the body. Rows go after 30 days (_Data retention_).
+
+Setting up a relay, on the production host, in the repository's folder. Steps 1
+and 2 are done by whoever owns the sending domain and the relay account.
+
+1. **At the relay's provider**: create an SMTP login for Pulse and note the host,
+   the port and whether it wants STARTTLS (usually port 587) or TLS from the first
+   byte (usually 465). Allow the sending address (`alerts@<your domain>`) if the
+   provider asks. Undo: delete the login at the provider.
+2. **In the sending domain's DNS**, the records the provider gives, so receivers
+   trust mail from the relay in your domain's name:
+   - SPF, a TXT record on the domain: `v=spf1 include:<the provider's SPF domain> ~all`
+     (added to the domain's existing SPF record if it has one: one per domain);
+   - DKIM, the record the provider gives at `<selector>._domainkey.<your domain>`;
+   - DMARC, a TXT record at `_dmarc.<your domain>`:
+     `v=DMARC1; p=none; rua=mailto:<an address that reads reports>`, moved to
+     `p=quarantine` once the reports show only the relay sending.
+
+   Undo: delete each record (mail sent meanwhile may land in spam).
+3. **In `.env`**, with the values of step 1:
+
+   ```
+   PULSE_EMAIL_HOST=<the relay's host>
+   PULSE_EMAIL_PORT=587
+   PULSE_EMAIL_USER=<the login>
+   PULSE_EMAIL_PASSWORD=<its password>
+   PULSE_EMAIL_SECURITY=starttls
+   PULSE_EMAIL_FROM="Pulse <alerts@<your domain>>"
+   PULSE_EMAIL_MAX_PER_MINUTE=<the relay's own limit a minute, 60 if none>
+   ```
+
+   Undo: `PULSE_EMAIL_HOST=` (blank) turns mail off again.
+4. **Restart what reads it**: `make up`. `api`, `worker` and `beat` read `.env` at
+   start; a bad value stops them, naming it (`pulse.E017` to `pulse.E023`,
+   _Troubleshooting_). Undo: the `.env` of before, then `make up`.
+5. **Try it**: `make send-test-email TO=<your address>`. It prints
+   `relay answered 250` with the relay's words, and the `Message-ID`, and the message
+   reaches your mailbox. If it ends with `MailRefused` or `MailUnavailable`:
+   [DEBUGGING.md](DEBUGGING.md), _Mail is not arriving_. Undo: none, the message is
+   sent.
+6. **Check the domain**: in the received message's headers ("Show original"),
+   `Authentication-Results` must say `spf=pass`, `dkim=pass` and `dmarc=pass`, and
+   the message must not be in spam. A `fail` is step 2's: fix the record, wait for
+   its TTL, and send again.
+
+In development nothing needs setting: `.env.example` points Pulse at Mailpit, whose
+page is http://127.0.0.1:8025 (_Development_).
+
 ## Troubleshooting
 
 - **`port is already allocated`**: another program (often another Compose stack) is using
@@ -2809,6 +2911,10 @@ proxy does not send `X-Forwarded-Proto`.
   `.env`, then start again: `make up` in development, where it stops earlier, at
   `migrate_all`, with the same line; for a release too, `make up` with `PULSE_VERSION`
   set (_Running one_).
+- **`(pulse.W001)` in the log of `api`, `worker` or `beat` at start**: `DJANGO_DEBUG`
+  is false and `PULSE_EMAIL_HOST` is `mailpit`, so production mail would go to the
+  development catcher, which a production host does not run. Pulse starts anyway.
+  Set the relay (_Sending mail_, steps 3 and 4).
 - **`make up` stops at `migrate_all` with `(pulse.E014)`**: a threshold is more
   than `PULSE_RAW_CHECK_DAYS`, so a monitor checked once a day might never reach it
   (_Choosing N and M_). Follow the hint: lower the threshold in `.env`, or raise
@@ -3343,6 +3449,11 @@ with gunicorn:
     docker compose -f compose.yaml up --build -d --wait
 
 Passing -f compose.yaml tells Compose to use only that file, so the override isn't merged in.
+
+Every mail Pulse sends in development lands in Mailpit, at http://127.0.0.1:8025
+(`.env.example` points `PULSE_EMAIL_HOST` at it). `make send-test-email
+TO=alice@acme.test` puts one there. Tests send nothing over the network: Django
+swaps the relay for its in-memory backend, and every test starts with mail off.
 
 ### The image
 

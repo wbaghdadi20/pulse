@@ -35,6 +35,9 @@ monitors/clients.py
 monitors/checks.py
 monitors/alerting.py
 monitors/validators.py
+# Mail: TLS, header safety, the request and tenant guards, the redaction, the limits
+core/mail.py
+core/system_checks.py
 
 # Answers every caller gets, logs, rate limits, the public pages
 core/exception_handler.py
@@ -120,6 +123,9 @@ tests/teams/test_team_member_races.py
 tests/monitors/test_maintenance_limits.py
 tests/monitors/test_public_since.py
 tests/orgs/test_contact.py
+tests/core/test_mail.py
+tests/core/test_mail_smtp.py
+tests/core/test_mail_limits.py
 tests/conftest.py
 tests/accounts/
 tests/apikeys/
