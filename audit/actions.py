@@ -1,0 +1,46 @@
+"""What an organization's audit log records (docs/adr/0044). A ticket that adds a
+change adds its action here; tests/audit/test_guard.py holds every value to a
+service that writes it."""
+
+from enum import StrEnum
+
+
+class Action(StrEnum):
+    ORGANIZATION_CREATED = "organization.created"
+    OWNERSHIP_TRANSFERRED = "organization.ownership_transferred"
+    MEMBER_JOINED = "member.joined"
+    MEMBER_PROMOTED = "member.promoted"
+    MEMBER_DEMOTED = "member.demoted"
+    INVITE_CREATED = "invite.created"
+    INVITE_REVOKED = "invite.revoked"
+    TEAM_CREATED = "team.created"
+    TEAM_UPDATED = "team.updated"
+    TEAM_DELETED = "team.deleted"
+    TEAM_MEMBER_ADDED = "team.member_added"
+    TEAM_MEMBER_ROLE_CHANGED = "team.member_role_changed"
+    TEAM_MEMBER_REMOVED = "team.member_removed"
+    TEAM_MEMBER_LEFT = "team.member_left"
+    MONITOR_CREATED = "monitor.created"
+    MONITOR_UPDATED = "monitor.updated"
+    MONITOR_MOVED = "monitor.moved"
+    MONITOR_DELETED = "monitor.deleted"
+    MONITOR_CONTACT_SET = "monitor.contact_set"
+    MONITOR_CONTACT_CLEARED = "monitor.contact_cleared"
+    INCIDENT_OPENED = "incident.opened"
+    API_KEY_CREATED = "api_key.created"
+    API_KEY_REVOKED = "api_key.revoked"
+
+
+ONLY_WHEN_CHANGED = frozenset(
+    {
+        Action.OWNERSHIP_TRANSFERRED,
+        Action.MEMBER_PROMOTED,
+        Action.MEMBER_DEMOTED,
+        Action.TEAM_UPDATED,
+        Action.TEAM_MEMBER_ROLE_CHANGED,
+        Action.MONITOR_UPDATED,
+        Action.MONITOR_MOVED,
+        Action.MONITOR_CONTACT_SET,
+        Action.MONITOR_CONTACT_CLEARED,
+    }
+)
