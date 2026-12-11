@@ -108,7 +108,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions operator-log recovery-proof recovery-proof-end logs psql explain status rollup \
+.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions operator-log recovery-proof recovery-proof-end send-test-email logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
@@ -175,6 +175,10 @@ recovery-proof-end: ## End an account's live recovery proof: make recovery-proof
 	$(call typed_here,EMAIL)
 	$(call typed_here,OPERATOR)
 	$(STACK) exec api python manage.py issue_recovery_proof $(call quote,$(EMAIL)) --operator $(call quote,$(OPERATOR)) --ran-by "$$(id -un)" --end
+
+send-test-email: ## Send one test message through the relay PULSE_EMAIL_* name, now, and print its answer: make send-test-email TO=<address>
+	$(call typed_here,TO)
+	$(STACK) exec api python manage.py send_test_email --to $(call quote,$(TO))
 
 logs: ## Follow one service's log: make logs SERVICE=worker
 	$(STACK) logs -f $(SERVICE)
