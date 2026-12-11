@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
-from django.core.checks import run_checks
+from django.core.checks import Warning, run_checks
 
 
 def pulse_errors():
@@ -232,3 +232,151 @@ def test_every_check_has_an_id_of_its_own():
 
     assert ids
     assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+
+
+# --- Outgoing mail ---
+
+
+@pytest.fixture
+def mail_on(settings):
+    """Mail on, with the production template's values."""
+    settings.DEBUG = False
+    settings.PULSE_EMAIL_HOST = "smtp.relay.test"
+    settings.PULSE_EMAIL_PORT = 587
+    settings.PULSE_EMAIL_SECURITY = "starttls"
+    settings.PULSE_EMAIL_USER = "pulse"
+    settings.PULSE_EMAIL_PASSWORD = "relay-password"
+    settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
+    settings.PULSE_EMAIL_MAX_PER_MINUTE = 60
+    return settings
+
+
+def pulse_messages():
+    return [m for m in run_checks() if m.id and m.id.startswith("pulse.")]
+
+
+def test_mail_on_with_the_production_values_passes(mail_on):
+    assert pulse_messages() == []
+
+
+@pytest.mark.parametrize("value", [0, 65_536])
+def test_a_mail_port_out_of_range_is_reported(mail_on, value):
+    mail_on.PULSE_EMAIL_PORT = value
+    assert [e.id for e in pulse_errors()] == ["pulse.E017"]
+
+
+@pytest.mark.parametrize("value", [1, 65_535])
+def test_mail_port_bounds_are_inclusive(mail_on, value):
+    mail_on.PULSE_EMAIL_PORT = value
+    assert pulse_errors() == []
+
+
+@pytest.mark.parametrize("value", ["STARTTLS", "ssl", "", "starttls "])
+def test_an_unknown_mail_security_is_reported(mail_on, value):
+    mail_on.PULSE_EMAIL_SECURITY = value
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E018"
+    assert "starttls, tls or none" in error.msg
+
+
+@pytest.mark.parametrize("value", ["starttls", "tls"])
+def test_each_tls_mail_security_passes(mail_on, value):
+    mail_on.PULSE_EMAIL_SECURITY = value
+    assert pulse_errors() == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "not-an-address",
+        "Pulse <alerts@pulse.test>\nBcc: y@z.test",
+        "alerts@pulse.test\r",
+        "alerts@pulse.test, other@pulse.test",
+        "Pulse <alerts@>",
+        "alerts@pulse.test\u2028",
+    ],
+)
+def test_a_sender_that_is_not_one_address_is_reported(mail_on, value):
+    mail_on.PULSE_EMAIL_FROM = value
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E019"
+    assert error.hint and "PULSE_EMAIL_FROM" in error.hint
+
+
+@pytest.mark.parametrize("value", ["alerts@pulse.test", "Pulse <alerts@pulse.test>"])
+def test_a_sender_with_or_without_a_name_passes(mail_on, value):
+    mail_on.PULSE_EMAIL_FROM = value
+    assert pulse_errors() == []
+
+
+def test_with_mail_off_the_sender_may_be_empty(mail_on):
+    mail_on.PULSE_EMAIL_HOST = ""
+    mail_on.PULSE_EMAIL_FROM = ""
+    assert pulse_errors() == []
+
+
+def test_a_password_without_tls_is_reported(mail_on):
+    mail_on.DEBUG = True
+    mail_on.PULSE_EMAIL_SECURITY = "none"
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E020"
+    assert "in clear" in error.msg
+
+
+def test_mail_without_tls_outside_development_is_reported(mail_on):
+    mail_on.PULSE_EMAIL_SECURITY = "none"
+    mail_on.PULSE_EMAIL_PASSWORD = ""
+
+    assert [e.id for e in pulse_errors()] == ["pulse.E021"]
+
+
+def test_mail_without_tls_in_development_passes(mail_on):
+    mail_on.DEBUG = True
+    mail_on.PULSE_EMAIL_HOST = "mailpit"
+    mail_on.PULSE_EMAIL_PORT = 1025
+    mail_on.PULSE_EMAIL_SECURITY = "none"
+    mail_on.PULSE_EMAIL_USER = ""
+    mail_on.PULSE_EMAIL_PASSWORD = ""
+
+    assert pulse_messages() == []
+
+
+@pytest.mark.parametrize("name", ["PULSE_EMAIL_USER", "PULSE_EMAIL_PASSWORD"])
+def test_a_relay_login_smtp_cannot_send_is_reported(mail_on, name):
+    setattr(mail_on, name, "relay-pässword")
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E023"
+    assert name in error.msg
+    assert "pässword" not in error.msg + (error.hint or "")
+
+
+@pytest.mark.parametrize("value", [0, 10_001])
+def test_a_mail_limit_out_of_range_is_reported(mail_on, value):
+    mail_on.PULSE_EMAIL_MAX_PER_MINUTE = value
+    assert [e.id for e in pulse_errors()] == ["pulse.E022"]
+
+
+@pytest.mark.parametrize("value", [1, 10_000])
+def test_mail_limit_bounds_are_inclusive(mail_on, value):
+    mail_on.PULSE_EMAIL_MAX_PER_MINUTE = value
+    assert pulse_errors() == []
+
+
+def test_production_mail_to_the_development_catcher_is_a_warning(mail_on):
+    mail_on.PULSE_EMAIL_HOST = "mailpit"
+    (warning,) = pulse_messages()
+
+    assert warning.id == "pulse.W001"
+    assert isinstance(warning, Warning)
+    assert "development catcher" in warning.msg
+
+
+def test_development_mail_to_the_catcher_is_no_warning(mail_on):
+    mail_on.DEBUG = True
+    mail_on.PULSE_EMAIL_HOST = "mailpit"
+    assert pulse_messages() == []

@@ -1,5 +1,6 @@
 """Django's deployment checklist (`check --deploy`) passes on production settings."""
 
+import importlib
 import secrets
 
 import pytest
@@ -17,6 +18,8 @@ def production(settings) -> None:
     settings.ALLOWED_HOSTS = ["pulse.example.com", "localhost"]
     for name, value in HTTPS_SETTINGS.items():
         setattr(settings, name, value)
+    # Tests swap every mailer for the in-memory one, which the checklist refuses.
+    settings.MAILERS = importlib.import_module("config.settings").MAILERS
 
 
 def deploy_check() -> None:

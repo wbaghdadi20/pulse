@@ -365,6 +365,32 @@ PULSE_WEBHOOK_SECRET = env_str("PULSE_WEBHOOK_SECRET")
 PULSE_ALERT_MAX_ATTEMPTS = env_int("PULSE_ALERT_MAX_ATTEMPTS", default=5)
 PULSE_WEBHOOK_TIMEOUT_S = env_int("PULSE_WEBHOOK_TIMEOUT_S", default=5)
 
+# Outgoing mail, through one SMTP relay (core/mail.py, docs/adr/0045). A blank host
+# turns mail off.
+PULSE_EMAIL_HOST = env_str("PULSE_EMAIL_HOST", default="")
+PULSE_EMAIL_PORT = env_int("PULSE_EMAIL_PORT", default=587)
+PULSE_EMAIL_USER = env_str("PULSE_EMAIL_USER", default="")
+PULSE_EMAIL_PASSWORD = env_str("PULSE_EMAIL_PASSWORD", default="")
+# starttls, tls (the connection starts encrypted) or none (development only).
+PULSE_EMAIL_SECURITY = env_str("PULSE_EMAIL_SECURITY", default="starttls")
+PULSE_EMAIL_FROM = env_str("PULSE_EMAIL_FROM", default="")
+# Messages a minute from the whole installation, every organization together.
+PULSE_EMAIL_MAX_PER_MINUTE = env_int("PULSE_EMAIL_MAX_PER_MINUTE", default=60)
+# Django's settings for the same relay. Tests swap every mailer for the in-memory one.
+MAILERS = {
+    "default": {
+        "BACKEND": "core.mail.SMTPBackend",
+        "OPTIONS": {
+            "host": PULSE_EMAIL_HOST,
+            "port": PULSE_EMAIL_PORT,
+            "username": PULSE_EMAIL_USER,
+            "password": PULSE_EMAIL_PASSWORD,
+            "use_tls": PULSE_EMAIL_SECURITY == "starttls",
+            "use_ssl": PULSE_EMAIL_SECURITY == "tls",
+        },
+    }
+}
+
 # Redis, second use: locks and the cache. Database 1: the broker's queue is in
 # database 0, and emptying a cache must never be able to drop queued tasks.
 PULSE_REDIS_URL = env_str("PULSE_REDIS_URL", default="redis://redis:6379/1")
