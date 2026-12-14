@@ -126,6 +126,7 @@ tests/monitors/test_sql_injection.py
 tests/monitors/test_mass_assignment.py
 tests/monitors/test_clients.py
 tests/core/test_outbound.py
+tests/loopback.py
 tests/core/test_imports.py
 tests/monitors/test_locks.py
 tests/monitors/test_alerts.py
@@ -156,3 +157,15 @@ tests/apikeys/
 .claude/skills/pulse-security-review/
 AGENTS.md
 CLAUDE.md
+# Secrets sealed at rest, the destinations that hold them, and their commands
+core/encryption.py
+notifications/
+orgs/sealed.py
+orgs/management/commands/reencrypt_secrets.py
+orgs/management/commands/check_secrets.py
+tests/core/test_encryption.py
+tests/orgs/test_secret_commands.py
+tests/orgs/test_secret_races.py
+tests/notifications/
+tests/core/test_system_checks.py
+tests/test_project_files.py

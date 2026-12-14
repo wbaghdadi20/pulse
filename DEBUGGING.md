@@ -391,3 +391,30 @@ leaves `psql`.
 **In development** every message is on Mailpit's page, http://127.0.0.1:8025, and
 nothing reaches a real mailbox. No page: `make up` (`mailpit` is in the `demo`
 profile).
+
+## A secret does not open
+
+Webhook and Slack destinations keep their URL and secret sealed with
+`PULSE_SECRETS_KEY` (README, _The secrets key_). Count the ones the configured keys
+do not open, from the host, in the repository's folder:
+
+```bash
+make check-secrets
+```
+
+It runs `manage.py check_secrets` in a new `api` container with `.env`'s keys and
+prints `<organization's public id>: ok <n>, failing <n>` for each organization, a
+`failing notifications.Destination <id>` line for each secret that does not open,
+and `total: ok <n>, failing <n>`. Reads only.
+
+| What it shows | What happened | What to do |
+| --- | --- | --- |
+| `failing` above 0 everywhere, after a restore | the dump was sealed with another key | put that key in `.env` as `PULSE_SECRETS_KEY`, or as `PULSE_SECRETS_KEY_PREVIOUS` with the new one current, `make up`, then `make reencrypt-secrets OPERATOR=<your name>` (docs/RESTORE.md, _Before you start_) |
+| `failing` above 0 after a key change | `PULSE_SECRETS_KEY_PREVIOUS` was blanked before `make reencrypt-secrets` reported `remaining under another key: 0` | set the old key as `PULSE_SECRETS_KEY_PREVIOUS` again, `make up`, `make reencrypt-secrets OPERATOR=<your name>` |
+| `failing` on a few rows, and no copy of their key exists | those secrets are lost | enter those destinations again; a webhook's receiver gets its new secret |
+| api, worker and beat stop at start with `pulse.E026` or `pulse.E027` | a key in `.env` is not a Fernet key exactly as base64 writes it (cut short, quoted, or with a space, a dot or a line break in it or around it) | the 44 characters as generated, unquoted, nothing else on the line |
+| api, worker and beat stop at start with `pulse.E033` | `.env.example`'s development key (or another published placeholder) with `DJANGO_DEBUG` off | generate a key of your own (README, _The secrets key_) |
+
+`make reencrypt-secrets` names each row no key opens in an ERROR line of its output
+(`no configured key opens notifications.Destination <id> in organization <public
+id>`) and fails; the other rows are moved all the same.

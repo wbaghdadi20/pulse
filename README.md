@@ -47,6 +47,8 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
    ```
 
    Also change `POSTGRES_PASSWORD` to a password of your choice.
+   `.env.example`'s `PULSE_SECRETS_KEY` works for development only; any other
+   installation makes its own (_The secrets key_).
 
 4. Create the network Pulse shares with the services it monitors, then build the
    image and create the database tables. This starts Postgres and Redis too:
@@ -238,7 +240,7 @@ the commands it runs, and they are the ones in the table above and in
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
 (_Running one_), `make up`, `down`, `migrate`, `preflight`, `logs`, `end-sessions`,
 `create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`,
-`recovery-proof`, `recovery-proof-end`, `operator-log` and the backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
+`recovery-proof`, `recovery-proof-end`, `reencrypt-secrets`, `check-secrets`, `operator-log` and the backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
 the released images, and leave `shop` alone.
 
 | Shortcut | What it does |
@@ -255,6 +257,8 @@ the released images, and leave `shop` alone.
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
 | `make end-sessions OPERATOR=<your name>` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. It writes `sessions.ended` to the operator log with your name (without `OPERATOR`, your login) and your login (_What is recorded_). When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_, and after a full restore ([docs/RESTORE.md](docs/RESTORE.md), A7). Run twice, the second ends nothing |
+| `make reencrypt-secrets OPERATOR=<your name>` | `manage.py reencrypt_secrets` in a new `api` container: after a key change, seals every secret again with `PULSE_SECRETS_KEY` (_The secrets key_). Safe to run again |
+| `make check-secrets` | `manage.py check_secrets` in a new `api` container: opens every secret with the configured keys and prints `ok <n>, failing <n>` per organization; fails when one does not open. Reads only |
 | `make operator-log` | `manage.py operator_log` in the running `api` container: prints the operator log, oldest first, one event a line: the time (UTC), the action, the organization's slug (or `-`), `actor=` and `ran_by=`, the request id and what changed as JSON. `ORG=<slug>` keeps one organization's, a deleted one's too; `SINCE=<YYYY-MM-DD>` those from that day on: `make operator-log ORG=acme SINCE=2026-12-01`. Reads only |
 | `make create-organization SLUG=<slug> NAME=<name> OWNER=<email> OPERATOR=<your name>` | `manage.py create_organization` in the running `api` container: creates a customer organization with no member and an invitation for its first owner, valid 7 days, and prints its public id, then the invitation's token, shown once, alone on the last line (_Onboarding a customer organization_). `SLUG`, `NAME` and `OWNER` count only when typed on the command line. Writes `organization.created` and `owner_invite.issued` to the operator log. **Undo, until someone joins: `make drop-unclaimed-organization SLUG=<slug> CONFIRM=yes OPERATOR=<your name>`** |
 | `make resend-owner-invite SLUG=<slug> OPERATOR=<your name>` | `manage.py resend_owner_invite`: for an organization nobody has joined yet, ends its owner invitation, expired or not, and prints a new one for the same email. Refused once someone joined: the owner invites people then. No undo needed: the old token already works no more |
@@ -271,7 +275,7 @@ the released images, and leave `shop` alone.
 | `make backups` | Lists the dumps, oldest first, with their time and size |
 | `make backup-export DIR=<folder>` | Copies the dumps the folder lacks into it, each mode 0600 and owned by the folder's owner: the folder a copy elsewhere is made from |
 | `make backup-import FILE=<path of a .dump>` | Copies one dump of this database from elsewhere into the `backups` volume, after a lost disk ([docs/RESTORE.md](docs/RESTORE.md), A2) |
-| `make restore-check FILE=<dump>` | Restores a dump into a new database, `pulse_restore_check`, prints every organization in it (schema, slug and public id) and the rows of every table next to Pulse's, and drops it again. Pulse is not touched |
+| `make restore-check FILE=<dump>` | Restores a dump into a new database, `pulse_restore_check`, prints every organization in it (schema, slug and public id) and the rows of every table next to Pulse's, then opens every secret it holds with `.env`'s `PULSE_SECRETS_KEY` in a new `api` container (`manage.py check_secrets`, `ok <n>, failing <n>` per organization), and drops it again whatever that step answered. Fails when a secret does not open. Pulse is not touched |
 | `make restore FILE=<dump>`, `make restore-undo`, `make restore-done` | The whole database from a dump, with Pulse stopped: [docs/RESTORE.md](docs/RESTORE.md), A. The undo and the drop of the old database say what they would do, and do it with `CONFIRM=yes`. **Undo: `make restore-undo CONFIRM=yes`** until `make restore-done CONFIRM=yes` |
 | `make restore-clear-redis` | After `make restore`, before `make up`: stops `api`, `worker` and `beat` and empties the Redis databases of `CELERY_BROKER_URL` and `PULSE_REDIS_URL` (0 and 1: the task queue, the cache and the locks), so nothing from after the dump reaches the restored data ([docs/RESTORE.md](docs/RESTORE.md), A6) |
 | `make restore-tenant FILE=<dump> ORG_ID=<public id>` | Prints the plan for restoring one organization whose schema is gone into the running database, its conflicts included, and changes nothing. With `CONFIRM=yes`, applies it: [docs/RESTORE.md](docs/RESTORE.md), B. Applied, it and its undo each write an event to the operator log with `OPERATOR=<your name>` (without it, your login). **Undo: `make restore-tenant-undo ORG_ID=<public id> CONFIRM=yes`** |
@@ -1457,8 +1461,10 @@ server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
   named by its UTC start time (`pulse-20261125T020000Z.dump`), mode 0600 in a
   directory only the service's user can open: a dump holds every organization's
   data and every password hash. The keys in `.env` (`PULSE_JWT_SECRET`,
-  `DJANGO_SECRET_KEY`, `PULSE_WEBHOOK_SECRET`) are never in a dump; keep a copy of
-  them apart from the dumps.
+  `DJANGO_SECRET_KEY`, `PULSE_WEBHOOK_SECRET`, `PULSE_SECRETS_KEY`) are never in a
+  dump, and the backup container never receives them; keep a copy of them apart
+  from the dumps. Without `PULSE_SECRETS_KEY` a restored database's webhook and
+  Slack destinations cannot be read (_The secrets key_).
 - **Locally the copy is on the same disk** as the database, so a lost disk takes
   both. In production, a second copy is kept somewhere else: after each dump,
   `make backup-export DIR=<folder>` copies the new ones into a folder that the
@@ -2758,6 +2764,8 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_REDIS_URL`      | Redis for the cache and the check locks. Defaults to `redis://redis:6379/1`, a different database from the broker's. |
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |
 | `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
+| `PULSE_SECRETS_KEY`    | Seals the secrets Pulse keeps in the database: a webhook's or Slack destination's URL and a webhook's signing secret. Required, a Fernet key (32 bytes in URL-safe base64); a process with a malformed one stops at start (`pulse.E026`), and with `DJANGO_DEBUG` off one with a placeholder key published in this repository, such as `.env.example`'s (`pulse.E033`). Kept apart from the dumps: without it a restored database's destinations cannot be read (_The secrets key_). |
+| `PULSE_SECRETS_KEY_PREVIOUS` | The key before a change, only to open what it sealed, until `make reencrypt-secrets` reports none remaining. Blank by default; set and not a Fernet key, it stops every process at start (`pulse.E027`). |
 | `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login`, `/token/refresh` or `/reauth`. 60–86400, default `900`. The session itself lasts 30 days, fixed. A session used within this time is spared by the limit of 10 sessions a person (up to 20). |
 | `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api` in development). Default: none. Empty in production (`.env.production.example`): every organization shares this list, so a client could probe whatever is on it ([SECURITY.md](SECURITY.md), _3_). |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
@@ -2792,6 +2800,64 @@ Parsing is done by the typed readers in `config/env.py` (`env_str`, `env_bool`,
 variable's name. `tests/config/` covers them with Hypothesis. A value that parses
 but is outside the range in the table stops `api`, `worker` and `beat` as they
 start, with its `pulse.E0xx` line (_Troubleshooting_).
+
+### The secrets key
+
+`PULSE_SECRETS_KEY` seals every secret Pulse keeps in the database
+([ADR 0046](docs/adr/0046-destinations.md)). Each installation makes its own, once,
+on the host, with the host's own Python (no stack or package needed):
+
+```bash
+python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"
+```
+
+`secrets.token_bytes(32)` is 32 random bytes; `base64.urlsafe_b64encode(...)`
+turns them into a Fernet key, which `.decode()` prints as the 44 characters to
+paste into `.env` as `PULSE_SECRETS_KEY=`. Keep a copy where the other keys are kept, never with the
+dumps: the dumps hold the sealed secrets, and the two together open them.
+
+**Lost.** With every copy of the key gone, no webhook or Slack destination can
+be read or sent to. A new key lets Pulse start; each of those destinations is
+then entered again, and a webhook's receiver given its new secret.
+`make check-secrets` counts the ones that do not open.
+
+**Changing it**, after a leak or on a schedule. Each step on the host, in the
+checkout:
+
+1. In `.env`, set `PULSE_SECRETS_KEY_PREVIOUS` to the current key and
+   `PULSE_SECRETS_KEY` to a new one (generated as above). Undo: put the old key
+   back in `PULSE_SECRETS_KEY` and blank `PULSE_SECRETS_KEY_PREVIOUS`.
+2. `make up`. Restarts `api`, `worker` and `beat` with both keys: new secrets
+   are sealed with the new key, old ones still open with the previous. Undo: the
+   undo of step 1, then `make up`; nothing sealed under the new key yet opens
+   without it, so do this only before step 3.
+3. `make reencrypt-secrets OPERATOR=<your name>`. Seals every secret again with
+   the new key, organization by organization, and prints
+   `<public id>: reencrypted <n>` for each, then
+   `remaining under another key: <n>`; each batch of up to 500 secrets moved
+   gets a `secrets.reencrypted` entry in the operator log, with your name and
+   its count, written with the batch. Safe to run
+   again. A secret no key opens is named in an ERROR line of its output, with its
+   organization and id, and the command fails.
+   Undo: in `.env`, swap the values of `PULSE_SECRETS_KEY` and
+   `PULSE_SECRETS_KEY_PREVIOUS`, then `make up`, then
+   `make reencrypt-secrets OPERATOR=<your name>`.
+4. Once it printed `remaining under another key: 0`: blank
+   `PULSE_SECRETS_KEY_PREVIOUS` in `.env`, then `make up`. Undo: set it again,
+   then `make up`.
+
+**After a leak**, the steps above are not enough on their own. A dump taken
+before the change (kept `PULSE_BACKUP_KEEP_DAYS` days, and any copy made of it)
+still opens with the leaked key. So when the key leaked together with a dump, the
+database or the host, treat every webhook URL, webhook secret and Slack URL as
+known: replace each at its source (a new Slack incoming webhook; for a webhook, a
+new signing secret, which until secrets can be rotated means deleting the
+destination and creating it again, and a new URL when its token is in the URL),
+then change the key as above.
+
+**Upgrading to the release that brings it.** `PULSE_SECRETS_KEY` is required
+from that release on: set it in `.env` before the new release starts, or `api`,
+`worker` and `beat` stop at start naming it.
 
 ## Behind a TLS proxy
 

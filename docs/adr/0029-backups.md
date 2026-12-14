@@ -465,3 +465,25 @@ shared rows it added), and its undo writes `organization.restore_undone`, each
 in the transaction of what it records, naming `PULSE_OPERATOR` or the login
 `make` passes. An organization's audit entries are in its schema and come back
 with it as of the dump ([ADR 0044](0044-audit-log.md)).
+
+## Amended 2026-12-14: sealed secrets and the restore check
+
+Destinations keep their credentials sealed with `PULSE_SECRETS_KEY`
+([ADR 0046](0046-destinations.md)), so a restored database is usable only with
+that key. The backup image still never receives a Pulse key: the dumps and the
+key that opens their secrets stay apart. `make restore-check` therefore runs in
+three steps: `backup.py check --keep` restores and compares as before and leaves
+`<db>_restore_check`; `check_secrets` runs against it in the api image, which
+holds the key; `backup.py drop-check` drops it whatever that answered, and the
+target fails when a secret did not open. The service still drops a check
+database a killed run left, at its start. docs/RESTORE.md puts the key back
+before Pulse starts on a restored database.
+
+Options: (a) the decrypt step in the api image (chosen): no key crosses to the
+dumps' side; the cost is a second container and a database kept between two
+steps; (b) the key in the backup container: one step, but a stolen backup
+container or volume would then hold both; (c) no check at restore: a wrong key is
+found only when an alert fails to send.
+
+When to revisit: as for this ADR, and when the key moves to a key management
+service (ADR 0046).
