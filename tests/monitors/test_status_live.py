@@ -187,3 +187,14 @@ def test_the_live_page_says_since_when_a_monitor_is_not_checked(anon):
         "not checked since",
     ):
         assert words in page
+
+
+def test_the_live_page_says_how_much_of_the_period_was_observed(anon):
+    page = anon.get("/status/live").content.decode()
+
+    # == null, not === null: the release before's api sends no coverage at all
+    assert "monitor.coverage_percent == null ||" in page
+    assert "monitor.coverage_percent >= 100" in page
+    assert (
+        "of the period, ${monitor.hours_without_checks} ${hours} without checks" in page
+    )

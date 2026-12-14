@@ -92,7 +92,7 @@
       const numbers = monitor.p95_latency_ms === null
         ? "No checks yet"
         : `${up} over ${page.window_days} days · p95 ${monitor.p95_latency_ms} ms`;
-      item.append(element("div", "numbers", numbers));
+      item.append(element("div", "numbers", numbers + observed(monitor)));
       for (const incident of monitor.incidents) {
         const ended = !incident.resolved_at ? "ongoing"
           : incident.closed_reason === "monitor_deleted" ? `monitoring removed ${time(incident.resolved_at)}`
@@ -101,6 +101,13 @@
       }
       return item;
     }));
+  }
+
+  function observed(monitor) {
+    // == null: an api of the release before, answering /status during a deploy, sends no coverage.
+    if (monitor.coverage_percent == null || monitor.coverage_percent >= 100) return "";
+    const hours = monitor.hours_without_checks === 1 ? "hour" : "hours";
+    return ` · observed ${monitor.coverage_percent}% of the period, ${monitor.hours_without_checks} ${hours} without checks`;
   }
 
   function unchecking(monitor) {
