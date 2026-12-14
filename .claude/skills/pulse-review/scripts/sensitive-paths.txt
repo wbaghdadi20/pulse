@@ -38,7 +38,6 @@ orgs/throttling.py
 # Outbound requests and what they carry
 core/ssrf.py
 core/outbound.py
-monitors/ssrf.py
 monitors/clients.py
 monitors/checks.py
 monitors/alerting.py

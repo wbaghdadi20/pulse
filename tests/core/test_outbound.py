@@ -1,16 +1,11 @@
 """The one way Pulse requests a URL a customer gave: core.outbound.
 
 `judged_request` is tested on httpx.MockTransport (what is sent, and where); the
-client's connections and cookies against a real socket on loopback, because a
-mocked transport has none. `server` is a throwaway HTTP/1.1 server in a thread
-that counts every connection it accepts, sets a cookie on every response and
-keeps the Cookie header of every request.
+client's connections and cookies against a real socket on loopback (`server`,
+tests/loopback.py), because a mocked transport has none.
 """
 
-import threading
 import time
-from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
@@ -18,46 +13,7 @@ import pytest
 from core import outbound, ssrf
 from tests.conftest import FakeDNS
 
-NO_PRIVATE_HOSTS: tuple[str, ...] = ()
-
-
-class CountingServer(ThreadingHTTPServer):
-    connections = 0
-    cookies: list[str | None]  # one per request; None if it carried no cookie
-
-    @property
-    def url(self) -> str:
-        return f"http://127.0.0.1:{self.server_port}/"
-
-
-class Handler(BaseHTTPRequestHandler):
-    server: CountingServer
-    protocol_version = "HTTP/1.1"  # keeps the connection open if the client wants to
-
-    def setup(self) -> None:
-        self.server.connections += 1
-        super().setup()
-
-    def do_GET(self) -> None:
-        self.server.cookies.append(self.headers["Cookie"])
-        self.send_response(200)
-        self.send_header("Set-Cookie", "session=secret")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    def log_message(self, *args: object) -> None:
-        pass
-
-
-@pytest.fixture
-def server() -> Iterator[CountingServer]:
-    with CountingServer(("127.0.0.1", 0), Handler) as httpd:
-        httpd.cookies = []
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
-        yield httpd
-        httpd.shutdown()
-        thread.join()
+NO_PRIVATE_HOSTS: frozenset[str] = frozenset()
 
 
 class Target:
@@ -73,9 +29,7 @@ class Target:
 
     @property
     def client(self) -> httpx.Client:
-        return httpx.Client(
-            transport=httpx.MockTransport(self.handle), follow_redirects=False
-        )
+        return httpx.Client(transport=httpx.MockTransport(self.handle), trust_env=False)
 
 
 def send(client: httpx.Client, url: str, **kwargs) -> int:
@@ -208,9 +162,55 @@ def test_a_host_in_the_callers_allow_list_is_called(dns):
     dns["catcher"] = ["172.18.0.3"]
     target = Target()
 
-    send(target.client, "http://catcher:8000/x", allowed_private_hosts=["catcher"])
+    send(
+        target.client,
+        "http://catcher:8000/x",
+        allowed_private_hosts=frozenset({"catcher"}),
+    )
 
     assert [request.url.host for request in target.requests] == ["172.18.0.3"]
+
+
+def test_only_the_callers_allow_list_counts(dns, settings):
+    """Checks' PULSE_ALLOWED_PRIVATE_HOSTS never opens a private host to another
+    caller: the guard reads no setting."""
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["catcher"]
+    dns["catcher"] = ["172.18.0.3"]
+    target = Target()
+
+    with pytest.raises(ssrf.BlockedAddress):
+        send(target.client, "http://catcher:8000/x")
+
+    assert target.requests == []
+
+
+def test_a_host_header_in_any_spelling_is_replaced_by_the_name(dns):
+    target = Target()
+
+    send(
+        target.client,
+        "https://example.com/hook",
+        headers={"host": "internal.example", "HOST": "other.example"},
+    )
+
+    (request,) = target.requests
+    assert request.headers.get_list("host") == ["example.com"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"follow_redirects": True, "trust_env": False}, {"trust_env": True}],
+    ids=["follows redirects", "reads proxy variables"],
+)
+def test_a_client_built_another_way_is_refused_before_any_lookup(dns, options):
+    target = Target()
+    client = httpx.Client(transport=httpx.MockTransport(target.handle), **options)
+
+    with pytest.raises(ValueError):
+        send(client, "https://example.com/")
+
+    assert dns.lookups == []
+    assert target.requests == []
 
 
 # --- read_within --------------------------------------------------------------------

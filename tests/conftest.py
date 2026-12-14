@@ -63,6 +63,7 @@ from orgs import services as orgs
 from orgs.models import Membership, Organization
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
 from teams.models import Team, TeamMember, TeamRole
+from tests import loopback
 
 # Property tests: a fast everyday profile, a thorough one for CI.
 # Select with HYPOTHESIS_PROFILE=ci pytest
@@ -807,6 +808,14 @@ def dns(monkeypatch: pytest.MonkeyPatch) -> FakeDNS:
     fake = FakeDNS()
     monkeypatch.setattr(ssrf, "resolve", fake.resolve)
     return fake
+
+
+@pytest.fixture
+def server() -> Iterator[loopback.CountingServer]:
+    """A loopback HTTP server that counts connections and keeps cookies
+    (tests/loopback.py)."""
+    with loopback.counting_server() as httpd:
+        yield httpd
 
 
 @pytest.fixture

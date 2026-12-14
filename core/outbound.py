@@ -6,7 +6,7 @@ the address rule: docs/adr/0015-ssrf-guard.md; the total deadline: docs/adr/0010
 """
 
 import time
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Iterator, Mapping, Set
 from contextlib import contextmanager
 from functools import cache
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -39,7 +39,7 @@ def judged_request(
     method: str,
     url: str,
     *,
-    allowed_private_hosts: Collection[str],
+    allowed_private_hosts: Set[str],
     timeout: float,
     headers: Mapping[str, str] | None = None,
     content: bytes | None = None,
@@ -52,16 +52,24 @@ def judged_request(
     the Host header and, for https, in the TLS handshake, so virtual hosts and
     certificates work as if the name had been used.
 
+    `client` is `client()`, or in tests one built the same way on a fake
+    transport: a client that follows redirects or reads proxy variables is
+    refused with ValueError before anything is looked up.
+
     Raises what ssrf.safe_address raises (BlockedAddress, socket.gaierror,
     httpx.InvalidURL) before anything is sent, and httpx.HTTPError after.
     """
+    if client.follow_redirects or client.trust_env:
+        raise ValueError("an outbound client follows no redirect and reads no proxy")
     address = ssrf.safe_address(url, allowed_private_hosts=allowed_private_hosts)
     target = httpx.URL(url)
+    sent = httpx.Headers(headers)
+    sent["Host"] = target.netloc.decode("ascii")  # replaces any spelling of it
     with client.stream(
         method,
         target.copy_with(host=address),
         timeout=timeout,
-        headers={**(headers or {}), "Host": target.netloc.decode("ascii")},
+        headers=sent,
         content=content,
         extensions={"sni_hostname": target.host},
     ) as response:

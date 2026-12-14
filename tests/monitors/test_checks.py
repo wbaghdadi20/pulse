@@ -29,7 +29,7 @@ def make_monitor(**overrides) -> Monitor:
 
 
 def fake_client(handler) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(handler))
+    return httpx.Client(transport=httpx.MockTransport(handler), trust_env=False)
 
 
 def raising(exc_factory):

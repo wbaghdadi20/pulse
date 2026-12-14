@@ -513,7 +513,8 @@ def test_a_503_back_soon_is_named_service_unavailable_and_back_soon_is_nowhere(
             lambda request: httpx.Response(
                 503, extensions={"reason_phrase": b"Back Soon"}
             )
-        )
+        ),
+        trust_env=False,
     )
     assert target.get("http://target/").reason_phrase == "Back Soon"
     monkeypatch.setattr(outbound, "client", lambda: target)

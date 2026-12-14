@@ -99,7 +99,7 @@ def test_every_address_in_a_private_range_is_forbidden(ip):
 
 def safe_address(url: str) -> str:
     return ssrf.safe_address(
-        url, allowed_private_hosts=settings.PULSE_ALLOWED_PRIVATE_HOSTS
+        url, allowed_private_hosts=frozenset(settings.PULSE_ALLOWED_PRIVATE_HOSTS)
     )
 
 
@@ -300,7 +300,7 @@ class Target:
 
     @property
     def client(self) -> httpx.Client:
-        return httpx.Client(transport=httpx.MockTransport(self.handle))
+        return httpx.Client(transport=httpx.MockTransport(self.handle), trust_env=False)
 
 
 def monitor_for(url: str) -> Monitor:

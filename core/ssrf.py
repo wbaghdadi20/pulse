@@ -8,7 +8,7 @@ Why, and what is left open: docs/adr/0015-ssrf-guard.md
 
 import ipaddress
 import socket
-from collections.abc import Collection
+from collections.abc import Set
 
 import httpx
 
@@ -19,7 +19,7 @@ class BlockedAddress(Exception):
     """The host resolves to an address that Pulse may not call."""
 
 
-def safe_address(url: str, *, allowed_private_hosts: Collection[str]) -> str:
+def safe_address(url: str, *, allowed_private_hosts: Set[str]) -> str:
     """The one address a request to this URL may connect to.
 
     Raises BlockedAddress if any address the host resolves to is forbidden, unless
@@ -56,7 +56,7 @@ def is_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
-def is_allowed_private_host(host: str, allowed_private_hosts: Collection[str]) -> bool:
+def is_allowed_private_host(host: str, allowed_private_hosts: Set[str]) -> bool:
     """Our own targets live on private addresses. Exact names, from configuration only."""
     allowed = {name.lower() for name in allowed_private_hosts}
     return host.lower().rstrip(".") in allowed
