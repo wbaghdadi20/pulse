@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from django.contrib.auth import authenticate
+from django.contrib.auth.hashers import Argon2PasswordHasher
 from django.db import connection
 from django.utils import timezone
 
@@ -94,9 +95,53 @@ def test_two_confirms_with_one_link_set_one_password(racer, monkeypatch):
     assert not PasswordReset.objects.filter(user=racer).exists()
 
 
+def test_a_login_with_the_old_password_racing_a_reset_opens_no_session(
+    racer, monkeypatch
+):
+    """The login checked the old password just before the reset committed: under the
+    person's lock it finds the password changed, and opens nothing."""
+    checked, go = pause_once(monkeypatch, services, "authenticate", after=True)
+    outcomes: list[str] = []
+
+    login = in_thread(lambda: services.login(EMAIL, PASSWORD), outcomes)
+    assert checked.wait(10)
+    reset()
+    go.set()
+    joined(login)
+
+    assert outcomes == ["401"]
+    assert not Session.objects.filter(user=racer, revoked_at__isnull=True).exists()
+
+
 def test_a_login_that_committed_before_the_reset_has_its_session_ended(racer):
     services.login(EMAIL, PASSWORD)
 
     reset()
 
+    assert not Session.objects.filter(user=racer, revoked_at__isnull=True).exists()
+
+
+def test_a_login_upgrading_the_old_hash_racing_a_reset_leaves_the_new_password(
+    racer, monkeypatch
+):
+    """A hash made with older settings is re-hashed by the login that checks it. A
+    reset committing between that check and the re-hash's write keeps its password:
+    the write finds the hash changed, and the login opens nothing."""
+    older = Argon2PasswordHasher()
+    older.time_cost = 1
+    User.objects.filter(pk=racer.pk).update(
+        password=older.encode(PASSWORD, older.salt())
+    )
+    hashed, go = pause_once(monkeypatch, User, "set_password", after=True)
+    outcomes: list[str] = []
+
+    login = in_thread(lambda: services.login(EMAIL, PASSWORD), outcomes)
+    assert hashed.wait(10)
+    reset()
+    go.set()
+    joined(login)
+
+    assert outcomes == ["401"]
+    assert authenticate(email=EMAIL, password=NEW_PASSWORD) is not None
+    assert authenticate(email=EMAIL, password=PASSWORD) is None
     assert not Session.objects.filter(user=racer, revoked_at__isnull=True).exists()
