@@ -345,7 +345,7 @@ PULSE_OK_THRESHOLD = env_int("PULSE_OK_THRESHOLD", default=2)
 PULSE_RAW_CHECK_DAYS = env_int("PULSE_RAW_CHECK_DAYS", default=7)
 
 
-# Checks refuse hosts on private and internal addresses (monitors/ssrf.py). Our own
+# Checks refuse hosts on private and internal addresses (core/ssrf.py). Our own
 # targets are on such addresses, so they are named here. Exact hostnames, and only
 # here: nothing in the API can add one.
 PULSE_ALLOWED_PRIVATE_HOSTS = env_list("PULSE_ALLOWED_PRIVATE_HOSTS", default=[])

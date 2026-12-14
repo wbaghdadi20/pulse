@@ -14,7 +14,8 @@ from django.urls import reverse
 from django.utils import timezone
 
 from accounts.models import User
-from monitors import breakdown, clients, retention, services
+from core import outbound
+from monitors import breakdown, retention, services
 from monitors.models import Check, CheckHour, Monitor
 from orgs.models import Membership
 from teams.models import TeamRole
@@ -515,7 +516,7 @@ def test_a_503_back_soon_is_named_service_unavailable_and_back_soon_is_nowhere(
         )
     )
     assert target.get("http://target/").reason_phrase == "Back Soon"
-    monkeypatch.setattr(clients, "probe_client", lambda: target)
+    monkeypatch.setattr(outbound, "client", lambda: target)
 
     checked = api.post(reverse("monitor-check", args=[monitor.pk]))
     answer = api.get(reverse("monitor-breakdown", args=[monitor.pk]))

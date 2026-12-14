@@ -2,17 +2,19 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+from django.conf import settings
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 from rest_framework.fields import empty
 
+from core import ssrf
 from orgs.policy import MAX_MAINTENANCE
 from orgs.serializers import MemberSerializer
 from teams.serializers import TeamSummarySerializer
 
-from . import breakdown, ssrf, thresholds
+from . import breakdown, thresholds
 from .models import (
     EXPECTABLE_CODES,
     MAX_EXPECTED_CODES,
@@ -287,7 +289,9 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         each check resolves it again before connecting.
         """
         try:
-            ssrf.safe_address(value)
+            ssrf.safe_address(
+                value, allowed_private_hosts=settings.PULSE_ALLOWED_PRIVATE_HOSTS
+            )
         except ssrf.BlockedAddress:
             raise serializers.ValidationError(
                 "This host is on a private or internal address, which Pulse does not check."

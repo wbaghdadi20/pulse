@@ -3,8 +3,10 @@ import socket
 import time
 
 import httpx
+from django.conf import settings
 
-from . import clients, ssrf
+from core import outbound, ssrf
+
 from .models import Monitor
 from .verdict import Observation
 
@@ -15,18 +17,29 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
 
     A failing target is a normal result for a monitor, so this never raises.
 
-    `client` defaults to this process's probe client (see clients.py). Tests pass
-    one built on httpx.MockTransport instead of the network.
+    `client` defaults to this process's outbound client (core/outbound.py). Tests
+    pass one built on httpx.MockTransport instead of the network.
     """
     if client is None:
-        client = clients.probe_client()
+        client = outbound.client()
     started = time.perf_counter()
+    headers = {}
+    if monitor.assertions:
+        # django-health-check and friends only return JSON when asked for it.
+        headers["Accept"] = "application/json"
     try:
-        # On every check, not only when the monitor was created: DNS can change.
-        address = ssrf.safe_address(monitor.url)
-        status_code, body = _fetch(
-            client, monitor, address, started + monitor.timeout_s
-        )
+        # The address is judged on every check, not only when the monitor was
+        # created: DNS can change.
+        with outbound.judged_request(
+            client,
+            monitor.method,
+            monitor.url,
+            allowed_private_hosts=settings.PULSE_ALLOWED_PRIVATE_HOSTS,
+            timeout=monitor.timeout_s,
+            headers=headers,
+        ) as response:
+            status_code = response.status_code
+            body = outbound.read_within(response, started + monitor.timeout_s)
     except ssrf.BlockedAddress:
         return _failed(started, "blocked")
     except socket.gaierror:
@@ -43,43 +56,6 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
             _assertions_hold(body, monitor.assertions) if monitor.assertions else None
         ),
     )
-
-
-def _fetch(
-    client: httpx.Client, monitor: Monitor, address: str, deadline: float
-) -> tuple[int, bytes]:
-    """Send the request to `address` and read the whole answer: (status code, body).
-
-    The connection goes to the address that was judged safe, not to the name: httpx
-    would look the name up again, and that answer has not been judged. The name
-    still travels in the Host header and, for https, in the TLS handshake, so
-    virtual hosts and certificates work as if the name had been used.
-
-    httpx's timeout limits each wait for the next bytes, not the request as a whole,
-    so a target that keeps sending a little never trips it. The deadline does:
-    past it, the check stops reading and counts as a timeout.
-    """
-    target = httpx.URL(monitor.url)
-    headers = {"Host": target.netloc.decode("ascii")}
-    if monitor.assertions:
-        # django-health-check and friends only return JSON when asked for it.
-        headers["Accept"] = "application/json"
-    with client.stream(
-        monitor.method,
-        target.copy_with(host=address),
-        timeout=monitor.timeout_s,
-        headers=headers,
-        extensions={"sni_hostname": target.host},
-    ) as response:
-        chunks = []
-        for chunk in response.iter_bytes():
-            chunks.append(chunk)
-            if time.perf_counter() > deadline:
-                raise httpx.ReadTimeout(
-                    "the response took longer than timeout_s in total",
-                    request=response.request,
-                )
-        return response.status_code, b"".join(chunks)
 
 
 def _assertions_hold(body: bytes, assertions: dict[str, str]) -> bool:

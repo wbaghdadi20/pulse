@@ -1,4 +1,4 @@
-"""The two shared httpx clients, against a real socket on loopback.
+"""The webhook client, against a real socket on loopback.
 
 What matters here is how many TCP connections each client opens, and a mocked
 transport has no connections to count. `server` is a throwaway HTTP/1.1 server in
@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from core import outbound
 from monitors import clients
 
 
@@ -55,30 +56,8 @@ def server() -> Iterator[CountingServer]:
 
 
 def test_each_client_is_built_once_per_process():
-    assert clients.probe_client() is clients.probe_client()
     assert clients.webhook_client() is clients.webhook_client()
-    assert clients.probe_client() is not clients.webhook_client()
-
-
-def test_the_probe_client_opens_a_new_connection_for_every_check(server):
-    for _ in range(3):
-        clients.probe_client().get(server.url)
-
-    assert server.connections == 3
-
-
-def test_the_probe_client_never_stores_or_sends_a_cookie(server):
-    """Checks connect by IP: to a cookie jar, two sites on one address are one site."""
-    clients.probe_client.cache_clear()
-    try:
-        client = clients.probe_client()
-        for site in ("acme.example", "globex.example"):
-            client.get(server.url, headers={"Host": site})
-    finally:
-        clients.probe_client.cache_clear()
-
-    assert server.cookies == [None, None]
-    assert list(client.cookies.jar) == []
+    assert outbound.client() is not clients.webhook_client()
 
 
 def test_the_webhook_client_reuses_its_connection(server):

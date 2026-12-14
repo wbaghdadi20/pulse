@@ -52,9 +52,9 @@ from accounts import services as accounts
 from accounts.models import User
 from apikeys import keys
 from apikeys.models import ApiKey
-from core import throttling
+from core import ssrf, throttling
 from core.ratelimit import fixed_window
-from monitors import clients, ssrf
+from monitors import clients
 from monitors.models import Monitor
 from monitors.verdict import Observation
 from orgs import lookup, middleware, releases, schemas, template
