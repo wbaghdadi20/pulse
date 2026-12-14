@@ -10,8 +10,9 @@ from orgs.models import OperatorEvent
 
 class Command(BaseCommand):
     help = (
-        "The operator log, oldest first: organizations created, recovery proofs "
-        "issued and ended, every session ended, organizations restored."
+        "The operator log, oldest first: organizations created and dropped, owner "
+        "invitations issued, recovery proofs issued and ended, every session ended, "
+        "organizations restored."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
