@@ -161,3 +161,13 @@ own pull request).
   must follow.
 - **An unhealthy container that stays up becomes a real incident**: then restarts on health belong to the
   orchestrator, not to an autoheal container here.
+
+## Amended 2026-12-14: the proxy and the production overlay ([ADR 0053](0053-deployment-artefact.md))
+
+§4's two deferred items are built. `compose.release.yaml` takes `api` and `worker` off `pulse-targets` on a release
+host and put `api` on `pulse_edge` beside the proxy, so nothing but a proxy on `pulse_edge` reaches `api:8000`
+from outside Pulse there (a proxy in a container joins `pulse_edge`, not `pulse_default` as §4 said); it also sets memory limits and the
+worker's concurrency. A TLS proxy is shipped, Caddy in profile `proxy`, off unless `.env` turns it on, with
+`deploy/Caddyfile`; a proxy of the operator's own stays possible and README "Behind a TLS proxy" still says what it
+must do. "When to revisit: where Pulse runs is decided" is ADR 0053's: Pulse does not decide it, and D1 there says
+what changes on each platform.

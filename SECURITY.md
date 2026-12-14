@@ -1136,8 +1136,14 @@ What runs in Pulse and builds it is pinned, watched and scanned
 - **Scanned.** The runtime image and the backup image (which holds every dump
   and the database login) are scanned with Grype; a High or Critical with a fix
   fails. The backup image installs Debian's security updates at build time, as
-  the official Postgres image lags them.
-- **Shipped as tested.** A release builds `pulse` and `pulse-backup` once, runs
+  the official Postgres image lags them. Every Monday, `released-images` runs the
+  same scan on what production runs: the newest release's two images, and the
+  postgres, redis and caddy digests of `compose.yaml` (ADR 0053, D8). It is off
+  the merge and release paths: a red run asks for a digest pull request or a PATCH
+  release (DEBUGGING.md, _When a supply-chain check fails_).
+- **Shipped as tested.** A release builds `pulse` and `pulse-backup` once (from
+  this release on, the `version` job refuses a tag on a commit `main` does not
+  contain; see _What is still open_ for what that does not stop), runs
   CI and the scans on those digests, and only then tags them; a host runs both
   from the registry and builds nothing. The release notes list the digests, and
   `make deployed` prints what the host runs, to compare
@@ -1161,6 +1167,11 @@ values. D9 adds more of the same kind: CI's throwaway values and test strings.
 One real-looking value is in the history: the `django-insecure-...` key that
 `startproject` generates, committed and replaced by `DJANGO_SECRET_KEY` on the
 first day. It is not in use.
+
+On a production host `.env` holds every secret: it is the deploy account's, mode
+600, and `make deploy-check` refuses any other mode before it runs Docker
+(`chmod 600 .env`). A copy of its secrets lives in the operator's password manager,
+off the host (docs/DEPLOY.md, _First deployment_).
 
 ### In the audit log
 
@@ -1417,7 +1428,9 @@ A restore must not hand an organization's data or access to someone else
 
 | Limit | Effect |
 | ----- | ------ |
-| A release's digests are compared with its notes by hand | a tag overwritten in the registry by someone with package write is caught only when the host runs `make deployed` and compares with the notes' _Images_ (README, _Running one_, step 5); nothing on the host refuses it. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
+| A release tag on a commit outside `main` is refused only by the tagged commit's own workflow | GitHub runs a tag's `release.yml` from the tagged commit, so `version`'s check catches a mistaken tag on a commit that carries it, not a tag on an older commit without it, a branch that removes it, or a commit merged and later reverted. Anyone with write access can publish. What holds is the release procedure and who may push tags; a GitHub tag ruleset limiting who may create `v*` tags would narrow that further ([ADR 0053](docs/adr/0053-deployment-artefact.md), D2) |
+| The shipped proxy sees each client's address over IPv4 only | Docker hands an IPv6 connection to a published port through its userland proxy, so Caddy would see Docker's gateway and every IPv6 client would share one rate limit. The proxy publishes on IPv4 only and the host name gets no AAAA record. That a remote IPv4 client keeps its address is Docker's documented NAT behaviour, not tried on a real host; docs/DEPLOY.md, _The proxy check_, step 4 checks it ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
+| A release's digests are compared with its notes by hand | a tag overwritten in the registry by someone with package write is caught only when the host runs `make deployed` and compares with the notes' _Images_ (docs/DEPLOY.md, _Running one_, step 6); nothing on the host refuses it. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). A password reset by email does not help: the new password meets the same count. There is no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
@@ -1465,7 +1478,7 @@ A restore must not hand an organization's data or access to someone else
 | Wrong API keys are counted per address | a runner that shares its address with someone sending bad keys gets 429 on its own keys for as long as that goes on; an attacker with many addresses gets 10 lookups a minute from each |
 | A restore brings back API keys revoked since the dump | until they are revoked again; docs/RESTORE.md says how |
 | The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
-| HTTPS is the proxy's job | with `PULSE_HTTPS` on, Pulse believes `X-Forwarded-Proto`, and with `PULSE_NUM_PROXIES` above 0, `X-Forwarded-For`, from whoever reaches the api. Only the proxy should: the api is published on the host's loopback (`127.0.0.1:8100`). A different publish, any container on `pulse_default` or `pulse-targets` other than the proxy and Pulse's own, or a machine on the host's network segment while Docker Engine is older than 28.3.3 (before 28.0.0 by design; 28.2.0 to 28.3.2 after a firewalld reload, CVE-2025-54388) can claim HTTPS and any client address, and so escape the rate limits per address. The README, _Behind a TLS proxy_, gives the engine floor and a firewall rule for older engines ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)) |
+| HTTPS is the proxy's job | with `PULSE_HTTPS` on, Pulse believes `X-Forwarded-Proto`, and with `PULSE_NUM_PROXIES` above 0, `X-Forwarded-For`, from whoever reaches the api. Only the proxy should: the api is published on the host's loopback (`127.0.0.1:8100`). A different publish, any container on `pulse_edge` other than the proxy, any container outside Pulse's own on `pulse_default` (or, in development, `pulse-targets`), or a machine on the host's network segment while Docker Engine is older than 28.3.3 (before 28.0.0 by design; 28.2.0 to 28.3.2 after a firewalld reload, CVE-2025-54388) can claim HTTPS and any client address, and so escape the rate limits per address. The README, _Behind a TLS proxy_, gives the engine floor and a firewall rule for older engines ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)). On a release host api and worker are off `pulse-targets`. The shipped proxy (Caddy, optional) replaces a client's own `X-Forwarded-For` and `X-Forwarded-Proto`, which CI's `compose` job proves through the login limit; put behind a load balancer it would make every client look like the load balancer, so it stays off there ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | HSTS without `includeSubDomains` or `preload` | a first visit over plain HTTP to another subdomain is not covered, and Pulse is not on browsers' preload list. Both wait for Pulse's own host name ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md), _When to revisit_) |
 | Redis keeps its queue on disk | the `redisdata` volume holds queued and retrying tasks (ids, not data), the locks and the cache, which holds public status pages; whoever reads the host's volumes reads them, as `pgdata` is read |
 | Dumps are not encrypted by Pulse | whoever reads the `backups` volume, or the copy kept elsewhere, reads every organization's data and password hashes; encryption at rest is the storage's job |
@@ -1473,7 +1486,7 @@ A restore must not hand an organization's data or access to someone else
 | A dump is accepted by its name, `<POSTGRES_DB>-<time>.dump` | a dump of another stack with the same `POSTGRES_DB` brought in with `make backup-import` would be restored, with that stack's data and accounts; `make restore-check` names its organizations first (ADR 0029, amended 2026-12-01) |
 | The release's SBOM and provenance are not signed | they say what is in the image and how it was built, but anyone who can push to the package can replace them with the image; signing comes with the registry move or acksession's requirements ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
 | Only fixable High and Critical fail the image scan | a High with no fix yet, and everything Medium and below, ships; Dependabot's digest PRs bring fixes when the base image has them, a week after the new digest (sooner by hand) |
-| Some images are not scanned | the catcher, flaky and shop images (local targets), the upstream Postgres and Redis images compose runs, and Mailpit (in the `demo` profile only, never on a production host): on 2026-12-10 `postgres:16` had 35 High vulnerabilities fixed in Debian. Production Postgres and Redis are decided with the deployment artefact |
+| Some images are not scanned, and upstream ones only weekly | the catcher, flaky and shop images (local targets) and Mailpit (in the `demo` profile only, never on a production host) are never scanned. The upstream Postgres, Redis and Caddy images a production host runs are scanned every Monday, not on each change, and can carry fixable Highs Pulse cannot fix (on 2026-12-10 `postgres:16` had 35): the run is red until upstream ships a fix, and only whoever watches the repository's Actions sees it ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | CI's service containers and the pre-commit hooks are pinned by tag | Dependabot does not update a workflow's service images; they run for one CI run. The hooks run on developers' machines |
 | The scanner itself is fetched by tag | `anchore/scan-action` is pinned by commit, but downloads Grype v0.122.1 from GitHub when it runs; a tampered release could pass an image falsely. It runs with a read-only token and no secret, never in the publishing job ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
 | Dependabot alerts and GitHub's refusal of unpinned actions are off | they are repository settings, the owner's; the tests and the weekly run hold the same rules without them |

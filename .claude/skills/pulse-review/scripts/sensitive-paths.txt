@@ -78,6 +78,14 @@ requirements*.txt
 Dockerfile
 */Dockerfile
 compose*.yaml
+# The shipped TLS proxy: which forwarded headers Pulse ends up believing
+deploy/
+# The operator's procedure (secrets, the registry token) and the guards of the
+# proxy, the networks, the loopback publish and .env's mode
+docs/DEPLOY.md
+tests/test_project_files.py
+tests/test_makefile_deploy_check.py
+tests/test_released_tag.py
 gunicorn.conf.py
 .env*.example
 .dockerignore

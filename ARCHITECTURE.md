@@ -234,9 +234,10 @@ foreign key ([ADR 0034](docs/adr/0034-teams.md)).
 
 ### Deployment: every service, and who talks to whom
 
-Twelve services in two Compose projects. `flaky`, `catcher` and `mailpit` are
+Thirteen services in two Compose projects. `flaky`, `catcher` and `mailpit` are
 services of the `pulse` project for convenience, in its Compose profile `demo`, which development
-starts and a production host never has; Pulse treats them as outsiders. `shop` is a
+starts and a production host never has; Pulse treats them as outsiders. `proxy`, the
+optional TLS proxy, is in profile `proxy`, which only a production host may turn on. `shop` is a
 separate project, like a service another team operates.
 
 ```mermaid
@@ -251,6 +252,7 @@ flowchart LR
         catcher["<b>catcher</b><br/>host port 8400, profile demo"]
         mailpit["<b>mailpit</b><br/>host port 127.0.0.1:8025, profile demo"]
         backup["<b>backup</b>"]
+        proxy["<b>proxy</b> (Caddy)<br/>host ports 80 and 443 (IPv4), profile proxy,<br/>network pulse_edge with api only"]
     end
 
     subgraph shopproj ["Compose project: shop (network shop_default)"]
@@ -269,6 +271,7 @@ flowchart LR
     worker -- "signed alerts" --> catcher
     worker -- "mail, SMTP on 1025" --> mailpit
     backup -- "dumps, restores" --> postgres
+    proxy -- "HTTPS ended, forwarded<br/>with X-Forwarded-*" --> api
     api -. "check now" .-> shop
     worker -. "scheduled checks" .-> shop
     shop -- "catalogue, /ht/" --> shopdb
@@ -286,7 +289,8 @@ points at `shop-db` or `shop-redis`.
 | Network         | Members                                                   | Purpose                                 |
 | --------------- | --------------------------------------------------------- | --------------------------------------- |
 | `pulse_default` | api, worker, beat, redis, postgres, flaky, catcher, mailpit, backup | Pulse's own traffic             |
-| `pulse-targets` | api, worker, shop                                         | the only path from Pulse to shop        |
+| `pulse_edge`    | proxy, and api on a release host                          | the proxy to the api, nothing else      |
+| `pulse-targets` | api, worker, shop (development only)                      | the only path from Pulse to shop        |
 | `shop_default`  | shop, shop-db, shop-redis                                 | shop's private dependencies             |
 
 `pulse-targets` is created by hand (`docker network create pulse-targets`) and
@@ -303,6 +307,17 @@ with an append-only file, so a crash loses at most about a second of it. On a
 production host a TLS proxy reaches `api` on the host's loopback (README _Behind a TLS
 proxy_), and mail goes to the operator's relay, outside both projects, instead of
 `mailpit` (README _Sending mail_).
+
+A release host runs `compose.yaml` with `compose.release.yaml` on top
+([ADR 0053](docs/adr/0053-deployment-artefact.md), [docs/DEPLOY.md](docs/DEPLOY.md)): the
+images come from the registry, nothing of Pulse's is built; api, worker, beat, redis,
+backup and the proxy each have a memory limit (Postgres none); the worker runs a fixed
+number of checks at once; api and worker leave `pulse-targets`, and api joins `pulse_edge`,
+the proxy's network, so on that host no container outside Pulse's own reaches `api:8000` and
+the proxy reaches nothing but the api. The proxy, Caddy (`proxy` profile, off unless `.env`
+turns it on), answers 80 and 443 on the host's IPv4 addresses, ends TLS for
+`PULSE_DOMAIN`, and forwards to `api:8000` with its own `X-Forwarded-*`. A host with a
+proxy or load balancer of its own leaves it off.
 
 ### Build and release
 
@@ -2187,7 +2202,7 @@ table after them lists every record.
 | [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, parts 1 to 3 built: a deleted monitor is hidden by the default manager, never due again (`NEVER_DUE`, for the previous release too), and kept with its history until `purge_after` (`PULSE_GRACE_DAYS`, stored at deletion); its name is free (partial unique index); its open incidents close as `monitor_deleted`, a pending `opened` alert with no attempt is `skipped`, and an `opened` with an attempt gets one `incident.closed`; a team's deleted monitors move to organization level when it is deleted; `POST /monitors/<id>/restore/` (whoever may delete it, before `purge_after`, 409 if its name was taken) and `GET /monitors/deleted/`, the incidents it closed staying closed. How an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted, built: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`; sign-up without an invitation closed by default (`PULSE_SIGNUP`, `open` the operator's choice), 403 `signup_closed` |
 | [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset: a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
-| [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built in part: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); `pulse-backup` published beside `pulse` and run by `compose.release.yaml`; digests in the release notes, compared on the host with `make deployed`; one Compose host as the reference platform. Proposed: the production overlay, the TLS proxy, the weekly scan of released images and `docs/DEPLOY.md` |
+| [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); a tag on a commit `main` lacks refused by the release's own check (a guard against mistakes, not writers); `pulse-backup` published beside `pulse`; digests in the release notes, compared on the host with `make deployed`; what Pulse ships and tests is Compose on one Linux host with the release images, the platform being the operator's; `compose.release.yaml` as the production overlay (memory limits, worker concurrency, api and worker off `pulse-targets`); Caddy as an optional TLS proxy, off by default, on a network of its own with the api, IPv4 only; `.env` mode 600; a weekly scan of what production runs; `docs/DEPLOY.md`. The timed drill is a step at handover |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2244,6 +2259,11 @@ request.
 | A failed `migrate_all` is seen in its output, its ERROR line and `make releases` only | `/ready` does not change, and nothing pages | not scheduled here: metrics and paging are a separate piece of work, ADR 0041 |
 | A deprecated response field cannot be measured | Pulse cannot tell whether a client reads a field; its removal rests on the notice alone | accepted: ADR 0041 |
 | The release drill exercises what its smoke calls | a route or task it does not call could still break under the previous release | accepted: ADR 0041; the smoke grows when the floor release moves |
+| Postgres has no memory limit; the other containers are killed at theirs | a worker killed at its limit loses its running check and can leave an alert `pending`; Redis loses about a second of queue | accepted: ADR 0053; the defaults are twice a measured peak, `PULSE_*_MEMORY` raises them |
+| The shipped proxy serves IPv4 clients only | an IPv6 client would reach it as Docker's gateway, sharing one rate limit with every other; the proxy publishes on IPv4 and the host name gets no AAAA record | until IPv6 clients are needed: `enable_ipv6` on `pulse_edge` (ADR 0053) |
+| A release tag outside `main` is refused only by the tagged commit's own workflow | it catches a mistaken tag, not a writer or an older commit without the check | accepted: ADR 0053; the release procedure and write access hold |
+| Nobody has deployed Pulse from `docs/DEPLOY.md` alone on a fresh host | a gap in the document shows only then | at handover, on acksession's staging host (`docs/DEPLOY.md`, _To do at handover_) |
+| Upstream postgres, redis and caddy can carry fixable Highs Pulse cannot fix | the weekly `released-images` run is red until upstream ships a fix | accepted: ADR 0053; a digest pull request then |
 | A release's digests are compared with the notes by hand | a tag swapped in the registry is caught only when the host runs `make deployed` and compares | accepted: ADR 0053 |
 | Untagged candidates of failed releases stay in the registry | they take space until deleted by hand | past about 20: a pruning job (ADR 0053) |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |

@@ -197,4 +197,8 @@ something signs with the key; a test fails the day something does.
 
 The release publishes `pulse-backup` beside `pulse`, with the same SBOM and provenance, from the bytes CI's
 `backup` job scanned. A release host no longer builds `backup/` and its `apt-get upgrade` at deploy time.
-Scanning what production runs (released images, upstream postgres and redis) is ADR 0053's D8.
+Scanning what production runs is ADR 0053's D8: every week, `ci.yml`'s `released-images` runs the same Grype gate on
+the newest release's `pulse` and `pulse-backup` and on the postgres, redis and caddy digests in `compose.yaml`, off
+the merge and release paths. The two known limits above on upstream images and on released images ageing now have
+that weekly signal; the fixes stay a digest pull request or a PATCH release. The caddy image is pinned by digest like
+the others, and Dependabot's `docker-compose` entry watches it.
