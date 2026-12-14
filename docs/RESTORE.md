@@ -426,6 +426,29 @@ dump.
    Undo: none, and none needed: the key had been revoked before the restore; a
    key revoked by mistake is replaced with a new one.
 
+## To do at handover
+
+- **The timed drill on the operator's own machine and storage.** Once the
+  operator has chosen where the off-site copies go (README, _The off-site copy_),
+  follow _After a lost host_, then A and B, on a fresh machine with no Pulse on
+  it, timing each step, with a production-sized dump and that storage. While
+  production runs, that machine is a rehearsal: H1 sets
+  `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true` with a login that cannot change the copies
+  where the storage has one, A3 to A6 are the proof, and Pulse starts there only
+  after step 4's `sed` command and `make check-secrets` showing `ok 0`, without
+  `make resend-owner-invite` or any message to the people in the dump. Check that
+  alerts fail and none is sent: in A9 the worker logs `alert <id> failed after
+  <n> attempts` for each, never `alert <id> sent`, and production's alert receiver
+  gets nothing from that machine. Check that no proxy runs there: on the host, in
+  the repository's folder, `docker compose -f compose.yaml -f compose.release.yaml
+  ps` (the running containers of the release's stack) lists no `proxy`. Write the
+  times
+  under _Done once_ and in ADR 0052's _Measured restore time_, and compare the
+  total with the RTO the operator sets (4 hours proposed).
+- **Check the storage's protection with its own tools**: that the server's login
+  cannot delete a version on S3-compatible storage with Object Lock, or anything
+  on an append-only rest-server. On an SSH server it can: say so in the notes.
+
 ## Done once
 
 The date and the results of the last restore of each kind, by following this
@@ -452,6 +475,86 @@ one by one:
 
 The full restore (A) with destinations created through the API is done again once
 the endpoints are in, and recorded here.
+
+### 2026-12-14: after a lost host, a rehearsal from the off-site copy, then A and B
+
+At commit 2d6c0c8 of `feat/offsite-backups`: the code of this release, with the
+steps as they then were (H2's and step 4's wording was corrected afterwards from
+what this run printed, and step 4 later gained `PULSE_WEBHOOK_URL` and
+`COMPOSE_PROFILES`), with Docker
+29.9.2 and Compose 5.6.1, on a Compose project of its own on the development
+machine: `name:` and every published port overridden in an extra file, and the
+targets run as
+`make DEV="docker compose --profile demo -f compose.yaml -f <its override>" SHOP=: <target>`.
+The override joined `backup` to a network with a `restic/rest-server` (0.15.0,
+`--append-only`, no login), so the address was `rest:http://<its name>:8000/drill2/`,
+with `PULSE_BACKUP_OFFSITE_KEEP_DAYS=0`, and gave `backup` a release host's memory
+limit, 128 MiB. Images were already built, so no step includes a build. Data:
+`seed_demo` (`acme`, `globex`, 6 accounts) and one webhook destination in `acme`,
+its URL and secret sealed with the stack's key; dump
+`pulse-20261214T235518Z.dump`, 436 kB. These times are on test data: they prove
+the steps, not the RTO (_To do at handover_).
+
+- Production, before: `make backup-offsite-init` (4.3 s), `make up` (34.3 s, healthy
+  at once), `make seed`, `make check-secrets` (`total: ok 1, failing 0`),
+  `make backup` made and copied the dump (4.7 s; the upload 0.8 s). `backup`'s
+  memory peaked at 56 MiB of its 128 MiB.
+- The host was lost: `make down`, and the `pgdata`, `backups` and `redisdata`
+  volumes deleted.
+- H1 as a rehearsal machine: `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true` added to
+  `.env.backup`. H2 (1.3 s): the first line `backup.py` printed, after Compose's
+  lines, was `off-site fetch only: ...`, then the two copies. H3 `FILE=latest`
+  fetched the newer (1.7 s).
+- A3 to A6, the rehearsal's proof: A3 listed it (6.0 s, Postgres starting); A4 gave
+  50 tables, all differing with `-` on the empty side, and `total: ok 1, failing
+  0`: production's key opened the dump's secret (10.5 s); A5 said `Restored: pulse
+  is pulse-20261214T235518Z.dump now` (2.5 s); A6 emptied 0 keys in each database
+  (2.4 s). About 24 s of commands from H2.
+- Step 4's `sed` command as it then was, copied from this file, replaced its six
+  lines of `.env` and nothing else (it did not yet move `PULSE_WEBHOOK_URL`: see
+  the second run below); `make check-secrets` then printed `total: ok 0, failing 1` and
+  failed with `CommandError: 1 secrets open with no configured key` (2.2 s).
+- A7 to A10 on that `.env`: `make up` (15.7 s), `make end-sessions` (`Sessions
+  ended: 0`, 1.0 s); A8 listed Acme's two public monitors; the worker ran checks,
+  mailpit received no message (catcher, the alert receiver, was not read in this
+  run), and `make backups-offsite` still listed the same
+  two copies: `backup` came back healthy, fetch-only, and uploaded nothing. A10
+  dropped `pulse_before_restore` (1.7 s). About 20 s of commands.
+- B, from a copy that was off-site only: Acme's schema `org_2` dropped on the
+  rehearsal's database (`/t/acme/status` answered 500) and the local dump
+  removed. B0 fetched it (1.9 s); B1 listed it (1.4 s); B2 named `org_2  acme
+  (<public id>)`, 12 of 50 tables differing, then its secrets step failed as step 4
+  says (6.1 s); B3 printed the plan, no conflict (1.9 s); B4 applied it, `added to
+  the shared tables: 0 organizations, 0 memberships, 0 accounts` (2.0 s); B5 had
+  nothing to apply (1.2 s); B6 listed Acme's two monitors again. About 15 s of
+  commands.
+- Afterwards `make backups-offsite` still listed two copies: nothing the rehearsal
+  did reached the repository.
+- A second run, step 4 to A9, after `PULSE_WEBHOOK_URL` joined step 4: at commit
+  a939975 of `feat/offsite-backups` (the same code; step 4 as its working tree then
+  had it, before `COMPOSE_PROFILES` joined), with the same project and server (dump
+  `pulse-20261215T001643Z.dump`, no destinations). As production, before the host
+  was lost, an incident's alert reached catcher, which stands for production's
+  receiver (`.env.example` points `PULSE_WEBHOOK_URL` there): 1 alert in its inbox.
+  Then H1 to A6 as above; step 4's `sed` command, copied from this file, replaced
+  its seven lines and nothing else (`PULSE_WEBHOOK_URL=http://127.0.0.1:9/rehearsal`,
+  `PULSE_EMAIL_HOST=` among them); `make check-secrets` gave `total: ok 0,
+  failing 0` and passed, the dump holding no secret; A7 `make up` (15.6 s). In A9
+  the worker logged `alert 1000002 attempt 1 failed (ConnectError('[Errno 111]
+  Connection refused'))` up to attempt 4, then `alert 1000002 failed after 5
+  attempts`, and no `alert <id> sent` line. catcher's inbox held 0 alerts and
+  mailpit 0 messages: nothing reached a receiver.
+- Step 4's `COMPOSE_PROFILES` line, added after both runs, was tried on a copy of
+  `.env.production.example` with `COMPOSE_PROFILES=proxy` uncommented: before it,
+  `docker compose -f compose.yaml -f compose.release.yaml config --services`
+  listed `proxy` among the services; after step 4's `sed` command, copied from this
+  file, it did not, and the command had changed its eight lines and nothing else.
+- Setting up, from an earlier run the same day: `make up` before `make
+  backup-offsite-init` left `backup` unhealthy with `no repository at the
+  configured address: make backup-offsite-init`, as README's order (init, then
+  `make up`) implies; after the init, `make up` did not recreate `backup` (its
+  settings had not changed), so the failure stayed until its next try, and
+  `make down`, `make up` cleared it at once.
 
 ### 2026-12-02: A and B, as on a host running a release
 

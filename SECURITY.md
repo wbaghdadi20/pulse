@@ -1441,7 +1441,8 @@ stolen storage key read nothing.
   object-locked in compliance mode for the days kept plus a week; never delete a
   version, bypass a lock or change the bucket. An SSH server's account can delete
   and overwrite: only that machine's own snapshots protect the copies from whoever
-  holds the Pulse host. The drill checks the rights of the storage in use.
+  holds the Pulse host. The rights of the storage in use are checked at handover
+  (docs/RESTORE.md, _To do at handover_); not yet.
 - **Threats.** A stolen storage login: ciphertext only. Under S3 it can hide
   objects behind delete markers, and, since it may `PutObject`, write new current
   versions over the repository's own files (`config`, `keys/`, the index): restic
@@ -1600,7 +1601,7 @@ A restore must not hand an organization's data or access to someone else
 | HSTS without `includeSubDomains` or `preload` | a first visit over plain HTTP to another subdomain is not covered, and Pulse is not on browsers' preload list. Both wait for Pulse's own host name ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md), _When to revisit_) |
 | Redis keeps its queue on disk | the `redisdata` volume holds queued and retrying tasks (ids, not data), the locks and the cache, which holds public status pages; whoever reads the host's volumes reads them, as `pgdata` is read |
 | Dumps are not encrypted on the server | whoever reads the `backups` volume, or a copy made by hand with `make backup-export`, reads every organization's data and password hashes; the off-site copies are encrypted, but the server holds their password ([ADR 0052](docs/adr/0052-offsite-backups.md)) |
-| The off-site copies' immutability is the storage's | Pulse cannot see how the storage the operator chose is set up: versioning and Object Lock on a bucket, `--append-only` on a rest-server; an SSH server's account can delete. The drill checks the storage in use. Objects hidden behind delete markers are recovered by hand with the provider's tools |
+| The off-site copies' immutability is the storage's | Pulse cannot see how the storage the operator chose is set up: versioning and Object Lock on a bucket, `--append-only` on a rest-server; an SSH server's account can delete. Checking the storage in use is a handover task (docs/RESTORE.md, _To do at handover_), not done yet. Objects hidden behind delete markers are recovered by hand with the provider's tools |
 | Until ticket 39, only Docker's health shows an off-site failure | nobody is paged when copies fail or go stale; an unreachable storage shows about 18 minutes late (restic retries for 15 minutes, and 0.20 has no option to shorten it) |
 | A snapshot dated in the future moves retention's reference | `--keep-within` counts from the newest copy: a skewed clock, or whoever holds the server (and so the password), can make good copies be forgotten early |
 | A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed: up to one interval longer, since the newest dump at least that old is kept |

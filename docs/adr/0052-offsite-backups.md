@@ -5,7 +5,9 @@
   in another place the server cannot erase, kept 35 days, an alert when it fails or
   goes stale, a timed restore on a fresh machine, RPO and RTO proposals) were
   accepted by the owner with the phase 2 plan on 2026-12-10; the engineering
-  choices below are this ADR's. The timed drill on a fresh machine is PR 2.
+  choices below are this ADR's. The restore steps were tried on test data on
+  2026-12-14; the timed drill on the operator's machine and storage is a
+  handover task (docs/RESTORE.md, _To do at handover_).
 - Builds on: [ADR 0029](0029-backups.md) (the dumps, their volume and the
   restores), [ADR 0042](0042-production-defaults-on-one-compose-host.md) (one
   compose host), [ADR 0043](0043-supply-chain-checks.md) (pinned images and
@@ -219,8 +221,16 @@ and `unlock` with the same settings (DEBUGGING.md).
   `.env.production.example`); the data at risk is the age of the newest dump whose
   off-site copy was uploaded and checked, not the interval.
 - **RTO: 4 hours**, from a fresh machine with Docker to Pulse answering.
-- **Measured restore time: not yet measured.** The drill (PR 2) times the whole
-  restore and one organization's on a fresh machine.
+- **Measured restore time, on test data only (2026-12-14).** Following
+  docs/RESTORE.md as a rehearsal machine, from an append-only rest-server on the
+  same machine, with a 436 kB dump of three organizations and the images already
+  built: from `make backups-offsite` to A6, the rehearsal's proof, 24 seconds of
+  commands; A7 to `make restore-done` after step 4's key swap, 20 more; one
+  organization from `make backup-offsite-fetch` to `make migrate`, 15 seconds
+  (RESTORE.md, _Done once_). That proves the steps, not the RTO: a real
+  restore adds the machine, Docker, the checkout and image builds, the download of
+  a production-sized dump over the real link, and the people. The timed drill on
+  the operator's machine and storage is in RESTORE.md, _To do at handover_.
 
 ## Consequences
 
