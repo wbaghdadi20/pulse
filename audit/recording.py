@@ -19,6 +19,7 @@ from .models import AuditEvent
 
 if TYPE_CHECKING:
     from monitors.models import Monitor
+    from notifications.models import Destination
     from orgs.models import Invite
 
 
@@ -59,6 +60,10 @@ class Target:
     @classmethod
     def api_key(cls, key: ApiKey) -> Target:
         return cls("api_key", key.pk, key.team_id)
+
+    @classmethod
+    def destination(cls, destination: Destination) -> Target:
+        return cls("destination", destination.pk)
 
     @classmethod
     def organization(cls) -> Target:

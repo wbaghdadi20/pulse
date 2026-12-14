@@ -84,6 +84,13 @@ OPERATIONS = {
     ("get", "/t/{slug}/api-keys/"): "api_keys_list",
     ("post", "/t/{slug}/api-keys/"): "api_keys_create",
     ("delete", "/t/{slug}/api-keys/{id}/"): "api_keys_destroy",
+    ("get", "/t/{slug}/destinations/"): "destinations_list",
+    ("post", "/t/{slug}/destinations/"): "destinations_create",
+    ("get", "/t/{slug}/destinations/deleted/"): "destinations_deleted_list",
+    ("get", "/t/{slug}/destinations/{id}/"): "destinations_retrieve",
+    ("patch", "/t/{slug}/destinations/{id}/"): "destinations_partial_update",
+    ("delete", "/t/{slug}/destinations/{id}/"): "destinations_destroy",
+    ("post", "/t/{slug}/destinations/{id}/restore/"): "destinations_restore",
 }
 # The errors each operation can answer, and nothing else: 405, 415 and 500 are in
 # the schema's description, once.
@@ -136,6 +143,13 @@ ERRORS = {
     "api_keys_list": {"400", "401", "403", "404", "429"},
     "api_keys_create": {"400", "401", "403", "404", "409", "429"},
     "api_keys_destroy": {"401", "403", "404", "429"},
+    "destinations_list": {"400", "401", "403", "404", "429"},
+    "destinations_create": {"400", "401", "403", "404", "409", "429"},
+    "destinations_deleted_list": {"400", "401", "403", "404", "429"},
+    "destinations_retrieve": {"401", "403", "404", "429"},
+    "destinations_partial_update": {"400", "401", "403", "404", "409", "429"},
+    "destinations_destroy": {"401", "403", "404", "429"},
+    "destinations_restore": {"401", "403", "404", "409", "429"},
 }
 # The operations no API key may do, whatever its role (orgs.policy.KEY_NEVER).
 REFUSED_TO_KEYS = {
@@ -150,6 +164,13 @@ REFUSED_TO_KEYS = {
     "api_keys_list",
     "api_keys_create",
     "api_keys_destroy",
+    "destinations_list",
+    "destinations_create",
+    "destinations_deleted_list",
+    "destinations_retrieve",
+    "destinations_partial_update",
+    "destinations_destroy",
+    "destinations_restore",
     "ownership_create",
 }
 # Refused to keys only for one way of calling them: naming a contact by id.
@@ -162,6 +183,7 @@ TAGS = {
     "monitors",
     "teams",
     "api keys",
+    "destinations",
     "status",
     "health",
 }
@@ -405,6 +427,7 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
             ("invites", "Invite 7"),
             ("members", "Member 4"),
             ("api-keys", "API key 9"),
+            ("destinations", "Destination 6"),
         ):
             if path.startswith(f"/t/{{slug}}/{kind}/{{id}}/"):
                 (pk,) = [p for p in operation["parameters"] if p["name"] == "id"]

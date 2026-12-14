@@ -31,6 +31,7 @@ from tests.conftest import (
     client_for,
     client_with_key,
     create_api_key,
+    create_destination,
     create_monitor,
     create_team,
     membership_of,
@@ -423,6 +424,35 @@ ORGANIZATION_USES = [
         204,
         path=lambda rows: {"pk": rows.key},
     ),
+    OrganizationUse(
+        "destination-list",
+        "post",
+        frozenset({C.MANAGE_DESTINATIONS}),
+        201,
+        {"name": "new", "type": "webhook", "url": "https://hooks.example.com/x"},
+    ),
+    OrganizationUse(
+        "destination-detail",
+        "patch",
+        frozenset({C.MANAGE_DESTINATIONS}),
+        200,
+        {"status": "inactive"},
+        path=lambda rows: {"pk": rows.destination},
+    ),
+    OrganizationUse(
+        "destination-detail",
+        "delete",
+        frozenset({C.MANAGE_DESTINATIONS}),
+        204,
+        path=lambda rows: {"pk": rows.destination},
+    ),
+    OrganizationUse(
+        "destination-restore",
+        "post",
+        frozenset({C.MANAGE_DESTINATIONS}),
+        200,
+        path=lambda rows: {"pk": rows.deleted_destination},
+    ),
 ]
 
 
@@ -491,6 +521,8 @@ class Rows:
     teams: dict[str, int]  # ERP's, Payroll's and Spare's ids
     in_erp: dict[str, int]  # the membership in ERP of someone who is no caller, by role
     key: int  # a key no caller holds
+    destination: int
+    deleted_destination: int
 
 
 @pytest.fixture
@@ -549,6 +581,8 @@ def rows(acme, fake_check) -> Rows:
         {"ERP": erp.pk, "Payroll": payroll.pk, "Spare": spare.pk},
         {role: membership.pk for role, membership in in_erp.items()},
         other_key.pk,
+        create_destination("On-call").pk,
+        create_destination("Old", deleted=True).pk,
     )
 
 

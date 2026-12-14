@@ -34,6 +34,7 @@ from accounts import services as accounts
 from accounts.models import Session, User
 from apikeys.models import ApiKey
 from monitors.models import Incident, Monitor
+from notifications.models import Destination
 from orgs import invites, middleware
 from orgs.models import Invite, Membership, Organization
 from orgs.services import create_organization
@@ -42,6 +43,7 @@ from teams.models import Team, TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
     create_api_key,
+    create_destination,
     create_monitor,
     create_team,
     membership_of,
@@ -59,7 +61,7 @@ UNSAFE = {"post", "put", "patch", "delete"}
 # in no team gets 403 for someone else's place (tests/teams/test_team_members.py).
 READER_MAY_CHANGE: set[tuple[str, str]] = {("monitor-contact", "delete")}
 # Safe tenant routes a member in no team may not call: the organization's people,
-# the owner's and admins' to see.
+# keys and destinations, the owner's and admins' to see.
 READER_MAY_NOT_READ = {
     ("invite-list", "get"),
     ("invite-list", "head"),
@@ -67,6 +69,12 @@ READER_MAY_NOT_READ = {
     ("member-list", "head"),
     ("api-key-list", "get"),
     ("api-key-list", "head"),
+    ("destination-list", "get"),
+    ("destination-list", "head"),
+    ("destination-deleted-list", "get"),
+    ("destination-deleted-list", "head"),
+    ("destination-detail", "get"),
+    ("destination-detail", "head"),
 }
 REFUSED = {"detail": "Your role does not allow this.", "code": "role_not_allowed"}
 NOT_FOUND = {"detail": "Not found."}
@@ -170,6 +178,23 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ),
     ("api-key-detail", "delete"): Case(204),
     ("api-key-detail", "options"): Case(200),
+    ("destination-list", "get"): Case(200),
+    ("destination-list", "head"): Case(200),
+    ("destination-list", "options"): Case(200),
+    (
+        "destination-list",
+        "post",
+    ): Case(201, {"name": "added", "type": "webhook", "url": "https://h.example/x"}),
+    ("destination-deleted-list", "get"): Case(200),
+    ("destination-deleted-list", "head"): Case(200),
+    ("destination-deleted-list", "options"): Case(200),
+    ("destination-detail", "get"): Case(200),
+    ("destination-detail", "head"): Case(200),
+    ("destination-detail", "options"): Case(200),
+    ("destination-detail", "patch"): Case(200, {"name": "renamed"}),
+    ("destination-detail", "delete"): Case(204),
+    ("destination-restore", "post"): Case(200),
+    ("destination-restore", "options"): Case(200),
     ("status-page", "get"): Case(200, public=True),
     ("status-page", "head"): Case(200, public=True),
     ("status-page", "options"): Case(204, public=True),
@@ -246,6 +271,8 @@ class Rows:
     team: Team
     invite: Invite
     key: ApiKey
+    destination: Destination
+    deleted_destination: Destination
     colleague: Membership
     # An admin, whom the organization can be handed to.
     admin: Membership
@@ -273,6 +300,8 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "invite-detail pk": lambda rows: rows.invite.pk,
     "member-detail pk": lambda rows: rows.colleague.pk,
     "api-key-detail pk": lambda rows: rows.key.pk,
+    "destination-detail pk": lambda rows: rows.destination.pk,
+    "destination-restore pk": lambda rows: rows.deleted_destination.pk,
     "session_id": lambda rows: rows.member_session,
 }
 
@@ -348,6 +377,8 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         Membership.Role.ADMIN,
     )
     key, _ = create_api_key("member", name="acme-deploy", created_by=member)
+    destination = create_destination("acme-hook")
+    deleted_destination = create_destination("acme-old-hook", deleted=True)
     with globex:
         theirs = Membership.objects.get(organization=globex)
         create_team("globex-payroll", {theirs: TeamRole.LEAD})
@@ -372,6 +403,8 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         team,
         invite,
         key,
+        destination,
+        deleted_destination,
         colleague,
         admin,
         teammate,
@@ -392,6 +425,8 @@ def rows(callers, acme, globex, fake_check) -> Rows:
                 "acme-deploy",
                 "acme-retired",
                 key.prefix,
+                "acme-hook",
+                "acme-old-hook",
             },
             "globex": {
                 "globex",

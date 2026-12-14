@@ -1,0 +1,129 @@
+"""Destinations are the owner's and the admins': the role's 403 comes before any lookup or body, and every answer is
+no-store."""
+
+from typing import Any
+
+from rest_framework import status
+from rest_framework.request import Request
+from rest_framework.response import Response
+
+from accounts import services as accounts
+from accounts.authentication import current_access
+from accounts.permissions import RecentPassword
+from core.pagination import AfterIdPagination
+from orgs.permissions import current_actor
+from orgs.policy import Action
+from orgs.views import ActionsByMethod
+
+from . import openapi, services
+from .serializers import (
+    DeletedDestinationSerializer,
+    DestinationChangeSerializer,
+    DestinationCreateSerializer,
+    DestinationSerializer,
+    NewDestinationSerializer,
+)
+
+NO_STORE = {"Cache-Control": "no-store"}
+MANAGE = Action.MANAGE_DESTINATIONS
+
+
+class DestinationListView(ActionsByMethod):
+    """/t/<slug>/destinations/ : the organization's destinations, and making one."""
+
+    actions = {"GET": MANAGE, "HEAD": MANAGE, "POST": MANAGE}
+
+    @openapi.destinations_list
+    def get(self, request: Request) -> Response:
+        paginator = AfterIdPagination()
+        page = paginator.paginate_queryset(
+            services.list_destinations(), request, view=self
+        )
+        response = paginator.get_paginated_response(
+            DestinationSerializer(page, many=True).data
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+    @openapi.destinations_create
+    def post(self, request: Request) -> Response:
+        serializer = DestinationCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        made = services.create_destination(
+            current_actor(request), serializer.validated_data
+        )
+        return Response(
+            NewDestinationSerializer(
+                made.destination, context={"secret": made.secret}
+            ).data,
+            status=status.HTTP_201_CREATED,
+            headers=NO_STORE,
+        )
+
+
+class DeletedDestinationListView(ActionsByMethod):
+    """/t/<slug>/destinations/deleted/ : the deleted ones that can be restored."""
+
+    actions = {"GET": MANAGE, "HEAD": MANAGE}
+
+    @openapi.destinations_deleted
+    def get(self, request: Request) -> Response:
+        paginator = AfterIdPagination()
+        page = paginator.paginate_queryset(services.list_deleted(), request, view=self)
+        response = paginator.get_paginated_response(
+            DeletedDestinationSerializer(page, many=True).data
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class DestinationDetailView(ActionsByMethod):
+    """/t/<slug>/destinations/<pk>/ : one destination. Deleting it needs a recent
+    password, asked before the lookup as other sensitive deletes do."""
+
+    actions = {"GET": MANAGE, "HEAD": MANAGE, "PATCH": MANAGE, "DELETE": MANAGE}
+
+    def get_permissions(self) -> list[Any]:
+        permissions = super().get_permissions()
+        if self.request.method == "DELETE":
+            permissions.append(RecentPassword())
+        return permissions
+
+    @openapi.destinations_retrieve
+    def get(self, request: Request, pk: int) -> Response:
+        destination = services.destination_by_id(pk)
+        return Response(DestinationSerializer(destination).data, headers=NO_STORE)
+
+    @openapi.destinations_update
+    def patch(self, request: Request, pk: int) -> Response:
+        destination = services.destination_by_id(pk)
+        serializer = DestinationChangeSerializer(
+            data=request.data, context={"type": destination.type}
+        )
+        serializer.is_valid(raise_exception=True)
+        services.change_destination(
+            current_actor(request),
+            pk,
+            serializer.validated_data,
+            recent_password=accounts.password_is_recent(current_access(request).claims),
+        )
+        return Response(
+            DestinationSerializer(services.destination_by_id(pk)).data,
+            headers=NO_STORE,
+        )
+
+    @openapi.destinations_destroy
+    def delete(self, request: Request, pk: int) -> Response:
+        services.delete_destination(current_actor(request), pk)
+        return Response(status=status.HTTP_204_NO_CONTENT, headers=NO_STORE)
+
+
+class DestinationRestoreView(ActionsByMethod):
+    """/t/<slug>/destinations/<pk>/restore/ : back, as it was when deleted."""
+
+    actions = {"POST": MANAGE}
+
+    @openapi.destinations_restore
+    def post(self, request: Request, pk: int) -> Response:
+        restored = services.restore_destination(current_actor(request), pk)
+        return Response(DestinationSerializer(restored).data, headers=NO_STORE)

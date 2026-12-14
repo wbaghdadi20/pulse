@@ -400,6 +400,7 @@ def test_the_production_template_is_a_production_one():
     assert production["DJANGO_DEBUG"] == "false"
     # Shared by every organization: a client could probe whatever is on it (SECURITY.md 3).
     assert production["PULSE_ALLOWED_PRIVATE_HOSTS"] == ""
+    assert production["PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS"] == ""
     assert production["PULSE_HTTPS"] == "true"
     assert production["PULSE_NUM_PROXIES"] == "1"
     # What Docker's health check of the api sends as its Host.
