@@ -1,0 +1,232 @@
+"""The release builds each image once, tests those bytes, then only tags them (docs/adr/0053)."""
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def workflow(name: str) -> Any:
+    # YAML 1.1 reads the key `on` as True.
+    loaded = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+    loaded["on"] = loaded.pop(True)
+    return loaded
+
+
+def release() -> Any:
+    return workflow("release.yml")
+
+
+def ci() -> Any:
+    return workflow("ci.yml")
+
+
+def needs(job: dict[str, Any]) -> set[str]:
+    value = job.get("needs", [])
+    return {value} if isinstance(value, str) else set(value)
+
+
+def steps_using(job: dict[str, Any], action: str) -> list[dict[str, Any]]:
+    return [
+        step
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith(f"{action}@")
+    ]
+
+
+def test_the_release_checks_the_tag_then_builds_then_tests_then_promotes():
+    jobs = release()["jobs"]
+
+    assert set(jobs) == {"version", "build", "ci", "promote"}
+    assert needs(jobs["version"]) == set()
+    assert needs(jobs["build"]) == {"version"}
+    assert needs(jobs["ci"]) == {"build"}
+    assert needs(jobs["promote"]) == {"version", "build", "ci"}
+
+
+def test_ci_runs_on_the_digests_the_build_pushed():
+    job = release()["jobs"]["ci"]
+
+    assert job["uses"] == "./.github/workflows/ci.yml"
+    assert job["with"] == {
+        "image": "${{ needs.build.outputs.pulse }}",
+        "backup_image": "${{ needs.build.outputs.backup }}",
+    }
+
+
+def test_only_build_and_promote_can_write_packages():
+    workflow_ = release()
+    writers = {
+        name
+        for name, job in workflow_["jobs"].items()
+        if job.get("permissions", {}).get("packages") == "write"
+    }
+
+    assert workflow_["permissions"] == {"contents": "read"}
+    assert writers == {"build", "promote"}
+    assert workflow_["jobs"]["ci"]["permissions"] == {
+        "contents": "read",
+        "packages": "read",
+    }
+    assert workflow_["jobs"]["version"].get("permissions") is None
+
+
+def test_the_build_pushes_both_images_by_digest_with_an_sbom_and_provenance():
+    job = release()["jobs"]["build"]
+    builds = {
+        step["with"]["context"]: step
+        for step in steps_using(job, "docker/build-push-action")
+    }
+
+    assert set(builds) == {".", "backup"}
+    for context, step in builds.items():
+        settings = step["with"]
+        assert settings["sbom"] is True, context
+        assert settings["provenance"] == "mode=max", context
+        assert "tags" not in settings, f"{context}: a tag is promote's, after ci"
+        assert settings.get("push") in (None, False), (
+            f"{context}: pushed by `outputs` only"
+        )
+        outputs = settings["outputs"].split(",")
+        assert outputs[0] == "type=image", context
+        assert {"push-by-digest=true", "name-canonical=true", "push=true"} <= set(
+            outputs
+        ), context
+    for output in ("pulse", "backup"):
+        assert "@${{ steps." in job["outputs"][output], (
+            f"{output}: a reference by digest"
+        )
+
+
+def test_promote_tags_the_tested_digests_never_a_tag_with_the_semver_rule():
+    job = release()["jobs"]["promote"]
+    run = "\n".join(step.get("run", "") for step in job["steps"])
+    env = {
+        key: value
+        for step in job["steps"]
+        for key, value in step.get("env", {}).items()
+    }
+    metadata = steps_using(job, "docker/metadata-action")
+
+    assert "docker buildx imagetools create" in run
+    assert {
+        "${{ needs.build.outputs.pulse }}",
+        "${{ needs.build.outputs.backup }}",
+    } <= set(env.values())
+    assert steps_using(job, "docker/build-push-action") == []
+    # The rule that leaves `latest` where it is on a pre-release such as v0.3.0-rc.1.
+    assert len(metadata) == 2
+    for step in metadata:
+        assert step["with"]["tags"] == "type=semver,pattern=v{{version}}"
+    assert "GITHUB_STEP_SUMMARY" in run
+    assert "docker buildx imagetools inspect" in run
+    assert 'test "$digest" = "${reference#*@}"' in run
+
+
+def test_promote_runs_only_for_a_pushed_tag():
+    workflow_ = release()
+    (check,) = [
+        step
+        for step in workflow_["jobs"]["version"]["steps"]
+        if "release_version.py" in step.get("run", "")
+    ]
+
+    assert workflow_["on"]["push"] == {"tags": ["v*.*.*"]}
+    assert "workflow_dispatch" in workflow_["on"]
+    assert workflow_["jobs"]["promote"]["if"] == "github.event_name == 'push'"
+    assert check["if"] == "github.event_name == 'push'"
+    for name in ("version", "ci"):
+        assert "if" not in workflow_["jobs"][name], f"{name} runs on a rehearsal too"
+
+
+def test_a_rehearsal_builds_only_from_main():
+    """A rehearsal started on another branch pushes nothing."""
+    assert release()["jobs"]["build"]["if"] == (
+        "github.event_name == 'push' || github.ref == 'refs/heads/main'"
+    )
+
+
+def test_two_releases_never_promote_at_once():
+    assert release()["concurrency"] == {
+        "group": "release",
+        "cancel-in-progress": False,
+    }
+
+
+def test_ci_can_be_handed_the_images_to_test():
+    inputs = ci()["on"]["workflow_call"]["inputs"]
+
+    assert set(inputs) == {"image", "backup_image"}
+    for name, value in inputs.items():
+        assert value == {
+            "type": "string",
+            "required": False,
+            "default": "",
+            "description": value["description"],
+        }, name
+
+
+# Each job's step that makes the image the later steps use, and the input it pulls instead.
+IMAGE_STEPS = [
+    ("ci", "Image builds (docker build), or the release's (docker pull)", "image"),
+    ("backup", "Build, or the release's image (docker pull)", "backup_image"),
+    (
+        "compat",
+        "Release drill (the last release on this schema, then a rollback)",
+        "image",
+    ),
+]
+
+
+def step_named(job: str, name: str) -> dict[str, Any]:
+    steps: list[dict[str, Any]] = ci()["jobs"][job]["steps"]
+    (step,) = [step for step in steps if step.get("name") == name]
+    return step
+
+
+def test_each_job_pulls_the_given_image_by_digest_instead_of_building():
+    for job, name, given in IMAGE_STEPS:
+        step = step_named(job, name)
+
+        assert step["env"]["IMAGE"] == f"${{{{ inputs.{given} }}}}", job
+        assert 'docker pull "$IMAGE"' in step["run"], job
+        assert "*@sha256:*" in step["run"], f"{job}: a tag could be moved meanwhile"
+        if job != "compat":
+            assert "if" not in step, f"{job}: the image is always made"
+
+
+def test_the_compose_job_runs_the_release_overlay_on_both_images():
+    job = ci()["jobs"]["compose"]
+    step = step_named("compose", "Images, as the release overlay names them")
+
+    assert job["env"]["COMPOSE"] == (
+        "docker compose -f compose.yaml -f compose.release.yaml"
+    )
+    assert step["env"] == {
+        "IMAGE": "${{ inputs.image }}",
+        "BACKUP_IMAGE": "${{ inputs.backup_image }}",
+    }
+    # A registry nothing can pull from: a missing image fails, never comes from Docker Hub.
+    assert (
+        'echo "PULSE_REGISTRY=localhost" >> .env'
+        in (step_named("compose", "A production .env from the template")["run"])
+    )
+    for local in ("localhost/pulse:ci", "localhost/pulse-backup:ci"):
+        assert local in step["run"]
+    for variable in ("IMAGE", "BACKUP_IMAGE"):
+        assert f'docker pull "${variable}"' in step["run"]
+    assert step["run"].count("*@sha256:*)") == 2, "a tag could be moved meanwhile"
+    assert step["run"].count('echo "not a reference by digest') == 2
+    assert "--build" not in step_named("compose", "Starts healthy")["run"]
+
+
+def test_the_jobs_that_pull_a_release_candidate_log_in_only_when_given_one():
+    for job in ("ci", "backup", "compose"):
+        definition = ci()["jobs"][job]
+        (login,) = steps_using(definition, "docker/login-action")
+
+        assert definition["permissions"] == {"contents": "read", "packages": "read"}
+        assert login["if"] == "inputs.image || inputs.backup_image", job
+    assert ci()["permissions"] == {"contents": "read"}

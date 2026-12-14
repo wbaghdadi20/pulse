@@ -1132,8 +1132,13 @@ What runs in Pulse and builds it is pinned, watched and scanned
   and the database login) are scanned with Grype; a High or Critical with a fix
   fails. The backup image installs Debian's security updates at build time, as
   the official Postgres image lags them.
-- **Described.** Each released image carries an SPDX SBOM and SLSA provenance
-  (README, _Releases_).
+- **Shipped as tested.** A release builds `pulse` and `pulse-backup` once, runs
+  CI and the scans on those digests, and only then tags them; a host runs both
+  from the registry and builds nothing. The release notes list the digests, and
+  `make deployed` prints what the host runs, to compare
+  ([ADR 0053](docs/adr/0053-deployment-artefact.md)).
+- **Described.** Each released image, `pulse-backup` included, carries an SPDX
+  SBOM and SLSA provenance (README, _Releases_).
 
 An exception is a review decision, never a quick fix: a dated entry in
 `.grype.yaml`, or a dated `--ignore-vuln` line in CI's audit step, each with a
@@ -1219,10 +1224,14 @@ and the versions together).
 Redis that exist for one run. Its `compose` job makes an `.env` from
 `.env.production.example` with secrets generated for the run, and never prints it
 or `docker compose config`, which would. The release logs in to ghcr.io with the workflow's
-own `GITHUB_TOKEN`, and only the publishing job has `packages: write`. Every
-action is pinned by commit, so a moved tag cannot run in that job. The `compat`
-job, and the release's `ci` job that calls it, have `packages: read`, to pull the
-last release's image for the release drill; the drill's env file is written on the
+own `GITHUB_TOKEN`, and only its `build` and `promote` jobs have `packages: write`:
+they run no code of the repository beyond the two Dockerfiles' builds, and no
+test or scanner. Every action is pinned by commit, so a moved tag cannot run in
+those jobs. The release's `ci` job, which calls `ci.yml`, has `packages: read`:
+its `ci`, `backup`, `compose` and `compat` jobs pull the release's candidates by
+digest (a tag could be moved between the test and the promotion, so a reference
+by tag fails the step), and `compat` pulls the last release's image for the
+release drill; the drill's env file is written on the
 runner from those same values and never printed. The oasdiff binary it downloads
 is checked against a pinned SHA-256 before it runs
 ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)).
@@ -1400,6 +1409,7 @@ A restore must not hand an organization's data or access to someone else
 
 | Limit | Effect |
 | ----- | ------ |
+| A release's digests are compared with its notes by hand | a tag overwritten in the registry by someone with package write is caught only when the host runs `make deployed` and compares with the notes' _Images_ (README, _Running one_, step 5); nothing on the host refuses it. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). A password reset by email does not help: the new password meets the same count. There is no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |

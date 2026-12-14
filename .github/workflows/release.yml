@@ -1,25 +1,28 @@
 name: Release
 
-# Pushing a version tag publishes that commit's image:
-#   git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
+# Pushing a version tag publishes that commit's images, pulse and pulse-backup:
+#   git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
+# Each image is built once and pushed without a tag, CI runs on those exact bytes,
+# and only then are they tagged (docs/adr/0053). Started by hand on main (Actions,
+# Release, Run workflow), it builds and tests candidates and tags nothing: a
+# rehearsal. On another branch it builds nothing.
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  # A tag can be put on any commit, so the checks run again on the one it names.
-  ci:
-    uses: ./.github/workflows/ci.yml
-    # A called workflow gets no more than this: its compat job pulls the last
-    # release's image.
-    permissions:
-      contents: read
-      packages: read
+# Runs never overlap. GitHub keeps one waiting run per group: a third run cancels
+# the waiting one, which tags nothing and is re-run by hand (README, Releases).
+concurrency:
+  group: release
+  cancel-in-progress: false
 
+jobs:
   # /docs on the image shows info.version: it must be the tag (README, Releases).
+  # First, so a wrong tag pushes nothing.
   version:
     runs-on: ubuntu-latest
     steps:
@@ -35,16 +38,24 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: The tag is the API version in docs/openapi.yaml
+        if: github.event_name == 'push'
         env:
           TAG: ${{ github.ref_name }}
         run: python .github/release_version.py "$TAG"
 
-  publish:
-    needs: [ci, version]
+  # The candidates: pushed by digest, with no tag anyone could pull by mistake.
+  build:
+    needs: [version]
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    outputs:
+      pulse_name: ${{ steps.names.outputs.pulse }}
+      backup_name: ${{ steps.names.outputs.backup }}
+      pulse: ${{ steps.names.outputs.pulse }}@${{ steps.pulse.outputs.digest }}
+      backup: ${{ steps.names.outputs.backup }}@${{ steps.backup.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -56,19 +67,115 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # v0.1.0 becomes the tags v0.1.0 and latest. A pre-release such as
-      # v0.2.0-rc.1 gets its own tag only: latest stays on the last full release.
-      - id: meta
+      # Image names are lower case.
+      - name: Image names
+        id: names
+        run: |
+          echo "pulse=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "backup=ghcr.io/${GITHUB_REPOSITORY,,}-backup" >> "$GITHUB_OUTPUT"
+
+      - id: pulse-meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository }}
-          tags: type=semver,pattern=v{{version}}
+          images: ${{ steps.names.outputs.pulse }}
 
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - id: pulse
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: true
           sbom: true
           provenance: mode=max
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: ${{ steps.pulse-meta.outputs.labels }}
+          outputs: type=image,name=${{ steps.names.outputs.pulse }},push-by-digest=true,name-canonical=true,push=true
+
+      - id: backup-meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.names.outputs.backup }}
+
+      - id: backup
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backup
+          sbom: true
+          provenance: mode=max
+          labels: ${{ steps.backup-meta.outputs.labels }}
+          outputs: type=image,name=${{ steps.names.outputs.backup }},push-by-digest=true,name-canonical=true,push=true
+
+  # Every check of a pull request, on the candidates' bytes: the tag can name any
+  # commit, and these are the images that would ship.
+  ci:
+    needs: [build]
+    uses: ./.github/workflows/ci.yml
+    # A called workflow gets no more than this: its jobs pull the candidates and,
+    # in compat, the last release.
+    permissions:
+      contents: read
+      packages: read
+    with:
+      image: ${{ needs.build.outputs.pulse }}
+      backup_image: ${{ needs.build.outputs.backup }}
+
+  # Tags the digests ci tested; it builds nothing. Run again alone, it gives the
+  # same result: the tags already name those digests.
+  promote:
+    needs: [version, build, ci]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # v0.3.0 becomes the tags v0.3.0 and latest. A pre-release such as
+      # v0.3.0-rc.1 gets its own tag only: latest stays on the last full release.
+      - id: pulse-meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ needs.build.outputs.pulse_name }}
+          tags: type=semver,pattern=v{{version}}
+
+      - id: backup-meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ needs.build.outputs.backup_name }}
+          tags: type=semver,pattern=v{{version}}
+
+      # The summary holds the digests the release notes list (README, Releases,
+      # Cutting one).
+      - name: Tag the tested digests
+        env:
+          PULSE: ${{ needs.build.outputs.pulse }}
+          BACKUP: ${{ needs.build.outputs.backup }}
+          PULSE_TAGS: ${{ steps.pulse-meta.outputs.tags }}
+          BACKUP_TAGS: ${{ steps.backup-meta.outputs.tags }}
+        run: |
+          promote() {
+            reference=$1 tags=$2
+            arguments=()
+            for tag in $tags; do arguments+=(--tag "$tag"); done
+            test "${#arguments[@]}" -gt 0
+            docker buildx imagetools create "${arguments[@]}" "$reference"
+            for tag in $tags; do
+              digest=$(docker buildx imagetools inspect "$tag" --format '{{ .Manifest.Digest }}')
+              echo "$tag $digest"
+              test "$digest" = "${reference#*@}"
+            done
+          }
+          promote "$PULSE" "$PULSE_TAGS"
+          promote "$BACKUP" "$BACKUP_TAGS"
+          {
+            echo "## Images"
+            echo
+            echo "| Image | Tags | Digest |"
+            echo "|---|---|---|"
+            echo "| \`${PULSE%@*}\` | $(echo $PULSE_TAGS | sed 's/[^ ]*://g') | \`${PULSE#*@}\` |"
+            echo "| \`${BACKUP%@*}\` | $(echo $BACKUP_TAGS | sed 's/[^ ]*://g') | \`${BACKUP#*@}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

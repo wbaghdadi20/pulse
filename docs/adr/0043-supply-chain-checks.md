@@ -192,3 +192,9 @@ something signs with the key; a test fails the day something does.
 - Something starts signing with `DJANGO_SECRET_KEY` (sessions, the admin,
   password-reset tokens, `django.core.signing`): `SECRET_KEY_FALLBACKS` and new
   rotation steps; `tests/accounts/test_secret_key_rotation.py` fails first.
+
+## Amended 2026-12-14: the backup image is published ([ADR 0053](0053-deployment-artefact.md))
+
+The release publishes `pulse-backup` beside `pulse`, with the same SBOM and provenance, from the bytes CI's
+`backup` job scanned. A release host no longer builds `backup/` and its `apt-get upgrade` at deploy time.
+Scanning what production runs (released images, upstream postgres and redis) is ADR 0053's D8.

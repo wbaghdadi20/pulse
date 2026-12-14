@@ -4,8 +4,21 @@ on:
   pull_request:
   push:
     branches: [main]
-  # release.yml runs the same checks before it publishes an image.
+  # release.yml runs the same checks on the images it would publish, pushed by
+  # digest to ghcr.io and untagged (docs/adr/0053). Without them, each job builds
+  # its own.
   workflow_call:
+    inputs:
+      image:
+        description: "The pulse image to test instead of building one, as name@sha256:<digest>"
+        type: string
+        required: false
+        default: ""
+      backup_image:
+        description: "The pulse-backup image to test instead of building one, as name@sha256:<digest>"
+        type: string
+        required: false
+        default: ""
   schedule:
     - cron: "23 5 * * 1"
   # On demand too: the compat job against a baseline of your choice (README,
@@ -28,6 +41,10 @@ concurrency:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Pulls a release's candidates from ghcr.io (release.yml).
+      packages: read
 
     services:
       postgres:
@@ -142,8 +159,23 @@ jobs:
       - name: Tests (pytest)
         run: pytest -n auto --cov
 
-      - name: Image builds (docker build)
-        run: docker build --tag pulse:ci .
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: inputs.image || inputs.backup_image
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Only by digest: a tag could be moved between this pull and the promotion.
+      - name: Image builds (docker build), or the release's (docker pull)
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          case "$IMAGE" in
+            "") docker build --tag pulse:ci . ;;
+            *@sha256:*) docker pull "$IMAGE" && docker tag "$IMAGE" pulse:ci ;;
+            *) echo "not a reference by digest: $IMAGE"; exit 1 ;;
+          esac
 
       # The tests ran with the dev packages installed. This runs the image itself,
       # which has only the runtime ones: a package filed under the wrong
@@ -233,14 +265,20 @@ jobs:
           docker logs api || true
           docker logs worker || true
 
-  # The production stack as a host runs it: compose.yaml alone, with an .env made from
-  # .env.production.example (docs/adr/0042). Its secrets are made here for this run
-  # and never printed: no `cat .env`, no `docker compose config`.
+  # The production stack as a host runs it: compose.yaml and compose.release.yaml,
+  # with an .env made from .env.production.example (docs/adr/0042, 0053). The images
+  # are built here under the names the overlay gives them, or, in a release, are the
+  # candidates. Its secrets are made here for this run and never printed: no
+  # `cat .env`, no `docker compose config`.
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      # Pulls a release's candidates from ghcr.io (release.yml).
+      packages: read
     env:
-      COMPOSE: docker compose -f compose.yaml
+      COMPOSE: docker compose -f compose.yaml -f compose.release.yaml
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,13 +291,38 @@ jobs:
           done
           echo "PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')" >> .env
           echo "PULSE_WEBHOOK_URL=https://receiver.invalid/webhook" >> .env
+          echo "PULSE_REGISTRY=localhost" >> .env
+          echo "PULSE_VERSION=ci" >> .env
           docker network create pulse-targets
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: inputs.image || inputs.backup_image
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Images, as the release overlay names them
+        env:
+          IMAGE: ${{ inputs.image }}
+          BACKUP_IMAGE: ${{ inputs.backup_image }}
+        run: |
+          case "$IMAGE" in
+            "") docker build --tag localhost/pulse:ci . ;;
+            *@sha256:*) docker pull "$IMAGE" && docker tag "$IMAGE" localhost/pulse:ci ;;
+            *) echo "not a reference by digest: $IMAGE"; exit 1 ;;
+          esac
+          case "$BACKUP_IMAGE" in
+            "") docker build --tag localhost/pulse-backup:ci backup ;;
+            *@sha256:*) docker pull "$BACKUP_IMAGE" && docker tag "$BACKUP_IMAGE" localhost/pulse-backup:ci ;;
+            *) echo "not a reference by digest: $BACKUP_IMAGE"; exit 1 ;;
+          esac
 
       - name: Only Pulse's services
         run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat postgres redis worker"
 
       - name: Starts healthy
-        run: $COMPOSE up -d --build --wait --wait-timeout 300
+        run: $COMPOSE up -d --wait --wait-timeout 300
 
       - name: Deploy checks
         run: $COMPOSE exec -T api python manage.py check --deploy --fail-level WARNING
@@ -410,7 +473,7 @@ jobs:
         run: python .claude/skills/pulse-data/scripts/check-migrations.py --since "$TAG"
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: steps.baseline.outputs.tag != '' && steps.baseline.outputs.build != 'true'
+        if: steps.baseline.outputs.tag != '' && (steps.baseline.outputs.build != 'true' || inputs.image)
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -421,9 +484,14 @@ jobs:
         env:
           TAG: ${{ steps.baseline.outputs.tag }}
           BUILD: ${{ steps.baseline.outputs.build }}
+          IMAGE: ${{ inputs.image }}
         # The drill prints its containers' logs when a phase fails.
         run: |
-          docker build --tag pulse:head .
+          case "$IMAGE" in
+            "") docker build --tag pulse:head . ;;
+            *@sha256:*) docker pull "$IMAGE" && docker tag "$IMAGE" pulse:head ;;
+            *) echo "not a reference by digest: $IMAGE"; exit 1 ;;
+          esac
           # Image names are lower case; release.yml publishes under this one.
           base="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
           if [ "$BUILD" = true ]; then
@@ -446,6 +514,10 @@ jobs:
 
   backup:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Pulls a release's candidates from ghcr.io (release.yml).
+      packages: read
 
     # The backup service's tests run in its own image, with its pg_dump and
     # pg_restore, against this Postgres; each test makes and drops a database.
@@ -464,8 +536,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build
-        run: docker build --tag backup:ci backup
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: inputs.image || inputs.backup_image
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, or the release's image (docker pull)
+        env:
+          IMAGE: ${{ inputs.backup_image }}
+        run: |
+          case "$IMAGE" in
+            "") docker build --tag backup:ci backup ;;
+            *@sha256:*) docker pull "$IMAGE" && docker tag "$IMAGE" backup:ci ;;
+            *) echo "not a reference by digest: $IMAGE"; exit 1 ;;
+          esac
 
       - name: Tests (pytest)
         run: >-
