@@ -887,6 +887,7 @@ monitors_incidents_create = extend_schema(
                 "kind": "availability",
                 "opened_at": "2026-11-25T22:00:00Z",
                 "resolved_at": None,
+                "closed_reason": None,
                 "cause": "database upgrade",
             },
         ),
@@ -979,6 +980,7 @@ status_retrieve = extend_schema(
                                 "(team default)",
                                 "opened_at": "2026-11-25T09:38:00Z",
                                 "resolved_at": None,
+                                "closed_reason": None,
                             }
                         ],
                     },
@@ -998,6 +1000,7 @@ status_retrieve = extend_schema(
                                 "cause": "database upgrade",
                                 "opened_at": "2026-11-20T22:00:00Z",
                                 "resolved_at": "2026-11-20T22:14:00Z",
+                                "closed_reason": "recovered",
                             }
                         ],
                     },
@@ -1029,6 +1032,7 @@ status_retrieve = extend_schema(
                                 "(team default)",
                                 "opened_at": "2026-11-25T09:38:00Z",
                                 "resolved_at": None,
+                                "closed_reason": None,
                             }
                         ],
                     },

@@ -2360,6 +2360,7 @@ paths:
                         cause: 3 checks in a row slower than 800 ms (team default)
                         opened_at: '2026-11-25T09:38:00Z'
                         resolved_at: null
+                        closed_reason: null
                     - id: 5
                       name: shop
                       state: up
@@ -2374,6 +2375,7 @@ paths:
                         cause: database upgrade
                         opened_at: '2026-11-20T22:00:00Z'
                         resolved_at: '2026-11-20T22:14:00Z'
+                        closed_reason: recovered
                 Acme,WhilePulseIsNotChecking:
                   value:
                     generated_at: '2026-11-25T09:51:07Z'
@@ -2393,6 +2395,7 @@ paths:
                         cause: 3 checks in a row slower than 800 ms (team default)
                         opened_at: '2026-11-25T09:38:00Z'
                         resolved_at: null
+                        closed_reason: null
                     - id: 5
                       name: shop
                       state: unknown
@@ -4859,6 +4862,7 @@ paths:
                     kind: availability
                     opened_at: '2026-11-25T22:00:00Z'
                     resolved_at: null
+                    closed_reason: null
                     cause: database upgrade
                   summary: planned
           description: ''
@@ -7141,6 +7145,11 @@ components:
       - ok
       - outcome
       - status_code
+    ClosedReasonEnum:
+      enum:
+      - recovered
+      - monitor_deleted
+      type: string
     CodedError:
       type: object
       description: 'A refusal a client can act on: `code` says which.'
@@ -7301,7 +7310,16 @@ components:
           format: date-time
           readOnly: true
           nullable: true
-          description: null while it is open.
+          description: When it ended, whichever way (`closed_reason`); null while
+            it is open.
+        closed_reason:
+          allOf:
+          - $ref: '#/components/schemas/ClosedReasonEnum'
+          readOnly: true
+          nullable: true
+          description: 'How it ended, null while it is open: `recovered` (passing
+            checks in a row) or `monitor_deleted` (the monitor was deleted while it
+            was open: monitoring stopped, the outage did not end). Values may be added.'
         cause:
           type: string
           description: 'Why, in a few words: written by Pulse for one it opened, given
@@ -7309,6 +7327,7 @@ components:
           maxLength: 255
       required:
       - cause
+      - closed_reason
       - id
       - kind
       - monitor
@@ -8582,9 +8601,18 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: null while it is open.
+          description: When it ended, whichever way (`closed_reason`); null while
+            it is open.
+        closed_reason:
+          allOf:
+          - $ref: '#/components/schemas/ClosedReasonEnum'
+          nullable: true
+          description: 'How it ended, null while it is open: `recovered` (passing
+            checks in a row) or `monitor_deleted` (the monitor was deleted while it
+            was open: monitoring stopped, the outage did not end). Values may be added.'
       required:
       - cause
+      - closed_reason
       - id
       - kind
       - opened_at

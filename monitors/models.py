@@ -301,9 +301,15 @@ class IncidentKind(models.TextChoices):
     LATENCY = "latency"  # degraded checks in a row
 
 
+class IncidentClosedReason(models.TextChoices):
+    RECOVERED = "recovered"  # passing checks in a row
+    MONITOR_DELETED = "monitor_deleted"  # monitoring stopped, the outage did not end
+
+
 class Incident(models.Model):
     # At module level too: ck_incident_kind, in Meta, cannot see a nested class.
     Kind = IncidentKind
+    ClosedReason = IncidentClosedReason
 
     monitor = models.ForeignKey(
         Monitor, on_delete=models.CASCADE, related_name="incidents"
@@ -313,6 +319,11 @@ class Incident(models.Model):
     )
     opened_at = models.DateTimeField(default=timezone.now)
     resolved_at = models.DateTimeField(null=True, blank=True)  # NULL while open
+    # How it ended. Read through `ending`: the previous release ends incidents
+    # without one (docs/adr/0048).
+    closed_reason = models.CharField(  # noqa: DJ001
+        max_length=16, choices=ClosedReason.choices, null=True, blank=True
+    )
     cause = models.CharField(max_length=255, blank=True)
 
     class Meta:
@@ -329,11 +340,31 @@ class Incident(models.Model):
             models.CheckConstraint(
                 condition=Q(kind__in=IncidentKind.values), name="ck_incident_kind"
             ),
+            models.CheckConstraint(
+                condition=Q(closed_reason__isnull=True)
+                | Q(
+                    resolved_at__isnull=False,
+                    closed_reason__in=IncidentClosedReason.values,
+                ),
+                name="ck_incident_closed_reason",
+            ),
         ]
 
     def __str__(self) -> str:
-        state = "open" if self.resolved_at is None else "resolved"
+        if self.ending is None:
+            state = "open"
+        elif self.ending == IncidentClosedReason.RECOVERED:
+            state = "resolved"
+        else:
+            state = "closed"
         return f"Incident {self.pk} on {self.monitor_id} ({self.kind}, {state})"
+
+    @property
+    def ending(self) -> str | None:
+        """How it ended, None while open."""
+        if self.resolved_at is None:
+            return None
+        return self.closed_reason or IncidentClosedReason.RECOVERED
 
 
 class Alert(models.Model):

@@ -91,18 +91,18 @@ def test_celerys_own_after_commit_methods_queue_from_the_schema_they_were_called
 def test_a_change_in_globex_drops_globexs_page_and_not_acmes(
     globex, django_capture_on_commit_callbacks
 ):
-    cache.set(status_page.CACHE_KEY, "acme's page")
+    cache.set(status_page.cache_key(), "acme's page")
     with globex:
-        cache.set(status_page.CACHE_KEY, "globex's page")
+        cache.set(status_page.cache_key(), "globex's page")
     with django_capture_on_commit_callbacks() as callbacks, globex:
         status_page.invalidate()
 
     for callback in callbacks:
         callback()
 
-    assert cache.get(status_page.CACHE_KEY) == "acme's page"
+    assert cache.get(status_page.cache_key()) == "acme's page"
     with globex:
-        assert cache.get(status_page.CACHE_KEY) is None
+        assert cache.get(status_page.cache_key()) is None
 
 
 # The ban

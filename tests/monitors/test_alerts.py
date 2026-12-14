@@ -81,6 +81,20 @@ def test_resolving_an_incident_queues_a_resolved_alert(
     assert len(queued_alerts(published)) == 1
 
 
+def test_resolving_twice_queues_one_resolved_alert(incident, published):
+    """Two checks that each read it open: the second finds it ended and changes
+    nothing."""
+    stale = Incident.objects.get(pk=incident.pk)
+    ended = incident.opened_at + timedelta(minutes=1)
+    incident_rules.resolve_incident(incident, now=ended)
+    incident_rules.resolve_incident(stale, now=ended + timedelta(minutes=1))
+
+    assert list(Alert.objects.values_list("kind", flat=True)) == ["resolved"]
+    incident.refresh_from_db()
+    assert incident.resolved_at == ended
+    assert incident.closed_reason == Incident.ClosedReason.RECOVERED
+
+
 def test_the_same_event_is_recorded_once(incident, published):
     first = alerting.queue_alert(incident, Alert.Kind.OPENED)
     second = alerting.queue_alert(incident, Alert.Kind.OPENED)
@@ -110,6 +124,7 @@ def test_send_alert_posts_a_signed_payload_and_marks_the_row_sent(
     assert body["event"] == "incident.opened"
     assert body["monitor"] == alert.incident.monitor.name
     assert body["resolved_at"] is None and body["downtime_seconds"] is None
+    assert body["closed_reason"] is None
     expected = hmac.new(
         settings.PULSE_WEBHOOK_SECRET.encode(), request.content, hashlib.sha256
     ).hexdigest()
@@ -143,6 +158,7 @@ def test_the_payload_is_the_documented_contract(acme, incident, webhook):
         "opened_at": incident.opened_at.isoformat(),
         "resolved_at": resolved_at.isoformat(),
         "downtime_seconds": 74,
+        "closed_reason": "recovered",
     }
 
 

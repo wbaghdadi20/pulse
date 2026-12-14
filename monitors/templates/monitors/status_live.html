@@ -94,7 +94,9 @@
         : `${up} over ${page.window_days} days · p95 ${monitor.p95_latency_ms} ms`;
       item.append(element("div", "numbers", numbers));
       for (const incident of monitor.incidents) {
-        const ended = incident.resolved_at ? `resolved ${time(incident.resolved_at)}` : "ongoing";
+        const ended = !incident.resolved_at ? "ongoing"
+          : incident.closed_reason === "monitor_deleted" ? `monitoring removed ${time(incident.resolved_at)}`
+          : `resolved ${time(incident.resolved_at)}`;
         item.append(element("p", "incident", `${time(incident.opened_at)} · ${incident.cause || incident.kind} · ${ended}`));
       }
       return item;

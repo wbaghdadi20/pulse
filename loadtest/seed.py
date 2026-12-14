@@ -105,9 +105,10 @@ with transaction.atomic():
             checks = cursor.rowcount
             cursor.execute(
                 """
-                INSERT INTO incidents (monitor_id, kind, opened_at, resolved_at, cause)
+                INSERT INTO incidents
+                    (monitor_id, kind, opened_at, resolved_at, closed_reason, cause)
                 SELECT m.id, 'availability', opened_at, opened_at + interval '20 minutes',
-                       '3 failed checks in a row'
+                       'recovered', '3 failed checks in a row'
                 FROM monitors m
                 CROSS JOIN generate_series(
                     now() - interval '80 days', now() - interval '10 days', interval '14 days'

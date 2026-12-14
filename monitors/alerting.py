@@ -102,6 +102,7 @@ def payload_for(alert: Alert) -> dict[str, Any]:
         "opened_at": incident.opened_at.isoformat(),
         "resolved_at": None if resolved_at is None else resolved_at.isoformat(),
         "downtime_seconds": downtime,
+        "closed_reason": incident.ending,
     }
 
 
