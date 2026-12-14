@@ -47,5 +47,5 @@ sortedcontainers==2.4.0
 textual==8.2.8
 tomli==2.5.0
 tomli_w==1.2.0
-types-PyYAML==6.0.12.20261122
+types-PyYAML==6.0.12.20261206
 urllib3==2.8.0
