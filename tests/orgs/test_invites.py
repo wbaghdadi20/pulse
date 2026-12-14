@@ -393,3 +393,37 @@ def test_no_log_line_holds_a_token_and_each_change_names_who_what_and_where(
     for token in (first["token"], second["token"]):
         assert token not in everything
         assert hashlib.sha256(token.encode()).hexdigest() not in everything
+
+
+# An owner invitation, made by the operator only (docs/adr/0049): members never see
+# or revoke one. Unreachable through the API, so the row is inserted directly.
+
+
+def owner_invite_row(org) -> Invite:
+    now = timezone.now()
+    return Invite.objects.create(
+        organization=org,
+        email="erin@example.com",
+        role="owner",
+        token_hash="e" * 64,
+        created_at=now,
+        expires_at=now + timedelta(days=7),
+    )
+
+
+def test_an_owner_invitation_is_never_listed(alice, acme):
+    owner_invite_row(acme)
+    made(alice, "dan@example.com")
+
+    response = logged_in(alice).get("/invites/")
+
+    assert [i["email"] for i in response.json()["results"]] == ["dan@example.com"]
+
+
+def test_an_owner_invitation_cannot_be_revoked_by_a_member(alice, acme):
+    owner = owner_invite_row(acme)
+
+    response = revoke(logged_in(alice), owner.pk)
+
+    assert response.status_code == 404
+    assert Invite.objects.get(pk=owner.pk).revoked_at is None

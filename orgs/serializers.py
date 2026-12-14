@@ -179,6 +179,12 @@ class InviteSerializer(serializers.ModelSerializer[Invite]):
         read_only=True,
         help_text="Who made it; null once that account is gone.",
     )
+    # Pairs, not INVITE_ROLES: the schema keeps its InviteRoleEnum.
+    role = serializers.ChoiceField(
+        choices=[(r.value, r.label) for r in INVITE_ROLES],
+        read_only=True,
+        help_text="What joining by it makes you.",
+    )
 
     class Meta:
         model = Invite
@@ -186,7 +192,6 @@ class InviteSerializer(serializers.ModelSerializer[Invite]):
         read_only_fields: list[Any] = fields
         extra_kwargs = {
             "id": {"help_text": "Revokes it: `DELETE /t/<slug>/invites/<id>/`."},
-            "role": {"help_text": "What joining by it makes you."},
             "expires_at": {"help_text": "7 days after it was made."},
         }
 

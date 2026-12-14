@@ -38,12 +38,12 @@ def insert_fails(org: Organization, **fields) -> str | None:
     return None
 
 
-def test_the_database_refuses_an_owner_invite_an_uppercase_email_and_a_reused_hash(
+def test_the_database_refuses_an_unknown_role_an_uppercase_email_and_a_reused_hash(
     acme,
 ):
     invite_row(acme)
 
-    assert insert_fails(acme, role="owner", token_hash="b" * 64) == "ck_invite_role"
+    assert insert_fails(acme, role="boss", token_hash="b" * 64) == "ck_invite_role"
     assert insert_fails(acme, role="", token_hash="b" * 64) == "ck_invite_role"
     assert (
         insert_fails(acme, email="Dan@example.com", token_hash="b" * 64)
@@ -76,3 +76,20 @@ def test_the_database_deletes_an_organizations_invites_with_it(acme):
     delete_at_once(Organization.objects.filter(pk=gone.pk))
 
     assert list(Invite.objects.values_list("pk", flat=True)) == [kept.pk]
+
+
+def test_an_organization_has_at_most_one_pending_owner_invite(acme):
+    """Used, revoked or another organization's do not count; an expired one does,
+    until it is revoked (docs/adr/0049)."""
+    now = timezone.now()
+    invite_row(acme, role="owner", token_hash="1" * 64, used_at=now)
+    invite_row(acme, role="owner", token_hash="2" * 64, revoked_at=now)
+    invite_row(acme, role="owner", token_hash="3" * 64, expires_at=now)
+
+    assert (
+        insert_fails(acme, role="owner", token_hash="4" * 64)
+        == "uq_invite_one_pending_owner"
+    )
+    assert insert_fails(acme, role="admin", token_hash="5" * 64) is None
+    globex = Organization.objects.get(slug="globex")
+    assert insert_fails(globex, role="owner", token_hash="6" * 64) is None

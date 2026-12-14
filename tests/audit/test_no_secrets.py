@@ -16,8 +16,10 @@ from psycopg import sql
 from rest_framework.test import APIClient
 
 from accounts import recovery
+from accounts import services as accounts
 from accounts.models import User
 from audit.actions import Action
+from orgs import onboarding
 from orgs.models import Membership, Organization
 from orgs.operator_log import OperatorAction
 from tests.accounts.test_signup_organization import SIGNUP
@@ -30,7 +32,9 @@ PASSWORDS = {
     SIGNUP["email"]: SIGNUP["password"],
     "dan@example.com": "dan's long passphrase",
     "frank@example.com": "frank's long passphrase",
+    "ivy@example.com": "ivy's long passphrase",
 }
+OPS: onboarding.Operator = {"operator": "Ops Carol", "ran_by": "carol"}
 # backup.py writes these, in its own tests (backup/test_backup.py).
 WRITTEN_BY_BACKUP = {
     OperatorAction.ORGANIZATION_RESTORED,
@@ -183,15 +187,39 @@ def test_no_secret_is_ever_recorded(anon, acme, globex):
         )
     )
 
+    # An organization the operator creates, its owner invitation resent and used
+    # (through the service: the auth rate limit is spent); another created and
+    # dropped.
+    umbrella = onboarding.create_with_owner_invite(
+        "Umbrella", "umbrella", "ivy@example.com", **OPS
+    )
+    resent = onboarding.reissue_owner_invite("umbrella", **OPS)
+    run.seen |= {umbrella.invite.token, resent.token}
+    accounts.signup_by_invite(
+        "ivy@example.com", PASSWORDS["ivy@example.com"], resent.token
+    )
+    hooli = onboarding.create_with_owner_invite(
+        "Hooli", "hooli", "jo@example.com", **OPS
+    )
+    run.seen.add(hooli.invite.token)
+    onboarding.drop_unclaimed("hooli", confirm=True, **OPS)
+
     org = Organization.objects.get(slug=SLUG)
-    rows = everything_written([org.schema_name, acme.schema_name, globex.schema_name])
+    rows = everything_written(
+        [
+            org.schema_name,
+            umbrella.organization.schema_name,
+            acme.schema_name,
+            globex.schema_name,
+        ]
+    )
     recorded = [json.loads(row) for row in rows]
     actions = {row["action"] for row in recorded if "target_type" in row}
     operator_actions = {row["action"] for row in recorded if "ran_by" in row}
     assert actions == set(Action), "every audit action is done once"
     assert operator_actions == set(OperatorAction) - WRITTEN_BY_BACKUP
     joins = [row for row in recorded if row["action"] == "member.joined"]
-    assert len(joins) == 2, "by signing up and by accepting"
+    assert len(joins) == 3, "by signing up, twice, and by accepting"
     written = "\n".join(rows)
     found = {form for secret in run.seen for form in forms(secret) if form in written}
     assert found == set()

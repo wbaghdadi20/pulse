@@ -160,7 +160,8 @@ class Membership(models.Model):
         return f"{self.user_id} in {self.organization_id} as {self.role}"
 
 
-# The roles an invite can give. Never owner: ownership moves only by a transfer.
+# The roles a member's invite can give. Never owner: ownership moves by a transfer,
+# or comes with the operator's invitation of a new organization's first owner.
 INVITE_ROLES = [MembershipRole.ADMIN, MembershipRole.MEMBER]
 
 
@@ -180,9 +181,7 @@ class Invite(models.Model):
         Organization, on_delete=models.DB_CASCADE, related_name="invites"
     )
     email = models.EmailField()
-    role = models.CharField(
-        max_length=20, choices=[(r.value, r.label) for r in INVITE_ROLES]
-    )
+    role = models.CharField(max_length=20, choices=MembershipRole.choices)
     token_hash = FixedCharField(max_length=64)
     created_by = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.DB_SET_NULL, related_name="+"
@@ -203,7 +202,17 @@ class Invite(models.Model):
                 name="ck_invite_email_lowercase",
             ),
             models.CheckConstraint(
-                condition=models.Q(role__in=INVITE_ROLES), name="ck_invite_role"
+                condition=models.Q(role__in=MembershipRole.values),
+                name="ck_invite_role",
+            ),
+            models.UniqueConstraint(
+                fields=["organization"],
+                condition=models.Q(
+                    role=MembershipRole.OWNER,
+                    used_at__isnull=True,
+                    revoked_at__isnull=True,
+                ),
+                name="uq_invite_one_pending_owner",
             ),
         ]
 
