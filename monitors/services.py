@@ -27,7 +27,7 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import JSONObject
+from django.db.models.functions import Greatest, JSONObject
 from django.db.models.lookups import GreaterThan
 from django.utils import timezone
 
@@ -494,11 +494,13 @@ def claim_due_monitors(now: datetime | None = None) -> list[tuple[int, int]]:
 def check_monitor(monitor: Monitor) -> CheckResult:
     """Check once, judge and record the result, then let the incident rules react."""
     threshold = thresholds.degraded_latency(monitor)
+    # Dated when the probe starts, on the clock check now and the scheduled check
+    # share: a result that finishes late is not newer than one that started after it.
+    checked_at = database_clock()
     observation = probe(monitor)
     found = verdict.judge(
         observation, monitor, None if threshold is None else threshold.ms
     )
-    checked_at = timezone.now()
     # Before the check is saved: in a window, the open outage decides its mark.
     open_now = incident_rules.reread_window(monitor)
     Check.objects.create(
@@ -512,7 +514,7 @@ def check_monitor(monitor: Monitor) -> CheckResult:
             monitor, checked_at, open_now.get(Incident.Kind.AVAILABILITY)
         ),
     )
-    Monitor.objects.filter(pk=monitor.pk).update(last_checked_at=checked_at)
+    _checked(monitor.pk, checked_at)
     incident_rules.evaluate(monitor, open_now, checked_at, threshold)
     return {
         "outcome": found.outcome,
@@ -521,6 +523,14 @@ def check_monitor(monitor: Monitor) -> CheckResult:
         "latency_ms": observation.latency_ms,
         "error_type": found.error_type,
     }
+
+
+def _checked(monitor_id: int, checked_at: datetime) -> None:
+    """last_checked_at never moves back, whichever result commits last."""
+    # Postgres's GREATEST ignores NULL, so a first check sets it.
+    Monitor.objects.filter(pk=monitor_id).update(
+        last_checked_at=Greatest(F("last_checked_at"), Value(checked_at))
+    )
 
 
 def get_uptime(

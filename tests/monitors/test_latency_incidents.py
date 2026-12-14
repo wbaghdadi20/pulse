@@ -395,9 +395,9 @@ def test_a_check_with_a_threshold_takes_as_many_queries_as_before(
     fake_check(**SLOW)
     loaded = Monitor.objects.select_related("team").get(pk=erp_login.pk)
 
-    # the window read again with the open incidents of both kinds, the check,
-    # last_checked_at, the last max(N, M) checks
-    with django_assert_num_queries(4):
+    # the database clock before the probe, the window read again with the open
+    # incidents of both kinds, the check, last_checked_at, the last max(N, M) checks
+    with django_assert_num_queries(5):
         services.check_monitor(loaded)
 
 
@@ -406,7 +406,8 @@ def test_the_scheduled_check_loads_the_monitor_with_its_team(
 ):
     fake_check(**SLOW)
 
-    with django_assert_num_queries(5):
+    # the monitor with its team, then the five of a check (above)
+    with django_assert_num_queries(6):
         tasks._check(erp_login.pk)
 
     assert outcomes(erp_login) == ["degraded"]

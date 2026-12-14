@@ -394,8 +394,9 @@ def test_a_check_in_a_window_reads_the_open_incident_and_nothing_more(
     in_maintenance(monitor)
     fake_check(ok=False)
 
-    # the window read again with its open incident, the check, last_checked_at
-    with django_assert_num_queries(3):
+    # the database clock before the probe, the window read again with its open
+    # incident, the check, last_checked_at
+    with django_assert_num_queries(4):
         services.check_monitor(monitor)
 
 
@@ -404,7 +405,7 @@ def test_a_check_outside_a_window_takes_as_many_queries_as_before(
 ):
     fake_check(ok=True)
 
-    # the window read again with its open incident, the check, last_checked_at,
-    # the last max(N, M) checks
-    with django_assert_num_queries(4):
+    # the database clock before the probe, the window read again with its open
+    # incident, the check, last_checked_at, the last max(N, M) checks
+    with django_assert_num_queries(5):
         services.check_monitor(monitor)
