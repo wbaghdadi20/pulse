@@ -555,7 +555,18 @@ class CheckResultSerializer(serializers.Serializer[Any]):
 
 UPTIME_HELP = (
     "The share of checks that passed, `up` or `degraded`, of those run outside "
-    "maintenance. Two decimals. null when there was none."
+    "maintenance. Two decimals. null when there was none. Hours without checks are "
+    "left out, not counted as up: see `coverage_percent`."
+)
+COVERAGE_HELP = (
+    "The share of the window's hours with a recent result, hours wholly in "
+    "maintenance left out, from the monitor's creation on. A result covers its hour "
+    "and the following ones up to the freshness limit. Two decimals. null when no "
+    "hour counts yet."
+)
+HOURS_WITHOUT_CHECKS_HELP = (
+    "Hours of the window, outside maintenance, without a recent result. They are "
+    "never counted as up: uptime is over the checks Pulse made."
 )
 MAINTENANCE_HELP = (
     "The share of checks run during maintenance, left out of `uptime_percent`. Two "
@@ -576,6 +587,8 @@ class UptimeSerializer(serializers.Serializer[Any]):
         allow_null=True, help_text="null when there was no check."
     )
     checks = serializers.IntegerField(help_text="Every check, maintenance included.")
+    coverage_percent = serializers.FloatField(allow_null=True, help_text=COVERAGE_HELP)
+    hours_without_checks = serializers.IntegerField(help_text=HOURS_WITHOUT_CHECKS_HELP)
 
 
 # breakdown.read(). The keys of `outcomes`, `status_classes` and `errors` are fixed,
@@ -649,6 +662,12 @@ class BreakdownDaySerializer(serializers.Serializer[Any]):
     outcomes = OutcomeCountsSerializer()
     status_classes = StatusClassCountsSerializer()
     p95_latency_ms = BreakdownDayLatencySerializer()
+    coverage_percent = serializers.FloatField(
+        allow_null=True, help_text=f"Of this day's hours. {COVERAGE_HELP}"
+    )
+    hours_without_checks = serializers.IntegerField(
+        help_text=f"Of this day. {HOURS_WITHOUT_CHECKS_HELP}"
+    )
 
 
 class BreakdownSerializer(serializers.Serializer[Any]):
@@ -673,6 +692,12 @@ class BreakdownSerializer(serializers.Serializer[Any]):
             ),
             "maintenance_percent": serializers.FloatField(
                 allow_null=True, help_text=MAINTENANCE_HELP
+            ),
+            "coverage_percent": serializers.FloatField(
+                allow_null=True, help_text=COVERAGE_HELP
+            ),
+            "hours_without_checks": serializers.IntegerField(
+                help_text=HOURS_WITHOUT_CHECKS_HELP
             ),
             "slow_percent": serializers.FloatField(
                 allow_null=True,
@@ -734,6 +759,12 @@ class StatusMonitorSerializer(serializers.Serializer[Any]):
         allow_null=True, help_text=f"Over `window_days`. {MAINTENANCE_HELP}"
     )
     p95_latency_ms = serializers.IntegerField(allow_null=True)
+    coverage_percent = serializers.FloatField(
+        allow_null=True, help_text=f"Over `window_days`. {COVERAGE_HELP}"
+    )
+    hours_without_checks = serializers.IntegerField(
+        help_text=f"Over `window_days`. {HOURS_WITHOUT_CHECKS_HELP}"
+    )
     incidents = StatusIncidentSerializer(
         many=True,
         help_text="The latest three opened since it was last made public, newest "

@@ -687,6 +687,8 @@ monitors_uptime = extend_schema(
                 "maintenance_percent": 0.42,
                 "p95_latency_ms": 212,
                 "checks": 43200,
+                "coverage_percent": 99.86,
+                "hours_without_checks": 1,
             },
         ),
     ],
@@ -699,7 +701,8 @@ NO_CLASS = dict.fromkeys(STATUS_CLASSES, 0)
 def breakdown_day(
     day: str, checks: int, degraded: int, failed: int, passing_p95: int
 ) -> dict[str, Any]:
-    """A day of erp-login's week: every check answered 200, but the failed ones 503."""
+    """A day of erp-login's week: every check answered 200, but the failed ones 503,
+    and every hour had a check."""
     return {
         "date": day,
         "checks": checks,
@@ -710,6 +713,8 @@ def breakdown_day(
         },
         "status_classes": {**NO_CLASS, "2xx": checks - failed, "5xx": failed},
         "p95_latency_ms": {"passing": passing_p95},
+        "coverage_percent": 100.0,
+        "hours_without_checks": 0,
     }
 
 
@@ -768,6 +773,8 @@ monitors_breakdown = extend_schema(
                 "outcomes": {"up": 41990, "degraded": 820, "down": 402},
                 "uptime_percent": 99.07,
                 "maintenance_percent": 0.0,
+                "coverage_percent": 99.86,
+                "hours_without_checks": 1,
                 "slow_percent": 1.92,
                 "status_classes": {
                     **NO_CLASS,
@@ -807,6 +814,8 @@ monitors_breakdown = extend_schema(
                 "outcomes": {"up": 9901, "degraded": 96, "down": 83},
                 "uptime_percent": 99.18,
                 "maintenance_percent": 0.0,
+                "coverage_percent": 100.0,
+                "hours_without_checks": 0,
                 "slow_percent": 0.96,
                 "status_classes": {**NO_CLASS, "2xx": 9997, "5xx": 83},
                 "status_codes": [
@@ -976,6 +985,8 @@ status_retrieve = extend_schema(
                         "uptime_percent": 99.99,
                         "maintenance_percent": 0.0,
                         "p95_latency_ms": 1180,
+                        "coverage_percent": 100.0,
+                        "hours_without_checks": 0,
                         "incidents": [
                             {
                                 "id": 31,
@@ -997,6 +1008,8 @@ status_retrieve = extend_schema(
                         "uptime_percent": 99.95,
                         "maintenance_percent": 0.42,
                         "p95_latency_ms": 212,
+                        "coverage_percent": 99.86,
+                        "hours_without_checks": 3,
                         "incidents": [
                             {
                                 "id": 12,
@@ -1028,6 +1041,8 @@ status_retrieve = extend_schema(
                         "uptime_percent": 99.99,
                         "maintenance_percent": 0.0,
                         "p95_latency_ms": 1180,
+                        "coverage_percent": 100.0,
+                        "hours_without_checks": 0,
                         "incidents": [
                             {
                                 "id": 31,
@@ -1049,6 +1064,8 @@ status_retrieve = extend_schema(
                         "uptime_percent": 99.95,
                         "maintenance_percent": 0.42,
                         "p95_latency_ms": 212,
+                        "coverage_percent": 99.86,
+                        "hours_without_checks": 3,
                         "incidents": [],
                     },
                 ],

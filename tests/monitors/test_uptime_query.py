@@ -14,7 +14,7 @@ pytestmark = pytest.mark.django_db
 
 
 @pytest.mark.parametrize("checks", [1, 300])
-def test_uptime_takes_four_queries_however_many_checks(
+def test_uptime_takes_five_queries_however_many_checks(
     api, monitor, django_assert_num_queries, checks
 ):
     Check.objects.bulk_create(
@@ -23,8 +23,8 @@ def test_uptime_takes_four_queries_however_many_checks(
     )
 
     # SET search_path into the organization, the token's user with their membership,
-    # the monitor, the aggregate
-    with django_assert_num_queries(4):
+    # the monitor, the aggregate, coverage
+    with django_assert_num_queries(5):
         body = api.get(reverse("monitor-uptime", args=[monitor.pk])).json()
 
     assert body["checks"] == checks

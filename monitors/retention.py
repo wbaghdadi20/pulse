@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
 from django.db import OperationalError, connection, transaction
-from django.db.models import Min
+from django.db.models import Min, QuerySet
 from django.utils import timezone
 
 from core.db import delete_at_once, lock_not_granted, time_out_lock_waits
@@ -141,8 +141,14 @@ def rolled_up_until() -> datetime | None:
     The newest row marks it: roll_up() sums hours up oldest first and in one
     statement, so no hour before the newest one is missing.
     """
-    newest = CheckHour.objects.order_by("-hour").values_list("hour", flat=True).first()
+    newest = next(iter(newest_hour()), None)
     return None if newest is None else newest + HOUR
+
+
+def newest_hour() -> QuerySet[CheckHour, datetime]:
+    """rolled_up_until() is the hour after this one; uptime.coverage() reads it
+    inside its own statement."""
+    return CheckHour.objects.order_by("-hour").values_list("hour", flat=True)[:1]
 
 
 def roll_up(now: datetime | None = None) -> int:

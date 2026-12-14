@@ -2518,6 +2518,8 @@ paths:
                       uptime_percent: 99.99
                       maintenance_percent: 0.0
                       p95_latency_ms: 1180
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                       incidents:
                       - id: 31
                         kind: latency
@@ -2533,6 +2535,8 @@ paths:
                       uptime_percent: 99.95
                       maintenance_percent: 0.42
                       p95_latency_ms: 212
+                      coverage_percent: 99.86
+                      hours_without_checks: 3
                       incidents:
                       - id: 12
                         kind: availability
@@ -2553,6 +2557,8 @@ paths:
                       uptime_percent: 99.99
                       maintenance_percent: 0.0
                       p95_latency_ms: 1180
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                       incidents:
                       - id: 31
                         kind: latency
@@ -2568,6 +2574,8 @@ paths:
                       uptime_percent: 99.95
                       maintenance_percent: 0.42
                       p95_latency_ms: 212
+                      coverage_percent: 99.86
+                      hours_without_checks: 3
                       incidents: []
                   summary: Acme, while Pulse is not checking
           description: ''
@@ -4512,6 +4520,8 @@ paths:
                     maintenance_percent: 0.42
                     p95_latency_ms: 212
                     checks: 43200
+                    coverage_percent: 99.86
+                    hours_without_checks: 1
                   summary: 30 days
           description: ''
         '400':
@@ -4675,6 +4685,8 @@ paths:
                       down: 402
                     uptime_percent: 99.07
                     maintenance_percent: 0.0
+                    coverage_percent: 99.86
+                    hours_without_checks: 1
                     slow_percent: 1.92
                     status_classes:
                       1xx: 0
@@ -4725,6 +4737,8 @@ paths:
                       down: 83
                     uptime_percent: 99.18
                     maintenance_percent: 0.0
+                    coverage_percent: 100.0
+                    hours_without_checks: 0
                     slow_percent: 0.96
                     status_classes:
                       1xx: 0
@@ -4768,6 +4782,8 @@ paths:
                         other: 0
                       p95_latency_ms:
                         passing: 300
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                     - date: '2026-11-25'
                       checks: 1440
                       outcomes:
@@ -4783,6 +4799,8 @@ paths:
                         other: 0
                       p95_latency_ms:
                         passing: 310
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                     - date: '2026-11-26'
                       checks: 1440
                       outcomes:
@@ -4798,6 +4816,8 @@ paths:
                         other: 0
                       p95_latency_ms:
                         passing: 340
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                     - date: '2026-11-27'
                       checks: 1440
                       outcomes:
@@ -4813,6 +4833,8 @@ paths:
                         other: 0
                       p95_latency_ms:
                         passing: 420
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                     - date: '2026-11-28'
                       checks: 1440
                       outcomes:
@@ -4828,6 +4850,8 @@ paths:
                         other: 0
                       p95_latency_ms:
                         passing: 510
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                     - date: '2026-11-29'
                       checks: 1440
                       outcomes:
@@ -4843,6 +4867,8 @@ paths:
                         other: 0
                       p95_latency_ms:
                         passing: 580
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                     - date: '2026-11-30'
                       checks: 1440
                       outcomes:
@@ -4858,6 +4884,8 @@ paths:
                         other: 0
                       p95_latency_ms:
                         passing: 700
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                     - date: '2026-12-01'
                       checks: 620
                       outcomes:
@@ -4873,6 +4901,8 @@ paths:
                         other: 0
                       p95_latency_ms:
                         passing: 690
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
                   summary: per day, over 7 days
           description: ''
         '400':
@@ -7169,14 +7199,28 @@ components:
           type: number
           format: double
           nullable: true
-          description: The share of checks that passed, `up` or `degraded`, of those
-            run outside maintenance. Two decimals. null when there was none.
+          description: 'The share of checks that passed, `up` or `degraded`, of those
+            run outside maintenance. Two decimals. null when there was none. Hours
+            without checks are left out, not counted as up: see `coverage_percent`.'
         maintenance_percent:
           type: number
           format: double
           nullable: true
           description: The share of checks run during maintenance, left out of `uptime_percent`.
             Two decimals. null when there was no check.
+        coverage_percent:
+          type: number
+          format: double
+          nullable: true
+          description: The share of the window's hours with a recent result, hours
+            wholly in maintenance left out, from the monitor's creation on. A result
+            covers its hour and the following ones up to the freshness limit. Two
+            decimals. null when no hour counts yet.
+        hours_without_checks:
+          type: integer
+          description: 'Hours of the window, outside maintenance, without a recent
+            result. They are never counted as up: uptime is over the checks Pulse
+            made.'
         slow_percent:
           type: number
           format: double
@@ -7209,9 +7253,11 @@ components:
             included. null unless `per=day` is asked for.
       required:
       - checks
+      - coverage_percent
       - days
       - errors
       - from
+      - hours_without_checks
       - maintenance_percent
       - no_response
       - outcomes
@@ -7237,9 +7283,24 @@ components:
           $ref: '#/components/schemas/StatusClassCounts'
         p95_latency_ms:
           $ref: '#/components/schemas/BreakdownDayLatency'
+        coverage_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Of this day's hours. The share of the window's hours with a
+            recent result, hours wholly in maintenance left out, from the monitor's
+            creation on. A result covers its hour and the following ones up to the
+            freshness limit. Two decimals. null when no hour counts yet.
+        hours_without_checks:
+          type: integer
+          description: 'Of this day. Hours of the window, outside maintenance, without
+            a recent result. They are never counted as up: uptime is over the checks
+            Pulse made.'
       required:
       - checks
+      - coverage_percent
       - date
+      - hours_without_checks
       - outcomes
       - p95_latency_ms
       - status_classes
@@ -8856,9 +8917,10 @@ components:
           type: number
           format: double
           nullable: true
-          description: Over `window_days`. The share of checks that passed, `up` or
-            `degraded`, of those run outside maintenance. Two decimals. null when
-            there was none.
+          description: 'Over `window_days`. The share of checks that passed, `up`
+            or `degraded`, of those run outside maintenance. Two decimals. null when
+            there was none. Hours without checks are left out, not counted as up:
+            see `coverage_percent`.'
         maintenance_percent:
           type: number
           format: double
@@ -8868,6 +8930,19 @@ components:
         p95_latency_ms:
           type: integer
           nullable: true
+        coverage_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Over `window_days`. The share of the window's hours with a
+            recent result, hours wholly in maintenance left out, from the monitor's
+            creation on. A result covers its hour and the following ones up to the
+            freshness limit. Two decimals. null when no hour counts yet.
+        hours_without_checks:
+          type: integer
+          description: 'Over `window_days`. Hours of the window, outside maintenance,
+            without a recent result. They are never counted as up: uptime is over
+            the checks Pulse made.'
         incidents:
           type: array
           items:
@@ -8875,6 +8950,8 @@ components:
           description: The latest three opened since it was last made public, newest
             first. One opened before still sets `state` while it is open.
       required:
+      - coverage_percent
+      - hours_without_checks
       - id
       - incidents
       - maintenance_percent
@@ -9114,8 +9191,9 @@ components:
           type: number
           format: double
           nullable: true
-          description: The share of checks that passed, `up` or `degraded`, of those
-            run outside maintenance. Two decimals. null when there was none.
+          description: 'The share of checks that passed, `up` or `degraded`, of those
+            run outside maintenance. Two decimals. null when there was none. Hours
+            without checks are left out, not counted as up: see `coverage_percent`.'
         maintenance_percent:
           type: number
           format: double
@@ -9129,9 +9207,24 @@ components:
         checks:
           type: integer
           description: Every check, maintenance included.
+        coverage_percent:
+          type: number
+          format: double
+          nullable: true
+          description: The share of the window's hours with a recent result, hours
+            wholly in maintenance left out, from the monitor's creation on. A result
+            covers its hour and the following ones up to the freshness limit. Two
+            decimals. null when no hour counts yet.
+        hours_without_checks:
+          type: integer
+          description: 'Hours of the window, outside maintenance, without a recent
+            result. They are never counted as up: uptime is over the checks Pulse
+            made.'
       required:
       - checks
+      - coverage_percent
       - days
+      - hours_without_checks
       - maintenance_percent
       - p95_latency_ms
       - uptime_percent

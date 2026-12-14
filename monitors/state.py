@@ -6,11 +6,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from django.db import models
+from django.db.models import F, IntegerField, Value
+from django.db.models.functions import Greatest
 
 from .models import Incident, Monitor
 
 FRESHNESS_INTERVALS = 3
 FRESHNESS_FLOOR = timedelta(seconds=180)
+FRESHNESS_FLOOR_S = int(FRESHNESS_FLOOR.total_seconds())
 
 
 class State(models.TextChoices):
@@ -33,6 +36,15 @@ class Status:
 def freshness_limit(monitor: Monitor) -> timedelta:
     return max(
         FRESHNESS_INTERVALS * timedelta(seconds=monitor.interval_s), FRESHNESS_FLOOR
+    )
+
+
+def freshness_limit_s() -> Greatest:
+    """freshness_limit() in SQL, in seconds, for a query over monitors."""
+    return Greatest(
+        F("interval_s") * FRESHNESS_INTERVALS,
+        Value(FRESHNESS_FLOOR_S),
+        output_field=IntegerField(),
     )
 
 

@@ -298,6 +298,9 @@ def test_uptime_counts_only_the_requested_window(api, monitor, settings):
         "maintenance_percent": 0.0,
         "p95_latency_ms": 290,  # percentile_cont over 100, 200, 300
         "checks": 3,
+        # created just now, its checks dated before: no hour of it counts yet
+        "coverage_percent": None,
+        "hours_without_checks": 0,
     }
 
     month = api.get(reverse("monitor-uptime", args=[monitor.pk]), {"days": 30}).json()
@@ -330,6 +333,8 @@ def test_uptime_with_no_checks_returns_nulls(api, monitor):
         "maintenance_percent": None,
         "p95_latency_ms": None,
         "checks": 0,
+        "coverage_percent": None,
+        "hours_without_checks": 0,
     }
 
 

@@ -209,13 +209,14 @@ def test_a_public_path_runs_in_public_and_the_connection_comes_back(db, monkeypa
 
 
 # main's statements for the load test's requests: the token's user, then COUNT and the
-# page, or the monitor and the aggregate (over 30 days also how far the roll-up got).
+# page, or the monitor, the aggregate and coverage (over 30 days also how far the
+# roll-up got).
 # Nothing is rolled up here, as in the load test.
 LOAD_TEST_REQUESTS = [
     pytest.param("/t/acme/monitors/", True, 3, id="monitor list"),
-    pytest.param("/t/acme/monitors/{pk}/uptime/", True, 3, id="uptime, 7 days"),
+    pytest.param("/t/acme/monitors/{pk}/uptime/", True, 4, id="uptime, 7 days"),
     pytest.param(
-        "/t/acme/monitors/{pk}/uptime/?days=30", True, 4, id="uptime, 30 days"
+        "/t/acme/monitors/{pk}/uptime/?days=30", True, 5, id="uptime, 30 days"
     ),
     pytest.param("/t/acme/status", False, 0, id="cached status page"),
 ]

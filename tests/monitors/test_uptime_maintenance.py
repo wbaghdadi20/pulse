@@ -137,7 +137,9 @@ def test_without_maintenance_uptime_is_the_share_not_down(outcomes):
         for n, outcome in enumerate(outcomes)
     )
 
-    summary = uptime.summarise(uptime.totals(Q(monitor=monitor), 7).get(monitor.pk))
+    summary = uptime.summarise(
+        uptime.totals(Q(monitor=monitor), 7).get(monitor.pk), uptime.NO_COVERAGE
+    )
 
     up = sum(outcome != "down" for outcome in outcomes)
     assert summary["uptime_percent"] == round(up / len(outcomes) * 100, 2)

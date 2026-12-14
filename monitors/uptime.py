@@ -3,8 +3,8 @@
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields
-from datetime import datetime, timedelta
-from typing import Any
+from datetime import date, datetime, timedelta
+from typing import Any, Self
 
 from django.conf import settings
 from django.db import connection
@@ -14,8 +14,8 @@ from django.utils import timezone
 
 from core.db import PercentileCont
 
-from . import latency, retention
-from .models import Check, CheckHour, CheckOutcome
+from . import latency, retention, state
+from .models import Check, CheckHour, CheckOutcome, Monitor
 
 P95 = 0.95
 DOWN = Q(outcome=CheckOutcome.DOWN)
@@ -84,6 +84,155 @@ class Window:
         return CheckHour.objects.filter(of, hour__gte=self.start, hour__lt=self.rolled)
 
 
+@dataclass(frozen=True)
+class Coverage:
+    """A monitor's whole UTC clock hours over some stretch of time (ADR 0047). Of
+    the hours that count, `covered` had a result recent enough that the monitor was
+    not unknown; `maintenance` hours, whose checks all ran in a window, are left out
+    of both. The creation hour and the current one count only once covered."""
+
+    counted: int
+    maintenance: int
+    covered: int
+
+    def __add__(self, other: Self) -> Self:
+        return type(self)(
+            self.counted + other.counted,
+            self.maintenance + other.maintenance,
+            self.covered + other.covered,
+        )
+
+
+NO_COVERAGE = Coverage(0, 0, 0)
+
+# One statement. An hour has a result when check_hours holds one for it (hours
+# before the roll-up's end) or a raw check falls in it (from there on). An hour is
+# covered when it or one of the hours before it within the freshness limit has a
+# result: for an interval up to 20 minutes, the hour itself. The running max finds
+# the newest hour with a result at or before each one; the series starts that many
+# hours before the first hour that counts. Each monitor's checks are read in a
+# LATERAL, one range of (monitor_id, checked_at) each; OFFSET 0 stops Postgres from
+# pulling it up into a join that scans the whole table. The ORM builds the
+# monitors' query and the newest summed hour's (retention.newest_hour).
+COVERAGE = """
+    WITH picked AS (
+        SELECT monitors.id,
+               ceil(monitors.limit_s / 3600.0)::int - 1 AS lookback,
+               date_trunc(
+                   'hour', greatest(monitors.created_at, %s::timestamptz), 'UTC'
+               ) AS first_hour,
+               date_trunc('hour', monitors.created_at, 'UTC') AS created_hour
+        FROM ({monitors}) AS monitors
+    ),
+    rolled AS (
+        SELECT ({newest_hour}) + interval '1 hour' AS until
+    ),
+    results AS (
+        SELECT picked.id AS monitor_id, hours.hour, hours.outside_maintenance
+        FROM picked
+        CROSS JOIN LATERAL (
+            SELECT check_hours.hour,
+                   check_hours.checks > check_hours.maintenance_checks
+                       AS outside_maintenance
+            FROM check_hours
+            WHERE check_hours.monitor_id = picked.id
+              AND check_hours.hour
+                  >= picked.first_hour - picked.lookback * interval '1 hour'
+              AND check_hours.hour < (SELECT until FROM rolled)
+        ) AS hours
+        UNION ALL
+        SELECT picked.id, date_trunc('hour', recent.checked_at, 'UTC'),
+               NOT recent.during_maintenance
+        FROM picked
+        CROSS JOIN LATERAL (
+            SELECT checks.checked_at, checks.during_maintenance
+            FROM checks
+            WHERE checks.monitor_id = picked.id
+              AND checks.checked_at >= greatest(
+                  picked.first_hour - picked.lookback * interval '1 hour',
+                  (SELECT until FROM rolled)
+              )
+              AND checks.checked_at < %s
+            OFFSET 0
+        ) AS recent
+    ),
+    hours_with_results AS (
+        SELECT monitor_id, hour, bool_or(outside_maintenance) AS outside_maintenance
+        FROM results
+        GROUP BY 1, 2
+    ),
+    judged AS (
+        SELECT picked.id AS monitor_id,
+               slot.hour,
+               slot.hour >= picked.first_hour AS in_window,
+               slot.hour IN (picked.created_hour, %s::timestamptz) AS provisional,
+               with_results.outside_maintenance,
+               coalesce(
+                   max(with_results.hour) OVER (
+                       PARTITION BY picked.id ORDER BY slot.hour
+                   ) >= slot.hour - picked.lookback * interval '1 hour',
+                   false
+               ) AS covered
+        FROM picked
+        CROSS JOIN LATERAL generate_series(
+            picked.first_hour - picked.lookback * interval '1 hour',
+            %s::timestamptz,
+            interval '1 hour'
+        ) AS slot (hour)
+        LEFT JOIN hours_with_results AS with_results
+          ON with_results.monitor_id = picked.id AND with_results.hour = slot.hour
+    )
+    SELECT monitor_id,
+           (hour AT TIME ZONE 'UTC')::date,
+           count(*) FILTER (
+               WHERE outside_maintenance IS DISTINCT FROM false
+                 AND (covered OR NOT provisional)
+           )::int,
+           count(*) FILTER (WHERE outside_maintenance = false)::int,
+           count(*) FILTER (
+               WHERE outside_maintenance IS DISTINCT FROM false AND covered
+           )::int
+    FROM judged
+    WHERE in_window
+    GROUP BY 1, 2
+"""
+
+
+def coverage(of: Q, since: datetime, now: datetime) -> dict[int, dict[date, Coverage]]:
+    """Per monitor id (`of` picks monitors, e.g. Q(pk=...)) and UTC day, from the
+    hour `since` falls in to the current one: the hours of Window.last(days, now)
+    whether it reads raw checks or hours. Callers add the days up for the whole
+    window."""
+    current_hour = retention.start_of_hour(now)
+    monitors, params = (
+        Monitor.objects.filter(of)
+        .values("id", "created_at")
+        .annotate(limit_s=state.freshness_limit_s())
+        .query.sql_with_params()
+    )
+    newest_hour, newest_params = retention.newest_hour().query.sql_with_params()
+    found: defaultdict[int, dict[date, Coverage]] = defaultdict(dict)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            COVERAGE.format(monitors=monitors, newest_hour=newest_hour),
+            [
+                since,
+                *params,
+                *newest_params,
+                current_hour + retention.HOUR,
+                current_hour,
+                current_hour,
+            ],
+        )
+        for monitor_id, day, counted, maintenance, covered in cursor.fetchall():
+            found[monitor_id][day] = Coverage(counted, maintenance, covered)
+    return dict(found)
+
+
+def in_all(days: Mapping[date, Coverage]) -> Coverage:
+    return sum(days.values(), NO_COVERAGE)
+
+
 def totals(of: Q, days: int, now: datetime | None = None) -> dict[int, Totals]:
     """Per monitor id, over the last `days` days (Window). From hourly sums, the p95
     comes from latency buckets and is within 5% of the real one."""
@@ -93,16 +242,21 @@ def totals(of: Q, days: int, now: datetime | None = None) -> dict[int, Totals]:
     return _summed(window.hours(of), window.checks(of))
 
 
-def summarise(totals: Totals | None) -> dict[str, Any]:
+def summarise(totals: Totals | None, coverage: Coverage) -> dict[str, Any]:
     """Rounded for display. No checks: nulls, not zeros. Uptime leaves out the checks
     run during maintenance, whose share is given next to it: null when every check
-    was."""
+    was. Hours without checks are not in uptime: coverage says how many there were."""
+    covered = {
+        "coverage_percent": percent_covered(coverage),
+        "hours_without_checks": coverage.counted - coverage.covered,
+    }
     if totals is None:
         return {
             "uptime_percent": None,
             "maintenance_percent": None,
             "p95_latency_ms": None,
             "checks": 0,
+            **covered,
         }
     judged = totals.checks - totals.maintenance_checks
     up = judged - (totals.failures - totals.maintenance_failures)
@@ -113,7 +267,14 @@ def summarise(totals: Totals | None) -> dict[str, Any]:
         ),
         "p95_latency_ms": round(totals.p95_latency_ms),
         "checks": totals.checks,
+        **covered,
     }
+
+
+def percent_covered(coverage: Coverage) -> float | None:
+    if not coverage.counted:
+        return None
+    return round(coverage.covered / coverage.counted * 100, 2)
 
 
 def _raw_counts() -> dict[str, Aggregate]:
