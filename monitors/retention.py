@@ -18,8 +18,9 @@ from .latency import BUCKET_SQL
 from .models import Check, CheckHour, CheckOutcome
 
 HOUR = timedelta(hours=1)
-# A check's row is written when its probe has finished. An hour is summed up only
-# once it has been over for this long, so none of its checks is still on its way in.
+# A check is dated when its probe starts, and its row is written up to
+# tasks.CHECK_TIME_LIMIT_S later. An hour is summed up only once it has been over
+# for this long, so none of its checks is still on its way in.
 SETTLE = timedelta(minutes=5)
 # One day more than the longest window anything reads: 90 days, on the status page
 # and the uptime endpoint. A test holds the two together.
