@@ -31,6 +31,9 @@ Tests live in `tests/<app>/`; shared fixtures in `tests/conftest.py`.
   `outgoing_mail` is in public: a `committed` test that sends deletes its rows (`mail_rows` in
   `tests/core/test_mail_limits.py`).
 - A second connection sees only committed rows: the `committed` fixture, never `transaction=True`.
+- Sign-up without an invitation is closed, as in production (`PULSE_SIGNUP=closed`): a test that posts `/signup`
+  with an organization, or calls `accounts.services.signup`, takes the `open_signup` fixture, per test or per module.
+  Never for the whole suite: the default is what most tests run.
 - Defaults (`user`, `api`, `monitor`) grant access in acme only (`assert_in_acme`): a test expecting a 404 elsewhere
   names its own member.
 - Names are sentences about behaviour (`test_a_member_of_another_organization_gets_404`); a docstring only when the

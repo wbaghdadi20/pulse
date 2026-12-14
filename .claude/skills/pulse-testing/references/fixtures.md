@@ -24,6 +24,7 @@ In `tests/conftest.py` unless named otherwise. Read a fixture's docstring there 
 | `published` | Records each Celery message instead of sending it; `.task`, `.args`, `.schema`, `.options` |
 | `as_the_worker(task, schema, *args)` | Runs one message as the worker does, header included |
 | `one_clock_minute` | Every request lands in the same rate-limit window |
+| `open_signup` | `PULSE_SIGNUP=open`: `POST /signup` without an invitation creates an organization again (closed by default, 403 `signup_closed`) |
 | `create_api_key(role="admin", team=None, **fields)`, `client_with_key(secret, slug="acme")` | A saved key and its secret, without the services' checks, created by the default owner unless `created_by=` names one; a client that sends it as Bearer |
 
 ## Database state
