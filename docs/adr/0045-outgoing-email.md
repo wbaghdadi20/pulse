@@ -161,8 +161,8 @@ container's host name, and goes into the log line.
 - `manage.py send_test_email --to <address>` (`make send-test-email TO=<address>`)
   calls the transport directly: the operator's test of the relay is neither
   limited nor recorded, and works before migrations.
-- Mailpit v1.34.0, pinned by its index digest, in the `demo` profile; its page on
-  `127.0.0.1:8025`, its SMTP port only on the compose network.
+- Mailpit, at the version and index digest pinned in `compose.yaml`, in the `demo` profile; its
+  page on `127.0.0.1:8025`, its SMTP port only on the compose network.
 
 ### Where the ticket met the code
 

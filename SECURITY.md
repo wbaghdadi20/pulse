@@ -1168,7 +1168,8 @@ mail_). It is in `.env` only: the production template leaves it blank, the
 development one has none (Mailpit takes mail without a login), and no test or file
 holds a real one. It is never logged, never in an error Pulse raises, and never
 printed by `make send-test-email`; the relay's own words are logged with the
-login and the password replaced by `[...]`
+password replaced by `[...]` everywhere, and the login where it stands alone as a
+word (a short login would otherwise cut other words apart)
 (`tests/core/test_mail_smtp.py::test_no_log_line_holds_the_address_the_content_or_the_login`).
 It must be ASCII (`pulse.E023`): smtplib sends the login in ASCII only, and
 its error for another character names that character and its position. It
@@ -1361,14 +1362,14 @@ A restore must not hand an organization's data or access to someone else
 | A dump is accepted by its name, `<POSTGRES_DB>-<time>.dump` | a dump of another stack with the same `POSTGRES_DB` brought in with `make backup-import` would be restored, with that stack's data and accounts; `make restore-check` names its organizations first (ADR 0029, amended 2026-12-01) |
 | The release's SBOM and provenance are not signed | they say what is in the image and how it was built, but anyone who can push to the package can replace them with the image; signing comes with the registry move or acksession's requirements ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
 | Only fixable High and Critical fail the image scan | a High with no fix yet, and everything Medium and below, ships; Dependabot's digest PRs bring fixes when the base image has them, a week after the new digest (sooner by hand) |
-| Some images are not scanned | the catcher, flaky and shop images (local targets), and the upstream Postgres and Redis images compose runs: on 2026-12-10 `postgres:16` had 35 High vulnerabilities fixed in Debian. Production Postgres and Redis are decided with the deployment artefact |
+| Some images are not scanned | the catcher, flaky and shop images (local targets), the upstream Postgres and Redis images compose runs, and Mailpit (in the `demo` profile only, never on a production host): on 2026-12-10 `postgres:16` had 35 High vulnerabilities fixed in Debian. Production Postgres and Redis are decided with the deployment artefact |
 | CI's service containers and the pre-commit hooks are pinned by tag | Dependabot does not update a workflow's service images; they run for one CI run. The hooks run on developers' machines |
 | The scanner itself is fetched by tag | `anchore/scan-action` is pinned by commit, but downloads Grype v0.122.1 from GitHub when it runs; a tampered release could pass an image falsely. It runs with a read-only token and no secret, never in the publishing job ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
 | Dependabot alerts and GitHub's refusal of unpinned actions are off | they are repository settings, the owner's; the tests and the weekly run hold the same rules without them |
 | The SMTP relay is trusted | whoever controls the relay, or its DNS name inside the network, reads every message Pulse sends; the certificate check stops anyone in between, not the relay itself |
 | One organization can fill the installation's mail minute | its 100 messages an hour are above the installation's 60 a minute, so a burst from one organization holds back every organization's mail for up to a minute; nothing sends mail yet, and email destinations (ticket 33) decide how the minute is shared ([ADR 0045](docs/adr/0045-outgoing-email.md)) |
 | Mailpit's page has no login | whoever reaches 127.0.0.1:8025 on a development machine reads its mail; it is in the `demo` profile only, so a production host never runs it, and `mailpit` as the relay outside development is a warning at start (`pulse.W001`) |
-| A relay's refusal may echo the address | Pulse replaces the recipient's full address and the login in what it logs, not a part of it the relay rewrote |
+| A relay's refusal may echo the address | Pulse replaces the recipient's full address and the password in what it logs, and the login where it stands alone as a word, not a part of any of them the relay rewrote |
 | GitHub enforces no check on `main` | a pull request with a red or unfinished `ci`, or with no review, can be merged; only the rule in [AGENTS.md](AGENTS.md), _Git and pull requests_, stops it. Branch protection needs a paid plan or a public repository ([ADR 0020](docs/adr/0020-ci-and-releases.md), amended 2026-12-07) |
 
 ## Account lockout
