@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from django.utils import timezone
@@ -23,7 +23,7 @@ from .models import (
     StatusClass,
 )
 from .services import NO_CONTACT, NO_TEAM
-from .status_page import State
+from .state import State, Status, state_of
 from .thresholds import ThresholdSource
 from .verdict import passed
 
@@ -34,6 +34,25 @@ OUTCOME_HELP = (
     "traffic of the service's users."
 )
 OK_HELP = "Whether the check passed: `outcome` is `up` or `degraded`."
+STATE_HELP = (
+    "`down` while an `availability` incident is open; else `degraded` while a "
+    "`latency` one is; else `maintenance` while a window is; else `unknown` when "
+    "Pulse has no result newer than its freshness limit, the larger of 3 × "
+    "`interval_s` and 180 s, or none at all; else `up`. Values may be added: show "
+    "one you do not know as unknown."
+)
+PUBLIC_STATE_HELP = (
+    "`down` while an `availability` incident is open; else `degraded` while a "
+    "`latency` one is; else `maintenance` while a window is; else `unknown` when "
+    "Pulse has no result recent enough for how often the monitor is checked (three "
+    "of its check intervals, never less than 180 s), or none at all; else `up`. "
+    "Values may be added: show one you do not know as unknown."
+)
+STALE_HELP = (
+    "True when the state is `down` or `degraded` and Pulse has no result recent "
+    "enough, by the rule `state` gives for `unknown`: the incident is still open, "
+    "and nobody is watching it now."
+)
 
 
 # The JSON object services._monitors() builds in SQL.
@@ -173,6 +192,9 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         "timeout."
     )
 
+    state = serializers.SerializerMethodField(help_text=STATE_HELP)
+    stale = serializers.SerializerMethodField(help_text=STALE_HELP)
+
     # Model properties: the server's thresholds times interval_s, never written.
     time_to_detect_s = serializers.IntegerField(
         read_only=True,
@@ -217,6 +239,8 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "maintenance_until",
             "maintenance_started_at",
             "latest_check",
+            "state",
+            "stale",
         ]
         read_only_fields = [
             "id",
@@ -279,6 +303,22 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
     def get_latency_threshold(self, monitor: Monitor) -> dict[str, Any] | None:
         threshold = thresholds.degraded_latency(monitor)
         return None if threshold is None else LatencyThresholdSerializer(threshold).data
+
+    @extend_schema_field(serializers.ChoiceField(choices=State.choices))
+    def get_state(self, monitor: Monitor) -> str:
+        return str(self._status(monitor).state)
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_stale(self, monitor: Monitor) -> bool:
+        return self._status(monitor).stale
+
+    def _status(self, monitor: Monitor) -> Status:
+        """Every monitor of one answer judged on the same clock. One not loaded
+        through services._monitors() was just created: no incident is open."""
+        context = cast(dict[str, Any], self.context)
+        now: datetime = context.setdefault("now", timezone.now())
+        open_kinds: list[str] = getattr(monitor, "open_incident_kinds", None) or []
+        return state_of(monitor, open_kinds, now)
 
     def validate_url(self, value: str) -> str:
         """Refuse a URL whose host is on an address checks may not call.
@@ -648,11 +688,12 @@ class StatusMonitorSerializer(serializers.Serializer[Any]):
 
     id = serializers.IntegerField()
     name = serializers.CharField()
-    state = serializers.ChoiceField(
-        choices=State.choices,
-        help_text="`down` while an `availability` incident is open; else `degraded` "
-        "while a `latency` one is; else `maintenance` while a maintenance window "
-        "is; else `up`. Values may be added: show one you do not know as unknown.",
+    state = serializers.ChoiceField(choices=State.choices, help_text=PUBLIC_STATE_HELP)
+    stale = serializers.BooleanField(help_text=STALE_HELP)
+    not_checked_since = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When the last result was, while the monitor is `unknown` or "
+        "`stale`; null otherwise, and when it was never checked.",
     )
     uptime_percent = serializers.FloatField(
         allow_null=True, help_text=f"Over `window_days`. {UPTIME_HELP}"

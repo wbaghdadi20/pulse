@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pulse status</title>
 <style nonce="{{ nonce }}">
-  :root { color-scheme: light dark; --up: #1a7f37; --degraded: #9a6700; --maintenance: #0969da; --down: #cf222e; --muted: #6e7781; }
+  :root { color-scheme: light dark; --up: #1a7f37; --degraded: #9a6700; --maintenance: #0969da; --down: #cf222e; --unknown: #6e7781; --muted: #6e7781; }
   body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
   h1 { font-size: 1.4rem; }
   #summary { font-weight: 600; }
@@ -14,18 +14,21 @@
   #summary.degraded { color: var(--degraded); }
   #summary.maintenance { color: var(--maintenance); }
   #summary.down { color: var(--down); }
+  #summary.unknown { color: var(--unknown); }
   ul { list-style: none; padding: 0; }
   .monitor { border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 8px; padding: .75rem 1rem; margin: .5rem 0; }
   .monitor.degraded { border-color: var(--degraded); }
   .monitor.maintenance { border-color: var(--maintenance); }
   .monitor.down { border-color: var(--down); }
+  .monitor.unknown { border-color: var(--unknown); }
   .name { font-weight: 600; }
   .state { float: right; font-weight: 600; text-transform: uppercase; font-size: .85rem; }
   .up .state { color: var(--up); }
   .degraded .state { color: var(--degraded); }
   .maintenance .state { color: var(--maintenance); }
   .down .state { color: var(--down); }
-  .numbers, .incident, footer { color: var(--muted); font-size: .9rem; }
+  .unknown .state { color: var(--unknown); }
+  .numbers, .incident, .unchecked, footer { color: var(--muted); font-size: .9rem; }
   .incident { margin: .25rem 0 0; }
 </style>
 </head>
@@ -53,10 +56,10 @@
     return new Date(iso).toLocaleString();
   }
 
-  // The worst first. A state this page does not know yet counts under its own name,
-  // after these, and is drawn uncoloured.
-  const WORST_FIRST = ["down", "degraded", "maintenance"];
-  const WORDS = { maintenance: "in maintenance" };
+  // The worst first: not knowing is worse than a planned window. A state this page
+  // does not know yet counts under its own name, after these, and is drawn uncoloured.
+  const WORST_FIRST = ["down", "degraded", "unknown", "maintenance"];
+  const WORDS = { maintenance: "in maintenance", unknown: "not checked recently" };
 
   function rank(state) {
     const position = WORST_FIRST.indexOf(state);
@@ -81,6 +84,8 @@
     list.replaceChildren(...page.monitors.map((monitor) => {
       const item = element("li", `monitor ${monitor.state}`);
       item.append(element("span", "state", monitor.state), element("span", "name", monitor.name));
+      const unchecked = unchecking(monitor);
+      if (unchecked) item.append(element("div", "unchecked", unchecked));
       // Uptime leaves maintenance out: null with checks when all ran in it.
       const share = monitor.maintenance_percent ? ` (${monitor.maintenance_percent}% in maintenance)` : "";
       const up = monitor.uptime_percent === null ? "every check in maintenance" : `${monitor.uptime_percent}% up${share}`;
@@ -94,6 +99,20 @@
       }
       return item;
     }));
+  }
+
+  function unchecking(monitor) {
+    if (monitor.state === "unknown") {
+      return monitor.not_checked_since
+        ? `not checked recently, last check ${time(monitor.not_checked_since)}`
+        : "not checked yet";
+    }
+    if (monitor.stale) {
+      return monitor.not_checked_since
+        ? `not checked since ${time(monitor.not_checked_since)}`
+        : "never checked";
+    }
+    return "";
   }
 
   function footer(answer) {
