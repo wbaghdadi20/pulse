@@ -1,5 +1,6 @@
 """What keeps third-party code pinned, watched and scanned (docs/adr/0043)."""
 
+import fnmatch
 import re
 from datetime import date, timedelta
 from pathlib import Path
@@ -66,6 +67,8 @@ IMAGE_TAG_DIGEST = re.compile(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}")
 
 
 def base_images(dockerfile: Path) -> list[str]:
+    """Its images from a registry: not `scratch` (empty, nothing to pin), nor an earlier
+    stage, by its name or by a name built from a build argument."""
     stages: set[str] = set()
     images = []
     for line in dockerfile.read_text().splitlines():
@@ -73,11 +76,32 @@ def base_images(dockerfile: Path) -> list[str]:
             continue
         match = FROM.fullmatch(line.strip())
         assert match, f"{dockerfile.relative_to(ROOT)}: cannot read {line!r}"
-        if match["image"] not in stages:
+        named = re.sub(r"\$\{\w+\}", "*", match["image"])
+        literal = match["image"].split("${")[0]
+        a_stage = (
+            literal == match["image"] or literal.endswith(("-", "_"))
+        ) and fnmatch.filter(stages, named)
+        if match["image"] != "scratch" and not a_stage:
             images.append(match["image"])
         if match["stage"]:
             stages.add(match["stage"])
     return images
+
+
+def test_a_base_image_named_only_by_a_build_argument_is_still_checked(tmp_path):
+    """`FROM ${IMAGE}` could be any registry image: only a name with a literal part
+    matching an earlier stage counts as that stage."""
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(
+        "ARG TARGETARCH\nARG IMAGE\n"
+        "FROM scratch AS tool-amd64\n"
+        "FROM tool-${TARGETARCH} AS tool\n"
+        "FROM ${IMAGE}\n"
+        "FROM ${REGISTRY}-${NAME}\n"
+        "FROM tool${TAG}\n"
+    )
+
+    assert base_images(dockerfile) == ["${IMAGE}", "${REGISTRY}-${NAME}", "tool${TAG}"]
 
 
 class ComposeLoader(yaml.SafeLoader):
@@ -252,3 +276,22 @@ def test_the_release_attaches_an_sbom_and_provenance():
         assert "push=true" in build["outputs"].split(","), context
         assert build["sbom"] is True, context
         assert build["provenance"] == "mode=max", context
+
+
+def test_every_download_in_an_image_is_checked_by_its_sha256():
+    """A binary fetched by URL, restic's (docs/adr/0052-offsite-backups.md), is the
+    bytes its release's signed checksums name, or the build fails."""
+    downloads = [
+        (dockerfile.relative_to(ROOT), line.strip())
+        for dockerfile in DOCKERFILES
+        for line in dockerfile.read_text().replace("\\\n", " ").splitlines()
+        if line.upper().startswith("ADD") and "://" in line
+    ]
+    unchecked = [
+        f"{path}: {line}"
+        for path, line in downloads
+        if not re.search(r"--checksum=sha256:[0-9a-f]{64}\s", line)
+    ]
+
+    assert downloads
+    assert not unchecked, "Add --checksum=sha256:<hex>:\n" + "\n".join(unchecked)
