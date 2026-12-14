@@ -3018,8 +3018,9 @@ things keep it that way on a production host:
   in place of `-I`. It lasts until the next reboot unless the host's firewall tool saves
   it; upgrading is the lasting fix. The rule and its undo were tried in a container's own
   network, not on a host with an older engine.
-- Nothing but the proxy joins `pulse_edge`, and nothing outside Pulse joins
-  `pulse_default`. A proxy in a container joins `pulse_edge`. `pulse-targets`, for monitored containers on private addresses
+- Nothing but the proxy and `api` joins `pulse_edge` (the release overlay puts `api`
+  there), and nothing outside Pulse joins `pulse_default`. A proxy in a container
+  joins `pulse_edge`. `pulse-targets`, for monitored containers on private addresses
   (_Networking_), is development's: on a production host `compose.release.yaml`
   takes `api` and `worker` off it, so a container there cannot reach `api:8000`.
 
