@@ -329,3 +329,12 @@ Creating and revoking a key are audited (name, prefix, team, role, expiry,
 revocation; never the hash), and a change made with a key names it as
 `key:<prefix>`, with the key's role (a team key records `member` and its team
 role) ([ADR 0044](0044-audit-log.md)).
+
+## Amended 2026-12-14: keys never manage destinations
+
+`manage_destinations` joins `KEY_NEVER`: a key of any role gets `403`
+`key_not_allowed` on every destination route, the lists included. A destination
+holds a URL Pulse will call with the organization's alerts; letting a leaked key
+read or move it gives that key every future alert. Why, the options and when to
+revisit: [ADR 0046](0046-destinations.md), "Whether an API key may manage
+destinations".

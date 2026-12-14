@@ -53,9 +53,13 @@ purpose.
 6. **Tests**, the one list of what a route needs (how to write each: `pulse-testing` recipes):
    - the behaviour and the order of answers;
    - a `Case` in `TENANT_CASES` (`tests/orgs/test_every_route.py`) for a tenant route or method, and an entry in
-     `READER_MAY_CHANGE`, with its reason, only if a member in no team may call an unsafe method;
+     `READER_MAY_CHANGE`, with its reason, only if a member in no team may call an unsafe method, or in
+     `READER_MAY_NOT_READ` if a member may not read it (people, keys, destinations);
+   - a route behind `RecentPassword`: its actions in `sensitive_routes` (`tests/orgs/test_policy.py`), each in
+     `KEY_NEVER`;
    - a `Use` in `tests/orgs/test_route_actions.py` if it changes something, and its audit entry in `tests/audit/`
-     (one entry with the right actor, roles and changes; none when refused or when nothing changes);
+     (one entry with the right actor, roles and changes; none when refused or when nothing changes); a new audit
+     action is also done once in `tests/audit/test_no_secrets.py`, and its service listed in `test_guard.py`;
    - its operation in `OPERATIONS` (`tests/core/test_openapi.py`);
    - `django_assert_num_queries` on list and detail reads;
    - a public route that returns organization data: check that `test_every_public_route_shows_no_other_organization`

@@ -1099,6 +1099,46 @@ curl -i -X DELETE localhost:8100/t/my-team/api-keys/1/ -H "Authorization: Bearer
 
 The same monitor list with `$KEY` now answers 401.
 
+### Alert destinations
+
+Where an organization's alerts will go: its webhooks, Slack channels and
+mailboxes ([ADR 0046](docs/adr/0046-destinations.md)). The owner and admins list,
+make, change, delete and restore them; a member gets `403` on every route, the
+lists too, and so does every API key (`key_not_allowed`). Alerts are not sent to
+them yet: until delivery per destination is built, they still go to
+`PULSE_WEBHOOK_URL` (_Alerts_).
+
+- **A webhook.** `POST /t/<slug>/destinations/` with
+  `{"name": "On-call", "type": "webhook", "url": "https://hooks.example.com/T0/abc"}`.
+  The answer (201) holds `secret`, `whsec_` and 43 characters, this once: the
+  receiver checks each alert's signature with it. Afterwards the URL shows as
+  `https://hooks.example.com/…` with a `url_fingerprint`; the full URL and the
+  secret are kept encrypted (_The secrets key_).
+- **A Slack channel.** `{"name": "#ops", "type": "slack", "url": "<the incoming webhook URL>"}`.
+  In Slack: create an app at api.slack.com/apps, turn on **Incoming Webhooks**,
+  press **Add New Webhook to Workspace**, pick the channel, and copy the URL
+  (`https://hooks.slack.com/services/T…/B…/…`). It shows as
+  `https://hooks.slack.com/services/T…/B…/…` without its last part, which is
+  the credential.
+- **A mailbox.** `{"name": "Ops mail", "type": "email", "to": "ops@acme.test"}`:
+  one address, without a display name. Refused while mail is off (_Sending mail_).
+- **The URL must be one Pulse may call:** `http` or `https`, no user or password,
+  at most 2048 characters, and a public address, as a monitor's URL; private
+  hosts only through `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` (`catcher` in
+  development). A Slack URL must start with `PULSE_SLACK_WEBHOOK_BASE`.
+- **Changing one.** `PATCH /t/<slug>/destinations/<id>/` with any of `name`,
+  `status` (`active` or `inactive`) and the type's `url` or `to`. A new `url` or
+  `to` needs your password typed in the last 5 minutes (`403` `reauth_required`
+  otherwise, then `POST /reauth`); a webhook keeps its secret. `type` never
+  changes: delete it and make another.
+- **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/` needs a recent
+  password too. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
+  with its `purge_after`, 7 days later (`PULSE_GRACE_DAYS`), and
+  `POST /t/<slug>/destinations/<id>/restore/` brings it back as it was until then;
+  `409` when a live one took its name meanwhile.
+- Names are unique among an organization's live destinations (`409`). Every
+  change is in the audit log, without the URL or the secret.
+
 ### The expected status
 
 A check passes when the status code of its answer is expected. A monitor's
@@ -2865,11 +2905,13 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_WEBHOOK_TIMEOUT_S` | Seconds one delivery attempt may take. 1–30, default `5`. |
 | `PULSE_REDIS_URL`      | Redis for the cache and the check locks. Defaults to `redis://redis:6379/1`, a different database from the broker's. |
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |
-| `PULSE_GRACE_DAYS` | Days a deleted monitor can be restored. 1–90, default `7`. Stored on the monitor when it is deleted: changing it never shortens or extends what was already deleted. |
+| `PULSE_GRACE_DAYS` | Days a deleted monitor or destination can be restored. 1–90, default `7`. Stored on the monitor or destination when it is deleted: changing it never shortens or extends what was already deleted. |
 | `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
 | `PULSE_SECRETS_KEY`    | Seals the secrets Pulse keeps in the database: a webhook's or Slack destination's URL and a webhook's signing secret. Required, a Fernet key (32 bytes in URL-safe base64); a process with a malformed one stops at start (`pulse.E026`), and with `DJANGO_DEBUG` off one with a placeholder key published in this repository, such as `.env.example`'s (`pulse.E033`). Kept apart from the dumps: without it a restored database's destinations cannot be read (_The secrets key_). |
 | `PULSE_SECRETS_KEY_PREVIOUS` | The key before a change, only to open what it sealed, until `make reencrypt-secrets` reports none remaining. Blank by default; set and not a Fernet key, it stops every process at start (`pulse.E027`). |
 | `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login`, `/token/refresh` or `/reauth`. 60–86400, default `900`. The session itself lasts 30 days, fixed. A session used within this time is spared by the limit of 10 sessions a person (up to 20). |
+| `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` | Comma-separated hostnames on private addresses that alert destinations may point at (`catcher` in development). Default: none, and empty in production (`.env.production.example`). A separate list from monitors': a host monitors may check is not thereby allowed to receive alerts. A name here is trusted whatever it resolves to, so never list `api`, `postgres` or `redis` ([SECURITY.md](SECURITY.md), _3_). |
+| `PULSE_SLACK_WEBHOOK_BASE` | What every Slack destination URL must start with. Default `https://hooks.slack.com/services/`; an `http(s)` URL with a host and a final `/`, or every process stops at start (`pulse.E035`). |
 | `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api` in development). Default: none. Empty in production (`.env.production.example`): every organization shares this list, so a client could probe whatever is on it ([SECURITY.md](SECURITY.md), _3_). |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
 | `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together. 1–60, default `5`. |
