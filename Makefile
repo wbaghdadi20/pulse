@@ -11,7 +11,7 @@ SHOP     := docker compose -f shop/compose.yaml
 # under gunicorn, on its own database.
 LOADTEST := docker compose -f compose.yaml -f loadtest/compose.loadtest.yaml
 LOCUST   := loadtest/.venv/bin/locust
-# PULSE_VERSION, exported or in .env, selects the release's files (README, _Running one_).
+# PULSE_VERSION, exported or in .env, selects the release's files (docs/DEPLOY.md, _Running one_).
 ifndef PULSE_VERSION
 PULSE_VERSION := $(shell sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?PULSE_VERSION[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | tr -d "\"'")
 endif
@@ -20,7 +20,8 @@ STACK    := docker compose -f compose.yaml -f compose.release.yaml
 SHOP     := :
 # Compose leaves a profile's containers running on a down without it: catcher and
 # flaky of a host that ran a release from before they moved into the demo profile.
-DOWN     := $(STACK) --profile demo down
+# A --profile replaces .env's COMPOSE_PROFILES, so proxy is named too.
+DOWN     := $(STACK) --profile demo --profile proxy down
 else
 STACK    := $(DEV)
 DOWN     := $(DEV) down
@@ -134,7 +135,9 @@ down: ## Stop Pulse and shop (database data is kept)
 migrate: ## Apply migrations to public, the template schema and every organization
 	$(STACK) exec api python manage.py migrate_all
 
-deploy-check: ## On a production host, after editing .env and before make up: Django's deployment checklist
+deploy-check: ## On a production host, after editing .env and before make up: .env's mode, then Django's deployment checklist
+	@test -f .env || { echo "No .env yet: docs/DEPLOY.md, First deployment, steps 2 and 3"; exit 1; }
+	@mode=$$(stat -c %a .env); case $$mode in *00) ;; *) echo ".env has mode $$mode, so other accounts can read or change it: chmod 600 .env"; exit 1 ;; esac
 	$(STACK) run --build --rm --no-deps api python manage.py check --deploy --fail-level WARNING
 
 deployed: ## The image each Pulse service runs and its registry digest, to compare with the release notes; changes nothing

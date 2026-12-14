@@ -285,7 +285,7 @@ jobs:
 
       - name: A production .env from the template
         run: |
-          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_WEBHOOK_SECRET|PULSE_SECRETS_KEY|POSTGRES_PASSWORD|PULSE_WEBHOOK_URL|PULSE_VERSION)=' .env.production.example > .env
+          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_WEBHOOK_SECRET|PULSE_SECRETS_KEY|POSTGRES_PASSWORD|PULSE_WEBHOOK_URL|PULSE_VERSION|PULSE_REGISTRY|PULSE_DOMAIN|PULSE_PROXY_TLS)=' .env.production.example > .env
           for name in DJANGO_SECRET_KEY PULSE_JWT_SECRET PULSE_WEBHOOK_SECRET POSTGRES_PASSWORD; do
             echo "$name=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" >> .env
           done
@@ -293,6 +293,7 @@ jobs:
           echo "PULSE_WEBHOOK_URL=https://receiver.invalid/webhook" >> .env
           echo "PULSE_REGISTRY=localhost" >> .env
           echo "PULSE_VERSION=ci" >> .env
+          printf '%s\n' COMPOSE_PROFILES=proxy PULSE_DOMAIN=pulse.example.com PULSE_PROXY_TLS=internal >> .env
           docker network create pulse-targets
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -318,8 +319,12 @@ jobs:
             *) echo "not a reference by digest: $BACKUP_IMAGE"; exit 1 ;;
           esac
 
-      - name: Only Pulse's services
-        run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat postgres redis worker"
+      - name: Only Pulse's services, and the proxy
+        run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat postgres proxy redis worker"
+
+      # As make up: the database first, in a one-off container, then the services.
+      - name: Migrates
+        run: $COMPOSE run --rm api python manage.py migrate_all
 
       - name: Starts healthy
         run: $COMPOSE up -d --wait --wait-timeout 300
@@ -336,6 +341,40 @@ jobs:
             | tr -d '\r' | grep -ix 'strict-transport-security: max-age=31536000'
           curl --silent --show-error --fail --output /dev/null http://localhost:8100/health
           curl --silent --show-error --fail --output /dev/null http://localhost:8100/ready
+
+      # Caddy's own authority (PULSE_PROXY_TLS=internal): its root is trusted for
+      # these requests only. Each forged X-Forwarded-For is a new address to Pulse
+      # if believed; through the proxy, the sixth login is still refused (limit 5).
+      - name: HTTPS through the proxy
+        run: |
+          $COMPOSE cp proxy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/caddy-root.crt"
+          https="curl --silent --show-error --cacert $RUNNER_TEMP/caddy-root.crt --resolve pulse.example.com:443:127.0.0.1"
+          redirect=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' --resolve pulse.example.com:80:127.0.0.1 http://pulse.example.com/health)
+          test "$redirect" = "308 https://pulse.example.com/health"
+          $https --fail --head -H 'X-Forwarded-Proto: http' https://pulse.example.com/health \
+            | tr -d '\r' | grep -ix 'strict-transport-security: max-age=31536000'
+          codes=$(for i in 1 2 3 4 5 6; do
+            $https --output /dev/null --write-out '%{http_code} ' -H "X-Forwarded-For: 203.0.113.$i" \
+              -H 'Content-Type: application/json' -d "{\"email\":\"nobody$i@example.com\",\"password\":\"not-the-password\"}" \
+              https://pulse.example.com/login
+          done)
+          echo "$codes"
+          test "$codes" = "401 401 401 401 401 429 "
+
+      - name: Memory limits and the worker's concurrency
+        run: |
+          for service in api worker beat redis backup proxy; do
+            memory=$(docker inspect --format '{{.HostConfig.Memory}}' "$($COMPOSE ps --quiet "$service")")
+            echo "$service: $memory"
+            test "$memory" -gt 0
+          done
+          test "$(docker inspect --format '{{.HostConfig.Memory}}' "$($COMPOSE ps --quiet postgres)")" = 0
+          docker inspect --format '{{json .Config.Cmd}}' "$($COMPOSE ps --quiet worker)" | grep -F '"--concurrency","4"'
+          networks() { docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$($COMPOSE ps --quiet "$1")"; }
+          test "$(networks api)" = "pulse_default pulse_edge "
+          test "$(networks worker)" = "pulse_default "
+          test "$(networks proxy)" = "pulse_edge "
+          test "$(networks redis)" = "pulse_default "
 
       # PID 1 goes away under `exec`, which may then exit non-zero: the poll decides.
       - name: A stopped process comes back

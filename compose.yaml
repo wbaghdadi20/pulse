@@ -93,6 +93,46 @@ services:
       timeout: 3s
       retries: 10
 
+  # The optional TLS proxy of a release host, started only with the `proxy` profile
+  # and compose.release.yaml (README, The shipped proxy; deploy/Caddyfile).
+  proxy:
+    image: caddy:2.11.8@sha256:4fcafa98afd1c2e642e353e3c5cf9ddbe892fcee14bc990e7ba2c5b78e51f9cf
+    profiles: ["proxy"]
+    # Caddy's own errors for an empty site name or issuer do not name the setting.
+    command:
+      - sh
+      - -c
+      - >-
+        test -n "$$PULSE_DOMAIN" || { echo 'set PULSE_DOMAIN in .env' >&2; exit 1; };
+        case "$$PULSE_PROXY_TLS" in acme|internal) ;; *) echo 'set PULSE_PROXY_TLS in .env to acme or internal' >&2; exit 1 ;; esac;
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    environment:
+      PULSE_DOMAIN: ${PULSE_DOMAIN:-}
+      PULSE_PROXY_TLS: ${PULSE_PROXY_TLS:-}
+    # IPv4 only: Docker hands IPv6 connections to an IPv4-only network through its
+    # userland proxy, and Caddy would see the gateway instead of the client.
+    ports:
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+    # Reaches api only: api joins it in compose.release.yaml; Redis and Postgres are
+    # not on it.
+    networks: [edge]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    restart: unless-stopped
+    # Caddy's admin endpoint, on the container's own loopback only.
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+    depends_on:
+      api:
+        condition: service_started
+
   # Development and demo targets only: started with the `demo` profile, which make
   # and .env.example's COMPOSE_PROFILES give and a production host never has.
   catcher:
@@ -168,6 +208,8 @@ networks:
   monitoring:
     name: pulse-targets
     external: true
+  # The proxy and api, nothing else.
+  edge:
 
 volumes:
   pgdata:
@@ -175,3 +217,5 @@ volumes:
   redisdata:
   # Every organization's data: mounted by the backup service only.
   backups:
+  # The proxy's certificates and ACME account.
+  caddydata:

@@ -69,7 +69,7 @@ def test_ruff_sorts_every_package_as_first_party():
     assert packages() - first_party == set()
 
 
-PULSE_SERVICES = ["api", "worker", "beat", "redis", "postgres", "backup"]
+PULSE_SERVICES = ["api", "worker", "beat", "redis", "postgres", "backup", "proxy"]
 
 
 def compose_service(service: str) -> dict[str, Any]:
@@ -88,7 +88,11 @@ def test_the_demo_services_run_only_in_the_demo_profile():
     """catcher, flaky and mailpit are development targets: a production host never
     starts them."""
     services = load("compose.yaml")["services"]
-    demo = {name for name, service in services.items() if "profiles" in service}
+    demo = {
+        name
+        for name, service in services.items()
+        if "profiles" in service and name != "proxy"
+    }
 
     assert demo == {"catcher", "flaky", "mailpit"}
     for name in demo:
@@ -101,6 +105,15 @@ def test_make_starts_the_demo_services_in_development():
     makefile = (ROOT / "Makefile").read_text()
 
     assert re.search(r"^DEV\s+:= docker compose --profile demo$", makefile, re.M)
+
+
+def test_make_down_stops_the_proxy_on_a_release_host():
+    """A --profile on the command line replaces .env's COMPOSE_PROFILES=proxy."""
+    makefile = (ROOT / "Makefile").read_text()
+
+    assert re.search(
+        r"^DOWN\s+:= \$\(STACK\) --profile demo --profile proxy down$", makefile, re.M
+    )
 
 
 def test_the_api_is_published_on_the_hosts_loopback_only():
@@ -217,6 +230,109 @@ def test_the_backup_image_follows_the_release_unless_named():
     )
 
 
+MEMORY = re.compile(r"\$\{(?P<name>PULSE_[A-Z]+_MEMORY):-(?P<default>\d+[mg])\}")
+
+
+def test_every_production_service_but_postgres_has_a_memory_limit():
+    """A runaway process is killed before the host's OOM killer picks Postgres (docs/adr/0053).
+
+    A service added to compose.yaml outside the demo profile fails here until it has one."""
+    production = {
+        name
+        for name, service in load("compose.yaml")["services"].items()
+        if service.get("profiles", ["proxy"]) == ["proxy"]
+    }
+    limits = {
+        name: service.get("deploy", {}).get("resources", {}).get("limits", {})
+        for name, service in overlay().items()
+    }
+
+    assert production - {"postgres"} == {
+        "api",
+        "worker",
+        "beat",
+        "redis",
+        "backup",
+        "proxy",
+    }
+    assert "deploy" not in overlay().get("postgres", {})
+    for name in production - {"postgres"}:
+        assert set(limits[name]) == {"memory"}, f"{name}: a memory limit, no CPU limit"
+        match = MEMORY.fullmatch(limits[name]["memory"])
+        assert match, f"{name}: ${{PULSE_<SERVICE>_MEMORY:-<default>}}"
+        assert match["name"] == f"PULSE_{name.upper()}_MEMORY"
+        assert f"{match['name']}=" in (ROOT / ".env.production.example").read_text()
+
+
+def test_a_release_pins_the_workers_concurrency_and_changes_nothing_else():
+    """Celery's default is the host's CPU count, which a memory limit would not follow."""
+    command = overlay()["worker"]["command"]
+    base = compose_service("worker")["command"]
+
+    assert re.fullmatch(
+        re.escape(base) + r" --concurrency \$\{PULSE_WORKER_CONCURRENCY:-\d+\}", command
+    )
+
+
+def test_a_release_keeps_api_and_worker_off_the_targets_network():
+    """Production's private-host allow-list is empty: pulse-targets would only open api:8000 to it."""
+    services = overlay()
+
+    assert services["api"]["networks"] == ["default", "edge"]
+    assert services["worker"]["networks"] == ["default"]
+    text = (ROOT / "compose.release.yaml").read_text()
+    assert "!override [default, edge]" in text
+    assert "!override [default]" in text
+
+
+def test_the_proxy_reaches_the_api_and_nothing_else():
+    """A compromised proxy finds no Redis or Postgres on its network."""
+    base = load("compose.yaml")
+    on_edge = {
+        name
+        for name, service in base["services"].items()
+        if "edge" in service.get("networks", [])
+    } | {
+        name
+        for name, service in overlay().items()
+        if "edge" in service.get("networks", [])
+    }
+
+    assert on_edge == {"proxy", "api"}
+    assert base["networks"]["edge"] is None, "a plain network of the project"
+
+
+def test_the_proxy_runs_only_in_its_profile_with_its_config_and_certificates():
+    proxy = compose_service("proxy")
+
+    assert proxy["profiles"] == ["proxy"]
+    # IPv4 only: an IPv6 client would reach Caddy as the gateway's address.
+    assert proxy["ports"] == ["0.0.0.0:80:80", "0.0.0.0:443:443"]
+    assert proxy["volumes"] == [
+        "./deploy/Caddyfile:/etc/caddy/Caddyfile:ro",
+        "caddydata:/data",
+    ]
+    assert proxy["networks"] == ["edge"]
+    assert "caddydata" in load("compose.yaml")["volumes"]
+    assert proxy["environment"] == {
+        "PULSE_DOMAIN": "${PULSE_DOMAIN:-}",
+        "PULSE_PROXY_TLS": "${PULSE_PROXY_TLS:-}",
+    }
+
+
+def test_the_proxy_trusts_no_forwarded_header_from_its_clients():
+    """Without trusted_proxies, Caddy replaces a client's X-Forwarded-For and -Proto."""
+    caddyfile = "\n".join(
+        line
+        for line in (ROOT / "deploy" / "Caddyfile").read_text().splitlines()
+        if not line.lstrip().startswith("#")
+    )
+
+    assert "trusted_proxies" not in caddyfile
+    assert "header_up" not in caddyfile
+    assert "reverse_proxy api:8000" in caddyfile
+
+
 def env_file(name: str) -> dict[str, str]:
     """The KEY=value lines of an env file; comments and blank lines left out."""
     values: dict[str, str] = {}
@@ -238,10 +354,27 @@ def test_the_load_test_api_starts_with_mail_off():
     assert env["PULSE_EMAIL_SECURITY"] != "none"
 
 
+# Read by Compose on a production host only (compose.release.yaml, the proxy): Django
+# never sees them, so development has none of them.
+PRODUCTION_ONLY = {
+    "PULSE_VERSION",
+    "PULSE_REGISTRY",
+    "PULSE_DOMAIN",
+    "PULSE_PROXY_TLS",
+    "PULSE_API_MEMORY",
+    "PULSE_WORKER_MEMORY",
+    "PULSE_BEAT_MEMORY",
+    "PULSE_REDIS_MEMORY",
+    "PULSE_BACKUP_MEMORY",
+    "PULSE_PROXY_MEMORY",
+    "PULSE_WORKER_CONCURRENCY",
+}
+
+
 def test_the_production_template_names_every_variable_development_has():
     """A variable added to .env.example and forgotten here takes its default in production."""
     development = set(env_file(".env.example")) - {"COMPOSE_PROFILES"}
-    production = set(env_file(".env.production.example")) - {"PULSE_VERSION"}
+    production = set(env_file(".env.production.example")) - PRODUCTION_ONLY
 
     assert production == development
 
@@ -271,7 +404,12 @@ def test_the_production_template_is_a_production_one():
     assert production["PULSE_NUM_PROXIES"] == "1"
     # What Docker's health check of the api sends as its Host.
     assert "localhost" in production["DJANGO_ALLOWED_HOSTS"].split(",")
+    # Never the demo targets (catcher and flaky would run). The proxy is the
+    # operator's choice: offered, off.
     assert "COMPOSE_PROFILES" not in production
+    template = (ROOT / ".env.production.example").read_text()
+    assert re.search(r"^# COMPOSE_PROFILES=proxy$", template, re.M)
+    assert production["PULSE_DOMAIN"] == production["PULSE_PROXY_TLS"] == ""
     # Mail in clear is for the development catcher only (pulse.E021).
     assert production["PULSE_EMAIL_SECURITY"] in {"starttls", "tls"}
     assert production["PULSE_EMAIL_HOST"] != "mailpit"
