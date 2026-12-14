@@ -59,8 +59,9 @@ second connection). The helpers live in those files:
 
 ## SSRF and outbound requests
 
-`tests/monitors/test_ssrf.py`, `tests/monitors/test_checks.py`: `dns["innocent.example.com"] = ["10.0.0.1"]` makes a
-name resolve to a private address; assert the refusal. Assert the request went to the judged address with the name as
+`tests/core/test_outbound.py`, `tests/monitors/test_ssrf.py`, `tests/monitors/test_checks.py`: the autouse `dns`
+fixture replaces `core.ssrf.resolve`; `dns["innocent.example.com"] = ["10.0.0.1"]` makes a name resolve to a private
+address; assert the refusal. A direct `ssrf.safe_address` call passes its allow list (`allowed_private_hosts=`). Assert the request went to the judged address with the name as
 SNI (`request.url.host`, `request.extensions["sni_hostname"]`), and that a check looks the name up once.
 
 ## A setting

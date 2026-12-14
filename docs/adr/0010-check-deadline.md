@@ -70,3 +70,11 @@ twice `timeout_s`, or run to the 75 s kill, as the Consequences above say. A
 monitor that passed that way now fails, correctly.
 
 When to revisit: as for this ADR; this note makes no choice of its own.
+
+## Amended 2026-12-14: `_fetch` became `core.outbound.read_within`
+
+The chunk loop and its `httpx.ReadTimeout` past the deadline moved, unchanged, to
+`core.outbound.read_within(response, deadline)`; `probe` calls it on the response
+`core.outbound.judged_request` streams (ADR 0015, amended the same day).
+
+When to revisit: as for this ADR; this note makes no choice of its own.

@@ -99,3 +99,26 @@ trick reaches the metadata address that hands out the server's credentials.
   `blocked`, opens an incident and alerts its owner like any outage.
 - `tests/conftest.py` replaces the resolver for every test, so the suite gives the
   same answers in Docker, where `postgres` resolves, and outside it.
+
+## Amended 2026-12-14: the guard and the transport live in `core`
+
+Destinations (ADR 0046) send to URLs a customer gives, as checks do, and must not
+import `monitors`. The guard moved to `core/ssrf.py` unchanged, except that
+`safe_address(url, *, allowed_private_hosts)` takes its allow list from the
+caller: checks pass `PULSE_ALLOWED_PRIVATE_HOSTS`, and destinations will pass their
+own list, so naming a monitor target never lets an alert go there. Resolving,
+judging and connecting are one function, `core.outbound.judged_request`: it
+requests the judged address with the name in `Host` and SNI, through
+`core.outbound.client()` (ADR 0001). `checks.probe` and the monitor serializer use
+them; nothing a check or a validation answers changed. `tests/core/test_outbound.py`
+holds the transport's rules, `tests/core/test_imports.py` that both modules import
+no Pulse app.
+
+Options: (a) `core/ssrf.py` and `core/outbound.py` (chosen): the address rule,
+which a serializer uses without connecting, stays apart from the transport, and
+`core` imports no app; (b) one `core/outbound.py`: one file, but it mixes the two;
+(c) leave both in `monitors` and let destinations import them: breaks the rule that
+`notifications` imports nothing from `monitors`.
+
+When to revisit: as for this ADR, and when a third kind of outbound request needs
+something `judged_request` does not give (redirects, a body size cap).

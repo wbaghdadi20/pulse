@@ -61,3 +61,14 @@ injection point, and tests pass a client built on `httpx.MockTransport`.
 - 2026-11-22: `probe_client()` never stores or sends cookies. A check connects to an
   address ([0015](0015-ssrf-guard.md)), so the shared client's jar could send one
   site's cookie to any other on it.
+
+## Amended 2026-12-14: the probe client is `core.outbound.client()`
+
+`probe_client()` moved to `core/outbound.py` as `client()`, built the same way (no
+keep-alive, no redirects, no proxy variables, no cookies). It is now the client of
+every request to a URL a customer gave, checks first and destinations next
+(ADR 0015, amended the same day). `webhook_client()` stays in `monitors/clients.py`
+for the operator's webhook until destinations replace it. The probe client's
+tests moved to `tests/core/test_outbound.py`.
+
+When to revisit: as for this ADR.

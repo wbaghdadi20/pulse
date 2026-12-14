@@ -9,7 +9,7 @@ Most diffs touch 2 to 4 areas; every area still gets its line.
 | `orgs/middleware.py`, `orgs/tenancy.py`, `orgs/lookup.py`, `orgs/template.py`, `orgs/schemas.py`, `orgs/tenant_urls.py`, `config/urls*.py`, a schema switch | 1, 3 |
 | `orgs/policy.py`, `orgs/permissions.py`, `orgs/members.py`, `orgs/invites.py`, a write in `*/services.py`, a new route | 2, 3 |
 | A new or changed error, status, list, or lookup by email or slug | 3 |
-| `monitors/ssrf.py`, `clients.py`, `checks.py`, `validators.py`, `alerting.py`, `core/mail.py`, a new outbound call | 4 |
+| `core/ssrf.py`, `core/outbound.py`, `monitors/clients.py`, `checks.py`, `validators.py`, `alerting.py`, `core/mail.py`, a new outbound call | 4 |
 | A field that could hold a credential, URL fields, logs | 5 |
 | `accounts/`, `make end-sessions`, `make recovery-proof` | 6, 7 |
 | `apikeys/`, `orgs/limits.py`, `orgs/throttling.py` | 2, 5, 6, 7 |
@@ -64,16 +64,18 @@ only what their role already shows.
 
 ## 4. Outbound requests: SSRF (ADR 0015; SECURITY.md 3)
 
-A check or webhook connects only to an address resolved and judged once (`monitors/ssrf.safe_address`), with the name
-in `Host` and SNI, no cookies, no redirects, no proxy variables (`monitors/clients.py`). Only
+A request to a URL a customer gave goes through `core.outbound.judged_request`: one lookup judged by `core.ssrf.safe_address`
+with the caller's allow list, a connection to that address with the name in `Host` and SNI, no cookies, no redirects,
+no proxy variables (`core.outbound.client()`). For checks, only
 `PULSE_ALLOWED_PRIVATE_HOSTS`, from the environment, names a private host; every organization shares it, so
 `.env.production.example` leaves it empty. Mail goes only to the operator's relay (`PULSE_EMAIL_HOST`), which no API
 call changes, so the guard does not judge it; a recipient is one plain address and no value adds a header
 (`core/mail.py`).
 
-- **Held by**: `tests/monitors/test_ssrf.py`, `test_clients.py`; every other test resolves through the fake `dns`;
-  mail, `tests/core/test_mail.py`.
-- **Look for**: a new outbound call that skips `safe_address`, resolves the name again, or uses another client;
+- **Held by**: `tests/core/test_outbound.py`, `tests/core/test_imports.py`, `tests/monitors/test_ssrf.py`; every other
+  test resolves through the fake `dns`; mail, `tests/core/test_mail.py`.
+- **Look for**: a new outbound call that skips `judged_request`, resolves the name again, or uses another client; a
+  caller passing another feature's allow list;
   redirects or `trust_env` turned on; a user-supplied host or port reaching any HTTP client; an allow-list the API can
   extend.
 

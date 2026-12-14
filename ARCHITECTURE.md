@@ -443,7 +443,8 @@ flowchart TB
         services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor (Check now and the scheduler),<br/>open_incident_by_hand, uptime, the breakdown"]
         incidentrules["<b>monitors/incident_rules.py</b><br/>The incident rules' I/O: the window and the<br/>open incidents read again, the latest checks,<br/>decide once per kind (around maintenance<br/>windows too), then open or resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; teams_of a person;<br/>create_team, change_team; under the<br/>organization's lock, then the team's row:<br/>delete_team, add_team_member,<br/>change_team_member, remove_team_member"]
-        ssrf["<b>monitors/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address, return the one to call"]
+        ssrf["<b>core/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address against the caller's<br/>allow list, return the one to call"]
+        outbound["<b>core/outbound.py</b><br/>[httpx]<br/>client: no keep-alive, redirects, proxies<br/>or cookies; judged_request: judge, then<br/>connect to that address (Host, SNI);<br/>read_within: the body under a deadline"]
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most seven<br/>queries from public monitors, each up,<br/>degraded, maintenance or down; cache it,<br/>invalidate it"]
         thresholds["<b>monitors/thresholds.py</b><br/>degraded_latency: the slow-response<br/>threshold, the monitor's or else its team's"]
         uptime["<b>monitors/uptime.py</b><br/>The uptime, maintenance share<br/>and p95 aggregates; Window: where<br/>the last 7, 30 or 90 days are read from"]
@@ -462,7 +463,7 @@ flowchart TB
         models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, Incident<br/>(availability or latency), Alert,<br/>in each organization's schema"]
         teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team (with its slow-response default),<br/>TeamMember (a membership id and a role),<br/>in each organization's schema"]
         keymodels["<b>apikeys/models.py</b><br/>[Django ORM]<br/>ApiKey: prefix, sha256, a team or none,<br/>a role, its creator's membership id;<br/>in each organization's schema"]
-        clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>probe_client, webhook_client,<br/>redis_client"]
+        clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>webhook_client, redis_client"]
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
         cache["<b>Django cache framework</b><br/>[Redis backend]"]
         db["<b>core/db.py</b><br/>PercentileCont, violated_constraint,<br/>check_at_each_statement"]
@@ -601,8 +602,8 @@ flowchart TB
     locks --> clients
     alerting --> models
     alerting -. "queues send_alert<br/>after commit" .-> tasks
-    checks --> ssrf
-    checks --> clients
+    checks --> outbound
+    outbound --> ssrf
     alerting --> clients
 ```
 
@@ -620,7 +621,7 @@ flowchart TB
 | A membership id stored in a tenant row is one of this organization's | no foreign key crosses schemas, so `orgs.members.require_active_member` is called by every service that sets one |
 | A task runs in the schema it was queued from                | `tenant-schemas-celery` puts the schema in each message; without one a task runs in `public`, where tenant tables do not exist, and fails. A schema no organization has: `orgs/worker.py` fails the task before it runs, where the library alone would run it in `public` |
 | Work after a commit runs in the schema it was registered in | `orgs.tenancy.on_commit` notes the schema; ruff's `TID251` bans Django's `transaction.on_commit` and `connection.on_commit` everywhere else; the task class routes Celery's `delay_on_commit` and `apply_async_on_commit` through it |
-| A check connects only to an address that was judged         | `probe` calls `ssrf.safe_address` and requests the address it returns, never the name |
+| A request to a URL a customer gave connects only to an address that was judged | one outbound path: `core.outbound.judged_request` calls `core.ssrf.safe_address` with the caller's allow list and requests the address it returns, never the name, through `core.outbound.client()` (no redirects, proxies or cookies); `probe` uses it on every check; `core/ssrf.py` and `core/outbound.py` import no Pulse app (`tests/core/test_imports.py`) |
 | The rate limit algorithm can change without touching views  | throttles are handed a `Limiter` function; `fixed_window` is the only one |
 | Every limit that can differ per organization is read through `orgs.limits.limits_of(organization)` | no feature compares against a number of its own (`max_api_keys`, `api_key_requests_per_minute`, `organization_requests_per_minute`, defaults in code); limits that protect Pulse as a whole or concern a person (the per-person rate, wrong passwords and wrong keys per address, owned organizations, sign-ups) stay settings; `require_below` raises the one 409, `limit_reached` |
 | Every request is counted once: a person's in the throttle, after permissions; a key's when it is authenticated, before permissions | `orgs.throttling.RequestThrottle`: a person per address. `apikeys.services.count_request`, called by the key authentication: a key per key (`apikey:<organization id>:<key id>`), then against its organization's ceiling (`org:<organization id>`), never per address, refused requests included; the 429 names the limit in `limit` and comes before any other answer. The key authentication counts its own failures: a key with a valid checksum and no usable match costs one of 10 attempts a minute for the address (`badkey:<address>`), read with `peek` before the lookup, so over it key requests from there answer 429 with no query |
@@ -1226,7 +1227,7 @@ sequenceDiagram
     S->>S: require(caller, CHECK_MONITOR, its team): 403 otherwise
     S->>S: check_monitor(monitor)
     S->>P: probe(monitor)
-    P->>P: ssrf.safe_address: resolve the host once, judge every address
+    P->>P: outbound.judged_request: ssrf.safe_address resolves the host once, judges every address
     alt an address is internal and the host is not allow-listed
         Note over P: blocked, nothing is sent
     else safe

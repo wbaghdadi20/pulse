@@ -472,7 +472,10 @@ inside the Docker network. A user points a monitor at something only Pulse can r
 Open (`error`) and closed (`connection_refused`) ports can be told apart without
 reading any response, so Pulse was a port scanner for its own network.
 
-**The fix.** `monitors/ssrf.py`, used in two places:
+**The fix.** `core/ssrf.py`, behind the one outbound path `core/outbound.py`
+(every request to a URL a customer gave goes through `judged_request`, which
+judges the host with the caller's allow list and connects to that address through
+the shared `client()`), used in two places:
 
 - **On create and edit:** the serializer answers 400.
 - **On every check:** `probe` records the result `blocked` and sends nothing. DNS
@@ -528,8 +531,10 @@ refused), so a monitor's name in a subject cannot add a recipient
 targets are created and checked, a host that turns internal after creation is not
 called, the connection goes to the judged address after exactly one lookup, and a
 302 to `127.0.0.1` is not followed. Every other test runs with a fake resolver, so
-none depends on real DNS. `tests/monitors/test_clients.py`: of two sites on one
-address, the second is not sent the first one's cookie.
+none depends on real DNS. `tests/core/test_outbound.py`: of two sites on one
+address, the second is not sent the first one's cookie; one lookup, then the judged
+address with the name in `Host` and SNI; no redirect, no proxy variable;
+`tests/core/test_imports.py`: the guard and the transport import no Pulse app.
 
 ## 4. Guessing passwords
 
