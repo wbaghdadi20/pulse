@@ -17,7 +17,7 @@ from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
 from core.db import check_at_each_statement, delete_at_once, violated_constraint
-from monitors.models import TEAM_FOREIGN_KEY
+from monitors.models import TEAM_FOREIGN_KEY, Monitor
 from orgs import members, policy
 from orgs.models import Membership, Organization
 from orgs.policy import Action, Actor
@@ -184,6 +184,7 @@ def delete_team(actor: Actor, pk: int) -> None:
         if usable:
             raise TeamHasKeys(usable)
         delete_at_once(ApiKey.objects.filter(team=team))
+        _move_out_deleted_monitors(actor, team)
         audit.record(
             actor, Audited.TEAM_DELETED, Target.team(team.pk), before=_audited(team)
         )
@@ -195,6 +196,26 @@ def delete_team(actor: Actor, pk: int) -> None:
         org,
         **members.key_ids_of(actor),
     )
+
+
+def _move_out_deleted_monitors(actor: Actor, team: Team) -> None:
+    """Its deleted monitors go to organization level, restorable there by the owner
+    and admins until they are purged (docs/adr/0048). Live ones still refuse."""
+    deleted = list(
+        Monitor.all_objects.select_for_update(no_key=True)
+        .filter(team=team, deleted_at__isnull=False)
+        .order_by("pk")
+    )
+    if deleted:
+        Monitor.all_objects.filter(pk__in=[m.pk for m in deleted]).update(team=None)
+    for monitor in deleted:
+        audit.record(
+            actor,
+            Audited.MONITOR_MOVED,
+            Target.monitor(monitor),
+            {"team_id": team.pk},
+            {"team_id": None},
+        )
 
 
 def _delete_unless_in_use(team: Team) -> None:

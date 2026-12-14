@@ -15,6 +15,7 @@ from core.system_checks import MAX_ALERT_ATTEMPTS
 from orgs.tenancy import current_organization, current_schema, in_each_organization
 
 from . import alerting, locks, retention, services
+from .errors import MonitorNotFound
 from .models import MAX_TIMEOUT_S, Alert, Monitor
 
 log = get_task_logger(__name__)
@@ -74,7 +75,11 @@ def _check(monitor_id: int) -> None:
     except Monitor.DoesNotExist:
         log.info("monitor %d was deleted before its check ran", monitor_id)
         return
-    result = services.check_monitor(monitor)
+    try:
+        result = services.check_monitor(monitor)
+    except MonitorNotFound:
+        log.info("monitor %d was deleted before its check ran", monitor_id)
+        return
     log.info(
         "monitor %d outcome=%s error=%s",
         monitor_id,
@@ -134,7 +139,7 @@ def send_alert(self: Task[Any, Any], alert_id: int) -> None:
         log.info("alert %d is already %s, nothing to do", alert_id, alert.status)
         return
     try:
-        alerting.deliver(alert)
+        sent = alerting.deliver(alert)
     except httpx.HTTPError as exc:
         max_attempts: int = settings.PULSE_ALERT_MAX_ATTEMPTS
         if alert.attempts >= max_attempts:
@@ -152,4 +157,7 @@ def send_alert(self: Task[Any, Any], alert_id: int) -> None:
             countdown,
         )
         raise self.retry(exc=exc, countdown=countdown) from exc
+    if not sent:
+        log.info("alert %d was skipped meanwhile, nothing to do", alert_id)
+        return
     log.info("alert %d sent: %s", alert_id, alert.kind)

@@ -48,7 +48,6 @@ def test_a_new_organizations_schema_matches_the_template():
     assert cloned == template
     names = {name for _, name, *_ in cloned["constraints"]}
     assert {
-        "uq_monitor_name",
         "uq_alert_incident_kind",
         "uq_team_member",
         "ck_team_name_trimmed",
@@ -64,6 +63,7 @@ def test_a_new_organizations_schema_matches_the_template():
     indexes = {name for _, name, _ in cloned["indexes"]}
     assert {
         "uq_team_name",
+        "uq_monitor_name",
         "monitors_team_id_idx",
         "audit_events_at_id_idx",
         "audit_events_actor_at_idx",
@@ -84,13 +84,13 @@ def test_the_clone_itself_keeps_the_templates_names(monkeypatch):
 
 def test_constraint_names_are_restored_after_the_clone():
     """The guard for a clone that renames a constraint again (django-tenants before
-    4.1 did): a duplicate monitor name would be a 500 in every new organization."""
+    4.1 did): a second alert of one kind would be a 500 in every new organization."""
     org = services.create_organization("Renamed", "renamed", by="test")
 
     assert restore_constraint_names(org.schema_name) == 0, "already done"
     with connection.cursor() as cursor:
         cursor.execute(
-            f"ALTER TABLE {org.schema_name}.monitors"
-            " RENAME CONSTRAINT uq_monitor_name TO x"
+            f"ALTER TABLE {org.schema_name}.alerts"
+            " RENAME CONSTRAINT uq_alert_incident_kind TO x"
         )
     assert restore_constraint_names(org.schema_name) == 1

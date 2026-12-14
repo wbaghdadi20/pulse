@@ -152,7 +152,22 @@ def test_deleting_a_monitor_keeps_what_it_was(api, monitor):
     assert (entry["target_type"], entry["target_id"]) == ("monitor", monitor.pk)
     assert entry["changes"]["name"] == {"before": monitor.name}
     assert entry["changes"]["url"] == {"before": monitor.url}
-    assert all(set(change) == {"before"} for change in entry["changes"].values())
+    kept = Monitor.all_objects.get(pk=monitor.pk)
+    assert entry["changes"]["deleted_at"] == {"after": iso(kept.deleted_at)}
+    assert entry["changes"]["purge_after"] == {"after": iso(kept.purge_after)}
+    assert entry["changes"]["closed_incidents"] == {"after": []}
+    audited = set(entry["changes"]) - {"deleted_at", "purge_after", "closed_incidents"}
+    assert all(set(entry["changes"][name]) == {"before"} for name in audited)
+
+
+def test_deleting_a_monitor_names_the_incidents_it_closed(api, monitor):
+    first = Incident.objects.create(monitor=monitor, kind=Incident.Kind.AVAILABILITY)
+    second = Incident.objects.create(monitor=monitor, kind=Incident.Kind.LATENCY)
+
+    api.delete(f"/monitors/{monitor.pk}/")
+
+    closed = only_entry()["changes"]["closed_incidents"]
+    assert closed == {"after": [first.pk, second.pk]}
 
 
 def test_setting_the_contact(api, membership):

@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 from django.db import connection, transaction
+from django.utils import timezone
 
 from monitors import services
 from monitors.models import Monitor
@@ -139,3 +140,15 @@ def test_a_monitor_another_worker_is_claiming_is_skipped_not_waited_for(committe
     assert claim_on_another_connection(committed) == [], (
         "committed: now it is simply not due"
     )
+
+
+@pytest.mark.django_db
+def test_a_deleted_monitor_is_never_claimed_even_when_due(monitor):
+    Monitor.objects.filter(pk=monitor.pk).update(
+        deleted_at=timezone.now(), purge_after=timezone.now() + timedelta(days=7)
+    )
+    Monitor.all_objects.filter(pk=monitor.pk).update(
+        next_check_at=timezone.now() - timedelta(minutes=1)
+    )
+
+    assert services.claim_due_monitors() == []

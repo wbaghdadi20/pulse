@@ -549,6 +549,7 @@ def test_a_team_left_with_no_lead_is_run_by_the_owner_and_admins(
         assert response.status_code == 200
     assert them.delete(f"/monitors/{monitor.pk}/").status_code == 204
     assert not Monitor.objects.filter(pk=monitor.pk).exists()
+    assert Monitor.all_objects.get(pk=monitor.pk).deleted_at is not None
 
 
 # --- one person in two teams --------------------------------------------------------

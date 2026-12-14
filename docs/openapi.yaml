@@ -3622,9 +3622,12 @@ paths:
             `limit` for any key.
     delete:
       operationId: monitors_destroy
-      description: 'The monitor, its checks, incidents and alerts. It cannot be undone.
-        Who may: the lead of the monitor''s team, an admin or the owner; for a monitor
-        in no team, an admin or the owner.'
+      description: 'Hidden from every answer and no longer checked from the commit
+        on; kept with its checks, incidents and alerts for `PULSE_GRACE_DAYS` days.
+        Its name is free at once. An incident open now ends with `closed_reason: monitor_deleted`,
+        and a receiver told it opened gets `incident.closed`. A second call answers
+        404. Who may: the lead of the monitor''s team, an admin or the owner; for
+        a monitor in no team, an admin or the owner.'
       summary: Delete a monitor
       parameters:
       - in: path

@@ -8,10 +8,11 @@ what the database enforces (unique names, one open incident).
 from datetime import timedelta
 
 import pytest
+from django.db import IntegrityError
 from django.urls import reverse
 from django.utils import timezone
 
-from monitors.models import Check, Incident, Monitor
+from monitors.models import NEVER_DUE, Alert, Check, CheckHour, Incident, Monitor
 from tests.conftest import MONITOR_PAYLOAD, create_monitor
 
 pytestmark = pytest.mark.django_db  # every test in this file may use the database
@@ -145,6 +146,70 @@ def test_delete_returns_204_then_404(api, monitor):
     assert api.delete(url).status_code == 204
     assert api.delete(url).status_code == 404
     assert not Monitor.objects.filter(pk=monitor.pk).exists()
+    assert Monitor.all_objects.filter(pk=monitor.pk).exists()
+
+
+def test_a_deleted_monitor_is_gone_from_every_route_and_keeps_its_history(
+    api, monitor, settings
+):
+    settings.PULSE_GRACE_DAYS = 3
+    Check.objects.create(monitor=monitor, outcome="up", latency_ms=10)
+    CheckHour.objects.create(
+        monitor=monitor,
+        hour=timezone.now().replace(minute=0, second=0, microsecond=0),
+        checks=1,
+        failures=0,
+        latency_buckets={"16": 1},
+    )
+    ended = Incident.objects.create(
+        monitor=monitor,
+        resolved_at=timezone.now(),
+        closed_reason=Incident.ClosedReason.RECOVERED,
+    )
+    Alert.objects.create(incident=ended, kind=Alert.Kind.RESOLVED)
+
+    assert api.delete(f"/monitors/{monitor.pk}/").status_code == 204
+
+    one = f"/monitors/{monitor.pk}/"
+    for response in (
+        api.get(one),
+        api.patch(one, {"name": "renamed"}, format="json"),
+        api.delete(one),
+        api.get(one + "uptime/"),
+        api.get(one + "breakdown/"),
+        api.post(one + "incidents/", {}, format="json"),
+        api.post(one + "check/"),
+        api.put(one + "team/", {"team_id": None}, format="json"),
+        api.delete(one + "contact/"),
+    ):
+        assert response.status_code == 404, response.request
+    for query in ({}, {"team": "none"}, {"contact": "none"}):
+        assert api.get("/monitors/", query).json()["count"] == 0
+    kept = Monitor.all_objects.get(pk=monitor.pk)
+    assert kept.next_check_at == NEVER_DUE
+    assert kept.purge_after and kept.deleted_at
+    assert kept.purge_after - kept.deleted_at == timedelta(days=3)
+    assert (Check.objects.count(), CheckHour.objects.count()) == (1, 1)
+    assert (Incident.objects.count(), Alert.objects.count()) == (1, 1)
+
+
+def test_the_name_of_a_deleted_monitor_is_free_at_once(api, monitor):
+    api.delete(f"/monitors/{monitor.pk}/")
+
+    response = api.post("/monitors/", MONITOR_PAYLOAD, format="json")
+
+    assert response.status_code == 201
+    assert response.json()["name"] == monitor.name
+
+
+def test_two_live_monitors_still_cannot_share_a_name(monitor):
+    with pytest.raises(IntegrityError, match="uq_monitor_name"):
+        create_monitor()
+
+
+def test_deleted_at_and_purge_after_are_set_together(monitor):
+    with pytest.raises(IntegrityError, match="ck_monitor_deleted"):
+        Monitor.objects.filter(pk=monitor.pk).update(deleted_at=timezone.now())
 
 
 # --- pagination ----------------------------------------------------------------

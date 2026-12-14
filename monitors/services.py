@@ -13,6 +13,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any, Literal, TypedDict
 
+from django.conf import settings
 from django.contrib.postgres.expressions import ArraySubquery
 from django.db import IntegrityError, connection, transaction
 from django.db.models import (
@@ -42,7 +43,15 @@ from orgs.policy import Action, Actor
 from teams.errors import UnknownTeam
 from teams.services import given_team
 
-from . import breakdown, incident_rules, status_page, thresholds, uptime, verdict
+from . import (
+    alerting,
+    breakdown,
+    incident_rules,
+    status_page,
+    thresholds,
+    uptime,
+    verdict,
+)
 from .checks import probe
 from .errors import (
     DegradedNotBelowTimeout,
@@ -50,7 +59,7 @@ from .errors import (
     MonitorNotFound,
     TimeoutNotBelowInterval,
 )
-from .models import TEAM_FOREIGN_KEY, Check, Incident, Monitor
+from .models import NEVER_DUE, TEAM_FOREIGN_KEY, Check, Incident, Monitor
 
 # How long a claim waits for a lock on the monitors table before its organization's
 # tick gives up; the next tick tries again.
@@ -267,12 +276,41 @@ def _changes_the_public_page(monitor: Monitor, changes: dict[str, Any]) -> bool:
 
 
 def delete_monitor(actor: Actor, monitor: Monitor) -> None:
+    """Hidden and no longer checked from the commit on, kept with its history until
+    purge_after. Its open incidents close as monitor_deleted."""
     with transaction.atomic():
         before = _read_again_locked(monitor)
         policy.require(actor, Action.DELETE_MONITOR, monitor.team_id)
-        target = Target.monitor(monitor)
-        monitor.delete()  # its checks and incidents go too (on_delete=CASCADE)
-        audit.record(actor, Audited.MONITOR_DELETED, target, before=before)
+        monitor.deleted_at = database_clock()
+        monitor.purge_after = monitor.deleted_at + timedelta(
+            days=settings.PULSE_GRACE_DAYS
+        )
+        monitor.next_check_at = NEVER_DUE
+        monitor.save(update_fields=["deleted_at", "purge_after", "next_check_at"])
+        closed = list(
+            Incident.objects.select_for_update(no_key=True)
+            .filter(monitor=monitor, resolved_at__isnull=True)
+            .order_by("pk")
+        )
+        Incident.objects.filter(pk__in=[i.pk for i in closed]).update(
+            resolved_at=monitor.deleted_at,
+            closed_reason=Incident.ClosedReason.MONITOR_DELETED,
+        )
+        for incident in closed:
+            incident.resolved_at = monitor.deleted_at
+            incident.closed_reason = Incident.ClosedReason.MONITOR_DELETED
+        alerting.close_alerts_of_deleted(monitor, closed, actor)
+        audit.record(
+            actor,
+            Audited.MONITOR_DELETED,
+            Target.monitor(monitor),
+            before=before,
+            after={
+                "deleted_at": monitor.deleted_at,
+                "purge_after": monitor.purge_after,
+                "closed_incidents": [incident.pk for incident in closed],
+            },
+        )
     if monitor.is_public:
         status_page.invalidate()
 
@@ -522,6 +560,8 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     )
     # Before the check is saved: in a window, the open outage decides its mark.
     open_now = incident_rules.reread_window(monitor)
+    if open_now is None:
+        raise MonitorNotFound(monitor.pk)
     Check.objects.create(
         monitor=monitor,
         checked_at=checked_at,

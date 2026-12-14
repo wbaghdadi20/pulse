@@ -228,7 +228,7 @@ def test_the_migration_lowers_longer_intervals_in_every_organization(
     for org in orgs:
         assert constraints_named(org.schema_name, CONSTRAINT) == 0
         with org:
-            assert set(Monitor.objects.values_list("interval_s", flat=True)) == {
+            assert set(Monitor.all_objects.values_list("interval_s", flat=True)) == {
                 86_400
             }, "the old values are not put back"
 

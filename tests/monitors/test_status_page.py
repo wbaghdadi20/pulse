@@ -184,6 +184,37 @@ def test_the_page_is_public(api, monitor):
     assert api.get("/status").status_code == 200
 
 
+def soft_delete(monitor: Monitor) -> None:
+    """As the deletion leaves it, with its incident still open: the page must not
+    rely on the deletion having closed it."""
+    now = timezone.now()
+    Monitor.objects.filter(pk=monitor.pk).update(
+        deleted_at=now, purge_after=now + timedelta(days=7)
+    )
+
+
+def test_a_deleted_public_monitor_is_not_on_the_page(api, monitor):
+    gone = make_monitor("gone")
+    add_check(gone, outcome="down", latency_ms=10, age=timedelta(hours=1))
+    Incident.objects.create(monitor=gone, cause="down")
+    soft_delete(gone)
+
+    page = status_page.build_status_page()
+
+    assert [m["name"] for m in page["monitors"]] == [monitor.name]
+
+
+def test_deleting_a_public_monitor_takes_it_off_the_cached_page(
+    api, monitor, django_capture_on_commit_callbacks
+):
+    assert page_entry(api, monitor.name)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        assert api.delete(f"/monitors/{monitor.pk}/").status_code == 204
+
+    assert api.get("/status").json()["monitors"] == []
+
+
 @pytest.mark.parametrize("monitors", [1, 20])
 def test_building_the_page_takes_five_queries_whatever_the_number_of_monitors(
     db, django_assert_num_queries, monitors
@@ -192,6 +223,9 @@ def test_building_the_page_takes_five_queries_whatever_the_number_of_monitors(
         m = make_monitor(f"m{n}")
         add_check(m, outcome="up", latency_ms=10, age=timedelta(hours=1))
         Incident.objects.create(monitor=m, cause="x")
+    deleted = make_monitor("deleted")
+    add_check(deleted, outcome="up", latency_ms=10, age=timedelta(hours=1))
+    soft_delete(deleted)
 
     # how far the roll-up got, the checks, the open incidents, the latest
     # incidents, the monitors. Seven once hours are summed up: test_retention.py

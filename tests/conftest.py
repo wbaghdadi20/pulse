@@ -595,7 +595,7 @@ def contact_problems() -> list[str]:
     problems = []
     for org, valid in active_memberships_by_organization().items():
         with org:
-            for pk, contact in Monitor.objects.values_list("pk", "contact_id"):
+            for pk, contact in Monitor.all_objects.values_list("pk", "contact_id"):
                 if contact is not None and contact not in valid:
                     problems.append(f"{org.slug}: monitor {pk} -> membership {contact}")
     return problems
