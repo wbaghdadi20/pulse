@@ -10,7 +10,7 @@ import time
 import httpx
 import pytest
 
-from monitors import clients
+from core import outbound
 from monitors.checks import probe
 from monitors.models import CheckOutcome, Monitor
 from monitors.verdict import Observation, Verdict, judge
@@ -113,7 +113,7 @@ def test_other_network_error_is_classified_as_error():
 
 def test_without_a_client_it_uses_the_shared_probe_client(monkeypatch):
     shared = fake_client(lambda request: httpx.Response(200))
-    monkeypatch.setattr(clients, "probe_client", lambda: shared)
+    monkeypatch.setattr(outbound, "client", lambda: shared)
 
     assert probe(make_monitor()).status_code == 200
     assert not shared.is_closed, "the shared client outlives the check"
@@ -124,7 +124,7 @@ def test_building_the_client_is_not_counted_as_latency(monkeypatch):
         time.sleep(0.05)
         return fake_client(lambda request: httpx.Response(200))
 
-    monkeypatch.setattr(clients, "probe_client", slow_to_build)
+    monkeypatch.setattr(outbound, "client", slow_to_build)
 
     assert probe(make_monitor()).latency_ms < 50
 

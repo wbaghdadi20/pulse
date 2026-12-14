@@ -10,11 +10,13 @@ import socket
 
 import httpx
 import pytest
+from django.conf import settings
 from django.urls import reverse
 from hypothesis import given
 from hypothesis import strategies as st
 
-from monitors import clients, services, ssrf
+from core import outbound, ssrf
+from monitors import services
 from monitors.checks import probe
 from monitors.models import Check, Monitor
 from tests.conftest import MONITOR_PAYLOAD, FakeDNS
@@ -95,13 +97,19 @@ def test_every_address_in_a_private_range_is_forbidden(ip):
     assert ssrf.is_forbidden(ip)
 
 
+def safe_address(url: str) -> str:
+    return ssrf.safe_address(
+        url, allowed_private_hosts=settings.PULSE_ALLOWED_PRIVATE_HOSTS
+    )
+
+
 # --- which URLs -----------------------------------------------------------------
 
 
 def test_a_host_on_a_public_address_is_safe_and_that_address_is_returned(dns):
     dns["example.com"] = ["93.184.216.34"]
 
-    assert ssrf.safe_address("https://example.com/health") == "93.184.216.34"
+    assert safe_address("https://example.com/health") == "93.184.216.34"
 
 
 @pytest.mark.parametrize("address", FORBIDDEN)
@@ -110,14 +118,14 @@ def test_a_name_pointing_at_a_forbidden_address_is_blocked(dns, address):
     dns["innocent.example.com"] = [address]
 
     with pytest.raises(ssrf.BlockedAddress):
-        ssrf.safe_address("http://innocent.example.com/")
+        safe_address("http://innocent.example.com/")
 
 
 def test_one_forbidden_address_among_several_blocks_the_host(dns):
     dns["mixed.example.com"] = ["93.184.216.34", "127.0.0.1"]
 
     with pytest.raises(ssrf.BlockedAddress):
-        ssrf.safe_address("http://mixed.example.com/")
+        safe_address("http://mixed.example.com/")
 
 
 @pytest.mark.parametrize(
@@ -143,14 +151,14 @@ def test_every_spelling_of_a_forbidden_address_is_blocked(
     monkeypatch.setattr(ssrf, "resolve", dns.real)
 
     with pytest.raises(ssrf.BlockedAddress):
-        ssrf.safe_address(url)
+        safe_address(url)
 
 
 def test_a_name_that_does_not_resolve_is_not_blocked_it_just_fails(dns):
     dns["not-registered-yet.example"] = []
 
     with pytest.raises(socket.gaierror):
-        ssrf.safe_address("http://not-registered-yet.example/")
+        safe_address("http://not-registered-yet.example/")
 
 
 @pytest.mark.parametrize("host", ["a..b", "a" * 300 + ".com"])
@@ -158,7 +166,7 @@ def test_a_name_that_cannot_exist_counts_as_not_resolving(dns, monkeypatch, host
     monkeypatch.setattr(ssrf, "resolve", dns.real)
 
     with pytest.raises(socket.gaierror):
-        ssrf.safe_address(f"http://{host}/")
+        safe_address(f"http://{host}/")
 
 
 # --- our own targets ------------------------------------------------------------
@@ -182,7 +190,7 @@ def allow_flaky(settings, dns) -> None:
     "url", ["http://flaky:8000/health", "http://shop:8000/ht/", "http://FLAKY./"]
 )
 def test_an_allow_listed_host_may_be_on_a_private_address(allow_flaky, url):
-    assert ssrf.safe_address(url) == DOCKER
+    assert safe_address(url) == DOCKER
 
 
 @pytest.mark.parametrize(
@@ -192,7 +200,7 @@ def test_an_allow_listed_host_may_be_on_a_private_address(allow_flaky, url):
 )
 def test_the_allow_list_matches_whole_hostnames_only(allow_flaky, url):
     with pytest.raises(ssrf.BlockedAddress):
-        ssrf.safe_address(url)
+        safe_address(url)
 
 
 def test_with_an_empty_allow_list_no_private_host_is_allowed(settings, dns):
@@ -200,7 +208,7 @@ def test_with_an_empty_allow_list_no_private_host_is_allowed(settings, dns):
     dns["flaky"] = [DOCKER]
 
     with pytest.raises(ssrf.BlockedAddress):
-        ssrf.safe_address("http://flaky:8000/health")
+        safe_address("http://flaky:8000/health")
 
 
 # --- when a monitor is created or edited -------------------------------------------
@@ -363,7 +371,7 @@ def test_a_redirect_to_an_internal_address_is_not_followed():
 
 
 def test_the_shared_probe_client_never_follows_redirects_or_uses_a_proxy():
-    client = clients.probe_client()
+    client = outbound.client()
 
     assert client.follow_redirects is False
     assert client.trust_env is False
@@ -384,7 +392,7 @@ def test_an_allow_listed_target_is_checked(monitor, allow_flaky, monkeypatch):
     Monitor.objects.filter(pk=monitor.pk).update(url="http://flaky:8000/health")
     monitor.refresh_from_db()
     target = Target()
-    monkeypatch.setattr(clients, "probe_client", lambda: target.client)
+    monkeypatch.setattr(outbound, "client", lambda: target.client)
 
     result = services.check_monitor(monitor)
 

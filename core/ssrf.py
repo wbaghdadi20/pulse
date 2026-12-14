@@ -1,28 +1,29 @@
-"""Keeps checks away from addresses that only Pulse can reach.
+"""Keeps requests to URLs a customer gave away from addresses only Pulse can reach.
 
-A monitor's URL comes from a user and Pulse calls it from inside its own network,
-so the host is resolved here and judged by its addresses, never by how the URL
-is spelled. Why, and what is left open: docs/adr/0015-ssrf-guard.md
+The URL comes from a user and Pulse calls it from inside its own network, so the
+host is resolved here and judged by its addresses, never by how the URL is
+spelled. Each caller passes its own allow list: this module reads no setting.
+Why, and what is left open: docs/adr/0015-ssrf-guard.md
 """
 
 import ipaddress
 import socket
+from collections.abc import Collection
 
 import httpx
-from django.conf import settings
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 class BlockedAddress(Exception):
-    """The host resolves to an address that checks may not call."""
+    """The host resolves to an address that Pulse may not call."""
 
 
-def safe_address(url: str) -> str:
-    """The one address a check of this URL may connect to.
+def safe_address(url: str, *, allowed_private_hosts: Collection[str]) -> str:
+    """The one address a request to this URL may connect to.
 
     Raises BlockedAddress if any address the host resolves to is forbidden, unless
-    the host is in PULSE_ALLOWED_PRIVATE_HOSTS. Raises socket.gaierror if the host
+    the host is in `allowed_private_hosts`. Raises socket.gaierror if the host
     does not resolve, and httpx.InvalidURL if the URL cannot be parsed.
 
     The caller connects to the returned address instead of the name: a second
@@ -31,7 +32,7 @@ def safe_address(url: str) -> str:
     # Parsed by httpx, as the request will be: two parsers can disagree on the host.
     target = httpx.URL(url)
     addresses = resolve(target.host, target.port or DEFAULT_PORTS[target.scheme])
-    if not is_allowed_private_host(target.host) and any(
+    if not is_allowed_private_host(target.host, allowed_private_hosts) and any(
         is_forbidden(ipaddress.ip_address(address)) for address in addresses
     ):
         raise BlockedAddress(target.host)
@@ -55,9 +56,9 @@ def is_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
-def is_allowed_private_host(host: str) -> bool:
+def is_allowed_private_host(host: str, allowed_private_hosts: Collection[str]) -> bool:
     """Our own targets live on private addresses. Exact names, from configuration only."""
-    allowed = {name.lower() for name in settings.PULSE_ALLOWED_PRIVATE_HOSTS}
+    allowed = {name.lower() for name in allowed_private_hosts}
     return host.lower().rstrip(".") in allowed
 
 
