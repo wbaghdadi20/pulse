@@ -8,6 +8,7 @@ alert that is retried for hours.
 
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 from django.apps import AppConfig
 from django.conf import settings
@@ -245,6 +246,8 @@ def check_outgoing_mail(
         hint="Set it in .env. Messages a minute from the whole installation; above "
         "it, a message waits for the next free slot.",
     )
+    if settings.PULSE_EMAIL_HOST:
+        messages += _public_url_problems(settings.PULSE_PUBLIC_URL)
     if not settings.DEBUG and settings.PULSE_EMAIL_HOST == DEVELOPMENT_CATCHER:
         messages.append(
             Warning(
@@ -255,6 +258,46 @@ def check_outgoing_mail(
             )
         )
     return messages
+
+
+def _public_url_problems(value: str) -> list[CheckMessage]:
+    problem = _public_url_problem(value)
+    if problem is None:
+        return []
+    return [
+        Error(
+            f"PULSE_PUBLIC_URL={value!r} {problem}",
+            hint="Set PULSE_PUBLIC_URL in .env to the address people open Pulse at, "
+            "such as https://pulse.example.com: the links Pulse mails start with it.",
+            id="pulse.E031",
+        )
+    ]
+
+
+def _public_url_problem(value: str) -> str | None:
+    try:
+        url = urlsplit(value)
+        port_ok = url.port is None or 1 <= url.port <= MAX_PORT
+    except ValueError:
+        port_ok = False
+    if not (
+        port_ok
+        and url.scheme in ("http", "https")
+        and url.hostname
+        and "@" not in url.netloc
+        and url.path in ("", "/")
+        and not (url.query or url.fragment or value.endswith(("?", "#")))
+    ):
+        return (
+            "must be an http(s) address with a host and nothing after it, when "
+            "PULSE_EMAIL_HOST is set."
+        )
+    if url.scheme != "https" and not settings.DEBUG:
+        return (
+            "must start with https:// outside development: the links Pulse mails "
+            "carry a token."
+        )
+    return None
 
 
 def _fits_raw_checks(name: str, *, never: str) -> list[Error]:

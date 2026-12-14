@@ -248,6 +248,7 @@ def mail_on(settings):
     settings.PULSE_EMAIL_PASSWORD = "relay-password"
     settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
     settings.PULSE_EMAIL_MAX_PER_MINUTE = 60
+    settings.PULSE_PUBLIC_URL = "https://pulse.example.com"
     return settings
 
 
@@ -380,3 +381,56 @@ def test_development_mail_to_the_catcher_is_no_warning(mail_on):
     mail_on.DEBUG = True
     mail_on.PULSE_EMAIL_HOST = "mailpit"
     assert pulse_messages() == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "pulse.example.com",
+        "ftp://pulse.example.com",
+        "https://",
+        "https://pulse.example.com/pulse",
+        "https://pulse.example.com?a=1",
+        "https://pulse.example.com#top",
+        "https://user@pulse.example.com",
+        "https://pulse.example.com:99999",
+    ],
+)
+def test_mail_on_without_a_public_url_people_can_open_is_reported(mail_on, value):
+    mail_on.PULSE_PUBLIC_URL = value
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E031"
+    assert error.hint and "PULSE_PUBLIC_URL" in error.hint
+
+
+def test_a_plain_http_public_url_is_reported_outside_development(mail_on):
+    mail_on.PULSE_PUBLIC_URL = "http://pulse.example.com"
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E031"
+    assert "https" in error.msg
+
+
+@pytest.mark.parametrize(
+    "value", ["http://localhost:8000", "http://127.0.0.1:8000/", "https://pulse.test"]
+)
+def test_in_development_a_plain_http_public_url_passes(mail_on, value):
+    mail_on.DEBUG = True
+    mail_on.PULSE_PUBLIC_URL = value
+    assert pulse_errors() == []
+
+
+@pytest.mark.parametrize(
+    "value", ["https://pulse.example.com", "https://pulse.example.com:8443/"]
+)
+def test_a_public_url_with_or_without_a_port_or_a_final_slash_passes(mail_on, value):
+    mail_on.PULSE_PUBLIC_URL = value
+    assert pulse_errors() == []
+
+
+def test_with_mail_off_the_public_url_may_be_anything(mail_on):
+    mail_on.PULSE_EMAIL_HOST = ""
+    mail_on.PULSE_PUBLIC_URL = "ftp://nowhere"
+    assert pulse_errors() == []
