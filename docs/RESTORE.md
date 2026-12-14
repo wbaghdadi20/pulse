@@ -20,8 +20,10 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
   and leave `shop` alone; without it they run the development stack, which builds
   its image from the checkout. Each target prints the commands it runs: its
   `docker compose` lines name `compose.release.yaml`, and `shop`'s print as `:`.
-  The checkout is the tag `PULSE_VERSION` names, or newer: `backup` and the make
-  targets come from it.
+  The checkout is the tag `PULSE_VERSION` names, or newer: the Compose files and
+  the make targets come from it, and `backup` runs the release's `pulse-backup`
+  image (README, _Running one_). A host on v0.2.0 keeps the v0.2.0 checkout, since
+  no `pulse-backup:v0.2.0` was published.
 - **What a restore loses.** Everything written after the dump was made: up to one
   interval (a day).
 - **A dump older than a deletion brings the deleted data back.** Restoring
@@ -151,8 +153,9 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    queued stays `pending`, since nothing sends pending alerts again yet.
 8. **A7. `make up`, then at once `make end-sessions OPERATOR=<your name>`.** `make up` applies the
    migrations the code has and the dump lacks (`migrate_all`: the release's with
-   `PULSE_VERSION`, the checkout's without), then starts Pulse and `backup` (built
-   again from the checkout). `backup` dumps the restored database at once if its
+   `PULSE_VERSION`, the checkout's without), then starts Pulse and `backup` (the
+   release's `pulse-backup` with `PULSE_VERSION`, built from the checkout
+   without). `backup` dumps the restored database at once if its
    newest dump is older than an interval, or its last dump failed; if that dump
    fails, `docker compose ps` shows it `unhealthy` 3 minutes later
    (`make logs SERVICE=backup` says why). `make end-sessions` then ends every
