@@ -27,6 +27,8 @@ MAX_ALERT_ATTEMPTS = 10
 MAX_WEBHOOK_TIMEOUT_S = 30
 # A status page that can be five minutes behind an outage has stopped being one.
 MAX_STATUS_CACHE_SECONDS = 300
+# A quarter: a deletion nobody noticed by then is meant.
+MAX_GRACE_DAYS = 90
 # A token cannot be taken back, so its lifetime is how long a stolen one works.
 MIN_JWT_TTL_SECONDS = 60
 MAX_JWT_TTL_SECONDS = 86_400
@@ -95,6 +97,14 @@ def check_bounded_settings(
         MAX_STATUS_CACHE_SECONDS,
         id="pulse.E003",
         hint="Set it in .env. 0 turns the status page cache off.",
+    )
+    errors += _in_range(
+        "PULSE_GRACE_DAYS",
+        1,
+        MAX_GRACE_DAYS,
+        id="pulse.E034",
+        hint="Set it in .env. Changing it keeps the date stored on what was "
+        "already deleted.",
     )
     errors += _in_range(
         "PULSE_JWT_TTL_SECONDS",

@@ -436,3 +436,15 @@ def test_with_mail_off_the_public_url_may_be_anything(mail_on):
     mail_on.PULSE_EMAIL_HOST = ""
     mail_on.PULSE_PUBLIC_URL = "ftp://nowhere"
     assert pulse_errors() == []
+
+
+@pytest.mark.parametrize("value", [0, 91])
+def test_out_of_range_grace_days_is_reported(settings, value):
+    settings.PULSE_GRACE_DAYS = value
+    assert [e.id for e in pulse_errors()] == ["pulse.E034"]
+
+
+@pytest.mark.parametrize("value", [1, 90])
+def test_grace_days_bounds_are_inclusive(settings, value):
+    settings.PULSE_GRACE_DAYS = value
+    assert pulse_errors() == []
