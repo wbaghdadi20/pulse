@@ -33,9 +33,12 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request replaces the run of the push before it.
+# A new push to a pull request replaces the run of the push before it. Called from
+# release.yml, github.ref and github.event_name are the release run's: a rehearsal
+# dispatched on main gets a group of its own (`inputs.image` is set only there), or a
+# run waiting in main's would cancel it, or be cancelled by it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.image && '-candidates' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -609,7 +612,8 @@ jobs:
 
   # What production runs, scanned every week (docs/adr/0053): the newest release's
   # pulse and pulse-backup, and every third-party image of compose.yaml outside the
-  # demo profile. Never on a pull request, a push or a release, so it blocks none.
+  # demo profile. Never on a pull request, a push or a release, so it blocks none; a
+  # rehearsal is a workflow_dispatch too, hence `!inputs.image`.
   released-images-list:
     if: ${{ !inputs.image && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest

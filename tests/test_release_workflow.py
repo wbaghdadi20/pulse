@@ -173,6 +173,13 @@ def test_two_releases_never_promote_at_once():
     }
 
 
+def test_a_releases_ci_never_waits_in_mains_queue():
+    assert ci()["concurrency"] == {
+        "group": "ci-${{ github.ref }}${{ inputs.image && '-candidates' || '' }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
 def test_ci_can_be_handed_the_images_to_test():
     inputs = ci()["on"]["workflow_call"]["inputs"]
 
@@ -252,8 +259,6 @@ def test_the_jobs_that_pull_a_release_candidate_log_in_only_when_given_one():
 
 def test_what_production_runs_is_scanned_weekly_and_blocks_nothing():
     jobs = ci()["jobs"]
-    # Called from release.yml, github.event_name is the release run's own: a
-    # rehearsal started by hand would otherwise run the scan too.
     weekly = (
         "${{ !inputs.image && (github.event_name == 'schedule'"
         " || github.event_name == 'workflow_dispatch') }}"
