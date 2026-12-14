@@ -140,6 +140,7 @@ NEW_DEV_INVITE = {
     "role": "member",
     "created_at": "2026-12-03T09:00:00Z",
     "expires_at": "2026-12-10T09:00:00Z",
+    "mail_status": "not_sent",
 }
 
 invites_list = extend_schema(

@@ -1563,6 +1563,7 @@ paths:
                       role: member
                       created_at: '2026-12-03T09:00:00Z'
                       expires_at: '2026-12-10T09:00:00Z'
+                      mail_status: not_sent
                       created_by: owner@acme.example
                   summary: One, made by the owner
           description: ''
@@ -1708,6 +1709,7 @@ paths:
                     role: member
                     created_at: '2026-12-03T09:00:00Z'
                     expires_at: '2026-12-10T09:00:00Z'
+                    mail_status: not_sent
                     token: k9Vb...
                   summary: A new developer, as a member
           description: ''
@@ -9710,12 +9712,22 @@ components:
           readOnly: true
           nullable: true
           description: Who made it; null once that account is gone.
+        mail_status:
+          allOf:
+          - $ref: '#/components/schemas/MailStatusEnum'
+          readOnly: true
+          description: 'Where its newest mail is. `queued`: waiting to go, or being
+            retried. `sent`: the mail relay took it, which says nothing of the inbox.
+            `refused`: the relay refused the address for good. `not_sent`: no mail
+            goes for it: Pulse sends no mail (hand the token over yourself), or the
+            retries ran out. Resend or revoke an invite that is `refused` or `not_sent`.'
       required:
       - created_at
       - created_by
       - email
       - expires_at
       - id
+      - mail_status
       - role
     InviteCreateRequest:
       type: object
@@ -9926,6 +9938,13 @@ components:
       required:
       - email
       - password
+    MailStatusEnum:
+      enum:
+      - queued
+      - sent
+      - refused
+      - not_sent
+      type: string
     Member:
       type: object
       description: A member of this organization.
@@ -10452,7 +10471,9 @@ components:
       - url_fingerprint
     NewInvite:
       type: object
-      description: 'The invite just made, and its token: shown in this answer only.'
+      description: |-
+        The invite just made. Its token only when Pulse sends no mail, and only in
+        this answer.
       properties:
         id:
           type: integer
@@ -10463,20 +10484,30 @@ components:
           $ref: '#/components/schemas/AdminOrMemberEnum'
         token:
           type: string
-          description: 'Hand it to the invitee yourself: Pulse sends no email and
-            keeps only its hash, so it cannot be shown again. It works once, for 7
-            days, for this email only.'
+          description: 'Only when Pulse sends no mail: hand it to the invitee yourself.
+            Pulse keeps only its hash, so it cannot be shown again. It works once,
+            for 7 days, for this email only. When Pulse sends mail, the invitee gets
+            it by mail and this answer leaves it out.'
         created_at:
           type: string
           format: date-time
         expires_at:
           type: string
           format: date-time
+        mail_status:
+          allOf:
+          - $ref: '#/components/schemas/MailStatusEnum'
+          description: 'Where its newest mail is. `queued`: waiting to go, or being
+            retried. `sent`: the mail relay took it, which says nothing of the inbox.
+            `refused`: the relay refused the address for good. `not_sent`: no mail
+            goes for it: Pulse sends no mail (hand the token over yourself), or the
+            retries ran out. Resend or revoke an invite that is `refused` or `not_sent`.'
       required:
       - created_at
       - email
       - expires_at
       - id
+      - mail_status
       - role
       - token
     NewTeamMemberRequest:

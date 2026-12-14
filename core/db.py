@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from django.db import IntegrityError, connection
 from django.db.backends.base.base import BaseDatabaseWrapper
@@ -79,6 +79,18 @@ class FixedCharField(CharField):
         # char(n) under its other name. bulk_create casts to the type cut at "(":
         # a bare char is char(1) and truncates, a bare bpchar has no length.
         return f"bpchar({self.max_length})"
+
+
+if TYPE_CHECKING:
+    _NullableChar: TypeAlias = CharField[str | int | None, str | None]  # noqa: UP040
+else:
+    _NullableChar = CharField
+
+
+class NullableFixedCharField(_NullableChar):
+    """A FixedCharField whose column may be NULL: the type checker reads None."""
+
+    db_type = FixedCharField.db_type
 
 
 def check_at_each_statement(constraint: str) -> None:
