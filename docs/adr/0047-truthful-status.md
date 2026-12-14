@@ -99,6 +99,62 @@ or `stale`, when it no longer moves; null otherwise. The last check's time on ev
 monitor would change the ETag at every check and turn the live page's 304s into
 200s (ADR 0025).
 
+### Freshness as constants or a setting
+
+The ticket decided constants; the rule for every phase 2 ticket says a value
+people may want to change ships as a documented setting. The owner's plan of
+2026-12-10 left this open (question 2); the recommendation was built.
+
+| Option | Gives | Costs |
+|---|---|---|
+| **Constants in `monitors/state.py`, explained in the README** | as the ticket decided; one value for the state, coverage, readiness (38) and network failures (43); past coverage figures never change meaning | changing them is a release |
+| An installation setting with bounds (`core/system_checks.py`) | acksession could make Pulse more or less patient, for example a 60 s monitor `unknown` after 2 minutes | changing it rewrites past coverage figures; 38 and 43 read it too; nobody has asked for it |
+| A per-monitor limit | rare checks reported sooner per monitor | a new field, migration and API; nobody has asked for it |
+
+### Coverage: which hours count as observed
+
+Uptime counts the checks that exist, so 4 good hours and 20 silent ones read 100%.
+The ticket adds coverage beside it, "an hour with a check" over the hours that
+count. Intervals go up to a day: an hour without a check is the normal case for a
+monitor checked every 2 hours.
+
+| Option | Gives | Costs |
+|---|---|---|
+| The ticket's words: an hour is covered when it holds a check | simplest | a monitor checked every 2 hours, exactly as configured, reads 50%; a daily one about 4% |
+| By time, from the gaps between raw checks | exact to the second | raw checks are kept 7 days and `check_hours` hold no times: 30- and 90-day windows cannot use it |
+| **An hour is covered when it, or one of the hours before it within the freshness limit, holds a check** | the state rule at hour granularity: covered means the monitor would not have been `unknown` then; for intervals up to 20 minutes (a limit up to one hour) it is the ticket's rule word for word; works from `check_hours` for 90 days | a gap shorter than an hour inside an hour with a check is not seen |
+
+The hours that count run from the hour the window starts (or the monitor was
+created) to the current one. The creation hour and the current, unfinished hour
+count only once covered: neither is yet evidence of a gap. An hour whose checks all
+ran in maintenance leaves both sides of the ratio, as the ticket says; an hour with
+a check outside maintenance is covered.
+
+### Where hours without checks show
+
+The ticket asks for them "wherever hourly history is returned", but Pulse returns
+none: the uptime endpoint and the status page give one figure per window, and the
+only history is the breakdown's days. The owner's plan of 2026-12-10 left this
+open (question 1); the recommendation was built.
+
+| Option | Gives | Costs |
+|---|---|---|
+| **`coverage_percent` and `hours_without_checks` beside uptime (uptime endpoint, status API, breakdown) and on each of the breakdown's days** | the gap is visible everywhere a figure is; no new series | a gap is located to the day, not the hour |
+| A new hourly series (uptime endpoint) or bars on the status page | the gap located to the hour | new API and UI the plan did not size: up to 2,160 entries per monitor over 90 days |
+
+### Coverage: how it is read
+
+| Option | Gives | Costs |
+|---|---|---|
+| **One read-only statement per caller (`uptime.coverage`), monitors picked by the ORM, `check_hours` before the roll-up's end and raw checks after it, a running maximum of the newest hour with a check** | one query whatever the number of monitors; the hours never leave Postgres (one row per monitor and day comes back); the limit is `state.freshness_limit_s()`, the same constants in SQL; the roll-up's end is `retention.newest_hour()`, the queryset `rolled_up_until()` reads, compiled into the statement, so `uptime.Window` and coverage split at the same hour without another query | raw SQL (SECURITY.md 6): values only as parameters, no identifier from data |
+| Hours read into Python and judged there | plain Python | up to 2,184 rows per monitor sent over the wire for the status page |
+
+Each monitor's raw checks are read in a `LATERAL` over its range of
+`(monitor_id, checked_at)`. Measured on a 90-day history (2,184 summed hours and a
+week of 10 s checks per monitor): 4 to 6 ms for one monitor, 57 to 89 ms for 20
+public monitors, about as long as the uptime totals beside it. At 20 monitors the
+window function's sort spills to disk under the default `work_mem` (2.6 MB).
+
 ## Decision
 
 - `monitors/state.py`: `FRESHNESS_INTERVALS = 3`, `FRESHNESS_FLOOR = 180 s`,
@@ -118,17 +174,31 @@ monitor would change the ETag at every check and turn the live page's 304s into
 - Freshness counts from the last valid result. Every saved check is judged today,
   so every one counts; when an `invalid` outcome exists (ticket 43), its save must
   not move `last_checked_at`.
+- Coverage (`uptime.coverage`, `uptime.Coverage`): over the window's whole UTC
+  hours, the share covered of those that count, maintenance-only hours left out;
+  `coverage_percent` (two decimals, null when no hour counts yet) and
+  `hours_without_checks` beside `uptime_percent` in the uptime endpoint, the status
+  API (over `window_days`) and the breakdown, whose days carry their own. Uptime is
+  unchanged: missing hours never count as up.
+- The freshness limit stays two constants (`FRESHNESS_INTERVALS`,
+  `FRESHNESS_FLOOR`), read in Python by `freshness_limit` and in SQL by
+  `freshness_limit_s`; a test holds both equal.
 - The live page draws `unknown` grey, ranks it after `degraded` and before
   `maintenance` (not knowing is worse than a planned window), says "not checked
   recently, last check <time>" or "not checked yet" for `unknown`, and "not
-  checked since <time>" for `stale`.
+  checked since <time>" for `stale`. When coverage is below 100% it adds
+  "observed <n>% of the period, <h> hours without checks".
 
 ## Consequences
 
 - A stopped worker or beat now shows: each monitor turns `unknown` (or `stale`) at
   its freshness limit, within the page's cache time.
 - One more query per check (the clock), and one correlated subquery per monitor in
-  the monitor API.
+  the monitor API. The uptime endpoint, the breakdown and the status page each read
+  one more statement, coverage.
+- A public monitor's coverage tells the public how much of 90 days Pulse observed,
+  including when Pulse itself stopped checking. That is the intended truth;
+  SECURITY.md lists it with what the page shows.
 - The freshness constants are code, not settings, as the ticket decided: changing
   them is a release.
 - The cached status page holds plain values only (the state as its string), so a
@@ -142,7 +212,15 @@ Known limits:
 - A monitor checked rarely is `unknown` only after three of its intervals: one
   checked hourly after 3 hours.
 - The limit always uses the current interval: a lengthened interval can turn an
-  `unknown` monitor `up` without a new check. Interval history is not kept.
+  `unknown` monitor `up` without a new check. Interval history is not kept, so
+  coverage, too, judges the whole window with the current interval.
+- Coverage is by whole hours: a gap shorter than an hour inside an hour with a
+  check is not counted. The creation and current hours count only once covered.
+- An hour wholly in a maintenance window during which no check ran counts as
+  without checks: windows' history is not kept.
+- For a freshness limit above 25 hours (an interval above 8 h 20 min), the first
+  hours of a 90-day window may count as without checks: `check_hours` are kept
+  91 days, so the result that covered them may be gone.
 
 ## When to revisit
 
@@ -150,6 +228,13 @@ Known limits:
   constants become installation settings with bounds in `core/system_checks.py`
   (they change past figures, and 38 and 43 read them).
 - A customer needs a per-monitor freshness limit (rare checks reported sooner).
+- Someone needs to see when in a day the gap was: an hourly series on the uptime
+  endpoint, or bars on the status page.
+- The coverage statement takes more than 100 ms for one monitor's 90 days, or the
+  status page's build time grows past its budget with the number of public
+  monitors (57 to 89 ms for 20 when this was written). A first step then: feed
+  the window function rows already ordered from the lateral reads, or judge each
+  monitor's hours inside its own lateral, so nothing sorts on disk.
 - The monitor list's query time grows with the open-incident subquery (it reads
   a partial index; measure at 1,000 monitors a page).
 - `api` and `worker` move to hosts that cannot reach the same database clock (a
