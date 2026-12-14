@@ -1,6 +1,7 @@
 """No entry and no operator event holds a password, an access or refresh token, an
-invite token, an API key or a recovery proof, nor any of their sha256s, after every
-action the logs record has been done once with known secrets."""
+invite token, an API key, a recovery proof or a destination's URL or secret, nor any
+of their sha256s, after every action the logs record has been done once with known
+secrets."""
 
 import hashlib
 import json
@@ -9,6 +10,7 @@ from io import StringIO
 from typing import Any
 
 import pytest
+from cryptography.fernet import Fernet
 from django.core.management import call_command
 from django.db import connection
 from django.utils import timezone
@@ -19,6 +21,8 @@ from accounts import recovery
 from accounts import services as accounts
 from accounts.models import User
 from audit.actions import Action
+from notifications.models import Destination
+from notifications.secrets import generate, seal_credentials
 from orgs import onboarding
 from orgs.models import Membership, Organization
 from orgs.operator_log import OperatorAction
@@ -90,7 +94,7 @@ def forms(secret: str) -> set[str]:
     return {secret, hashlib.sha256(secret.encode()).hexdigest()}
 
 
-def test_no_secret_is_ever_recorded(anon, acme, globex):
+def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     run = Secrets(anon)
 
     # Signing up, inviting, joining by signup and by accepting, revoking.
@@ -177,6 +181,16 @@ def test_no_secret_is_ever_recorded(anon, acme, globex):
     run.seen.add(issued.proof)
     recovery.end(SIGNUP["email"], "Ops Carol", "carol")
     call_command("end_sessions", "--ran-by", "carol", stdout=StringIO())
+    settings.PULSE_SECRETS_KEY = old_key = Fernet.generate_key().decode()
+    hook = {"url": "https://hooks.example.com/T0/abc123", "secret": generate()}
+    run.seen |= {hook["url"], hook["secret"]}
+    with acme:
+        destination = Destination(scope="organization", name="hook", type="webhook")
+        seal_credentials(destination, hook)
+        destination.save()
+    settings.PULSE_SECRETS_KEY = Fernet.generate_key().decode()
+    settings.PULSE_SECRETS_KEY_PREVIOUS = old_key
+    call_command("reencrypt_secrets", "--ran-by", "carol", stdout=StringIO())
 
     # Last, as the owner is an admin after it: a transfer that revokes an invite.
     owner = run.logged_in(SIGNUP["email"])
