@@ -1,9 +1,10 @@
 # 49. Closed sign-up: the operator creates each organization and invites its first owner
 
 - Status: accepted. D2 to D6 and D8 built 2026-12-14 ("Operators create
-  organizations with an invited owner"); D1 and D7, the registration mode, are
-  built in the next pull request ("Sign-up closed by default"). Registration closed
-  by default is the owner's decision, 2026-12-10; the rest is
+  organizations with an invited owner"); D1 and D7, the registration mode, built
+  2026-12-14 ("Sign-up closed by default"). Registration closed by default is the
+  owner's decision, 2026-12-10; leaving `open` to each installation's operator,
+  production included, is the owner's decision, 2026-12-14 (D1). The rest is
   engineering, each choice with its options below.
 - Builds on: [ADR 0002](0002-layering.md) (services hold the rules),
   [ADR 0003](0003-database-enforced-rules.md), [ADR 0026](0026-schema-per-tenant.md),
@@ -31,13 +32,20 @@ Globex.
 
 ## Options
 
-### D1. The registration mode (built in the next pull request)
+### D1. The registration mode
 
 | Option | Gives | Costs |
 | --- | --- | --- |
-| **`PULSE_SIGNUP` = `closed` (default) or `open`; `open` refused at start unless `DJANGO_DEBUG=true` (pulse.E025), any other value refused (pulse.E024)** (chosen) | development and tests keep the one-request organization; production cannot open registration by mistake | one setting and two checks |
+| **`PULSE_SIGNUP` = `closed` (default) or `open`, the operator's choice wherever Pulse runs; any other value refused at start (pulse.E024)** (chosen) | closed unless the operator writes `open`; whether an installation runs public registration is the installation's decision, not Pulse's; development and tests keep the one-request organization | an operator can open registration with no email verification, no captcha and no limit on new organizations: the auth rate limit (5 a minute per address) is the only bound |
+| `closed` (default) or `open`, `open` refused at start unless `DJANGO_DEBUG=true` | production cannot open registration by mistake | Pulse decides for every installation; public registration needs a code change |
 | Remove plain sign-up | one path | a 90-day deprecation ([ADR 0041](0041-releases-that-stay-compatible.md)), every test and the release drill rewritten at once |
-| `open` allowed in production | public registration | with no email verification, which the owner deferred |
+
+The owner's decision, 2026-12-14: the first row. Whether an installation runs
+public registration is its operator's policy, not Pulse's, so the setting lets them
+choose. The safe value is the default and the only
+one in both `.env` templates, and README and SECURITY.md say what `open` costs. An
+installation that must never open it can be held to that by refusing `open` without
+`DJANGO_DEBUG` at start: one more settings check.
 
 ### D2. How the first owner is represented
 
@@ -98,7 +106,7 @@ no destinations, keys, monitors or members, so nothing outside remembered it. Ea
 API process still routes the slug from its cache for up to 5 minutes: the command
 says to wait 5 minutes before creating it again under the same slug.
 
-### D7. The answer of a closed `POST /signup` (built in the next pull request)
+### D7. The answer of a closed `POST /signup`
 
 403 `signup_closed` for any body that is not a dict with the key `invite_token`,
 after the auth rate limit (429) and before the body is validated: a closed endpoint
@@ -144,14 +152,19 @@ connections (`tests/orgs/test_onboarding_race.py`):
   by a resend after the dump works again. No owner sees it, so docs/RESTORE.md (A7)
   has the operator resend the owner invitation of every organization nobody has
   joined yet.
-- `PULSE_SIGNUP=open` exists for development and tests only. A host on the internet
-  with `DJANGO_DEBUG=true` could open registration, but that host is already
-  misconfigured (README, "Configuration").
+- `PULSE_SIGNUP=open` on a host on the internet is public registration with no
+  email verification: anyone creates accounts, organizations and schemas, bounded
+  only by the auth rate limit. README "Configuration" and SECURITY.md say so.
+- The CI image smoke and the release drill create their organizations with
+  `create_organization` and sign up with the printed token. The drill decides by
+  the answer (403 `signup_closed`), not by the version, so a previous release with
+  open sign-up is signed up as before.
 
 ## When to revisit
 
-- acksession wants prospects to try Pulse without an operator: public registration
-  with email verification, a captcha and a limit on new organizations, a new ADR.
+- An installation sets `PULSE_SIGNUP=open` outside development, or acksession
+  wants prospects to try Pulse without an operator: email verification, a captcha
+  and a limit on new organizations first, in a new ADR.
 - Organization deletion and the purge worker (tickets 45 and 48) are built: fold the
   drop of an unclaimed organization into them.
 - Limits or private-target grants are set before handover (tickets 58 and 54): the
