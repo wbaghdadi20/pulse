@@ -31,6 +31,7 @@ AUDITED: dict[str, set[Action | OperatorAction]] = {
     "monitors.services.update_monitor": {Action.MONITOR_UPDATED},
     "monitors.services.move_monitor": {Action.MONITOR_MOVED},
     "monitors.services.delete_monitor": {Action.MONITOR_DELETED},
+    "monitors.services.restore_monitor": {Action.MONITOR_RESTORED},
     "monitors.services.set_contact": {
         Action.MONITOR_CONTACT_SET,
         Action.MONITOR_CONTACT_CLEARED,
@@ -102,6 +103,7 @@ EXEMPT: dict[str, str] = {
     "monitors.services.get_monitor": READS,
     "monitors.services.get_uptime": READS,
     "monitors.services.list_monitors": READS,
+    "monitors.services.list_deleted_monitors": READS,
     "teams.services.get_team": READS,
     "teams.services.given_team": READS,
     "teams.services.list_teams": READS,

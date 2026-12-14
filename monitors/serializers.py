@@ -783,6 +783,34 @@ class StatusPageSerializer(serializers.Serializer[Any]):
     )
 
 
+class DeletedMonitorSerializer(MonitorSerializer):
+    """A deleted monitor that can still be restored."""
+
+    next_check_at = serializers.SerializerMethodField(
+        help_text="null: a deleted monitor is not checked."
+    )
+
+    class Meta(MonitorSerializer.Meta):
+        fields = [*MonitorSerializer.Meta.fields, "deleted_at", "purge_after"]
+        read_only_fields = [
+            *MonitorSerializer.Meta.read_only_fields,
+            "deleted_at",
+            "purge_after",
+        ]
+        extra_kwargs = {
+            **MonitorSerializer.Meta.extra_kwargs,
+            "deleted_at": {"help_text": "When it was deleted."},
+            "purge_after": {
+                "help_text": "Until when it can be restored: the deletion plus "
+                "`PULSE_GRACE_DAYS` days, as they were then."
+            },
+        }
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_next_check_at(self, monitor: Monitor) -> None:
+        return None
+
+
 # DRF's LimitOffsetPagination.
 class MonitorPageSerializer(serializers.Serializer[Any]):
     """A page asked for with `limit` and `offset`."""
@@ -791,6 +819,15 @@ class MonitorPageSerializer(serializers.Serializer[Any]):
     next = serializers.URLField(allow_null=True)
     previous = serializers.URLField(allow_null=True)
     results = MonitorSerializer(many=True)
+
+
+class DeletedMonitorPageSerializer(serializers.Serializer[Any]):
+    """A page of deleted monitors, asked for with `limit` and `offset`."""
+
+    count = serializers.IntegerField(help_text="How many there are in all.")
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = DeletedMonitorSerializer(many=True)
 
 
 # core.pagination.AfterIdPagination.

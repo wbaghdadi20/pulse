@@ -86,11 +86,13 @@ def _monitors(caller: Actor) -> QuerySet[Monitor]:
     """Every monitor of the organization, whoever asks (docs/adr/0036): the one place
     a per-team "members only" switch would filter. Each with its team, its contact,
     its newest check as `latest_check` and the kinds of its open incidents as
-    `open_incident_kinds`, in one query.
+    `open_incident_kinds`, in one query."""
+    return _with_latest(Monitor.objects.all())
 
-    A correlated subquery builds the check as a JSON object. With LIMIT 1 over the
-    (monitor_id, checked_at) index it reads one index entry per monitor.
-    """
+
+def _with_latest(monitors: QuerySet[Monitor]) -> QuerySet[Monitor]:
+    """A correlated subquery builds the check as a JSON object. With LIMIT 1 over the
+    (monitor_id, checked_at) index it reads one index entry per monitor."""
     newest_check = (
         Check.objects.filter(monitor=OuterRef("pk"))
         .order_by("-checked_at", "-id")
@@ -107,7 +109,7 @@ def _monitors(caller: Actor) -> QuerySet[Monitor]:
     open_kinds = Incident.objects.filter(
         monitor=OuterRef("pk"), resolved_at__isnull=True
     ).values("kind")
-    return Monitor.objects.select_related(
+    return monitors.select_related(
         "team", "contact__user", "contact__organization"
     ).annotate(
         latest_check=Subquery(newest_check),
@@ -140,6 +142,15 @@ def list_monitors(
         monitors = monitors.filter(contact=None)
     # Lazy: the paginator adds COUNT(*) and LIMIT/OFFSET before anything runs.
     return monitors.order_by("id")
+
+
+def list_deleted_monitors(caller: Actor) -> QuerySet[Monitor]:
+    """The deleted monitors that can still be restored, newest deletion first, with
+    what the monitor list carries (docs/adr/0048)."""
+    deleted = Monitor.all_objects.filter(
+        deleted_at__isnull=False, purge_after__gt=database_clock()
+    )
+    return _with_latest(deleted).order_by("-deleted_at", "-id")
 
 
 def get_monitor(pk: int, caller: Actor) -> Monitor:
@@ -309,6 +320,44 @@ def delete_monitor(actor: Actor, monitor: Monitor) -> None:
                 "deleted_at": monitor.deleted_at,
                 "purge_after": monitor.purge_after,
                 "closed_incidents": [incident.pk for incident in closed],
+            },
+        )
+    if monitor.is_public:
+        status_page.invalidate()
+
+
+def restore_monitor(actor: Actor, pk: int) -> None:
+    """Live again, with its history, until purge_after, by whoever may delete it.
+    The incidents its deletion closed stay closed; checks resume at the next tick."""
+    with transaction.atomic():
+        monitor = (
+            Monitor.all_objects.select_for_update(no_key=True)
+            .filter(pk=pk, deleted_at__isnull=False, purge_after__gt=database_clock())
+            .first()
+        )
+        if monitor is None:
+            raise MonitorNotFound(pk)
+        policy.require(actor, Action.DELETE_MONITOR, monitor.team_id)
+        before = {
+            "deleted_at": monitor.deleted_at,
+            "purge_after": monitor.purge_after,
+            "restored_at": monitor.restored_at,
+        }
+        monitor.deleted_at = monitor.purge_after = None
+        monitor.restored_at = monitor.next_check_at = database_clock()
+        _save(
+            monitor,
+            update_fields=["deleted_at", "purge_after", "restored_at", "next_check_at"],
+        )
+        audit.record(
+            actor,
+            Audited.MONITOR_RESTORED,
+            Target.monitor(monitor),
+            before=before,
+            after={
+                "deleted_at": None,
+                "purge_after": None,
+                "restored_at": monitor.restored_at,
             },
         )
     if monitor.is_public:

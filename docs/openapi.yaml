@@ -3220,6 +3220,166 @@ paths:
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
             `limit` for any key.
+  /t/{slug}/monitors/deleted/:
+    get:
+      operationId: monitors_deleted_list
+      description: The organization's deleted monitors that can still be restored
+        (until `purge_after`), newest deletion first, each with what the monitor list
+        shows plus `deleted_at` and `purge_after`; `next_check_at` is null. Every
+        member reads them all. Pages with `limit` and `offset`; follow `next` until
+        it is null.
+      summary: List the deleted monitors
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Monitors per page, 20 unless given. Above 100 counts as 100;
+          0, a negative number or not a number counts as 20.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+        description: How many to skip, newest deletion first. Not a number counts
+          as 0.
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedMonitorPage'
+              examples:
+                OneDeleted:
+                  value:
+                    count: 1
+                    next: null
+                    previous: null
+                    results:
+                    - id: 5
+                      name: shop
+                      url: https://shop.acme.example/health
+                      team: null
+                      contact:
+                        id: 12
+                        email: owner@acme.example
+                      method: GET
+                      expected_status:
+                        classes:
+                        - 2xx
+                        codes: []
+                      degraded_latency_ms: null
+                      latency_threshold: null
+                      timeout_s: 5
+                      interval_s: 60
+                      time_to_detect_s: 180
+                      time_to_resolve_s: 120
+                      assertions: null
+                      is_public: true
+                      created_at: '2026-11-25T09:00:00Z'
+                      last_checked_at: '2026-11-25T09:41:00Z'
+                      next_check_at: null
+                      maintenance_until: null
+                      maintenance_started_at: null
+                      latest_check:
+                        checked_at: '2026-11-25T09:41:00Z'
+                        outcome: up
+                        ok: true
+                        status_code: 200
+                        latency_ms: 84
+                        error_type: null
+                      state: up
+                      stale: false
+                      deleted_at: '2026-11-30T08:15:00Z'
+                      purge_after: '2026-12-07T08:15:00Z'
+                  summary: one deleted
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/monitors/{id}/:
     get:
       operationId: monitors_retrieve
@@ -3648,8 +3808,9 @@ paths:
     delete:
       operationId: monitors_destroy
       description: 'Hidden from every answer and no longer checked from the commit
-        on; kept with its checks, incidents and alerts for `PULSE_GRACE_DAYS` days.
-        Its name is free at once. An incident open now ends with `closed_reason: monitor_deleted`,
+        on; kept with its checks, incidents and alerts until `purge_after`, `PULSE_GRACE_DAYS`
+        days later, and restorable until then (`POST /monitors/{id}/restore/`). Its
+        name is free at once. An incident open now ends with `closed_reason: monitor_deleted`,
         and a receiver told it opened gets `incident.closed`. A second call answers
         404. Who may: the lead of the monitor''s team, an admin or the owner; for
         a monitor in no team, an admin or the owner.'
@@ -3739,6 +3900,183 @@ paths:
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor in this
             organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/monitors/{id}/restore/:
+    post:
+      operationId: monitors_restore
+      description: |-
+        Live again until its `purge_after`, with its checks, uptime and incidents. An incident its deletion closed stays closed (`closed_reason: monitor_deleted`); checks resume at the next tick. It comes back in the team it was in, or at organization level if that team was deleted. No request body; one sent is ignored. 404 for a monitor that is live, unknown, or past `purge_after`; 409 when a live monitor has its name: rename that one first. A second call answers 404.
+
+        Who may: whoever may delete it, the lead of the monitor's team, an admin or the owner; for a monitor in no team, an admin or the owner.
+      summary: Restore a deleted monitor
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Monitor'
+              examples:
+                Shop:
+                  value:
+                    id: 5
+                    name: shop
+                    url: https://shop.acme.example/health
+                    team: null
+                    contact:
+                      id: 12
+                      email: owner@acme.example
+                    method: GET
+                    expected_status:
+                      classes:
+                      - 2xx
+                      codes: []
+                    degraded_latency_ms: null
+                    latency_threshold: null
+                    timeout_s: 5
+                    interval_s: 60
+                    time_to_detect_s: 180
+                    time_to_resolve_s: 120
+                    assertions: null
+                    is_public: true
+                    created_at: '2026-11-25T09:00:00Z'
+                    last_checked_at: '2026-11-25T09:41:00Z'
+                    next_check_at: '2026-11-25T09:42:00Z'
+                    maintenance_until: null
+                    maintenance_started_at: null
+                    latest_check:
+                      checked_at: '2026-11-25T09:41:00Z'
+                      outcome: up
+                      ok: true
+                      status_code: 200
+                      latency_ms: 84
+                      error_type: null
+                    state: up
+                    stale: false
+                  summary: shop
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+          description: Your role may not restore this monitor.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A monitor named "shop" already exists.
+                  summary: name taken
+          description: Another monitor of the organization has this name, whatever
+            its team or contact.
         '429':
           headers:
             Retry-After:
@@ -7415,6 +7753,228 @@ components:
       - 30
       - 90
       type: integer
+    DeletedMonitor:
+      type: object
+      description: A deleted monitor that can still be restored.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          description: Unique in the organization.
+          maxLength: 100
+        url:
+          type: string
+          description: 'http or https. Every member of the organization can read it:
+            put no token or other secret in it. A user name or password before the
+            host (`user:password@`) is refused. Its host must not be on a private
+            or internal address. Redirects are not followed: a check sees the 3xx.'
+          maxLength: 2048
+        team:
+          allOf:
+          - $ref: '#/components/schemas/TeamSummary'
+          readOnly: true
+          nullable: true
+          description: 'The team it belongs to. null: the organization''s own.'
+        contact:
+          allOf:
+          - $ref: '#/components/schemas/Member'
+          readOnly: true
+          nullable: true
+          description: 'The person to ask about it; it gives no access. The creator,
+            unless creation named someone else (`contact_id`); null: nobody. `PUT
+            /t/<slug>/monitors/<id>/contact/` changes it.'
+        method:
+          $ref: '#/components/schemas/MethodEnum'
+        expected_status:
+          allOf:
+          - $ref: '#/components/schemas/ExpectedStatus'
+          description: 'An answer passes when its code is in `codes` or its class
+            is in `classes`. Any code from 200 to 599, registered or not; 1xx is never
+            a final answer. Ignored when `assertions` is set; an answer from 600 to
+            999 never passes. Redirects are not followed. Both lists in every write,
+            which replaces them; repeats are removed and both are sorted. A new monitor
+            without it expects any 2xx: `{"classes": ["2xx"], "codes": []}`.'
+        degraded_latency_ms:
+          type: integer
+          maximum: 29999
+          minimum: 1
+          nullable: true
+          description: 'Its slow-response threshold: a correct answer slower than
+            this many milliseconds is `degraded`, and a run of them opens a `latency`
+            incident, alerted where its availability incidents are. Below `timeout_s`
+            × 1000. null: its team''s default, if any.'
+        latency_threshold:
+          allOf:
+          - $ref: '#/components/schemas/LatencyThreshold'
+          nullable: true
+          readOnly: true
+          description: 'The slow-response threshold that applies, and where it comes
+            from: `degraded_latency_ms`, else its team''s default. null: neither is
+            set, and no check is `degraded`. A team default at or above `timeout_s`
+            × 1000 is shown, and no answer is ever slower than it without being a
+            timeout.'
+        timeout_s:
+          type: integer
+          maximum: 30
+          minimum: 1
+          description: Seconds a check may take in all. Less than `interval_s`.
+        interval_s:
+          type: integer
+          maximum: 86400
+          minimum: 10
+          description: Seconds between checks, up to a day.
+        time_to_detect_s:
+          type: integer
+          readOnly: true
+          description: 'About the longest an outage, or a run of slow answers, goes
+            unnoticed: an incident of either kind opens after `PULSE_FAIL_THRESHOLD`
+            failed or slow checks in a row (3 unless the operator changed it), one
+            every `interval_s`.'
+        time_to_resolve_s:
+          type: integer
+          readOnly: true
+          description: 'About how long an incident of either kind stays open once
+            the URL is back, or fast again: it resolves after `PULSE_OK_THRESHOLD`
+            passing, or fast, checks in a row (2 unless the operator changed it),
+            one every `interval_s`.'
+        assertions:
+          type: object
+          additionalProperties:
+            type: string
+          minProperties: 1
+          maxProperties: 20
+          example:
+            status: ok
+          nullable: true
+          description: 'JSON keys and the string each must equal. When set, a check
+            asks for JSON, ignores the status code and passes only if every key has
+            its value. null: judge by `expected_status`.'
+        is_public:
+          type: boolean
+          description: Shown on the organization's public status page, with the incidents
+            opened since it was last made public. Changing it, or `name` while it
+            is true, needs the lead of the monitor's team, an admin or the owner.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        last_checked_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: null before the first check.
+        next_check_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: 'null: a deleted monitor is not checked.'
+        maintenance_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: 'While in the future, checks run and are recorded as run during
+            maintenance, which uptime leaves out, and no incident opens. An incident
+            open since before the window still resolves when checks pass, and its
+            checks still count in uptime. A time without an offset is UTC. null: no
+            maintenance. A member of the monitor''s team may set an end at most 24
+            hours after the window''s start (`maintenance_started_at`), and shorten
+            or end any window; its lead, an admin or the owner, further; nobody more
+            than 92 days from now.'
+        maintenance_started_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: 'When the current or the last window began: set by the change
+            that opens one, kept by those that move its end. null: never in maintenance
+            since it was recorded.'
+        latest_check:
+          allOf:
+          - $ref: '#/components/schemas/LatestCheck'
+          readOnly: true
+          nullable: true
+        state:
+          allOf:
+          - $ref: '#/components/schemas/StateEnum'
+          readOnly: true
+          description: '`down` while an `availability` incident is open; else `degraded`
+            while a `latency` one is; else `maintenance` while a window is; else `unknown`
+            when Pulse has no result newer than its freshness limit, the larger of
+            3 × `interval_s` and 180 s, or none at all; else `up`. Values may be added:
+            show one you do not know as unknown.'
+        stale:
+          type: boolean
+          readOnly: true
+          description: 'True when the state is `down` or `degraded` and Pulse has
+            no result recent enough, by the rule `state` gives for `unknown`: the
+            incident is still open, and nobody is watching it now.'
+        deleted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: When it was deleted.
+        purge_after:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: 'Until when it can be restored: the deletion plus `PULSE_GRACE_DAYS`
+            days, as they were then.'
+      required:
+      - assertions
+      - contact
+      - created_at
+      - degraded_latency_ms
+      - deleted_at
+      - expected_status
+      - id
+      - interval_s
+      - is_public
+      - last_checked_at
+      - latency_threshold
+      - latest_check
+      - maintenance_started_at
+      - maintenance_until
+      - method
+      - name
+      - next_check_at
+      - purge_after
+      - stale
+      - state
+      - team
+      - time_to_detect_s
+      - time_to_resolve_s
+      - timeout_s
+      - url
+    DeletedMonitorPage:
+      type: object
+      description: A page of deleted monitors, asked for with `limit` and `offset`.
+      properties:
+        count:
+          type: integer
+          description: How many there are in all.
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeletedMonitor'
+      required:
+      - count
+      - next
+      - previous
+      - results
     Error:
       type: object
       description: Every error but a 400.

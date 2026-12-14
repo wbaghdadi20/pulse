@@ -276,6 +276,35 @@ def test_opening_an_incident_by_hand(api, monitor):
     }
 
 
+def test_restoring_a_monitor_records_when_it_was_deleted(api, monitor):
+    api.delete(f"/monitors/{monitor.pk}/")
+    deleted = Monitor.all_objects.get(pk=monitor.pk)
+
+    assert api.post(f"/monitors/{monitor.pk}/restore/").status_code == 200
+
+    entry = entries()[-1]
+    assert entry["action"] == "monitor.restored"
+    assert (entry["target_type"], entry["target_id"]) == ("monitor", monitor.pk)
+    restored = Monitor.objects.get(pk=monitor.pk)
+    assert entry["changes"] == {
+        "deleted_at": {"before": iso(deleted.deleted_at), "after": None},
+        "purge_after": {"before": iso(deleted.purge_after), "after": None},
+        "restored_at": {"before": None, "after": iso(restored.restored_at)},
+    }
+
+
+def test_a_refused_or_failed_restore_writes_nothing(api, monitor):
+    carol = person("carol@example.com")
+    api.delete(f"/monitors/{monitor.pk}/")
+    create_monitor(name=monitor.name)
+    before = len(entries())
+
+    assert as_(carol).post(f"/monitors/{monitor.pk}/restore/").status_code == 403
+    assert api.post(f"/monitors/{monitor.pk}/restore/").status_code == 409
+    assert api.post("/monitors/999999/restore/").status_code == 404
+    assert len(entries()) == before
+
+
 def test_a_refused_monitor_creation_writes_nothing(db):
     carol = person("carol@example.com")
 

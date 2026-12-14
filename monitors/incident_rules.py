@@ -36,9 +36,9 @@ def evaluate_incidents(monitor: Monitor) -> dict[str, incidents.Action]:
 
 
 def reread_window(monitor: Monitor) -> dict[str, Incident] | None:
-    """Reads the monitor's window again, which a PATCH may have moved while the
-    probe ran, and returns its open incidents by kind: one query. None once the
-    monitor is deleted."""
+    """Reads the monitor's window and last restore again, which a PATCH or a
+    restore may have moved while the probe ran, and returns its open incidents by
+    kind: one query. None once the monitor is deleted."""
     found: dict[str, Subquery] = {}
     for kind in Incident.Kind:
         # At most one: the partial unique index uq_one_open_incident_per_kind.
@@ -49,7 +49,7 @@ def reread_window(monitor: Monitor) -> dict[str, Incident] | None:
         found[f"{kind}_opened_at"] = Subquery(open_one.values("opened_at")[:1])
     row: Mapping[str, Any] | None = (
         Monitor.objects.filter(pk=monitor.pk)
-        .values("maintenance_until", "maintenance_started_at")
+        .values("maintenance_until", "maintenance_started_at", "restored_at")
         .annotate(**found)
         .first()
     )
@@ -57,6 +57,7 @@ def reread_window(monitor: Monitor) -> dict[str, Incident] | None:
         return None
     monitor.maintenance_until = row["maintenance_until"]
     monitor.maintenance_started_at = row["maintenance_started_at"]
+    monitor.restored_at = row["restored_at"]
     return {
         kind: Incident(
             pk=row[f"{kind}_id"],
@@ -85,10 +86,11 @@ def evaluate(
     )
     if not judged:
         return actions
-    newest_first = (
-        Check.objects.filter(monitor=monitor)
-        .order_by("-checked_at", "-id")
-        .values_list("outcome", "during_maintenance")
+    checks = Check.objects.filter(monitor=monitor)
+    if monitor.restored_at is not None:
+        checks = checks.filter(checked_at__gte=monitor.restored_at)
+    newest_first = checks.order_by("-checked_at", "-id").values_list(
+        "outcome", "during_maintenance"
     )
     window = max(settings.PULSE_FAIL_THRESHOLD, settings.PULSE_OK_THRESHOLD)
     latest = list(newest_first[:window])[::-1]

@@ -1,12 +1,14 @@
 from django.urls import path
 
 from .views import (
+    DeletedMonitorListView,
     MonitorBreakdownView,
     MonitorCheckView,
     MonitorContactView,
     MonitorDetailView,
     MonitorIncidentListView,
     MonitorListView,
+    MonitorRestoreView,
     MonitorTeamView,
     MonitorUptimeView,
     StatusPageView,
@@ -17,7 +19,17 @@ urlpatterns = [
     path("status", StatusPageView.as_view(), name="status-page"),
     path("status/live", status_live, name="status-live"),
     path("monitors/", MonitorListView.as_view(), name="monitor-list"),
+    path(
+        "monitors/deleted/",
+        DeletedMonitorListView.as_view(),
+        name="monitor-deleted-list",
+    ),
     path("monitors/<int:pk>/", MonitorDetailView.as_view(), name="monitor-detail"),
+    path(
+        "monitors/<int:pk>/restore/",
+        MonitorRestoreView.as_view(),
+        name="monitor-restore",
+    ),
     path("monitors/<int:pk>/team/", MonitorTeamView.as_view(), name="monitor-team"),
     path(
         "monitors/<int:pk>/contact/",

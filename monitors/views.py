@@ -27,6 +27,7 @@ from . import openapi, services, status_page
 from .serializers import (
     PER_DAY,
     BreakdownQuerySerializer,
+    DeletedMonitorSerializer,
     IncidentSerializer,
     MonitorContactSerializer,
     MonitorCreateSerializer,
@@ -112,6 +113,30 @@ class MonitorDetailView(APIView):
         actor = current_actor(request)
         services.delete_monitor(actor, services.get_monitor(pk, actor))
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class DeletedMonitorListView(APIView):
+    """/monitors/deleted/ : the deleted monitors that can still be restored."""
+
+    @openapi.monitors_deleted_list
+    def get(self, request: Request) -> Response:
+        paginator = DefaultPagination()
+        monitors = services.list_deleted_monitors(current_actor(request))
+        page = paginator.paginate_queryset(monitors, request, view=self)
+        return paginator.get_paginated_response(
+            DeletedMonitorSerializer(page, many=True, context={"request": request}).data
+        )
+
+
+class MonitorRestoreView(APIView):
+    """/monitors/<pk>/restore/ : a deleted monitor live again. A body is ignored."""
+
+    @openapi.monitors_restore
+    def post(self, request: Request, pk: int) -> Response:
+        actor = current_actor(request)
+        services.restore_monitor(actor, pk)
+        monitor = services.get_monitor(pk, actor)
+        return Response(MonitorSerializer(monitor, context={"request": request}).data)
 
 
 class MonitorTeamView(APIView):
