@@ -141,6 +141,7 @@ def test_an_email_with_an_account_is_a_409_and_the_invite_stays_unused(alice, er
     assert not Membership.objects.filter(user=erin, organization__slug="acme").exists()
 
 
+@pytest.mark.usefixtures("open_signup")
 def test_without_a_token_sign_up_still_needs_its_organization(anon):
     response = anon.post(
         "/signup", {"email": "dan@example.com", "password": PASSWORD}, format="json"

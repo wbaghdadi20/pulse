@@ -71,7 +71,7 @@ start() {
 }
 
 smoke() {
-  python3 "$here/compat_smoke.py" "$@" --url "$url" --checked "$checked" --state "$state"
+  python3 "$here/compat_smoke.py" "$@" --url "$url" --checked "$checked" --state "$state" --container compat-api
 }
 
 echo "== seed on $base (${SECONDS} s)"

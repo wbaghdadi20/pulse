@@ -16,6 +16,8 @@ from orgs.models import OperatorEvent, Organization
 from tests.accounts.test_signup_organization import SIGNUP
 from tests.conftest import on_test_database
 
+pytestmark = pytest.mark.usefixtures("open_signup")
+
 SLUGS = ["first", "second"]
 EMAILS = ["first@example.com", "second@example.com"]
 

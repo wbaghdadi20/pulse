@@ -149,6 +149,7 @@ EXEMPT: dict[str, str] = {
     "accounts.services.reauth": ACCOUNT,
     "accounts.services.record_event": ACCOUNT,
     "accounts.services.refresh": ACCOUNT,
+    "accounts.services.require_open_signup": CHECKS,
     "accounts.services.require_recent_password": CHECKS,
     "accounts.services.start_session": ACCOUNT,
     "accounts.recovery.claim_attempt": ACCOUNT,

@@ -38,6 +38,7 @@ from .errors import (
     NoSuchSession,
     ReauthRequired,
     SessionEnded,
+    SignupClosed,
 )
 from .models import (
     LABEL_MAX_LENGTH,
@@ -61,9 +62,15 @@ log = logging.getLogger(__name__)
 attempts_clock: Callable[[], float] = time.time
 
 
+def require_open_signup() -> None:
+    if settings.PULSE_SIGNUP != "open":
+        raise SignupClosed
+
+
 def signup(email: str, password: str, organization_name: str, slug: str) -> Membership:
     """The account, its organization with the organization's schema, and the
     account's owner membership there: all of it, or none of it."""
+    require_open_signup()
     orgs.check_slug(slug)
     try:
         # Bounded from the first statement: the user's INSERT can wait on another

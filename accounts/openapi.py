@@ -84,17 +84,21 @@ SIGNUP_REQUEST = PolymorphicProxySerializer(
 
 signup = extend_schema(
     operation_id="signup",
-    summary="Sign up: an account and its organization, or an invite's",
+    summary="Sign up: an account with an invite's token, or with a new organization",
     description=(
-        "Creates your account and an organization with you as its owner, together: "
-        "both, or neither. The slug is in every URL of the organization and never "
-        "changes. Then `POST /login` with the same email and password.\n\n"
-        "With `invite_token` instead of `organization_name` and `slug`, it creates "
-        "your account and makes you a member of the invite's organization with the "
-        "invite's role, in no team; no organization is created. The email must be "
-        "the invite's. A token that is unknown, used, revoked or expired, or for "
-        "another email, answers the same `400`: it never says which. Someone with "
-        "an account accepts the invite instead (`POST /invites/accept`)."
+        "With `invite_token`, it creates your account and makes you a member of the "
+        "invite's organization with the invite's role, in no team. The invitation "
+        "an operator gives a new organization's first owner makes you its owner. "
+        "The email must be the invite's. A token that is unknown, used, revoked or "
+        "expired, or for another email, answers the same `400`: it never says "
+        "which. Someone with an account accepts the invite instead "
+        "(`POST /invites/accept`).\n\n"
+        "Without `invite_token`, sign-up is closed by default: `403` "
+        "`signup_closed`, whatever valid JSON body it holds. Where the operator "
+        "opened it, it creates your account and an organization with you as its "
+        "owner, together: both, or neither. The slug is in every URL of the "
+        "organization and never changes.\n\n"
+        "Then `POST /login` with the same email and password."
     ),
     tags=["accounts"],
     auth=[],
@@ -110,6 +114,14 @@ signup = extend_schema(
             weak_password={"password": ["This password is too common."]},
             invite_not_valid={"invite_token": ["This invite is not valid."]},
             organization_with_invite={"slug": ["Not allowed with invite_token."]},
+        ),
+        403: openapi.coded_error(
+            "No `invite_token`, and sign-up is closed on this installation: an "
+            "operator creates organizations and invites their first owner.",
+            signup_closed=(
+                "Sign-up is closed: join with an invitation.",
+                "signup_closed",
+            ),
         ),
         409: openapi.error(
             "The email has an account, or the slug is taken.",

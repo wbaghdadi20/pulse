@@ -566,3 +566,25 @@ def test_out_of_range_grace_days_is_reported(settings, value):
 def test_grace_days_bounds_are_inclusive(settings, value):
     settings.PULSE_GRACE_DAYS = value
     assert pulse_errors() == []
+
+
+# The registration mode (docs/adr/0049).
+
+
+def test_a_signup_mode_other_than_closed_or_open_is_refused(settings):
+    settings.PULSE_SIGNUP = "maybe"
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E024"
+    assert "PULSE_SIGNUP='maybe'" in error.msg
+
+
+@pytest.mark.parametrize(
+    ("mode", "debug"), [("open", True), ("open", False), ("closed", False)]
+)
+def test_either_mode_is_the_operators_choice(settings, mode, debug):
+    settings.DEBUG = debug
+    settings.PULSE_SIGNUP = mode
+
+    assert pulse_errors() == []

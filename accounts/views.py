@@ -44,6 +44,7 @@ class SignupView(PublicAPIView):
             by_invite.is_valid(raise_exception=True)
             membership = services.signup_by_invite(**by_invite.validated_data)
         else:
+            services.require_open_signup()
             serializer = SignupSerializer(data=request.data)
             serializer.is_valid(raise_exception=True)
             membership = services.signup(**serializer.validated_data)

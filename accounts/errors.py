@@ -77,3 +77,8 @@ class WeakPassword(InvalidInputError):
 
     def __init__(self, messages: list[str]) -> None:
         super().__init__(messages[0], "password", messages)
+
+
+class SignupClosed(ForbiddenError):
+    def __init__(self) -> None:
+        super().__init__("Sign-up is closed: join with an invitation.", "signup_closed")

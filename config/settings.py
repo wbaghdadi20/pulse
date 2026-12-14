@@ -88,6 +88,9 @@ TENANT_MIGRATION_ORDER = ["id"]
 # How long a signup waits for any lock (its turn to clone, or another signup with
 # the same email) before answering 503. A waiting signup holds a worker.
 PULSE_SIGNUP_LOCK_TIMEOUT_MS = env_int("PULSE_SIGNUP_LOCK_TIMEOUT_MS", default=2000)
+# closed: POST /signup only with an invitation; the operator creates organizations
+# (make create-organization). open: anyone who reaches /signup creates one.
+PULSE_SIGNUP = env_str("PULSE_SIGNUP", default="closed")
 
 MIDDLEWARE = [
     # First, so that what the others answer and log carries the id too.

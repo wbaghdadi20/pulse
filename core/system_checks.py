@@ -64,6 +64,7 @@ MAX_RESET_LINK_MINUTES = 120
 MAX_RESETS_PER_EMAIL_PER_HOUR = 20
 # The development and demo mail catcher's service name in compose.yaml.
 DEVELOPMENT_CATCHER = "mailpit"
+SIGNUP_MODES = ("closed", "open")
 
 
 @register(SETTINGS_TAG)
@@ -412,6 +413,22 @@ def _decoded(value: str) -> bytes | None:
         return base64.urlsafe_b64decode(value)
     except binascii.Error, ValueError:
         return None
+
+
+@register(SETTINGS_TAG)
+def check_signup(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[CheckMessage]:
+    mode = settings.PULSE_SIGNUP
+    if mode in SIGNUP_MODES:
+        return []
+    return [
+        Error(
+            f"PULSE_SIGNUP={mode!r} must be closed or open.",
+            hint="Set PULSE_SIGNUP in .env to closed (the default) or open.",
+            id="pulse.E024",
+        )
+    ]
 
 
 def _fits_raw_checks(name: str, *, never: str) -> list[Error]:
