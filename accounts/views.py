@@ -9,16 +9,23 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.pagination import DefaultPagination
-from core.throttling import AuthRateThrottle, RateLimitThrottle, client_address
+from core.throttling import (
+    AuthRateThrottle,
+    PasswordResetThrottle,
+    RateLimitThrottle,
+    client_address,
+)
 from core.views import PublicAPIView
 
-from . import openapi, services
+from . import openapi, password_reset, services
 from .authentication import KEYWORD, Access, current_access, current_user
 from .permissions import sensitive
 from .serializers import (
     AccountEventSerializer,
     InviteSignupSerializer,
     LoginSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
     PasswordSerializer,
     RefreshSerializer,
     SessionSerializer,
@@ -104,6 +111,47 @@ class ReauthView(APIView):
             },
             headers={"Cache-Control": "no-store"},
         )
+
+
+class WhileMailIsOn(PublicAPIView):
+    """A route whose POST exists only while Pulse sends mail: 404 before anything
+    else, its throttle included."""
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        if request.method == "POST":
+            password_reset.require_on()
+        super().initial(request, *args, **kwargs)
+
+
+# Outside a request's transaction: its counts are in Redis and it writes nothing.
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
+class PasswordResetView(WhileMailIsOn):
+    """/password-reset : mail a reset link to an account's address."""
+
+    @openapi.password_reset
+    def post(self, request: Request) -> Response:
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        password_reset.ask(serializer.validated_data["email"], client_address(request))
+        return Response(
+            {"detail": "If an account exists, a mail was sent."},
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class PasswordResetConfirmView(WhileMailIsOn):
+    """/password-reset/confirm : a new password with a reset link's token."""
+
+    throttle_classes = [PasswordResetThrottle]
+
+    @openapi.password_reset_confirm
+    def post(self, request: Request) -> Response:
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        token = serializer.validated_data["token"]
+        password = serializer.validated_data["password"]
+        password_reset.confirm(token, password, client_address(request))
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class LogoutView(APIView):

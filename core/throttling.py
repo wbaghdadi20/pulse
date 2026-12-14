@@ -7,7 +7,7 @@ from django.conf import settings
 from rest_framework.request import Request
 from rest_framework.throttling import BaseThrottle
 
-from .ratelimit import Limiter, fixed_window
+from .ratelimit import Limiter, fail_closed, fixed_window
 
 if TYPE_CHECKING:
     # rest_framework.views imports this module (DEFAULT_THROTTLE_CLASSES) while it
@@ -41,6 +41,17 @@ class AuthRateThrottle(RateLimitThrottle):
 
     scope = "auth"
     limit_setting = "PULSE_AUTH_RATE_LIMIT_PER_MINUTE"
+
+
+class PasswordResetThrottle(AuthRateThrottle):
+    """/password-reset/confirm: each valid link costs a password hash. Counted apart
+    from logins, and refused with 503 when it cannot be counted."""
+
+    scope = "reset"
+
+    def allow_request(self, request: Request, view: APIView) -> bool:
+        with fail_closed():
+            return super().allow_request(request, view)
 
 
 def client_address(request: Request) -> str:

@@ -23,6 +23,9 @@ from .serializers import (
     AccountEventPageSerializer,
     InviteSignupSerializer,
     LoginSerializer,
+    PasswordResetAskedSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
     PasswordSerializer,
     RefreshSerializer,
     SessionSerializer,
@@ -293,6 +296,98 @@ token_refresh = extend_schema(
                 "refresh_token": "n3xt...",
                 "refresh_expires_in": 2591100,
             },
+        ),
+    ],
+)
+
+MAIL_OFF = openapi.error(
+    "Pulse sends no mail: password reset does not exist on this server. Ask its "
+    "operator for a recovery proof instead.",
+    not_found="Not found.",
+)
+COUNTS_UNAVAILABLE = openapi.error(
+    "The limits cannot be counted right now. Try again after `Retry-After` seconds.",
+    unavailable="Rate limits cannot be counted right now; try again shortly.",
+)
+
+password_reset = extend_schema(
+    operation_id="password_reset",
+    summary="Forgot your password: mail a reset link",
+    description=(
+        "Mails a link to set a new password to the account with this email, if "
+        "there is one that can log in. The answer is the same `202` whether or not "
+        "there is: it never says which. The link works once, for 30 minutes by "
+        "default; "
+        "asking again replaces it, so only the newest mailed link works.\n\n"
+        "At most 3 requests an hour for one email by default, counted for every email asked "
+        "about, and the per-address limit of `/login`, counted apart. Over either, "
+        "the answer is still `202` and no mail goes.\n\n"
+        "Only while Pulse sends mail; otherwise `404`, and the server's operator can "
+        "give you a recovery proof instead."
+    ),
+    tags=["accounts"],
+    auth=[],
+    request=PasswordResetRequestSerializer,
+    parameters=[openapi.RETRY_AFTER],
+    responses={
+        202: PasswordResetAskedSerializer,
+        400: openapi.field_errors(
+            "The email is missing, not an email, or too long.",
+            not_an_email={"email": ["Enter a valid email address."]},
+        ),
+        404: MAIL_OFF,
+        503: COUNTS_UNAVAILABLE,
+    },
+    examples=[
+        OpenApiExample("Bob", request_only=True, value={"email": "bob@acme.example"}),
+        OpenApiExample(
+            "Asked",
+            response_only=True,
+            status_codes=[202],
+            value={"detail": "If an account exists, a mail was sent."},
+        ),
+    ],
+)
+
+password_reset_confirm = extend_schema(
+    operation_id="password_reset_confirm",
+    summary="Set a new password with a reset link",
+    description=(
+        "Sets the account's new password with the token of a mailed reset link "
+        "(the part after `token=`). The password follows the rules of sign-up. "
+        "Every session of the account ends at once: its refresh tokens and access "
+        "tokens stop working, on every device. Then `POST /login` with the new "
+        "password. A mail tells the account's address that the password changed.\n\n"
+        "A token that is unknown, used, replaced by a newer link, or past its 30 "
+        "minutes answers the same `400`. A password the rules refuse leaves the "
+        "link working until it expires.\n\n"
+        "Only while Pulse sends mail; otherwise `404`."
+    ),
+    tags=["accounts"],
+    auth=[],
+    request=PasswordResetConfirmSerializer,
+    parameters=[openapi.RETRY_AFTER],
+    responses={
+        204: None,
+        400: openapi.field_errors(
+            "A field is missing or too long, the link does not work, or the "
+            "password is too weak.",
+            link_not_valid={"token": ["This link is not valid any more."]},
+            weak_password={"password": ["This password is too common."]},
+        ),
+        404: MAIL_OFF,
+        429: openapi.error(
+            "Over this route's limit from this address. `Retry-After` says in how "
+            "many seconds to try again.",
+            throttled="Request was throttled. Expected available in 42 seconds.",
+        ),
+        503: COUNTS_UNAVAILABLE,
+    },
+    examples=[
+        OpenApiExample(
+            "Bob",
+            request_only=True,
+            value={"token": "r3s3t...", "password": "a new long passphrase"},
         ),
     ],
 )

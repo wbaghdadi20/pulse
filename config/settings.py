@@ -379,6 +379,14 @@ PULSE_EMAIL_MAX_PER_MINUTE = env_int("PULSE_EMAIL_MAX_PER_MINUTE", default=60)
 # Where people reach Pulse, such as https://pulse.example.com: links in mail start
 # with it. Needed only when mail is on.
 PULSE_PUBLIC_URL = env_str("PULSE_PUBLIC_URL", default="")
+# Minutes a mailed password reset link works.
+PULSE_PASSWORD_RESET_LINK_MINUTES = env_int(
+    "PULSE_PASSWORD_RESET_LINK_MINUTES", default=30
+)
+# Reset requests an hour for one email, whether or not it has an account.
+PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR = env_int(
+    "PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR", default=3
+)
 # Django's settings for the same relay. Tests swap every mailer for the in-memory one.
 MAILERS = {
     "default": {
@@ -448,5 +456,9 @@ CELERY_BEAT_SCHEDULE = {
     "delete-old-outgoing-mail": {
         "task": "core.tasks.delete_old_outgoing_mail",
         "schedule": crontab(hour="3", minute="20"),
+    },
+    "delete-expired-password-resets": {
+        "task": "accounts.tasks.delete_expired_password_resets",
+        "schedule": crontab(hour="3", minute="25"),
     },
 }

@@ -21,6 +21,7 @@ GUARDED = [
     "orgs.onboarding",
     "accounts.services",
     "accounts.recovery",
+    "accounts.password_reset",
     "apikeys.services",
 ]
 
@@ -149,6 +150,14 @@ EXEMPT: dict[str, str] = {
     "accounts.recovery.delete_old": RETENTION,
     "accounts.recovery.log_used": "a log line, not a change",
     "accounts.recovery.spend": ACCOUNT,
+    "accounts.password_reset.ask": "queues a mail, changes nothing",
+    "accounts.password_reset.send_link": ACCOUNT,
+    "accounts.password_reset.send_notice": "a mail, not a change",
+    "accounts.password_reset.confirm": ACCOUNT,
+    "accounts.password_reset.require_on": CHECKS,
+    "accounts.password_reset.reset_password": ACCOUNT,
+    "accounts.password_reset.token_hash": "a hash, writes nothing",
+    "accounts.password_reset.delete_expired": RETENTION,
     "apikeys.services.count_request": MONITORING,
     "apikeys.services.delete_ended_keys": RETENTION,
     "apikeys.services.list_keys": READS,

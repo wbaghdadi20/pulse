@@ -19,6 +19,8 @@ MAX_PASSWORD_LENGTH = 128
 # one.
 MAX_REFRESH_TOKEN_LENGTH = 128
 MAX_RECOVERY_PROOF_LENGTH = 128
+# A reset link's token is 43 characters.
+MAX_RESET_TOKEN_LENGTH = 128
 
 
 # No password rules on /login: they would describe the policy to whoever guesses.
@@ -106,6 +108,34 @@ class InviteSignupSerializer(CredentialsSerializer):
                 {name: ["Not allowed with invite_token."] for name in sent}
             )
         return with_a_strong_password(attrs)
+
+
+class PasswordResetRequestSerializer(serializers.Serializer[Any]):
+    """The email of the account whose password you forgot."""
+
+    email = serializers.EmailField(max_length=254)
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer[Any]):
+    """The token of a reset link and the new password, which follows the rules of
+    sign-up."""
+
+    token = serializers.CharField(
+        max_length=MAX_RESET_TOKEN_LENGTH,
+        trim_whitespace=False,
+        help_text='The part of the mailed link after "token=". It works once, for '
+        "30 minutes by default; only the newest link of an account works.",
+    )
+    password = serializers.CharField(
+        write_only=True, max_length=MAX_PASSWORD_LENGTH, trim_whitespace=False
+    )
+
+
+# Documents the dict accounts.views.PasswordResetView answers; it shapes nothing.
+class PasswordResetAskedSerializer(serializers.Serializer[Any]):
+    """The request was taken; whether a mail went is never said."""
+
+    detail = serializers.CharField()
 
 
 class SignedUpSerializer(serializers.ModelSerializer[Membership]):
@@ -201,8 +231,10 @@ class AccountEventSerializer(serializers.ModelSerializer[AccountEvent]):
                 "refresh token sent twice: the session was ended), `reauth` (the "
                 "password confirmed), `reauth_failed` (a wrong password on "
                 "`/reauth`, from one of your sessions), `recovery_issued` (the "
-                "server's operator gave someone a recovery proof for your email) or "
-                "`recovery_login` (a login with that proof, after its `login`)."
+                "server's operator gave someone a recovery proof for your email), "
+                "`recovery_login` (a login with that proof, after its `login`) or "
+                "`password_reset` (a new password set with a mailed link: every "
+                "session ended)."
             },
             "address": {
                 "help_text": "The address it came from, as Pulse saw it (behind a "

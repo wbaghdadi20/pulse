@@ -32,11 +32,15 @@ class ForbiddenError(DomainError):
 
 
 class InvalidInputError(DomainError):
-    """The input breaks a rule. `field` names the input it is about."""
+    """The input breaks a rule. `field` names the input it is about; `messages`, when
+    it breaks several, says each."""
 
-    def __init__(self, message: str, field: str) -> None:
+    def __init__(
+        self, message: str, field: str, messages: list[str] | None = None
+    ) -> None:
         super().__init__(message)
         self.field = field
+        self.messages = messages or [message]
 
 
 class LimitReached(ConflictError):
