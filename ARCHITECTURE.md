@@ -888,7 +888,8 @@ erDiagram
         bigint monitor_id FK
         varchar kind "availability or latency"
         timestamptz opened_at
-        timestamptz resolved_at "null while open"
+        timestamptz resolved_at "null while open; when it ended, either way"
+        varchar closed_reason "recovered or monitor_deleted; null while open"
         varchar cause
     }
     ALERT {
@@ -934,6 +935,7 @@ erDiagram
 | `check_hours` | index on `(hour)`                                                          | "how far has the roll-up got": the newest hour |
 | `incidents` | `uq_one_open_incident_per_kind` unique `(monitor_id, kind)` where `resolved_at IS NULL` | at most one open incident per monitor and kind |
 | `incidents` | `ck_incident_kind` check `availability` or `latency`                         | no writer stores a kind no rule judges          |
+| `incidents` | `ck_incident_closed_reason` check null, or `recovered` or `monitor_deleted` once `resolved_at` is set | how an incident ended is known only once it has; until the next release's contract step, an ended row may have none and reads `recovered` (ADR 0048) |
 | `alerts`    | `uq_alert_incident_kind` unique `(incident_id, kind)`                        | one alert per incident event, however often it is queued |
 | `audit_events` | `ck_audit_event_actor_role` check `owner`, `admin`, `member` or `system`; `ck_audit_event_team_role` check empty, `lead` or `member`; `ck_audit_event_changes_object` check `jsonb_typeof(changes) = 'object'`; no check on `action` (every ticket adds actions) | no writer stores a role the role table has not, or changes that are not field to before and after |
 | `audit_events` | `audit_events_at_id_idx` on `(at DESC, id DESC)`; indexes on `(actor_id, at)`, `(subject_email, at)`, `(target_type, target_id, at)` | the newest first, and "what did this person do", "what happened to this person", "everything about monitor 4" (ticket 60's filters); `at` is the database's `clock_timestamp()`, so the api and the worker order on one clock |
@@ -1371,7 +1373,7 @@ sequenceDiagram
 
     Visitor->>V: GET /t/acme/status, in org_17
     V->>P: get_status_page()
-    P->>C: GET org_17::1:status:page
+    P->>C: GET org_17::1:status:page:<release>
     alt hit
         C-->>P: the page
     else miss
@@ -1380,14 +1382,14 @@ sequenceDiagram
         P->>DB: their latest 3 incidents each
         P->>DB: public monitors, with last_checked_at and interval_s
         Note over P: each one's state from state.state_of(monitor, its open kinds, now)
-        P->>C: SET org_17::1:status:page, expires in 15 s
+        P->>C: SET org_17::1:status:page:<release>, expires in 15 s
     end
     P-->>V: page
     V-->>Visitor: 200, or 304 for a matching If-None-Match,<br/>with Access-Control-Allow-Origin: *
 
     Note over S,C: meanwhile, an incident opens or resolves,<br/>or a public monitor is created, changed, made private or deleted
     S->>DB: BEGIN, write, COMMIT
-    S->>C: after commit, DEL org_17::1:status:page
+    S->>C: after commit, DEL org_17::1:status:page:<release>,<br/>and the previous release's key
     Note over Visitor,C: the next request is a miss and shows the change
 ```
 
@@ -1747,11 +1749,13 @@ stateDiagram-v2
 
 N is `PULSE_FAIL_THRESHOLD` (3), M is `PULSE_OK_THRESHOLD` (2). The state is not a
 column: a monitor is in `Open` when it has an incident row with `resolved_at IS
-NULL`. During a maintenance window nothing opens, and only an incident opened
-before the window can resolve; one opened by hand during it waits for its end.
-With no incident open, the machine reads only the checks after the newest one
-run during maintenance, so after a window it takes N failures made after it
-(ADR 0037, ADR 0004's amendment of 2026-12-02).
+NULL`. An incident ends once: resolving it is an UPDATE on `resolved_at IS NULL`
+that writes `closed_reason = recovered` (ADR 0048). During a maintenance window
+nothing opens, and only an incident opened before the window can resolve; one
+opened by hand during it waits for its end. With no incident open, the machine
+reads only the checks after the newest one run during maintenance, so after a
+window it takes N failures made after it (ADR 0037, ADR 0004's amendment of
+2026-12-02).
 
 ### The second kind, `latency` (ADR 0038)
 
@@ -2016,6 +2020,7 @@ table after them lists every record.
 | [0044](docs/adr/0044-audit-log.md) | Accepted, built: one audit entry per change in the organization's schema, written by the service in the change's transaction, with who acted (email or key prefix, organization and team role then), the target, the fields that changed with before and after, and the request id; cascades as one entry plus one `system` entry per row; operator acts (organizations created, recovery proofs, ending every session, restoring an organization and its undo) in `public.operator_events`, read with `make operator-log`; a guard test maps every public service function |
 | [0045](docs/adr/0045-outgoing-email.md) | Accepted, built: outgoing email through one SMTP relay the operator configures (`MAILERS`, Pulse's backend keeping the relay's answer); TLS with a verified certificate outside development; plain text, one connection a message, headers made safe in one place; limits for the installation a minute and each organization an hour, exact under an advisory lock with a reserved row; each outcome in `public.outgoing_mail` without address or content, 30 days; never in a request or the caller's transaction; Mailpit in development; `make send-test-email` |
 | [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result |
+| [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, part 1 built: how an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2031,6 +2036,7 @@ request.
 | A crash between claiming a monitor and queueing its check | that interval's check is lost, the next one runs | accepted: at most once per interval |
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
 | p95 over 30 and 90 days is read from latency buckets | within 5% of the real one, and the window starts at the top of an hour | accepted: ADR 0024 |
+| Incidents ended by the previous release have no `closed_reason` | during a roll or after a rollback; every answer reads them `recovered`, the only way that release ends one | the next release's contract step: backfill again, then a constraint (ADR 0048) |
 | The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |
 | An alert whose `send_alert` message is lost stays `pending` | broker down at commit, a worker killed mid-task, or a Redis crash, which loses at most about the last second of queue (append-only file, ADR 0042) | not scheduled: a periodic sweep of old pending alerts |

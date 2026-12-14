@@ -1645,14 +1645,19 @@ Payload, for example:
  "alert_id": 52, "event": "incident.resolved", "monitor": "flaky",
  "monitor_id": 15, "incident_id": 37, "incident_kind": "availability",
  "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
- "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39}
+ "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39,
+ "closed_reason": "recovered"}
 ```
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
 is what Pulse wrote when it opened the incident. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
 latency incident, how long the monitor was slow. Its name stays until the
-payload gets a version.
+payload gets a version. `closed_reason` says how the incident ended: `null` while it is
+open when the alert is sent, `recovered` once it recovered. Each attempt reads the
+incident as it is then, as `resolved_at` and `downtime_seconds` do: an `opened`
+alert retried after the incident ended carries how it ended. Values may be added:
+a receiver treats one it does not know as an ending.
 
 `organization_id` is the organization the alert is from: its public id, which is
 never given to another organization. `organization` is its slug, for people reading
@@ -1948,11 +1953,14 @@ curl -s localhost:8100/t/my-team/status | python -m json.tool
 ```
 
 The page takes at most seven queries whatever the number of monitors, and they
-add up 90 days of checks. So it is cached in Redis under `status:page`, one per
-organization (the key starts with its schema), for
+add up 90 days of checks. So it is cached in Redis under `status:page:<release>`
+(`<release>` is `info.version` of `docs/openapi.yaml`, shown on `/docs`; releases
+up to 0.2.0 used `status:page`), one per organization (the key starts with
+its schema), for
 `PULSE_STATUS_CACHE_SECONDS` (default 15): a request returns the cached page if
 there is one, otherwise builds it, stores it and returns it. When an incident
-opens or resolves the key is deleted, so the next visitor sees the change at
+opens or resolves the key is deleted, with the previous release's while both
+serve during a roll, so the next visitor sees the change at
 once instead of up to 15 s later; so does a change to a public monitor, a
 maintenance window opened or ended included. A window that ends by itself, at
 its `maintenance_until`, drops nothing: the page can show `maintenance` up to
@@ -1960,7 +1968,7 @@ its `maintenance_until`, drops nothing: the page can show `maintenance` up to
 [ADR 0009](docs/adr/0009-status-page-cache.md).
 
 ```bash
-docker compose exec redis redis-cli -n 1 ttl org_17::1:status:page   # the schema (my-team's is org_17 here), then Django's ":1:"
+docker compose exec redis redis-cli -n 1 ttl org_17::1:status:page:0.3.0   # the schema (my-team's is org_17 here), then Django's ":1:", then the release (0.3.0 here)
 ```
 
 ### The live page
