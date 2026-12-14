@@ -60,6 +60,8 @@ class Use:
     everyone_gets: int | None = None
     # What an API key needs instead, where it differs from a person.
     key_actions: frozenset[Action] | None = None
+    # Called on the monitor once deleted.
+    deleted: bool = False
 
     def needs(self, caller: str) -> frozenset[Action]:
         if caller in KEY_CALLERS and self.key_actions is not None:
@@ -242,6 +244,15 @@ USES = [
     ),
     Use("monitor-contact", "delete", frozenset({C.SET_CONTACT}), 204),
     Use("monitor-check", "post", frozenset({C.CHECK_MONITOR}), 200),
+    Use("monitor-restore", "post", frozenset({C.DELETE_MONITOR}), 200, deleted=True),
+    Use(
+        "monitor-restore",
+        "post",
+        frozenset({C.DELETE_MONITOR}),
+        200,
+        public=True,
+        deleted=True,
+    ),
     Use(
         "monitor-incidents",
         "post",
@@ -545,6 +556,11 @@ def call(client: APIClient, use: Use, monitor: Monitor) -> Any:
     """One request, its changes undone afterwards: each call sees the same rows."""
     kwargs = {} if use.route == "monitor-list" else {"pk": monitor.pk}
     with transaction.atomic():
+        if use.deleted:
+            now = timezone.now()
+            Monitor.objects.filter(pk=monitor.pk).update(
+                deleted_at=now, purge_after=now + timedelta(days=7)
+            )
         response = getattr(client, use.method)(
             reverse(use.route, kwargs=kwargs), use.body(monitor), format="json"
         )

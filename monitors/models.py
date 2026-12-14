@@ -120,6 +120,7 @@ class Monitor(models.Model):
     maintenance_started_at = models.DateTimeField(null=True, blank=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
     purge_after = models.DateTimeField(null=True, blank=True)
+    restored_at = models.DateTimeField(null=True, blank=True)
 
     # The first manager is the default one, and the reverse managers (team.monitors)
     # leave deleted monitors out too. Not the base manager: an incident still

@@ -22,6 +22,7 @@ from .serializers import (
     UPTIME_WINDOWS_DAYS,
     BreakdownSerializer,
     CheckResultSerializer,
+    DeletedMonitorPageSerializer,
     IncidentSerializer,
     MonitorAfterPageSerializer,
     MonitorContactSerializer,
@@ -369,6 +370,69 @@ monitors_retrieve = extend_schema(
     examples=[OpenApiExample("shop", response_only=True, value=SHOP)],
 )
 
+DELETED_SHOP = {
+    **SHOP,
+    "next_check_at": None,
+    "deleted_at": "2026-11-30T08:15:00Z",
+    "purge_after": "2026-12-07T08:15:00Z",
+}
+
+monitors_deleted_list = extend_schema(
+    operation_id="monitors_deleted_list",
+    summary="List the deleted monitors",
+    description=(
+        "The organization's deleted monitors that can still be restored (until "
+        "`purge_after`), newest deletion first, each with what the monitor list "
+        "shows plus `deleted_at` and `purge_after`; `next_check_at` is null. Every "
+        "member reads them all. Pages with `limit` and `offset`; follow `next` until "
+        "it is null."
+    ),
+    tags=["monitors"],
+    parameters=[
+        *TENANT_PARAMETERS,
+        LIMIT,
+        openapi.offset_parameter("newest deletion first"),
+    ],
+    responses={200: DeletedMonitorPageSerializer, **TENANT_ERRORS},
+    examples=[
+        OpenApiExample(
+            "one deleted",
+            response_only=True,
+            value={
+                "count": 1,
+                "next": None,
+                "previous": None,
+                "results": [DELETED_SHOP],
+            },
+        )
+    ],
+)
+
+monitors_restore = extend_schema(
+    operation_id="monitors_restore",
+    summary="Restore a deleted monitor",
+    description=(
+        "Live again until its `purge_after`, with its checks, uptime and incidents. "
+        "An incident its deletion closed stays closed (`closed_reason: "
+        "monitor_deleted`); checks resume at the next tick. It comes back in the team "
+        "it was in, or at organization level if that team was deleted. No request "
+        "body; one sent is ignored. 404 for a monitor that is live, unknown, or past "
+        "`purge_after`; 409 when a live monitor has its name: rename that one "
+        "first. A second call answers 404.\n\n"
+        f"Who may: whoever may delete it, {LEAD_OR_ABOVE}"
+    ),
+    tags=["monitors"],
+    parameters=MONITOR_PARAMETERS,
+    request=None,
+    responses={
+        200: MonitorSerializer,
+        403: openapi.role_refused("Your role may not restore this monitor."),
+        409: NAME_TAKEN,
+        **MONITOR_ERRORS,
+    },
+    examples=[OpenApiExample("shop", response_only=True, value=SHOP)],
+)
+
 monitors_partial_update = extend_schema(
     operation_id="monitors_partial_update",
     summary="Change a monitor",
@@ -450,8 +514,9 @@ monitors_destroy = extend_schema(
     summary="Delete a monitor",
     description=(
         "Hidden from every answer and no longer checked from the commit on; kept "
-        "with its checks, incidents and alerts for `PULSE_GRACE_DAYS` days. Its "
-        "name is free at once. An incident open "
+        "with its checks, incidents and alerts until `purge_after`, "
+        "`PULSE_GRACE_DAYS` days later, and restorable until then (`POST "
+        "/monitors/{id}/restore/`). Its name is free at once. An incident open "
         "now ends with `closed_reason: monitor_deleted`, and a receiver told it "
         "opened gets `incident.closed`. A second call answers 404. "
         f"Who may: {LEAD_OR_ABOVE}"

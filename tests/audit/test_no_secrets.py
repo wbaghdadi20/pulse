@@ -174,6 +174,8 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     ok(owner.put(f"{path}contact/", contact, format="json"))
     ok(owner.delete(f"{path}contact/"))
     ok(owner.delete(path))
+    ok(owner.post(f"{path}restore/"))
+    ok(owner.delete(path))
     ok(owner.delete(f"/teams/{team}/"))
     ok(owner.delete(f"/api-keys/{made['id']}/"))
 

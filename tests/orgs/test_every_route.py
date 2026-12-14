@@ -17,6 +17,7 @@ token's 401 on every acme route but the status API's."""
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -120,6 +121,11 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("monitor-detail", "options"): Case(200),
     ("monitor-detail", "patch"): Case(200, {"name": "renamed"}),
     ("monitor-detail", "delete"): Case(204),
+    ("monitor-deleted-list", "get"): Case(200),
+    ("monitor-deleted-list", "head"): Case(200),
+    ("monitor-deleted-list", "options"): Case(200),
+    ("monitor-restore", "post"): Case(200),
+    ("monitor-restore", "options"): Case(200),
     ("monitor-team", "put"): Case(200, {"team_id": None}),
     ("monitor-team", "options"): Case(200),
     ("monitor-contact", "put"): Case(200, {"contact_id": None}),
@@ -251,12 +257,15 @@ class Rows:
     invite_tokens: dict[str, str]
     # Per organization: strings only its own members may see.
     secrets: dict[str, set[str]]
+    # Deleted, in the team: what the restore route takes.
+    deleted: Monitor
 
 
 # Path parameters, by name, or by route and name where routes give one name
 # different meanings: a route taking one not listed here fails the test.
 FILLERS: dict[str, Callable[[Rows], Any]] = {
     "pk": lambda rows: rows.monitor.pk,
+    "monitor-restore pk": lambda rows: rows.deleted.pk,
     "team-detail pk": lambda rows: rows.team.pk,
     "team-member-list pk": lambda rows: rows.team.pk,
     "team-member-detail pk": lambda rows: rows.team.pk,
@@ -321,6 +330,10 @@ def rows(callers, acme, globex, fake_check) -> Rows:
     incident = Incident.objects.create(
         monitor=monitor, cause="acme-outage", resolved_at=timezone.now()
     )
+    deleted = create_monitor(reader, name="acme-retired", team=team)
+    Monitor.objects.filter(pk=deleted.pk).update(
+        deleted_at=timezone.now(), purge_after=timezone.now() + timedelta(days=7)
+    )
     invite = invites.create_invite(
         member, "acme-invitee@example.com", Membership.Role.MEMBER, recent_password=True
     ).invite
@@ -377,6 +390,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
                 "acme-teammate@example.com",
                 "acme-admin@example.com",
                 "acme-deploy",
+                "acme-retired",
                 key.prefix,
             },
             "globex": {
@@ -387,6 +401,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
                 "globex-payroll",
             },
         },
+        deleted=deleted,
     )
 
 

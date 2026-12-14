@@ -38,6 +38,8 @@ BY_ID = [
     ("get", "monitor-breakdown", None),
     ("post", "monitor-incidents", {"cause": "planted"}),
 ]
+# Routes for a deleted monitor, 404 on a live one: tests/monitors/test_restore.py.
+ON_DELETED = {"monitor-restore"}
 READS = [(m, r, b) for m, r, b in BY_ID if m == "get"]
 CHANGES = [(m, r, b) for m, r, b in BY_ID if m != "get"]
 # Beyond a member of the monitor's team: deleting it and setting its contact are its
@@ -216,7 +218,7 @@ def test_every_route_that_takes_a_monitor_id_is_in_the_list_above():
         entry.name for entry in urls.urlpatterns if "pk" in entry.pattern.converters
     }
 
-    assert taking_an_id == {route for _, route, _ in BY_ID}
+    assert taking_an_id == {route for _, route, _ in BY_ID} | ON_DELETED
 
 
 def test_a_name_a_colleague_uses_is_taken(dan, erp):
