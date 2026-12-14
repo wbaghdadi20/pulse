@@ -46,6 +46,20 @@ Ports, volumes, services, profiles, images: what changes on the host and the com
 operator does once, with where it is typed.
 -->
 
+## Images
+
+<!--
+Always present: the table of the release run's summary, copied as it is (README, Releases, "Cutting one",
+step 4). A host compares each digest with what `make deployed` prints
+([README → Running one](https://github.com/wbaghdadi20/pulse/blob/vX.Y.Z/README.md#running-one), step 5). Notes
+without both digests are not published.
+-->
+
+| Image | Tags | Digest |
+|---|---|---|
+| `ghcr.io/wbaghdadi20/pulse` | vX.Y.Z latest | `sha256:<64 hex>` |
+| `ghcr.io/wbaghdadi20/pulse-backup` | vX.Y.Z latest | `sha256:<64 hex>` |
+
 ## Highlights
 
 <!--

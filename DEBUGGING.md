@@ -224,7 +224,8 @@ image.
    python:3.14-slim` (or `postgres:16`), copy the first `Digest:` line's
    `sha256:...` into every `FROM` naming the image, and open a PR.
 3. The backup image: run the job again. It installs Debian's updates at build
-   time, so a fix Debian has published is picked up by the next build.
+   time, so a fix Debian has published is picked up by the next build. A host
+   runs the released `pulse-backup`, so the fix reaches it with the next release.
 4. No fix for the version Pulse uses. Grype counts a fix in a later Python minor as
    a fix: `python ... 3.14.11 ... 3.16.0 ... binary` at High fails although no
    3.14 release has it. Only then add an exception, reviewed as a security

@@ -250,7 +250,7 @@ the commands it runs, and they are the ones in the table above and in
 `NAME=value` after the target.
 
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
-(_Running one_), `make up`, `down`, `migrate`, `preflight`, `logs`, `end-sessions`,
+(_Running one_), `make up`, `down`, `migrate`, `preflight`, `deployed`, `logs`, `end-sessions`,
 `create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`,
 `recovery-proof`, `recovery-proof-end`, `reencrypt-secrets`, `check-secrets`, `operator-log` and the backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
 the released images, and leave `shop` alone.
@@ -260,6 +260,7 @@ the released images, and leave `shop` alone.
 | `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`, and waits up to 180 s for every service to be healthy. In development it starts `catcher`, `flaky` and `mailpit` too (profile `demo`). Needs `.env` (Quick start, steps 2 and 3) |
 | `make down` | Stops Pulse and `shop`. Database and Redis data are kept |
 | `make deploy-check` | On a production host, after editing `.env` and before `make up`: Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
+| `make deployed` | For `api`, `worker`, `beat` and `backup`: the image each container runs and that image's digest in the registry, read with `docker inspect`, to compare with the release notes' _Images_ (_Running one_, step 5). An image built on the host has no digest and says so; a service with no container says `not running`. Reads only |
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
 | `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none, and ends with `this version needs a planned stop` when a migration of it cannot run under the version before (_A planned stop_). Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
 | `make releases` | `manage.py schema_releases` in a new `api` container: one line per schema (`public`, the template, every organization) with the release whose `migrate_all` last finished it and its state, `ready` or `migrating` (a run that is going on, or that stopped there). It changes nothing, and ends with an error naming how many are not `ready` at the release that runs (_Running one_) |
@@ -3322,10 +3323,28 @@ page is http://127.0.0.1:8025 (_Development_).
 ## Releases
 
 A release is a version tag on `main`. Pushing the tag runs
-`.github/workflows/release.yml`: the CI checks again, on the tagged commit, and a
-check that the tag is the API version the docs show; then the image is built and
-pushed to GitHub's registry as `ghcr.io/wbaghdadi20/pulse:<tag>` and `:latest`
-([ADR 0020](docs/adr/0020-ci-and-releases.md)).
+`.github/workflows/release.yml`, one job after the other
+([ADR 0053](docs/adr/0053-deployment-artefact.md)):
+
+| Job | Does |
+| --- | --- |
+| `version` | checks that the tag is the API version the docs show; nothing is pushed when it fails |
+| `build` | builds the two images, `pulse` (api, worker and beat) and `pulse-backup` (the backup service), and pushes each to GitHub's registry by its digest only, with no tag |
+| `ci` | every check of a pull request (_Continuous integration_), on the tagged commit, with those two images pulled by digest instead of built: the bytes tested are the bytes that ship |
+| `promote` | adds the tags `<tag>` and `latest` (not on a pre-release) to the same two digests, `ghcr.io/wbaghdadi20/pulse` and `ghcr.io/wbaghdadi20/pulse-backup`, reads each tag back, and lists the digests in the run's summary under _Images_ |
+
+A failed check leaves the candidates untagged in the registry, where nothing pulls
+them; they are deleted by hand (the package's page on GitHub, _Package settings_).
+Started by hand on `main` (_Actions_ tab, _Release_, _Run workflow_), the workflow
+is a rehearsal: `build` and `ci` run, the tag check and `promote` do not, and
+nothing is tagged. Started on another branch, it builds nothing. A tag still
+publishes whatever commit it names, on any branch: only tag a commit on `main`
+(_Cutting one_), and anyone who may push a tag may publish.
+
+Release runs never overlap: a run waits for the one before it. GitHub keeps one
+waiting run at most, so a third run started meanwhile cancels the waiting one;
+nothing of a cancelled run is tagged, and it is started again from its page (_Re-run
+all jobs_).
 
 Each published image carries an SPDX SBOM (every package in it, with its version)
 and SLSA provenance (the commit, the Dockerfile and the workflow that built it),
@@ -3338,6 +3357,8 @@ docker login ghcr.io
 docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --format '{{ json .SBOM }}'
 docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --format '{{ json .Provenance }}'
 ```
+
+The same works for `ghcr.io/wbaghdadi20/pulse-backup`, from v0.3.0 on.
 
 `docker login ghcr.io` asks for your GitHub user name and, as the password, a
 token with `read:packages`: the package is private. `imagetools inspect` reads
@@ -3402,10 +3423,16 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
 
    `git tag -a` makes an annotated tag (`-m` is its message), and pushing it
    starts the release. Undo, only if the release failed before publishing:
-   `git push origin --delete v0.2.0 && git tag --delete v0.2.0`.
+   `git push origin --delete v0.2.0 && git tag --delete v0.2.0`. "Before
+   publishing" means before the job `promote` ran: until then no tag names the
+   images.
 3. If the job `version` fails with `The tag v0.2.0 is not v0.1.0, ...`, step 1
-   was skipped. Nothing was published, because `publish` waits for it: delete
-   the tag (undo of step 2), do step 1, then step 2 again.
+   was skipped. Nothing was pushed, because `build` waits for it: delete
+   the tag (undo of step 2), do step 1, then step 2 again. If `ci` fails,
+   nothing was tagged: fix the cause in a pull request, delete the tag, and tag
+   the new `main`. If only `promote` failed (the registry, a token), run that job
+   again from the run's page (_Re-run failed jobs_): it tags the digests `ci`
+   tested, and tagging them twice gives the same result.
 4. Publish its notes. The release workflow publishes the image but makes no
    release page on GitHub: this step makes it. In the checkout, on your machine,
    copy the template outside the checkout, fill it in by its comments (and delete
@@ -3413,9 +3440,15 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
 
    ```bash
    cp .github/release-notes-template.md /tmp/notes-v0.2.0.md
+   gh run list --workflow release.yml --branch v0.2.0 --limit 1
    gh release create v0.2.0 --verify-tag --title v0.2.0 --notes-file /tmp/notes-v0.2.0.md
    ```
 
+   `gh run list` prints the release run of the tag (`--branch` takes a tag too);
+   on its page on GitHub, the summary's _Images_ table holds the two digests
+   `promote` tagged: copy it into the notes' _Images_ section, which every host
+   compares with what it runs (_Running one_). Notes without both digests are not
+   published: a release whose `promote` did not finish is not one to install.
    `--verify-tag` stops if the tag is not on GitHub, `--title` names the page and
    `--notes-file` is its text. A pre-release adds `--prerelease`, so the page is
    never shown as the latest release. Undo: `gh release delete v0.2.0 --yes`,
@@ -3519,8 +3552,13 @@ development build under `runserver`.
    `public`, the template and every organization while the running version serves
    them, then `up -d --build --wait` replaces `api`, `worker`, `beat` and `backup`
    with the new images, one by one, and waits for each to be healthy. Undo: _Rolling back_.
-5. `docker compose -f compose.yaml -f compose.release.yaml images api`: which image
-   `api` runs (`-f` names both files, as `make` does). Nothing to undo.
+5. `make deployed`: for `api`, `worker`, `beat` and `backup`, the image each runs
+   and its digest in the registry
+   (`api: ghcr.io/wbaghdadi20/pulse:v0.3.0 ghcr.io/wbaghdadi20/pulse@sha256:…`).
+   Each digest must be the one the release notes list under _Images_ for that
+   image. A different one means the tag in the registry no longer names the
+   images CI tested: roll back (_Rolling back_) and tell whoever cuts releases.
+   It changes nothing. Nothing to undo.
 6. `make releases`: every schema should be `ready` at the new version; it ends
    with an error naming how many are not. Nothing to undo.
 
@@ -3853,11 +3891,19 @@ The job `ci`, in this order, stopping at the first failure:
 | Migrations match the models  | `manage.py makemigrations --check --dry-run`                         |
 | API schema is current        | `manage.py spectacular --validate --fail-on-warn` into a temporary file, then `diff -u` with `docs/openapi.yaml`. Fails on a warning, an invalid schema or any difference: run `make openapi` and commit the file |
 | Tests (pytest)               | `pytest -n auto --cov`, with `HYPOTHESIS_PROFILE=ci`                 |
-| Image builds (docker build)  | `docker build .`                                                     |
+| Image builds (docker build), or the release's (docker pull) | `docker build .`, or, in a release, `docker pull` of the candidate by digest |
 | Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, create an organization with `create_organization` and sign up with its owner invitation, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
 | A task sent from the command line runs (celery call) | `celery -A config call monitors.tasks.roll_up_checks` from a new container of the image, then wait up to 30 s for the worker's `rolled up` line with the printed task id |
 | Image refuses a bad setting (API, worker, beat) | the image's `CMD`, `celery -A config --quiet worker` and `celery -A config --quiet beat --schedule /tmp/celerybeat-schedule`, each with `PULSE_FAIL_THRESHOLD=8` and no network: each must exit non-zero with the `(pulse.E014)` line |
 | Image has no fixable high or critical vulnerability (grype) | `anchore/scan-action` runs Grype on `pulse:ci` with `.grype.yaml`: fails on a High or Critical that has a fix, printing the table. Last, so a new advisory does not hide whether the image works |
+
+Called by the release workflow, `ci.yml` is given the two candidate images as
+inputs (`image` and `backup_image`, each `name@sha256:<digest>`). Then the jobs
+`ci`, `compose`, `compat` and `backup` log in to ghcr.io and pull those instead of
+building, under the same local names, so every later step, the Grype scans
+included, runs on the bytes `promote` will tag. A reference that is not by digest
+fails the step. Without inputs (pull requests, `main`, the schedule) each job
+builds its own.
 
 Postgres and Redis run as service containers. The steps run on the runner itself,
 where those are on `localhost` and not under their Compose names; the workflow sets
@@ -3868,13 +3914,17 @@ the audit or a scan fails: DEBUGGING.md, _When a supply-chain check fails_.
 
 The job `compose` runs the production stack as a host does
 ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)):
-`docker compose -f compose.yaml` with an `.env` made from `.env.production.example`
-and secrets generated for the run, never printed.
+`docker compose -f compose.yaml -f compose.release.yaml` with an `.env` made from
+`.env.production.example` and secrets generated for the run, never printed. The
+`.env` sets `PULSE_REGISTRY=localhost` and `PULSE_VERSION=ci`, so the overlay runs the
+images built in the job as `localhost/pulse:ci` and `localhost/pulse-backup:ci`, a registry
+nothing can pull from, so a missing image fails instead of coming from Docker Hub.
 
 | Step | Checks |
 | --- | --- |
 | Only Pulse's services | the template starts `api backup beat postgres redis worker`, no `catcher` or `flaky` |
-| Starts healthy | `up -d --build --wait --wait-timeout 300` |
+| Images, as the release overlay names them | `docker build` of `.` and `backup/`, tagged as above |
+| Starts healthy | `up -d --wait --wait-timeout 300`: nothing is built by Compose, as on a host |
 | Deploy checks | `manage.py check --deploy --fail-level WARNING` in `api` |
 | HTTPS behind the proxy | with `Host` and `X-Forwarded-Proto` sent by hand: plain HTTP answers `301` to `https://`, HTTPS answers carry `Strict-Transport-Security: max-age=31536000`, `/health` and `/ready` answer 200 over HTTP |
 | A stopped process comes back | `kill -TERM 1` in `worker`, `beat`, then `api`: each is started again and healthy |

@@ -172,7 +172,9 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
 ## 11. Infrastructure and supply chain (ADRs 0019, 0020, 0032, 0043; SECURITY.md "Dependencies and images")
 
 - **Held by**: `tests/test_supply_chain.py` (actions by commit, base images by digest, Dependabot covers every
-  manifest, dated exceptions, the audit reads both files, the release's attestations), CI's pip-audit and Grype steps.
+  manifest, dated exceptions, the audit reads both files, the release's attestations), `tests/test_release_workflow.py`
+  (only `build` and `promote` write packages, candidates pulled by digest only, `promote` only on a tag, `build` on a
+  dispatch from `main` only), CI's pip-audit and Grype steps.
 - **Look for**: an action by tag, or a commit whose `# vX.Y.Z` comment is not that release; a `FROM` or compose
   `image:` without its digest, or a digest from a platform rather than the index; a `.grype.yaml` entry or
   `--ignore-vuln` line (dated at most 30 days ahead, with a reason, after the ways back in DEBUGGING.md); the scan's
@@ -188,8 +190,8 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
   reachable from the host's network segment); a container other than the proxy put on `pulse_default` or
   `pulse-targets`;
   `.env.production.example` gaining a default secret, `DEBUG` on, a demo host or `COMPOSE_PROFILES`; a health
-  check that asks `/ready` (ADR 0018); a silenced deploy check beyond `security.W005` and `W021` (ADR 0042); broader CI permissions (only the publishing job in `release.yml` has
-  `packages: write`), `pull_request_target`, a secret echoed in a step; a new setting without a start-up bound; a reviewer agent's
+  check that asks `/ready` (ADR 0018); a silenced deploy check beyond `security.W005` and `W021` (ADR 0042); broader CI permissions (only `build` and `promote` in `release.yml` have
+  `packages: write`; a candidate pulled by tag instead of digest), `pull_request_target`, a secret echoed in a step; a new setting without a start-up bound; a reviewer agent's
   `disallowedTools` narrowed; a ruff banned API, a pre-commit hook, a review script or `sensitive-paths.txt` loosened; a review step or an `AGENTS.md`
   rule dropped or weakened.
 

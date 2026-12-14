@@ -306,8 +306,10 @@ proxy_), and mail goes to the operator's relay, outside both projects, instead o
 
 ### Build and release
 
-`api`, `worker` and `beat` run one image. A pull request has to pass CI before it
-can be merged, and a version tag on `main` publishes that image. CI also compares
+`api`, `worker` and `beat` run one image, `pulse`; `backup` runs another,
+`pulse-backup`. A pull request has to pass CI before it can be merged. A version
+tag on `main` builds both images once, pushes them by digest, runs CI on those
+exact bytes, and only then tags them (ADR 0053). CI also compares
 every commit with the last release: its API, its new migrations, and its image
 running on the commit's schema, before and after a rollback (ADR 0041).
 
@@ -316,9 +318,12 @@ flowchart LR
     pr["<b>Pull request</b><br/>or push to main"]
     ci["<b>CI</b><br/>[GitHub Actions: ci.yml]<br/>pip-audit, ruff, mypy, migrations check,<br/>API schema current,<br/>pytest with Postgres and Redis<br/>as service containers,<br/>build the image and run it,<br/>Grype on the image and the backup image;<br/>also every Monday"]
     tag["<b>Tag vX.Y.Z</b><br/>on main"]
-    release["<b>Release</b><br/>[GitHub Actions: release.yml]<br/>CI again on the tagged commit,<br/>the tag is the API version,<br/>then build and push<br/>with an SBOM and provenance"]
-    registry[("<b>ghcr.io/wbaghdadi20/pulse</b><br/>[Container registry]<br/>:vX.Y.Z and :latest")]
-    run["<b>compose.release.yaml</b><br/>api, worker and beat<br/>from a published version"]
+    version["<b>version</b><br/>[release.yml]<br/>the tag is the API version"]
+    build["<b>build</b><br/>[release.yml, packages: write]<br/>pulse and pulse-backup,<br/>pushed by digest, untagged,<br/>with an SBOM and provenance"]
+    rci["<b>ci</b><br/>[release.yml calls ci.yml, packages: read]<br/>every CI job and compat<br/>on the pulled digests"]
+    promote["<b>promote</b><br/>[release.yml, packages: write]<br/>tags the tested digests,<br/>prints them for the notes"]
+    registry[("<b>ghcr.io/wbaghdadi20</b><br/>[Container registry]<br/>pulse and pulse-backup<br/>:vX.Y.Z and :latest")]
+    run["<b>compose.release.yaml</b><br/>api, worker, beat and backup<br/>from a published version;<br/>make deployed shows the digests"]
 
     dependabot["<b>Dependabot</b><br/>[GitHub]<br/>PRs for packages, base images,<br/>compose images and actions"]
 
@@ -331,8 +336,11 @@ flowchart LR
     registry -- "the last release" --> compat
     ci -- "green: may be merged" --> tag
     compat -- "green" --> tag
-    tag --> release
-    release -- "docker push" --> registry
+    tag --> version --> build
+    build -- "push by digest" --> registry
+    registry -- "pull by digest" --> rci
+    rci -- "green" --> promote
+    promote -- "imagetools create" --> registry
     registry -- "docker pull" --> run
 ```
 
@@ -2170,6 +2178,7 @@ table after them lists every record.
 | [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, parts 1 and 2 built: a deleted monitor is hidden by the default manager, never due again (`NEVER_DUE`, for the previous release too), and kept with its history until `purge_after` (`PULSE_GRACE_DAYS`, stored at deletion); its name is free (partial unique index); its open incidents close as `monitor_deleted`, a pending `opened` alert with no attempt is `skipped`, and an `opened` with an attempt gets one `incident.closed`; a team's deleted monitors move to organization level when it is deleted. How an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted, built: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`; sign-up without an invitation closed by default (`PULSE_SIGNUP`, `open` the operator's choice), 403 `signup_closed` |
 | [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset: a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
+| [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built in part: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); `pulse-backup` published beside `pulse` and run by `compose.release.yaml`; digests in the release notes, compared on the host with `make deployed`; one Compose host as the reference platform. Proposed: the production overlay, the TLS proxy, the weekly scan of released images and `docs/DEPLOY.md` |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2226,7 +2235,8 @@ request.
 | A failed `migrate_all` is seen in its output, its ERROR line and `make releases` only | `/ready` does not change, and nothing pages | not scheduled here: metrics and paging are a separate piece of work, ADR 0041 |
 | A deprecated response field cannot be measured | Pulse cannot tell whether a client reads a field; its removal rests on the notice alone | accepted: ADR 0041 |
 | The release drill exercises what its smoke calls | a route or task it does not call could still break under the previous release | accepted: ADR 0041; the smoke grows when the floor release moves |
-| A release is rebuilt from the tag, not promoted from the CI build | the published image could differ from the one that was tested | not scheduled: ADR 0020 |
+| A release's digests are compared with the notes by hand | a tag swapped in the registry is caught only when the host runs `make deployed` and compares | accepted: ADR 0053 |
+| Untagged candidates of failed releases stay in the registry | they take space until deleted by hand | past about 20: a pruning job (ADR 0053) |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |
 | With `PULSE_SIGNUP=open`, anyone can sign up, and each signup creates a schema that stays | closed by default; when an operator opens it, only 5 signups a minute per address bound it; every organization adds to the catalog, to `migrate_all`, and about 1.35 ms to beat's tick (1 s budget: about 750 idle organizations) | the Limits task |

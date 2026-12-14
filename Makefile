@@ -108,7 +108,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end send-test-email logs psql explain status rollup \
+.PHONY: help up down deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end send-test-email logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
@@ -136,6 +136,15 @@ migrate: ## Apply migrations to public, the template schema and every organizati
 
 deploy-check: ## On a production host, after editing .env and before make up: Django's deployment checklist
 	$(STACK) run --build --rm --no-deps api python manage.py check --deploy --fail-level WARNING
+
+deployed: ## The image each Pulse service runs and its registry digest, to compare with the release notes; changes nothing
+	@for service in api worker beat backup; do \
+		container=$$($(STACK) ps --quiet $$service); \
+		if [ -z "$$container" ]; then echo "$$service: not running"; continue; fi; \
+		image=$$(docker inspect --format '{{.Config.Image}}' $$container); \
+		digests=$$(docker image inspect --format '{{join .RepoDigests " "}}' $$(docker inspect --format '{{.Image}}' $$container)); \
+		echo "$$service: $$image $${digests:-(built on this host, no registry digest)}"; \
+	done
 
 preflight: ## Before starting new code: list every monitor of every organization its migrations would refuse; migrates nothing
 	$(STACK) run --build --rm api python manage.py migrate_all --preflight

@@ -217,3 +217,11 @@ The merge rule of the 2026-12-07 amendment's chosen option now names both jobs: 
 pull request, Dependabot's included, is merged only when `ci` and `compat` are
 green on its head (AGENTS.md, _Git and pull requests_). Still a rule, not a branch
 protection setting, for the same reasons.
+
+## Amended 2026-12-14: promotion ([ADR 0053](0053-deployment-artefact.md))
+
+A release is promoted, no longer rebuilt (option 3). `release.yml` runs `version`, then `build`, which pushes
+`pulse` and `pulse-backup` by digest with no tag, then `ci` (`ci.yml` given those digests as the inputs `image` and
+`backup_image`, which its jobs pull instead of building), then `promote`, which tags the same digests. `publish` is
+gone: only `build` and `promote` write packages, and nothing is tagged unless `ci` passed on those bytes. The
+consequence "A release is rebuilt from the tagged commit" no longer holds.

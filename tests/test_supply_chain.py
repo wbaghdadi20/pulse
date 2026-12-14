@@ -240,12 +240,15 @@ def test_dependabot_watches_every_manifest():
 
 
 def test_the_release_attaches_an_sbom_and_provenance():
-    (build,) = [
-        step
-        for step in load(".github/workflows/release.yml")["jobs"]["publish"]["steps"]
+    """To both images it publishes: pulse and pulse-backup (docs/adr/0053)."""
+    builds = {
+        step["with"]["context"]: step["with"]
+        for step in load(".github/workflows/release.yml")["jobs"]["build"]["steps"]
         if step.get("uses", "").startswith("docker/build-push-action@")
-    ]
+    }
 
-    assert build["with"]["push"] is True
-    assert build["with"]["sbom"] is True
-    assert build["with"]["provenance"] == "mode=max"
+    assert set(builds) == {".", "backup"}
+    for context, build in builds.items():
+        assert "push=true" in build["outputs"].split(","), context
+        assert build["sbom"] is True, context
+        assert build["provenance"] == "mode=max", context
