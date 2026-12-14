@@ -3,7 +3,7 @@
 - Status: accepted. Part 1 built 2026-12-14 (how an incident ended). Part 2
   built 2026-12-14 (soft deletion: a deleted monitor is hidden, no longer
   checked, keeps its history until `purge_after`, and closes its open
-  incidents). Restore follows in its own pull request and amends this record.
+  incidents). Part 3 built 2026-12-14 (the deleted list and restore).
   The ticket's product rules (deletion keeps everything for a grace period, frees
   the name at once, closes open incidents as "closed because the monitor was
   deleted", never as recovered, and tells the receiver once) were accepted by the
@@ -109,7 +109,8 @@ IS NULL)`, and drop `ending`'s fallback.
 its checks, hourly rows, incidents and alerts with it: one click lost all
 history, and an incident open at that moment never ended at the receiver. Now a
 deletion sets `deleted_at` and `purge_after` and keeps everything; the purge
-(ticket 48) removes the rows later, and restore follows in the next pull request.
+(ticket 48) removes the rows later, and restore (Part 3) brings a monitor back
+before then.
 
 ### Options
 
@@ -273,3 +274,95 @@ already reads every monitor.
   this record then).
 - A customer asks for a grace period per organization.
 - Restores asked for after `purge_after` more than a few times a quarter.
+
+## Part 3: restore
+
+### Context
+
+A deletion keeps the monitor until `purge_after`; something must bring it back,
+and show what can be brought back. A monitor deleted by mistake on Monday is
+restored on Tuesday with its uptime, checks and incidents.
+
+### Options
+
+#### Who may restore
+
+| Option | Gives | Costs |
+|---|---|---|
+| **`DELETE_MONITOR`, judged on the monitor's team at the restore** | whoever may delete may undo it; no new policy action, so the API key rules (`KEY_NEVER`, what keys may) stay as they are | a lead of a team deleted meanwhile cannot restore its monitors (Part 2) |
+| A new `RESTORE_MONITOR` action | restore can be granted apart from deletion | a role table row and key rules for a distinction nobody asked for |
+
+Chosen: the first.
+
+#### Where the deleted monitors are listed
+
+| Option | Gives | Costs |
+|---|---|---|
+| **A route of its own, `GET /monitors/deleted/`** | the monitor list keeps its meaning and its id-ordered `after` paging; the answer adds `deleted_at` and `purge_after` | one more route |
+| `?deleted=true` on the monitor list | no new route | one list with two shapes; a script that forgets the filter's default sees a mix |
+
+Chosen: the first. Newest deletion first (`-deleted_at, -id`), so only
+`limit`/`offset` paging: `after` pages by id. Only those still restorable
+(`purge_after` later than the database clock); `next_check_at` null in the
+answer, since a deleted monitor is never due.
+
+#### The incidents its deletion closed
+
+| Option | Gives | Costs |
+|---|---|---|
+| **They stay closed (`monitor_deleted`); the next down checks open a new one** | what the receiver was told stays true; the incident and alert rules need nothing new | an outage across the deletion shows as two incidents |
+| Reopen them | one incident for one outage | an incident would end twice, against Part 1's "ends once", and the receiver would need an "incident.reopened" |
+
+Chosen: the first.
+
+#### Which checks count toward a new incident after a restore
+
+| Option | Gives | Costs |
+|---|---|---|
+| **Only checks made since the restore: `monitors.restored_at`, set by the restore, bounds the window the incident rules read** | a new incident needs `PULSE_FAIL_THRESHOLD` fresh failures, as for a new monitor; checks from days before cannot open one | one nullable column (migration 0028, expand only: the previous release never writes it, and adding it rewrites no row) |
+| The window as it is | no column | failures from before the deletion count: a monitor deleted after two failures opens an incident at the first failure after its restore, days later |
+
+Chosen: the first. Uptime and the check history still include the checks from
+before the deletion. During a roll or after a rollback, the previous release's
+workers ignore `restored_at` and judge a monitor restored then on the old window
+(Known limits).
+
+### Decision
+
+- `POST /t/<slug>/monitors/<id>/restore/`, no body (one sent is ignored). In one
+  transaction: the deleted monitor still before its `purge_after` locked
+  (`FOR NO KEY UPDATE`, through `Monitor.all_objects`), else 404; the role on
+  its team as it is now, else 403; `deleted_at` and `purge_after` cleared,
+  `restored_at` and `next_check_at` set to the database clock, saved in a
+  savepoint so the partial `uq_monitor_name` index answers 409 when a live
+  monitor has its name; one `monitor.restored` audit entry with the three times
+  before and after. After the commit, the status page is dropped if it is public.
+  The answer is the monitor as `GET` shows it. Order: 404, 403, 409.
+- A check in flight across a deletion and a restore re-reads `restored_at` with
+  the maintenance window before it is judged, so its own time (from before the
+  restore) leaves it out of the count.
+- `GET /t/<slug>/monitors/deleted/` as above, through the same read as the
+  monitor list (team, contact, latest check, open incident kinds in one query).
+- Locks: the restore takes the monitor row only. A restore and a deletion of the
+  same monitor, or two restores, queue on that row; the second finds the row no
+  longer matches and answers 404. A team deletion and a restore queue on it too:
+  restore first leaves a live monitor in the team (the team deletion answers
+  409); team deletion first leaves it at organization level, judged there.
+- `public_since` is kept: a restored public monitor shows the incidents it showed
+  before, the closed one included.
+
+### Known limits
+
+- No restore under the previous release (Part 2, Known limits). A monitor
+  restored by this release is judged by the previous release's workers, during a
+  roll or after a rollback, on the window without the restore boundary: failures
+  from before the deletion can open its next incident.
+- After `purge_after` the monitor cannot be restored even though its rows stay
+  until the purge (ticket 48) is built: the promise is the grace period.
+
+### When to revisit
+
+- Customers ask to restore past `purge_after`, or to keep an incident open across
+  a mistaken deletion.
+- Restore is needed for a lead of a team that was deleted: a "former team" on the
+  monitor, judged then.
