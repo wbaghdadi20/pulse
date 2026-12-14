@@ -684,3 +684,12 @@ ownership writes one audit entry in the organization's schema, in the change's
 transaction, with who acted and with which organization and team role. The
 signals named under "When to revisit" are read from `audit_events` with SQL
 until ticket 60 serves them ([ADR 0044](0044-audit-log.md)).
+
+## Amended 2026-12-14: an organization has no owner until it is claimed
+
+An organization the operator creates has no member until its first owner accepts
+the operator's invitation ([ADR 0049](0049-closed-signup-and-operator-created-organizations.md)).
+The rule becomes: an organization with any membership has exactly one active owner;
+one with no membership row at all is unclaimed. `uq_membership_one_owner` still
+allows at most one; joining by the owner invitation makes the only one.
+`tests/conftest.py` `owner_problems()` checks it that way.

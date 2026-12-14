@@ -153,7 +153,12 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    it. Invites come back as the dump had
    them: one revoked since works again until it expires, at most 7 days after it
    was made, so tell each organization's owner to check its pending invites
-   (`GET /t/<slug>/invites/`) and revoke any they had revoked. API keys come back
+   (`GET /t/<slug>/invites/`) and revoke any they had revoked. An owner invitation of
+   an organization nobody has joined yet is in no owner's list: for each one, run
+   `make resend-owner-invite SLUG=<slug> OPERATOR=<your name>` (`make operator-log`
+   lists the `owner_invite.issued` events, by slug), so that a token from before
+   the dump stops working, and hand the new one over again. For an organization
+   with members it answers `<slug> already has members` and changes nothing. API keys come back
    as the dump had them too: one revoked since works again, until it expires or is
    revoked again. Tell each organization's owner to list its keys
    (`GET /t/<slug>/api-keys/`) and revoke again any they had revoked

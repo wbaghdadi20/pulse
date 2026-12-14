@@ -231,3 +231,14 @@ ownership each write an audit entry; invites revoked by a demotion or a transfer
 get one each, by `system`, with the same request id. Used, revoked and expired
 invite rows are still kept until the organization is deleted (their retention is
 ticket 61's); the record of who invited whom is now the audit log ([ADR 0044](0044-audit-log.md)).
+
+## Amended 2026-12-14: the owner invitation
+
+An invite may give the role owner, made by no one, only by the operator for a new
+organization's first owner ([ADR 0049](0049-closed-signup-and-operator-created-organizations.md)).
+It works as any invite: the same token, claim and join, the same 400 for every bad
+token; joining by it makes the owner, with no inviter. At most one is pending per
+organization (`uq_invite_one_pending_owner`). Members never list or revoke one: the
+list and the revocation read admin and member invites only, so its id answers 404.
+`create_invite` still refuses owner (`OwnerRoleFixed`). `claim()` answers the
+invalid-invite 400 for an organization dropped while it waited for the lock.
