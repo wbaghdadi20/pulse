@@ -55,6 +55,7 @@ core/logs.py
 core/ratelimit.py
 core/throttling.py
 core/docs.py
+monitors/state.py
 monitors/status_page.py
 
 # Redis locks and per-organization tasks
