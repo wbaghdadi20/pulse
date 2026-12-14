@@ -248,3 +248,58 @@ def test_the_jobs_that_pull_a_release_candidate_log_in_only_when_given_one():
         assert definition["permissions"] == {"contents": "read", "packages": "read"}
         assert login["if"] == "inputs.image || inputs.backup_image", job
     assert ci()["permissions"] == {"contents": "read"}
+
+
+def test_what_production_runs_is_scanned_weekly_and_blocks_nothing():
+    jobs = ci()["jobs"]
+    weekly = (
+        "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    )
+
+    for name in ("released-images-list", "released-images"):
+        job = jobs[name]
+        assert job["if"] == weekly, name
+        assert job["permissions"] == {"contents": "read", "packages": "read"}, name
+    assert needs(jobs["released-images"]) == {"released-images-list"}
+    for name, job in jobs.items():
+        if not name.startswith("released-images"):
+            assert not needs(job) & {"released-images-list", "released-images"}, name
+
+
+def test_the_weekly_scan_covers_both_release_images_and_every_third_party_one():
+    jobs = ci()["jobs"]
+    (images,) = [
+        step
+        for step in jobs["released-images-list"]["steps"]
+        if step.get("id") == "images"
+    ]
+    (scan,) = steps_using(jobs["released-images"], "anchore/scan-action")
+
+    # The third-party list is read from compose.yaml, so a new image is scanned too.
+    assert 'yaml.safe_load(open("compose.yaml"))' in images["run"]
+    assert '"demo" not in service.get("profiles", [])' in images["run"]
+    assert '"$REGISTRY/pulse:$TAG"' in images["run"]
+    assert '"$REGISTRY/pulse-backup:$TAG"' in images["run"]
+    # The release on main's head counts (released_tag.py), and once a release has
+    # pulse-backup, a registry error fails instead of skipping it.
+    (release_step,) = [
+        step
+        for step in jobs["released-images-list"]["steps"]
+        if step.get("id") == "release"
+    ]
+    assert release_step["run"] == 'python .github/released_tag.py >> "$GITHUB_OUTPUT"'
+    assert (
+        'docker buildx imagetools inspect "$REGISTRY/pulse-backup:$TAG" > /dev/null\n'
+        in images["run"]
+    )
+    assert "if docker buildx imagetools inspect" not in images["run"]
+    assert "||" not in images["run"]
+    assert scan["with"] == {
+        "image": "${{ matrix.image }}",
+        "config": ".grype.yaml",
+        "only-fixed": True,
+        "severity-cutoff": "high",
+        "output-format": "table",
+    }
+    assert "if" not in scan
+    assert "continue-on-error" not in scan
