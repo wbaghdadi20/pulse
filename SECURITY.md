@@ -298,7 +298,7 @@ Who may change what (the whole table, one row per action, is `orgs/policy.py`):
 | Who | May change |
 | --- | ---------- |
 | The owner, an admin | every monitor, in every team and in none; the teams: creating, renaming and deleting them, moving a monitor into one or to organization level, making and unmaking leads, putting anyone in a team or taking them out; the organization's people: the member list, inviting members and revoking their invites. The owner alone invites an admin, revokes an admin's invite, promotes and demotes, and transfers ownership to another admin, each but revoking with a password typed in the last 5 minutes; a transfer revokes the former owner's pending admin invites in its transaction. Deleting the organization joins these when built |
-| A team's lead | the team's monitors: as its members, and also deleting one, making one public or private, renaming a public one, opening an incident by hand on a public one, setting or clearing one's contact (any active member, by id or email), naming anyone as the contact of one they create; renaming the team, putting members in it by email and taking members out |
+| A team's lead | the team's monitors: as its members, and also deleting one and restoring a deleted one, making one public or private, renaming a public one, opening an incident by hand on a public one, setting or clearing one's contact (any active member, by id or email), naming anyone as the contact of one they create; renaming the team, putting members in it by email and taking members out |
 | A team's member | the team's monitors: create (with themselves as contact, or none named), change (every field but `is_public`, and the name while public), check now, open an incident by hand on one that is not public |
 | A member in no team | nothing but stepping down as a monitor's contact: in effect a viewer |
 
@@ -1334,7 +1334,10 @@ every dump.
   organization's schema, and in every dump, until its `purge_after` and the purge
   (ticket 48, not built yet). A token that was in a URL is rotated at the service
   it opens; deleting the monitor is not a way to take it back
-  ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)).
+  ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)). Until `purge_after`,
+  `GET /monitors/deleted/` returns a deleted monitor's URL to every member and
+  every key that may read monitors, those who joined or were made after the
+  deletion included.
 - A check that needs credentials has nowhere to put them yet. When authenticated
   checks are built, their fields are write-only: never returned (`"set": true`
   instead), kept when an update sends `null`, never logged or sent in an alert,
@@ -1438,7 +1441,7 @@ A restore must not hand an organization's data or access to someone else
 | Whoever can run commands in the `api` container can create organizations and drop one nobody joined | that is a host administrator, who already holds the database; each act writes an operator event with the name and login ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md)) |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
-| Deleting a monitor is not erasing it | its URL, checks and incidents stay in the schema and in backups until `purge_after`, and past it until the purge is built (ticket 48). A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
+| Deleting a monitor is not erasing it | its URL, checks and incidents stay in the schema and in backups until `purge_after`, and past it until the purge is built (ticket 48). Until `purge_after`, `GET /monitors/deleted/` returns its URL to every member and every key that may read monitors. A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
 | Under the previous release, a deleted public monitor is on the status page | during a roll or after a rollback: that release does not know `deleted_at`, so it lists the monitor as live, on the status page too. It never claims it, but a member can still check it now, open an incident by hand or change its interval, which checks it again. Such an incident opens and its `opened` alert goes out; this release never evaluates a deleted monitor, so once it runs again that incident stays open with no closing alert (ADR 0048) |
 | A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |
 | A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: every member of the organization. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |

@@ -1415,7 +1415,8 @@ admin or the owner), answers 204. The monitor is not erased:
 - Its checks, hourly rows, incidents and alerts stay, with the monitor, until its
   `purge_after`: `deleted_at` plus `PULSE_GRACE_DAYS` days (default 7), stored when
   it is deleted, so changing the setting later changes nothing already deleted.
-  Removing what is past `purge_after` is not built yet; until then those rows stay.
+  Until then it can be restored (_Restoring a deleted monitor_). Removing what is
+  past `purge_after` is not built yet; until then those rows stay, unlisted.
 - Its name is free at once: `POST /monitors/` with the same name answers 201.
 - An incident open at that moment ends as `closed_reason: monitor_deleted`, never
   `recovered`: the outage did not end, monitoring did. `resolved_at` is the
@@ -1429,6 +1430,30 @@ the database and in backups until the purge. Rotate the token
 the previous release does while a release rolls:
 [ADR 0048](docs/adr/0048-soft-deleted-monitors.md).
 
+### Restoring a deleted monitor
+
+`GET /t/<slug>/monitors/deleted/` lists the deleted monitors that can still be
+restored, newest deletion first, to every member, as the monitor list does. Each
+has the monitor's fields plus `deleted_at` and `purge_after`; `next_check_at` is
+null. It pages with `limit` and `offset` only.
+
+`POST /t/<slug>/monitors/<id>/restore/`, by whoever may delete it, answers 200
+with the monitor, live again until its `purge_after`. No body; one sent is
+ignored.
+
+- Its checks, hourly rows, incidents and uptime are as they were. An incident its
+  deletion closed stays closed with `closed_reason: monitor_deleted`. Only checks
+  made since the restore count toward a new incident: if the target is still
+  down, it takes `PULSE_FAIL_THRESHOLD` failed checks (3 by default) to open one,
+  as for a new monitor. Uptime still includes the checks from before.
+- It is checked again at the next tick. A public monitor is back on the status
+  page with the incidents it had there.
+- It comes back in its team. If that team was deleted meanwhile, it comes back at
+  organization level, and then only the owner and admins may restore it.
+- 404 for a monitor that is live, unknown, or past `purge_after`, and for a second
+  restore. 409 when a live monitor took its name: rename that one first, then
+  restore. The order is 404, then 403, then 409.
+
 ### Which endpoints are idempotent
 
 Idempotent means calling it twice leaves the system in the same state as calling it once.
@@ -1440,6 +1465,7 @@ Monitor, team, invite, member and API key paths are under `/t/<slug>/`.
 | `GET` (all)                                   | yes            | reads only, changes nothing                                                                                                                                                |
 | `PATCH /monitors/<id>/`                       | yes            | it sets fields to values; setting `timeout_s` to 10 twice still leaves 10                                                                                                  |
 | `DELETE /monitors/<id>/`                      | yes            | after the first call the monitor is gone, and a second call changes nothing. The _response_ differs (204, then 404), but idempotency is about the effect, not the response |
+| `POST /monitors/<id>/restore/`                | yes            | after the first call the monitor is live; a second answers 404 and changes nothing                                                                                         |
 | `POST /monitors/`                             | no             | each call tries to create a new monitor (the second one gets 409 only because names are unique)                                                                            |
 | `POST /monitors/<id>/check/`                  | no             | each call makes a new request to the target and records a new result                                                                                                       |
 | `POST /invites/`                              | no             | each call makes a new invite with a token of its own, and each works until used, revoked or expired: after a lost answer, revoke the extra one                             |

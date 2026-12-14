@@ -892,6 +892,7 @@ erDiagram
         timestamptz maintenance_started_at "nullable: start of the last window"
         timestamptz deleted_at "null while live"
         timestamptz purge_after "set with deleted_at: restorable until then"
+        timestamptz restored_at "last restore: incident rules count checks since"
     }
     CHECK {
         bigint id PK
@@ -1971,12 +1972,16 @@ sent. Endings (`resolved`, `closed`) are never skipped (ADR 0048).
 stateDiagram-v2
     [*] --> live: POST /monitors/
     live --> deleted: DELETE, sets deleted_at and purge_after
+    deleted --> live: POST restore/, before purge_after
     deleted --> [*]: purged after purge_after (ticket 48, not built)
 ```
 
 A deleted monitor is left out of every read through `Monitor.objects`, its
 `next_check_at` is set to 9999-12-31 so no release claims it, and its history
-stays. Restore (`deleted` back to `live`) follows in its own pull request.
+stays. Restore clears both columns and makes it due at once, under the lock of
+the monitor row; a monitor that took its name meanwhile makes it 409, through the
+same partial unique index. The incidents its deletion closed stay closed, and it
+sets `restored_at`: the incident rules count only checks made since.
 
 ## Decisions
 
@@ -2179,7 +2184,7 @@ table after them lists every record.
 | [0045](docs/adr/0045-outgoing-email.md) | Accepted, built: outgoing email through one SMTP relay the operator configures (`MAILERS`, Pulse's backend keeping the relay's answer); TLS with a verified certificate outside development; plain text, one connection a message, headers made safe in one place; limits for the installation a minute and each organization an hour, exact under an advisory lock with a reserved row; each outcome in `public.outgoing_mail` without address or content, 30 days; never in a request or the caller's transaction; Mailpit in development; `make send-test-email` |
 | [0046](docs/adr/0046-destinations.md) | Accepted, built in parts: destinations in a generic tenant app, `notifications`, which never imports `monitors`; webhook, Slack and email as strategies; `scope` for the later layers; every credential (webhook URL and secret, Slack URL) sealed with Fernet under `PULSE_SECRETS_KEY` with its key id, `reencrypt_secrets` and `check_secrets`, and the restore check opening them in the api image; one outbound path shared with checks (ADR 0015) |
 | [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result; uptime comes with `coverage_percent` and `hours_without_checks`, an hour covered when it or an hour before it within the freshness limit holds a check |
-| [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, parts 1 and 2 built: a deleted monitor is hidden by the default manager, never due again (`NEVER_DUE`, for the previous release too), and kept with its history until `purge_after` (`PULSE_GRACE_DAYS`, stored at deletion); its name is free (partial unique index); its open incidents close as `monitor_deleted`, a pending `opened` alert with no attempt is `skipped`, and an `opened` with an attempt gets one `incident.closed`; a team's deleted monitors move to organization level when it is deleted. How an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
+| [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, parts 1 to 3 built: a deleted monitor is hidden by the default manager, never due again (`NEVER_DUE`, for the previous release too), and kept with its history until `purge_after` (`PULSE_GRACE_DAYS`, stored at deletion); its name is free (partial unique index); its open incidents close as `monitor_deleted`, a pending `opened` alert with no attempt is `skipped`, and an `opened` with an attempt gets one `incident.closed`; a team's deleted monitors move to organization level when it is deleted; `POST /monitors/<id>/restore/` (whoever may delete it, before `purge_after`, 409 if its name was taken) and `GET /monitors/deleted/`, the incidents it closed staying closed. How an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted, built: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`; sign-up without an invitation closed by default (`PULSE_SIGNUP`, `open` the operator's choice), 403 `signup_closed` |
 | [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset: a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
 | [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built in part: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); `pulse-backup` published beside `pulse` and run by `compose.release.yaml`; digests in the release notes, compared on the host with `make deployed`; one Compose host as the reference platform. Proposed: the production overlay, the TLS proxy, the weekly scan of released images and `docs/DEPLOY.md` |

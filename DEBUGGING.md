@@ -363,9 +363,23 @@ The first `SELECT` lists the deleted monitors, newest deletion first; the second
 who deleted which (`target_id` is the monitor's id) and, in `changes`, the
 incidents the deletion closed. `\q` leaves. Nothing here changes anything.
 
-**Getting it back.** The same name can be used again at once: creating a new
-monitor with it answers 201, with no history. Restoring the deleted one, with its
-history, comes with the restore endpoint (ADR 0048).
+**Getting it back.** Until its `purge_after`, whoever may delete it (its team's
+lead, an admin or the owner) restores it with its history. With `$TOKEN` set as
+in the README's first steps, from any shell that reaches the API (here the local
+stack, organization `acme`):
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" 'localhost:8100/t/acme/monitors/deleted/' | python3 -c 'import json, sys; [print(m["id"], m["name"], m["deleted_at"], m["purge_after"]) for m in json.load(sys.stdin)["results"]]'
+curl -s -X POST -H "Authorization: Bearer $TOKEN" localhost:8100/t/acme/monitors/<id>/restore/ -w '\n%{http_code}\n'
+```
+
+The first lists the deleted monitors that can still be restored (id, name, when
+deleted, restorable until), newest first, 20 at a time. The second restores the
+one whose id replaces `<id>`: 200 and the monitor; 404 if it is past
+`purge_after` or already live; 409 if a live monitor has its name (rename that
+one first). Undo: `DELETE` it again (`curl -s -X DELETE -H "Authorization:
+Bearer $TOKEN" localhost:8100/t/acme/monitors/<id>/`), which starts a new grace
+period.
 
 ## Mail is not arriving
 
