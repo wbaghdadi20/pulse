@@ -174,6 +174,8 @@ def test_the_page_does_not_leak_where_a_monitor_points(api, monitor):
         "uptime_percent",
         "maintenance_percent",
         "p95_latency_ms",
+        "coverage_percent",
+        "hours_without_checks",
         "incidents",
     }
 
@@ -216,7 +218,7 @@ def test_deleting_a_public_monitor_takes_it_off_the_cached_page(
 
 
 @pytest.mark.parametrize("monitors", [1, 20])
-def test_building_the_page_takes_five_queries_whatever_the_number_of_monitors(
+def test_building_the_page_takes_six_queries_whatever_the_number_of_monitors(
     db, django_assert_num_queries, monitors
 ):
     for n in range(monitors):
@@ -227,9 +229,9 @@ def test_building_the_page_takes_five_queries_whatever_the_number_of_monitors(
     add_check(deleted, outcome="up", latency_ms=10, age=timedelta(hours=1))
     soft_delete(deleted)
 
-    # how far the roll-up got, the checks, the open incidents, the latest
-    # incidents, the monitors. Seven once hours are summed up: test_retention.py
-    with django_assert_num_queries(5):
+    # how far the roll-up got, the checks, coverage, the open incidents, the latest
+    # incidents, the monitors. Eight once hours are summed up: test_retention.py
+    with django_assert_num_queries(6):
         page = status_page.build_status_page()
 
     assert len(page["monitors"]) == monitors
@@ -280,7 +282,7 @@ def test_zero_seconds_turns_the_cache_off(
     settings.PULSE_STATUS_CACHE_SECONDS = 0
     api.get("/status")
 
-    with django_assert_num_queries(1 + 5):  # SET search_path, then the page's five
+    with django_assert_num_queries(1 + 6):  # SET search_path, then the page's six
         api.get("/status")
 
 

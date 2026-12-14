@@ -6,7 +6,8 @@ Why it is cached this way: docs/adr/0009-status-page-cache.md
 import hashlib
 import json
 from collections import defaultdict
-from datetime import datetime
+from collections.abc import Mapping
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from django.conf import settings
@@ -78,7 +79,7 @@ def invalidate() -> None:
 
 
 def build_status_page(now: datetime | None = None) -> dict[str, Any]:
-    """Seven queries at most, however many monitors there are. Only the organization's
+    """Eight queries at most, however many monitors there are. Only the organization's
     is_public monitors, whatever their team or contact: nothing about a private one is
     read, let alone shown."""
     now = now or timezone.now()
@@ -86,6 +87,8 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
     # Joins through monitor__ are not filtered by its manager: said here.
     public = Q(monitor__is_public=True, monitor__deleted_at__isnull=True)
     stats = uptime.totals(public, WINDOW_DAYS, now)
+    since = now - timedelta(days=WINDOW_DAYS)
+    covered = uptime.coverage(Q(is_public=True), since, now)
     open_kinds: defaultdict[int, set[str]] = defaultdict(set)
     for monitor_id, kind in Incident.objects.filter(
         public, resolved_at__isnull=True
@@ -111,7 +114,7 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
             "id": monitor.pk,
             "name": monitor.name,
             **_state(monitor, open_kinds[monitor.pk], now),
-            **_uptime(stats.get(monitor.pk)),
+            **_uptime(stats.get(monitor.pk), covered.get(monitor.pk, {})),
             "incidents": incidents.get(monitor.pk, []),
         }
         for monitor in Monitor.objects.filter(is_public=True)
@@ -133,12 +136,16 @@ def _state(monitor: Monitor, open_kinds: set[str], now: datetime) -> dict[str, A
     }
 
 
-def _uptime(totals: uptime.Totals | None) -> dict[str, Any]:
-    summary = uptime.summarise(totals)
+def _uptime(
+    totals: uptime.Totals | None, covered: Mapping[date, uptime.Coverage]
+) -> dict[str, Any]:
+    summary = uptime.summarise(totals, uptime.in_all(covered))
     return {
         "uptime_percent": summary["uptime_percent"],
         "maintenance_percent": summary["maintenance_percent"],
         "p95_latency_ms": summary["p95_latency_ms"],
+        "coverage_percent": summary["coverage_percent"],
+        "hours_without_checks": summary["hours_without_checks"],
     }
 
 

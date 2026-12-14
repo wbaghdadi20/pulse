@@ -109,6 +109,7 @@ def read(monitor: Monitor, days: int, per_day: bool, now: datetime) -> dict[str,
             else {}
         )
 
+    covered = uptime.coverage(Q(pk=monitor.pk), window.start, now).get(monitor.pk, {})
     shares = uptime.summarise(
         None
         if p95_all is None
@@ -118,7 +119,8 @@ def read(monitor: Monitor, days: int, per_day: bool, now: datetime) -> dict[str,
             maintenance_checks=whole.maintenance,
             maintenance_failures=whole.maintenance_down,
             p95_latency_ms=p95_all,
-        )
+        ),
+        uptime.in_all(covered),
     )
     correct = whole.up + whole.degraded
     return {
@@ -129,6 +131,8 @@ def read(monitor: Monitor, days: int, per_day: bool, now: datetime) -> dict[str,
         "outcomes": whole.outcomes(),
         "uptime_percent": shares["uptime_percent"],
         "maintenance_percent": shares["maintenance_percent"],
+        "coverage_percent": shares["coverage_percent"],
+        "hours_without_checks": shares["hours_without_checks"],
         "slow_percent": round(whole.degraded / correct * 100, 2) if correct else None,
         "status_classes": whole.status_classes(),
         "status_codes": [
@@ -148,6 +152,7 @@ def read(monitor: Monitor, days: int, per_day: bool, now: datetime) -> dict[str,
                 "outcomes": by_day[day].outcomes(),
                 "status_classes": by_day[day].status_classes(),
                 "p95_latency_ms": {"passing": _ms(p95_per_day.get(day))},
+                **_covered(covered.get(day, uptime.NO_COVERAGE)),
             }
             for day in _days(window.start, now, by_day)
         ]
@@ -167,6 +172,13 @@ def _days(start: datetime, now: datetime, by_day: dict[date, Counts]) -> list[da
     first, last = start.astimezone(UTC).date(), now.astimezone(UTC).date()
     calendar = {first + timedelta(days=n) for n in range((last - first).days + 1)}
     return sorted(calendar | set(by_day))
+
+
+def _covered(coverage: uptime.Coverage) -> dict[str, Any]:
+    return {
+        "coverage_percent": uptime.percent_covered(coverage),
+        "hours_without_checks": coverage.counted - coverage.covered,
+    }
 
 
 def _ms(latency_ms: float | None) -> int | None:

@@ -26,11 +26,15 @@ pytestmark = pytest.mark.django_db
 # Thursday 3 December 2026, 12:30 UTC: "now" for the hand-computed windows.
 NOW = datetime(2026, 12, 3, 12, 30, tzinfo=UTC)
 NO_CLASS = {"1xx": 0, "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, "other": 0}
+# The monitors here are created when the test runs, after NOW: no hour of the
+# window counts for coverage (tests at the end of this file cover it).
+NOT_CREATED_YET = {"coverage_percent": None, "hours_without_checks": 0}
 NO_CHECK = {
     "checks": 0,
     "outcomes": {"up": 0, "degraded": 0, "down": 0},
     "status_classes": NO_CLASS,
     "p95_latency_ms": {"passing": None},
+    **NOT_CREATED_YET,
 }
 NO_ERRORS = {
     "timeout": 0,
@@ -142,6 +146,7 @@ def test_seven_days_are_the_raw_checks_counted_exactly(month_of_checks):
         # 8 outside maintenance, 3 of them down
         "uptime_percent": 62.5,
         "maintenance_percent": 11.11,  # 1 of 9
+        **NOT_CREATED_YET,
         "slow_percent": 16.67,  # 1 of the 6 correct answers
         "status_classes": classes(**{"2xx": 5, "3xx": 1, "5xx": 1}),
         "status_codes": [
@@ -169,6 +174,7 @@ def test_thirty_days_add_the_hours_and_the_checks_not_summed_up(month_of_checks)
         # 11 outside maintenance, 5 of them down
         "uptime_percent": 54.55,
         "maintenance_percent": 15.38,  # 2 of 13
+        **NOT_CREATED_YET,
         "slow_percent": 14.29,  # 1 of 7
         "status_classes": classes(**{"2xx": 6, "3xx": 1, "5xx": 3}),
         "status_codes": [
@@ -200,6 +206,7 @@ def test_ninety_days_reach_the_oldest_hour_and_its_code_from_600_on(month_of_che
         "outcomes": {"up": 7, "degraded": 1, "down": 7},
         "uptime_percent": 53.85,  # 7 of the 13 outside maintenance
         "maintenance_percent": 13.33,  # 2 of 15
+        **NOT_CREATED_YET,
         "slow_percent": 12.5,  # 1 of 8
         "status_classes": classes(**{"2xx": 7, "3xx": 1, "5xx": 3, "other": 1}),
         "status_codes": [
@@ -232,6 +239,7 @@ def test_per_day_over_seven_days_is_exact_and_lists_every_day(month_of_checks):
         "status_classes": classes(**{"2xx": 4, "3xx": 1, "5xx": 1}),
         # 100 + 0.8 * (900 - 100) of 80, 100, 100, 100, 900
         "p95_latency_ms": {"passing": 740},
+        **NOT_CREATED_YET,
     }
     assert by_date.pop(date(2026, 12, 3)) == {
         "date": date(2026, 12, 3),
@@ -239,6 +247,7 @@ def test_per_day_over_seven_days_is_exact_and_lists_every_day(month_of_checks):
         "outcomes": {"up": 1, "degraded": 0, "down": 1},
         "status_classes": classes(**{"2xx": 1}),
         "p95_latency_ms": {"passing": 160},
+        **NOT_CREATED_YET,
     }
     assert by_date == {day: {"date": day, **NO_CHECK} for day in by_date}
     assert answer | {"per_day": None} == read(month_of_checks, 7)
@@ -253,6 +262,7 @@ def pop_the_days_of_23_november_and_1_and_3_december(
         "outcomes": {"up": 1, "degraded": 0, "down": 3},
         "status_classes": classes(**{"2xx": 1, "5xx": 2}),
         "p95_latency_ms": {"passing": middle_of_bucket(120)},
+        **NOT_CREATED_YET,
     }
     assert by_date.pop(date(2026, 12, 1)) == {
         "date": date(2026, 12, 1),
@@ -260,6 +270,7 @@ def pop_the_days_of_23_november_and_1_and_3_december(
         "outcomes": {"up": 4, "degraded": 1, "down": 2},
         "status_classes": classes(**{"2xx": 4, "3xx": 1, "5xx": 1}),
         "p95_latency_ms": {"passing": middle_of_bucket(900)},
+        **NOT_CREATED_YET,
     }
     assert by_date.pop(date(2026, 12, 3)) == {
         "date": date(2026, 12, 3),
@@ -267,6 +278,7 @@ def pop_the_days_of_23_november_and_1_and_3_december(
         "outcomes": {"up": 1, "degraded": 0, "down": 1},
         "status_classes": classes(**{"2xx": 1}),
         "p95_latency_ms": {"passing": middle_of_bucket(160)},
+        **NOT_CREATED_YET,
     }
 
 
@@ -291,6 +303,7 @@ def test_per_day_over_90_days_reaches_the_oldest_hour(month_of_checks):
         "outcomes": {"up": 1, "degraded": 0, "down": 1},
         "status_classes": classes(**{"2xx": 1, "other": 1}),
         "p95_latency_ms": {"passing": middle_of_bucket(100)},
+        **NOT_CREATED_YET,
     }
     pop_the_days_of_23_november_and_1_and_3_december(by_date)
     assert by_date == {day: {"date": day, **NO_CHECK} for day in by_date}
@@ -547,6 +560,7 @@ def test_a_window_with_no_check_answers_zeros_and_nulls(monitor, days):
         "outcomes": {"up": 0, "degraded": 0, "down": 0},
         "uptime_percent": None,
         "maintenance_percent": None,
+        **NOT_CREATED_YET,
         "slow_percent": None,
         "status_classes": classes(),
         "status_codes": [],
@@ -717,13 +731,13 @@ def many_checks(monitor: Monitor, count: int) -> None:
 # SET search_path into the organization, the token's user with their membership,
 # the monitor; then, over 7 days, the counts and the p95s (and with per=day the
 # p95 of each day); over 30 days, how far the roll-up got, the hours' sums, the
-# hours' codes, causes and buckets, and the checks since.
+# hours' codes, causes and buckets, and the checks since; last, coverage.
 QUERIES = {
-    (7, None): 5,
-    (7, "day"): 6,
-    (30, None): 7,
-    (30, "day"): 7,
-    (90, None): 7,
+    (7, None): 6,
+    (7, "day"): 7,
+    (30, None): 8,
+    (30, "day"): 8,
+    (90, None): 8,
 }
 
 
@@ -743,8 +757,8 @@ def test_the_queries_are_the_same_for_10_checks_and_100000(
 
 
 # Before the first roll-up a 30-day window is read from raw checks: how far the
-# roll-up got, then the counts and the p95s as over 7 days.
-@pytest.mark.parametrize(("per", "queries"), [(None, 6), ("day", 7)])
+# roll-up got, then the counts, the p95s and coverage as over 7 days.
+@pytest.mark.parametrize(("per", "queries"), [(None, 7), ("day", 8)])
 @pytest.mark.parametrize("checks", [10, 100_000])
 def test_before_any_hour_is_summed_up_the_queries_are_fixed_too(
     api, monitor, django_assert_num_queries, per, queries, checks
@@ -756,3 +770,34 @@ def test_before_any_hour_is_summed_up_the_queries_are_fixed_too(
         body = breakdown_of(api, monitor, **query).json()
 
     assert body["checks"] == checks
+
+
+# --- coverage -----------------------------------------------------------------------
+
+
+def test_each_day_shows_its_hours_without_checks_and_the_top_level_sums_them(db):
+    now = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+    shop = create_monitor(interval_s=60)
+    Monitor.objects.filter(pk=shop.pk).update(created_at=now - timedelta(days=30))
+    for hour in range(24):
+        if hour not in (2, 3, 4):
+            add(shop, at(8, 12, hour, 30), "up", 200, 100)
+
+    answer = services.get_breakdown(shop, 7, per_day=True, now=now)
+
+    by_date = days_of(answer)
+    assert (
+        by_date[date(2026, 12, 8)]["coverage_percent"],
+        by_date[date(2026, 12, 8)]["hours_without_checks"],
+    ) == (87.5, 3)
+    assert (
+        by_date[date(2026, 12, 9)]["coverage_percent"],
+        by_date[date(2026, 12, 9)]["hours_without_checks"],
+    ) == (0, 24)
+    # the current hour, not covered, does not count yet
+    assert (
+        by_date[date(2026, 12, 10)]["coverage_percent"],
+        by_date[date(2026, 12, 10)]["hours_without_checks"],
+    ) == (None, 0)
+    assert (answer["coverage_percent"], answer["hours_without_checks"]) == (12.5, 147)
+    assert answer["uptime_percent"] == 100

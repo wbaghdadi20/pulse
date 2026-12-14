@@ -600,8 +600,11 @@ def get_uptime(
     No check rows are loaded into Python.
     `now` is injectable so tests can pin the clock; production leaves it None.
     """
+    now = now or timezone.now()
     totals = uptime.totals(Q(monitor=monitor), days, now).get(monitor.pk)
-    return {"days": days, **uptime.summarise(totals)}
+    since = now - timedelta(days=days)
+    covered = uptime.coverage(Q(pk=monitor.pk), since, now).get(monitor.pk, {})
+    return {"days": days, **uptime.summarise(totals, uptime.in_all(covered))}
 
 
 def get_breakdown(
