@@ -27,7 +27,7 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Greatest, JSONObject
+from django.db.models.functions import Coalesce, Greatest, JSONObject, Least
 from django.db.models.lookups import GreaterThan
 from django.utils import timezone
 
@@ -188,6 +188,8 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
             monitor.public_since = database_clock() if monitor.is_public else None
             fields.append("public_since")
         _save(monitor, update_fields=fields)
+        if monitor.interval_s != before["interval_s"]:
+            _due_by_the_new_interval(monitor)
         audit.record(
             actor,
             Audited.MONITOR_UPDATED,
@@ -199,6 +201,23 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
     if was_public or monitor.is_public:
         status_page.invalidate()
     return monitor
+
+
+def _due_by_the_new_interval(monitor: Monitor) -> None:
+    """Due one new interval after its last result if that is sooner than its next
+    slot: a shorter interval is checked at once when already overdue. From the row
+    as stored: _read_again_locked does not read these two fields."""
+    one_interval_after_the_last = ExpressionWrapper(
+        F("last_checked_at") + Value(timedelta(seconds=monitor.interval_s)),
+        output_field=DateTimeField(),
+    )
+    Monitor.objects.filter(pk=monitor.pk).update(
+        next_check_at=Least(
+            F("next_check_at"),
+            Coalesce(one_interval_after_the_last, Value(timezone.now())),
+        )
+    )
+    monitor.refresh_from_db(fields=["next_check_at"])
 
 
 def _with_window_start(
