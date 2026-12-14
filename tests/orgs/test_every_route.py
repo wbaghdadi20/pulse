@@ -641,6 +641,9 @@ def test_every_tenant_route_and_method_follows_the_contract(
     assert {seen[1:] for seen in schemas_seen} == {(schema_of("acme"),) * 3}
 
 
+# Open: sign-up's organization-creating path is the one most worth holding here;
+# the closed answer is tests/accounts/test_signup_closed.py's.
+@pytest.mark.usefixtures("open_signup")
 def test_every_public_route_shows_no_other_organization(
     callers, rows, globex, schemas_seen
 ):

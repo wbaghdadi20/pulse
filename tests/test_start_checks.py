@@ -231,8 +231,19 @@ def test_starts_with_both_thresholds_at_the_largest_allowed_value(run, process):
             "0",
             "(pulse.E002) PULSE_ALERT_MAX_ATTEMPTS=0 must be between 1 and 10.",
         ),
+        (
+            "PULSE_SIGNUP",
+            "maybe",
+            "(pulse.E024) PULSE_SIGNUP='maybe' must be closed or open.",
+        ),
     ],
-    ids=["fail-threshold", "ok-threshold", "threshold-above-10", "alert-attempts"],
+    ids=[
+        "fail-threshold",
+        "ok-threshold",
+        "threshold-above-10",
+        "alert-attempts",
+        "signup-mode",
+    ],
 )
 def test_refuses_to_start_with_a_setting_out_of_bounds(
     run, process, setting, value, message

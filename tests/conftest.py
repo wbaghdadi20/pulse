@@ -661,6 +661,13 @@ def client_with_key(secret: str, slug: str = "acme") -> APIClient:
     return client
 
 
+@pytest.fixture
+def open_signup(settings) -> None:
+    """PULSE_SIGNUP=open, as in development: POST /signup without an invitation
+    creates an organization. Closed is the default and what most tests run."""
+    settings.PULSE_SIGNUP = "open"
+
+
 def owner_problems() -> list[str]:
     """Every organization with a membership has exactly one owner, whose account
     exists. One line per organization that breaks it. One with no membership at all

@@ -165,6 +165,7 @@ def test_refused_people_changes_write_nothing(api, membership):
     assert len(entries()) == already
 
 
+@pytest.mark.usefixtures("open_signup")
 def test_signing_up_records_the_organization_in_its_own_schema(anon, acme):
     response = anon.post("/signup", SIGNUP, format="json", HTTP_X_REQUEST_ID=REQUEST_ID)
 

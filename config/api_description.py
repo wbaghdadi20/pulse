@@ -41,10 +41,12 @@ lead's to learn: the `400` of an email no active member has comes after the
 
 ## Logging in
 
-1. `POST /signup` creates your account and your organization, with you as its owner.
-   Invited to an organization instead: `POST /signup` with the invite's token
-   creates your account there, or, with an account already,
-   `POST /invites/accept` adds you once you are logged in.
+1. `POST /signup` with an invite's token creates your account in that
+   organization; with an account already, `POST /invites/accept` adds you once you
+   are logged in. A new organization is made by the operator, who gives its first
+   owner an invitation. Without a token, sign-up answers `403` `signup_closed`,
+   unless the operator opened it: then it creates your account and your
+   organization, with you as its owner.
 2. `POST /login` with the same email and password opens a session and answers an
    `access_token`, valid for `expires_in` seconds (15 minutes unless the server is
    set otherwise), and a `refresh_token`.

@@ -129,6 +129,7 @@ def test_fields_the_server_sets_cannot_be_set_from_the_body(api):
 FORGED_ID = "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07"
 
 
+@pytest.mark.usefixtures("open_signup")
 def test_signup_only_reads_what_it_asks_for(anon):
     body = {
         "email": "alice@example.com",

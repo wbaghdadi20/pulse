@@ -71,6 +71,7 @@ def test_creating_an_organization_names_who_did_it(before):
     ]
 
 
+@pytest.mark.usefixtures("open_signup")
 def test_signup_is_the_actor_and_the_owner_is_kept_by_account_id_only(anon, before):
     response = anon.post(
         "/signup", SIGNUP, format="json", HTTP_X_REQUEST_ID="req-signup-1"
@@ -92,6 +93,7 @@ def test_signup_is_the_actor_and_the_owner_is_kept_by_account_id_only(anon, befo
     assert SIGNUP["email"] not in json.dumps(event)
 
 
+@pytest.mark.usefixtures("open_signup")
 def test_a_refused_signup_writes_no_event(anon, before):
     services.create_organization("Taken", "initech", by="test")
     known = set(OperatorEvent.objects.values_list("pk", flat=True))

@@ -154,13 +154,16 @@ jobs:
           image="docker run --network host --env-file image.env"
           request="curl --fail --silent --show-error"
           account='{"email": "ci@example.com", "password": "a long passphrase for ci"}'
-          signup='{"email": "ci@example.com", "password": "a long passphrase for ci", "organization_name": "CI", "slug": "ci-smoke"}'
 
           $image --rm pulse:ci python manage.py migrate_all --no-input
           $image --detach --name api pulse:ci
           $image --detach --name worker pulse:ci celery -A config --quiet worker --concurrency 1
 
           $request --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8000/ready
+          # Sign-up is closed by default: the operator's command creates the
+          # organization and prints the owner's invitation token on its last line.
+          invite=$($image --rm pulse:ci python manage.py create_organization ci-smoke --name CI --owner ci@example.com --operator ci --ran-by ci | tail -n 1)
+          signup=$(INVITE="$invite" python3 -c 'import json, os; print(json.dumps({"email": "ci@example.com", "password": "a long passphrase for ci", "invite_token": os.environ["INVITE"]}))')
           $request --json "$signup" http://localhost:8000/signup
           token=$($request --json "$account" http://localhost:8000/login | python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])')
           $request -H "Authorization: Bearer $token" http://localhost:8000/t/ci-smoke/monitors/ > /dev/null

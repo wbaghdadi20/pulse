@@ -21,7 +21,7 @@ from tests.conftest import owner_problems, schemas_without_a_row
 from tests.orgs.test_organizations import next_id
 from tests.orgs.test_slugs import HOSTILE
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("open_signup")]
 
 SIGNUP = {
     "email": "alice@example.com",

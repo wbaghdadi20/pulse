@@ -43,10 +43,12 @@ info:
 
     ## Logging in
 
-    1. `POST /signup` creates your account and your organization, with you as its owner.
-       Invited to an organization instead: `POST /signup` with the invite's token
-       creates your account there, or, with an account already,
-       `POST /invites/accept` adds you once you are logged in.
+    1. `POST /signup` with an invite's token creates your account in that
+       organization; with an account already, `POST /invites/accept` adds you once you
+       are logged in. A new organization is made by the operator, who gives its first
+       owner an invitation. Without a token, sign-up answers `403` `signup_closed`,
+       unless the operator opened it: then it creates your account and your
+       organization, with you as its owner.
     2. `POST /login` with the same email and password opens a session and answers an
        `access_token`, valid for `expires_in` seconds (15 minutes unless the server is
        set otherwise), and a `refresh_token`.
@@ -240,10 +242,12 @@ paths:
     post:
       operationId: signup
       description: |-
-        Creates your account and an organization with you as its owner, together: both, or neither. The slug is in every URL of the organization and never changes. Then `POST /login` with the same email and password.
+        With `invite_token`, it creates your account and makes you a member of the invite's organization with the invite's role, in no team. The invitation an operator gives a new organization's first owner makes you its owner. The email must be the invite's. A token that is unknown, used, revoked or expired, or for another email, answers the same `400`: it never says which. Someone with an account accepts the invite instead (`POST /invites/accept`).
 
-        With `invite_token` instead of `organization_name` and `slug`, it creates your account and makes you a member of the invite's organization with the invite's role, in no team; no organization is created. The email must be the invite's. A token that is unknown, used, revoked or expired, or for another email, answers the same `400`: it never says which. Someone with an account accepts the invite instead (`POST /invites/accept`).
-      summary: 'Sign up: an account and its organization, or an invite''s'
+        Without `invite_token`, sign-up is closed by default: `403` `signup_closed`, whatever valid JSON body it holds. Where the operator opened it, it creates your account and an organization with you as its owner, together: both, or neither. The slug is in every URL of the organization and never changes.
+
+        Then `POST /login` with the same email and password.
+      summary: 'Sign up: an account with an invite''s token, or with a new organization'
       tags:
       - accounts
       requestBody:
@@ -322,6 +326,19 @@ paths:
           description: A field is missing or refused, the password too weak among
             them; the invite does not work; or `organization_name` or `slug` was sent
             with `invite_token`.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                SignupClosed:
+                  value:
+                    detail: 'Sign-up is closed: join with an invitation.'
+                    code: signup_closed
+                  summary: signup closed
+          description: 'No `invite_token`, and sign-up is closed on this installation:
+            an operator creates organizations and invites their first owner.'
         '409':
           content:
             application/json:

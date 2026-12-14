@@ -94,6 +94,7 @@ def forms(secret: str) -> set[str]:
     return {secret, hashlib.sha256(secret.encode()).hexdigest()}
 
 
+@pytest.mark.usefixtures("open_signup")
 def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     run = Secrets(anon)
 
