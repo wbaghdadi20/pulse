@@ -140,7 +140,7 @@ def test_the_old_token_dies_and_the_new_mailed_one_joins(mail_on, alice):
     assert response.status_code == 200
     assert state(invite) == ("queued", 2, None)
     assert sign_up(old_token).status_code == 400
-    new_token = mailed(invite, round=2)
+    new_token = mailed(invite, mail_round=2)
     assert state(invite) == ("sent", 2, invites.token_hash(new_token))
     assert sign_up(new_token).status_code == 201
 
