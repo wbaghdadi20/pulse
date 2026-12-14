@@ -321,10 +321,13 @@ on."
 - A mail lost to a worker killed mid-send or a broker outage at commit leaves the
   invite `queued` until someone resends it.
 - An admin can make Pulse mail any address: at most the organization's
-  `emails_per_hour` (100) plus 3 resends an invite an hour.
+  `emails_per_hour` (100) in all, resends included; the resend count only bounds
+  how often one invite is mailed (3 an hour).
 - The resend count is a fixed clock hour: up to 6 across an hour's edge.
 - Invite mails wait behind checks on the default queue (ticket 33's `deliveries`).
-- The mail shows the organization's name as its admins typed it.
+- The mail shows the organization's name as it was set: by the operator, or while
+  sign-up is open by whoever signed up. It is written on one line (line breaks
+  become spaces), so a name cannot add a line such as a second "Accept:".
 
 ### When to revisit
 
