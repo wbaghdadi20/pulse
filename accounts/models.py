@@ -58,15 +58,22 @@ class User(AbstractBaseUser):
 
     def check_password(self, raw_password: str | None) -> bool:
         """Django's, except that the re-hash a check makes of an older hash is
-        written only over the hash it checked: a password changed meanwhile stays."""
+        written only over the hash it checked: a password changed meanwhile stays.
+        When another login re-hashed it first, this one keeps the stored hash if the
+        password matches it, so the login goes on."""
         checked = self.password
 
         def upgrade(raw: str | None) -> None:
             self.set_password(raw)
             self._password = None
-            User.objects.filter(pk=self.pk, password=checked).update(
+            if User.objects.filter(pk=self.pk, password=checked).update(
                 password=self.password
-            )
+            ):
+                return
+            stored = User.objects.filter(pk=self.pk).values_list("password", flat=True)
+            now_stored = stored.first()
+            if now_stored is not None and check_password(raw, now_stored):
+                self.password = now_stored
 
         return check_password(raw_password, checked, upgrade)
 

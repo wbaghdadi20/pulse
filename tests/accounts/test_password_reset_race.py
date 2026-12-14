@@ -145,3 +145,27 @@ def test_a_login_upgrading_the_old_hash_racing_a_reset_leaves_the_new_password(
     assert authenticate(email=EMAIL, password=NEW_PASSWORD) is not None
     assert authenticate(email=EMAIL, password=PASSWORD) is None
     assert not Session.objects.filter(user=racer, revoked_at__isnull=True).exists()
+
+
+def test_two_logins_upgrading_the_old_hash_at_once_both_open_a_session(
+    racer, monkeypatch
+):
+    """The second re-hash's write finds the first one's hash, made of the same
+    password: the login keeps that hash and goes on instead of answering 401."""
+    older = Argon2PasswordHasher()
+    older.time_cost = 1
+    User.objects.filter(pk=racer.pk).update(
+        password=older.encode(PASSWORD, older.salt())
+    )
+    hashed, go = pause_once(monkeypatch, User, "set_password", after=True)
+    outcomes: list[str] = []
+
+    first = in_thread(lambda: services.login(EMAIL, PASSWORD), outcomes)
+    assert hashed.wait(10)
+    services.login(EMAIL, PASSWORD)
+    go.set()
+    joined(first)
+
+    assert outcomes == ["ok"]
+    assert Session.objects.filter(user=racer, revoked_at__isnull=True).count() == 2
+    assert authenticate(email=EMAIL, password=PASSWORD) is not None
