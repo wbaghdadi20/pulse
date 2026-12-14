@@ -305,12 +305,12 @@ def wait_in(
 ) -> timedelta | None:
     """Messages held back never count: retrying callers cannot keep a limit closed.
     Full, it has room again when its limit-th newest message leaves the window."""
+    if limit < 1:
+        return window
     counted = rows.filter(created_at__gt=now - window).exclude(
         result=MailResult.RATE_LIMITED
     )
     newest = counted.order_by("-created_at").values_list("created_at", flat=True)
-    if limit < 1:
-        return window
     for edge in newest[limit - 1 : limit]:
         return max(edge + window - now, timedelta(seconds=1))
     return None
