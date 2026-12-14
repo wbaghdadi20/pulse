@@ -2,6 +2,7 @@ from core.errors import (
     AuthenticationError,
     ConflictError,
     ForbiddenError,
+    InvalidInputError,
     NotFoundError,
 )
 
@@ -55,3 +56,24 @@ class NoAccountToRecover(NotFoundError):
 
     def __init__(self) -> None:
         super().__init__("No account that can log in has this email.")
+
+
+class PasswordResetOff(NotFoundError):
+    """Pulse sends no mail: the reset routes do not exist."""
+
+    def __init__(self) -> None:
+        super().__init__("Not found.")
+
+
+class InvalidResetToken(InvalidInputError):
+    """Unknown, used, replaced by a newer one, or expired: one answer."""
+
+    def __init__(self) -> None:
+        super().__init__("This link is not valid any more.", "token")
+
+
+class WeakPassword(InvalidInputError):
+    """A new password sign-up's rules refuse, with each rule's words."""
+
+    def __init__(self, messages: list[str]) -> None:
+        super().__init__(messages[0], "password", messages)

@@ -96,6 +96,8 @@ def test_a_token_secret_of_32_characters_is_long_enough(settings):
         ("PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE", "pulse.E013", 0, 61),
         ("PULSE_WRONG_KEY_LIMIT_PER_MINUTE", "pulse.E016", 0, 61),
         ("PULSE_SIGNUP_LOCK_TIMEOUT_MS", "pulse.E012", 99, 30_001),
+        ("PULSE_PASSWORD_RESET_LINK_MINUTES", "pulse.E032", 4, 121),
+        ("PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR", "pulse.E032", 0, 21),
     ],
 )
 def test_out_of_range_rate_limits_and_timeouts_are_reported(

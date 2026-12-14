@@ -53,6 +53,11 @@ MAX_PORT = 65_535
 EMAIL_SECURITY = ("starttls", "tls", "none")
 # Above that the installation lock every message takes becomes the bottleneck.
 MAX_EMAILS_PER_MINUTE = 10_000
+# Time to get the mail and open it; at most two hours, how long a mailed link can be
+# used.
+MIN_RESET_LINK_MINUTES = 5
+MAX_RESET_LINK_MINUTES = 120
+MAX_RESETS_PER_EMAIL_PER_HOUR = 20
 # The development and demo mail catcher's service name in compose.yaml.
 DEVELOPMENT_CATCHER = "mailpit"
 
@@ -172,6 +177,23 @@ def check_bounded_settings(
         id="pulse.E015",
         hint="Set it in .env. Seconds browsers keep to HTTPS for this host; 0 sends no HSTS.",
     )
+    for name, low, high, meaning in (
+        (
+            "PULSE_PASSWORD_RESET_LINK_MINUTES",
+            MIN_RESET_LINK_MINUTES,
+            MAX_RESET_LINK_MINUTES,
+            "Minutes a mailed password reset link works.",
+        ),
+        (
+            "PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR",
+            1,
+            MAX_RESETS_PER_EMAIL_PER_HOUR,
+            "Reset mails an hour one email can ask for; each one replaces the last link.",
+        ),
+    ):
+        errors += _in_range(
+            name, low, high, id="pulse.E032", hint=f"Set it in .env. {meaning}"
+        )
     errors += _fits_raw_checks("PULSE_FAIL_THRESHOLD", never="open an incident")
     errors += _fits_raw_checks("PULSE_OK_THRESHOLD", never="resolve its incident")
     return errors

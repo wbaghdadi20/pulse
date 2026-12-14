@@ -53,7 +53,7 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
         exc = exceptions.PermissionDenied({"detail": str(exc), "code": exc.code})
     elif isinstance(exc, InvalidInputError):
         # The shape of a serializer's 400: {"<field>": ["<message>"]}.
-        exc = exceptions.ValidationError({exc.field: [str(exc)]})
+        exc = exceptions.ValidationError({exc.field: exc.messages})
     elif isinstance(exc, TooManyAttemptsError):
         if exc.limit is not None:
             extra = {"limit": exc.limit}

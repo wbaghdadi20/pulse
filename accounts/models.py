@@ -13,7 +13,6 @@ LABEL_MAX_LENGTH = 100
 RECOVERY_PROOF_LIFETIME = timedelta(minutes=15)
 RECOVERY_PROOF_ATTEMPTS = 3
 RECOVERY_PROOF_KEPT = timedelta(days=30)
-PASSWORD_RESET_LIFETIME = timedelta(minutes=30)
 
 
 class UserManager(BaseUserManager["User"]):

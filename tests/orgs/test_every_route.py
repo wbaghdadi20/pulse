@@ -194,6 +194,15 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("token-refresh", "options"): Case(200, public=True),
     ("reauth", "post"): Case(200, {"password": PASSWORD}, public=True),
     ("reauth", "options"): Case(200, public=True),
+    # Pulse sends no mail here, so these routes do not exist.
+    ("password-reset", "post"): Case(
+        404, {"email": "{caller}@example.com"}, public=True
+    ),
+    ("password-reset", "options"): Case(200, public=True),
+    ("password-reset-confirm", "post"): Case(
+        404, {"token": "t", "password": PASSWORD}, public=True
+    ),
+    ("password-reset-confirm", "options"): Case(200, public=True),
     ("logout", "post"): Case(204, public=True),
     ("logout", "options"): Case(200, public=True),
     ("logout-all", "post"): Case(204, public=True),

@@ -652,6 +652,170 @@ paths:
             from this address, or too many wrong passwords for this session this minute:
             then even the right one waits. `Retry-After` says in how many seconds
             to try again, at the latest the next minute.'
+  /password-reset:
+    post:
+      operationId: password_reset
+      description: |-
+        Mails a link to set a new password to the account with this email, if there is one that can log in. The answer is the same `202` whether or not there is: it never says which. The link works once, for 30 minutes by default; asking again replaces it, so only the newest mailed link works.
+
+        At most 3 requests an hour for one email by default, counted for every email asked about, and the per-address limit of `/login`, counted apart. Over either, the answer is still `202` and no mail goes.
+
+        Only while Pulse sends mail; otherwise `404`, and the server's operator can give you a recovery proof instead.
+      summary: 'Forgot your password: mail a reset link'
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetRequestRequest'
+            examples:
+              Bob:
+                value:
+                  email: bob@acme.example
+        required: true
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordResetAsked'
+              examples:
+                Asked:
+                  value:
+                    detail: If an account exists, a mail was sent.
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                NotAnEmail:
+                  value:
+                    email:
+                    - Enter a valid email address.
+                  summary: not an email
+          description: The email is missing, not an email, or too long.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'Pulse sends no mail: password reset does not exist on this
+            server. Ask its operator for a recovery proof instead.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+          description: The limits cannot be counted right now. Try again after `Retry-After`
+            seconds.
+  /password-reset/confirm:
+    post:
+      operationId: password_reset_confirm
+      description: |-
+        Sets the account's new password with the token of a mailed reset link (the part after `token=`). The password follows the rules of sign-up. Every session of the account ends at once: its refresh tokens and access tokens stop working, on every device. Then `POST /login` with the new password. A mail tells the account's address that the password changed.
+
+        A token that is unknown, used, replaced by a newer link, or past its 30 minutes answers the same `400`. A password the rules refuse leaves the link working until it expires.
+
+        Only while Pulse sends mail; otherwise `404`.
+      summary: Set a new password with a reset link
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetConfirmRequest'
+            examples:
+              Bob:
+                value:
+                  token: r3s3t...
+                  password: a new long passphrase
+        required: true
+      responses:
+        '204':
+          description: No response body
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                LinkNotValid:
+                  value:
+                    token:
+                    - This link is not valid any more.
+                  summary: link not valid
+                WeakPassword:
+                  value:
+                    password:
+                    - This password is too common.
+                  summary: weak password
+          description: A field is missing or too long, the link does not work, or
+            the password is too weak.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'Pulse sends no mail: password reset does not exist on this
+            server. Ask its operator for a recovery proof instead.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over this route's limit from this address. `Retry-After` says
+            in how many seconds to try again.
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+          description: The limits cannot be counted right now. Try again after `Retry-After`
+            seconds.
   /logout:
     post:
       operationId: logout
@@ -6786,8 +6950,9 @@ components:
             (one session or all), `refresh_reused` (a refresh token sent twice: the
             session was ended), `reauth` (the password confirmed), `reauth_failed`
             (a wrong password on `/reauth`, from one of your sessions), `recovery_issued`
-            (the server''s operator gave someone a recovery proof for your email)
-            or `recovery_login` (a login with that proof, after its `login`).'
+            (the server''s operator gave someone a recovery proof for your email),
+            `recovery_login` (a login with that proof, after its `login`) or `password_reset`
+            (a new password set with a mailed link: every session ended).'
         address:
           type: string
           readOnly: true
@@ -6843,6 +7008,7 @@ components:
       - reauth_failed
       - recovery_issued
       - recovery_login
+      - password_reset
       type: string
     AdminOrMemberEnum:
       enum:
@@ -8236,6 +8402,45 @@ components:
           maxLength: 128
       required:
       - password
+    PasswordResetAsked:
+      type: object
+      description: The request was taken; whether a mail went is never said.
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
+    PasswordResetConfirmRequest:
+      type: object
+      description: |-
+        The token of a reset link and the new password, which follows the rules of
+        sign-up.
+      properties:
+        token:
+          type: string
+          minLength: 1
+          description: The part of the mailed link after "token=". It works once,
+            for 30 minutes by default; only the newest link of an account works.
+          maxLength: 128
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+      required:
+      - password
+      - token
+    PasswordResetRequestRequest:
+      type: object
+      description: The email of the account whose password you forgot.
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 254
+      required:
+      - email
     PatchedMonitorRequest:
       type: object
       description: A URL Pulse checks every `interval_s` seconds.

@@ -39,6 +39,8 @@ OPERATIONS = {
     ("post", "/login"): "login",
     ("post", "/token/refresh"): "token_refresh",
     ("post", "/reauth"): "reauth",
+    ("post", "/password-reset"): "password_reset",
+    ("post", "/password-reset/confirm"): "password_reset_confirm",
     ("post", "/logout"): "logout",
     ("post", "/logout/all"): "logout_all",
     ("get", "/me/sessions"): "me_sessions_list",
@@ -91,6 +93,8 @@ ERRORS = {
     "token_refresh": {"400", "401", "429"},
     "logout": {"401", "429"},
     "reauth": {"400", "401", "403", "429"},
+    "password_reset": {"400", "404", "503"},
+    "password_reset_confirm": {"400", "404", "429", "503"},
     "logout_all": {"401", "403", "429"},
     "me_sessions_list": {"401", "429"},
     "me_sessions_destroy": {"401", "403", "404", "429"},
@@ -147,6 +151,7 @@ REFUSED_TO_KEYS = {
 # Refused to keys only for one way of calling them: naming a contact by id.
 PARTLY_REFUSED_TO_KEYS = {"monitors_create", "monitors_contact_update"}
 PUBLIC = {"health", "ready", "signup", "login", "token_refresh", "status_retrieve"}
+PUBLIC |= {"password_reset", "password_reset_confirm"}
 TAGS = {
     "accounts",
     "organizations",

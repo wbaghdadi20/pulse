@@ -19,7 +19,13 @@ pytestmark = pytest.mark.django_db
 # token-refresh: the refresh token is its credential (docs/adr/0030). schema and
 # docs: the API's documentation, public (docs/adr/0028).
 PUBLIC = {"health", "ready", "status-page", "status-live", "signup", "login"}
-PUBLIC |= {"token-refresh", "schema", "docs"}
+PUBLIC |= {
+    "token-refresh",
+    "schema",
+    "docs",
+    "password-reset",
+    "password-reset-confirm",
+}
 METHODS = ["get", "post", "put", "patch", "delete"]
 SAMPLE = {UUIDConverter: uuid.UUID(int=1)}
 
