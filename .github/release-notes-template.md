@@ -11,7 +11,7 @@ Delete these comments, and any heading the comment says may go, before publishin
 <!--
 One line in bold first: what an upgrade costs (a planned stop, lost data, clients that must change), or
 "Nothing beyond the usual steps: migrate first, then the new code
-([README → Running one](https://github.com/wbaghdadi20/pulse/blob/vX.Y.Z/README.md#running-one))." Then a bullet per action, bold
+([DEPLOY.md → Running one](https://github.com/wbaghdadi20/pulse/blob/vX.Y.Z/docs/DEPLOY.md#running-one))." Then a bullet per action, bold
 lead sentence first, in the four groups below, the worst consequence first. Drop a group with nothing in it;
 keep the section and its line even when the release needs nothing.
 -->
@@ -51,7 +51,7 @@ operator does once, with where it is typed.
 <!--
 Always present: the table of the release run's summary, copied as it is (README, Releases, "Cutting one",
 step 4). A host compares each digest with what `make deployed` prints
-([README → Running one](https://github.com/wbaghdadi20/pulse/blob/vX.Y.Z/README.md#running-one), step 5). Notes
+([DEPLOY.md → Running one](https://github.com/wbaghdadi20/pulse/blob/vX.Y.Z/docs/DEPLOY.md#running-one), step 6). Notes
 without both digests are not published.
 -->
 

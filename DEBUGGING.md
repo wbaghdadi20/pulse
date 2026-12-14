@@ -249,12 +249,52 @@ image.
    once its date has passed: then look again, and remove it or renew it with a
    new reason.
 
+**The weekly scan of what production runs is red** (`released-images`, Mondays
+and on demand; never on a pull request or a release). Its matrix names the image:
+one of `compose.yaml`'s postgres, redis or caddy, or the newest release's `pulse`
+or `pulse-backup`. Grype's table reads as above. The way back:
+
+- An upstream image: step 2 above for its digest in `compose.yaml` (Dependabot
+  watches it). With no fixed digest yet, nothing to do but wait for upstream, and
+  the run stays red: that is the known limit (ADR 0053).
+- A released image: the fix is in `main` once step 1, 2 or 3 is done there; then a
+  PATCH release (README, _When to release_). A host that runs it gets it at its
+  next upgrade.
+
+Run it on demand after a fix: _Actions_ tab, _CI_, _Run workflow_ on `main`.
+
 **A pin test fails.** `test_every_action_is_pinned_to_a_commit_with_its_version`
 names the file and line of a `uses:` that is not `owner/repo@<40 hex> # vX.Y.Z`;
 `test_every_base_image_is_pinned_by_digest` names a `FROM` or compose `image:`
 without `@sha256:`; `test_dependabot_watches_every_manifest` names a directory
 that gained a requirements file, Dockerfile or compose file Dependabot does not
 watch: add it to `.github/dependabot.yml`.
+
+## A container was killed for its memory
+
+On a release host each container but Postgres has a memory limit
+(`compose.release.yaml`, [ADR 0053](docs/adr/0053-deployment-artefact.md)). Past
+it the kernel kills the process; Docker restarts it (`unless-stopped`). Signs: a
+restart nobody asked for, a worker's check missing, an alert left `pending`.
+Typed on the host, in the checkout:
+
+```bash
+for service in api worker beat redis backup proxy; do echo "$service $(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$(docker compose -f compose.yaml -f compose.release.yaml ps --quiet $service)")"; done
+```
+
+For each service it prints whether its last end was a kill for memory (`true`)
+and how many times it was restarted (`proxy` prints an error when the profile is
+off). Then what each uses now, against its limit:
+
+```bash
+docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
+```
+
+Raise that service's `PULSE_<SERVICE>_MEMORY` in `.env` (README, _Configuration_),
+then `make up`; undo: the old value, then `make up`. A worker that is killed often:
+lower `PULSE_WORKER_CONCURRENCY` or raise its memory with it. Check the host still
+leaves Postgres room (`free -m`). An OOM kill in production is a signal to revisit
+the defaults (ADR 0053).
 
 ## A script gets 401 or 429 with its key
 

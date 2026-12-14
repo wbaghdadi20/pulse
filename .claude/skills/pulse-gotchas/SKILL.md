@@ -3,7 +3,7 @@ name: pulse-gotchas
 description: The traps Pulse changes most often get wrong - migrations, tenancy, locks, roles, the order of answers, OpenAPI, tests, Celery, Redis and Python 3.14 typing - one line each with the rule, what catches it and where the how lives. Use first on every Pulse task, before planning, implementing or reviewing, and as the checklist a diff must pass ("what could go wrong", "what am I missing"). Not the how - each line points to the domain skill that holds it.
 metadata:
   sources: [compose.yaml, pyproject.toml, .pre-commit-config.yaml, core/db.py, core/mail.py, core/system_checks.py, orgs/tenancy.py, orgs/policy.py, orgs/models.py, orgs/template.py, core/ssrf.py, core/outbound.py, tests/conftest.py, tests/orgs/test_every_route.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0036-visibility-inside-an-organization.md]
-  verified-at: e6688dba1d18df7c679e26d1399b1f085819e949
+  verified-at: f5cd26535af94633da1f29b2d7b8abb033a26f76
 ---
 
 # Pulse gotchas
@@ -37,6 +37,7 @@ holds the how.
 | A new numeric setting with no bound | A bound in `core/system_checks.py` (next free `pulse.E0nn`) with its test; a line in `.env.example`, `.env.production.example` and README "Configuration" | Review | ADR 0032 |
 | A secret stored in a column (a URL with a token, a signing secret, an MFA seed) | `core.encryption.seal` into a `*_ciphertext` binary column with its key id, the model declaring `ENCRYPTED`; reencrypt_secrets and check_secrets then cover it; never in `config`, a log line, an audit entry or an error | `tests/orgs/test_secret_commands.py` (a `*_ciphertext` column without `ENCRYPTED`) | ADR 0046 |
 | A new required variable | Add it to `.env.example`, `.env.production.example`, both `collectstatic` lines of the `Dockerfile`, `config/settings_typecheck.py`, the `env:` of `ci.yml`, `base_env` in `tests/test_start_checks.py` and `loadtest/compose.compare.yaml`; a MINOR bump in 0.x | CI "Image builds", mypy, `test_start_checks.py`, `test_project_files.py` (the templates) | ADRs 0032, 0042 |
+| A service added to `compose.yaml` outside the `demo` profile | It needs a memory limit in `compose.release.yaml` (`${PULSE_<SERVICE>_MEMORY:-<default>}`), a line in `.env.production.example`, and a row in docs/DEPLOY.md's table; Postgres alone has none | `tests/test_project_files.py` | ADR 0053 |
 | Django 6 has `django.tasks` | Pulse queues with Celery through `orgs.worker.OrganizationTask`; don't mix | Review | ADR 0005 |
 | A task queued from public runs in public | Queue from inside the organization; pass ids, load fresh | `tests/orgs/test_task_schemas.py` | ADR 0026; `pulse-celery` |
 | pre-commit's mypy hook is `language: system` with `pass_filenames: false` | Commit with the project venv on PATH. It checks every file in `[tool.mypy] files`, staged or not: move untracked Python files in those folders aside before a partial commit | Commit fails | `.pre-commit-config.yaml` |

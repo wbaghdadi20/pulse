@@ -14,7 +14,7 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
 ## Before you start
 
 - **On the production host, `PULSE_VERSION` is set in `.env`**, as for running a
-  release (README, _Running one_); exported works too, but a new shell or `sudo`
+  release (docs/DEPLOY.md, _Running one_); exported works too, but a new shell or `sudo`
   loses it. The make targets then run
   `docker compose -f compose.yaml -f compose.release.yaml`, on the released images,
   and leave `shop` alone; without it they run the development stack, which builds
@@ -22,7 +22,7 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
   `docker compose` lines name `compose.release.yaml`, and `shop`'s print as `:`.
   The checkout is the tag `PULSE_VERSION` names, or newer: the Compose files and
   the make targets come from it, and `backup` runs the release's `pulse-backup`
-  image (README, _Running one_). A host on v0.2.0 keeps the v0.2.0 checkout, since
+  image (docs/DEPLOY.md, _Running one_). A host on v0.2.0 keeps the v0.2.0 checkout, since
   no `pulse-backup:v0.2.0` was published.
 - **What a restore loses.** Everything written after the dump was made: up to one
   interval (a day).

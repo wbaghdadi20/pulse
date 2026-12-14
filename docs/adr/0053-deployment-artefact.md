@@ -1,13 +1,15 @@
-# 53. Deployment artefact: images built once and promoted, one Compose host as the reference
+# 53. Deployment artefact: images built once and promoted, and what Pulse ships and tests
 
-- Status: D1 to D4 accepted and built, 2026-12-14. D5 to D9 proposed, built in the next pull request
-  (production overlay, TLS proxy, `docs/DEPLOY.md`). D10 waits for two releases that carry the artefact.
+- Status: accepted and built, 2026-12-14: D2 to D4 with the release promotion, D1 and D5 to D9 with the
+  production overlay and `docs/DEPLOY.md`. D10 is a step at handover, not built here.
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
-  [ADR 0043](0043-supply-chain-checks.md) (the backup image is published and attested).
+  [ADR 0042](0042-production-defaults-on-one-compose-host.md) (§4's proxy and production overlay),
+  [ADR 0043](0043-supply-chain-checks.md) (the backup image is published and attested; what production runs is
+  scanned weekly).
 - Builds on: [ADR 0041](0041-releases-that-stay-compatible.md) (migrate first, the release drill),
-  [ADR 0042](0042-production-defaults-on-one-compose-host.md) (one Compose host).
+  [ADR 0042](0042-production-defaults-on-one-compose-host.md) (the production defaults on one Compose host).
 
 ## Context
 
@@ -21,20 +23,28 @@ tested, without a developer. Before this decision:
   every dump and the database login ran bytes CI never scanned.
 - Nothing recorded which digest a tag named, so a tag overwritten in the registry would go unnoticed.
 
-Where Pulse runs is acksession's decision and is not made (Production readiness, "Where Pulse runs").
+- No production-only configuration existed: no memory limits, no TLS proxy, and api and worker stayed on
+  `pulse-targets` (ADR 0042 §4 left both for later). Nothing scanned the postgres and redis images production runs,
+  nor a released image once it aged (ADR 0043).
+
+Where Pulse runs is acksession's decision, not Pulse's (the owner, 2026-12-14): Pulse ships images and Compose
+files, says what it tests, and chooses no platform, vendor or provider for them.
 
 ## Decisions
 
-### D1. Reference platform: one Linux host with Docker Compose
+### D1. What Pulse ships and tests: Compose on one Linux host with the release images
 
-| Option | Gives | Costs |
+Pulse does not choose where it runs (the owner, 2026-12-14). It ships the two images and the Compose files, and
+tests one configuration: Docker Compose on one Linux host running the release images, which CI's `compose` job
+starts on every pull request with the overlay and the proxy. `docs/DEPLOY.md` is written for it. On another
+platform, what carries over and what changes, with no recommendation between them:
+
+| Platform | Carries over | Changes |
 | --- | --- | --- |
-| **One VM, Compose** (chosen) | the path ADR 0042 hardened and CI's `compose` job tests; no cluster to run; fits an RTO of 4 h and no HA in v1; needs no SRE team | one host is a single point of failure; vertical scaling only |
-| A managed container service (ECS, Cloud Run, Azure Container Apps) | the provider restarts and patches | a cloud account and costs only acksession can choose; beat, migrate-first and the backup volume need platform work |
-| Kubernetes (a Helm chart) | probes, rolling updates | a cluster to operate; deferred by the owner's brief unless justified |
-
-D2 to D4 carry over to any platform: they are about the images, not where they run. Built before the platform
-decision on this recommendation; the owner confirms it and acksession decides.
+| One Linux host, Compose (tested) | everything | nothing |
+| A managed container service | the images, `release.yml`, the digests, the weekly scan | api, worker, beat and backup as the service's tasks; `migrate_all` as a one-off task before each upgrade; beat as exactly one task; the dumps on the service's storage; secrets from its store; its own TLS and limits |
+| Kubernetes | the same | `/health` as liveness and `/ready` as readiness; `migrate_all` as a pre-upgrade job; one beat replica; a volume or object store for the dumps; Secrets; an ingress in place of the proxy; requests and limits in place of the overlay's |
+| Managed Postgres or Redis, on any of them | everything else | `POSTGRES_*`, `PULSE_REDIS_URL`, `CELERY_BROKER_URL` point at them; `backup` needs `pg_dump` access; the overlay leaves out the two services |
 
 ### D2. Build once, test the digest, promote
 
@@ -59,9 +69,24 @@ the Grype gates included, is unchanged and runs on the candidate. Without inputs
 `release.yml` also runs on `workflow_dispatch`: a rehearsal that builds, pushes untagged candidates and tests
 them. The tag check is skipped (a step condition, so `build` still runs) and `promote` runs only on a pushed tag.
 `build` runs on a dispatch from `main` only (the owner's decision, 2026-12-14), so a rehearsal never pushes a branch's
-unreviewed images. A pushed tag still builds and pushes the commit it names, wherever it is: what keeps unreviewed code
-out of the packages is the release procedure (tag a commit on `main`) and who may push tags (the repository's
-writers); see Known limits. GitHub keeps one waiting run per concurrency group, so a third run cancels the waiting one; nothing
+unreviewed images. A pushed tag builds the commit it names, so `version` also refuses a tag whose commit is not on
+`main` (`git merge-base --is-ancestor` against `main` fetched in that run), before anything is pushed.
+
+What that check holds, exactly: GitHub runs a tag's workflow from the tagged commit's own `release.yml`. So it catches
+a mistaken tag on a commit that carries the check, which is every commit from this release on. It does not stop a tag
+on an older commit whose `release.yml` predates it, a branch that edits the step out, or anyone with write access, who
+can also publish through any workflow given `packages: write`. "On `main`" also means "reachable from `main`": a
+commit merged and later reverted passes. What keeps unreviewed code out of the packages is the release procedure
+(tag a commit of `main`, README "Cutting one") and who may push tags (the repository's writers); the check catches
+mistakes within that.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Rely on the release procedure (tag a commit of `main`) and on who may push tags | nothing to build | a tag on a branch's commit publishes code no one reviewed on `main` |
+| A tag ruleset on GitHub | enforced by GitHub | GitHub's tag rules say who may create a tag, not which commit it names |
+| **`version` refuses a commit `main` does not contain** (chosen, 2026-12-14), with the procedure and write access above it | a mistaken tag on a branch's commit stops before anything is built | only for commits that carry the check; not a barrier against a writer; a tag on an old or reverted commit of `main` passes; a full clone in `version` |
+
+GitHub keeps one waiting run per concurrency group, so a third run cancels the waiting one; nothing
 of it is tagged and it is re-run by hand.
 
 ### D3. `pulse-backup` published beside `pulse`
@@ -91,18 +116,94 @@ The release notes get an _Images_ section copied from `promote`'s summary. `make
 image and registry digest of api, worker, beat and backup (`docker inspect` of each container's image);
 _Running one_ compares them with the notes.
 
-### D5 to D9 (proposed, next pull request)
+### D5. `compose.release.yaml` is the production overlay
 
-The production overlay (memory limits, the worker's concurrency, api and worker off `pulse-targets`), Caddy as the
-TLS proxy in profile `proxy`, the `.env` mode check in `make deploy-check`, a weekly scan of the released images and
-of the upstream postgres, redis and caddy images, and `docs/DEPLOY.md` as the operator's one procedure. Each is
-recorded here with its options when it is built.
+No new file: development never loads it, so its stack is unchanged. It adds:
 
-### D10. A timed drill on staging
+- memory limits (`deploy.resources.limits.memory`, honoured outside Swarm) on api, worker, beat, redis, backup and
+  proxy, each a `PULSE_*_MEMORY` variable with a default. Not on postgres: the limits exist so a runaway process is
+  killed and restarted before the host's out-of-memory killer picks Postgres, which sizes itself. No CPU limits: a
+  throttled check would record false latency;
+- the worker's concurrency, `PULSE_WORKER_CONCURRENCY`, default 4. Celery's default is the host's CPU count, which
+  a memory limit would not follow;
+- `networks: !override [default]` on api and worker. Production's private-host allow-list is empty, so
+  `pulse-targets` gave them nothing to check and opened `api:8000` to every container on it (ADR 0042 §4).
 
-A fresh VM, a new user, the operator document only: first deployment of release A, upgrade to B with at least one
-migration, rollback to A, each step timed, recorded in the document's "Tried on" table. The earliest pair carrying
-the artefact is v0.3.0 and v0.4.0-rc.1. Where and when is the owner's.
+The defaults were measured on 2026-12-14 on the developer's machine (16 cores), the overlay's stack in a Compose
+project of its own: the load test's data (`loadtest/seed.py`), Locust at 50 users (5 a second) for 2 minutes on the
+api, the worker at concurrency 4 running the seeded monitors, a dump and the hourly roll-up during it, `docker stats`
+every 2 s (120 samples). The same stack was sampled again after about 30 minutes of running the seeded monitors,
+with the proxy on and its HTTPS checks done (24 samples). Peaks and defaults (about twice the higher peak, rounded
+up; more for the smallest, whose work grows with the data):
+
+| Service | Under load | After 30 minutes | Default |
+| --- | --- | --- | --- |
+| api (2 gunicorn workers) | 242 MiB | 166 MiB | 512m |
+| worker (concurrency 4) | 345 MiB | 463 MiB | 960m |
+| beat | 93 MiB | 102 MiB | 192m |
+| redis | 20 MiB | 18 MiB | 128m |
+| backup (a 35 MB dump) | 34 MiB | 21 MiB | 128m |
+| proxy (Caddy) | not running | 53 MiB | 128m |
+
+The worker grew between the two samples; whether it levels off was not measured over hours, so its default is the
+one most likely to need raising (DEBUGGING.md, _A container was killed for its memory_). Together 2,048 MiB, 50% of a
+4 GB host, leaving the rest to Postgres (1.2 GiB at its peak in the same run) and the
+system. Redis has no `maxmemory`: the queue must never evict, so past its limit it is killed and restarts from its
+append-only file, losing at most about a second (ADR 0042). A worker killed at its limit loses its running check
+and can leave an alert `pending` (README, _When the worker is killed anyway_).
+
+### D6. A TLS proxy shipped, off by default, its certificate authority the operator's choice
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Requirements in the README only (before) | nothing to run | each operator writes and tests a proxy config; HTTPS was the one part CI never saw |
+| nginx and certbot | ubiquitous | a renewal job and reloads; two services and more config |
+| Traefik with Docker labels | discovery | needs the Docker socket, which is root on the host (rejected for autoheal, ADR 0042 §2) |
+| **Caddy, pinned by digest, `deploy/Caddyfile`, in profile `proxy`** (chosen) | certificates obtained and renewed by itself, HTTP redirected, a client's `X-Forwarded-*` replaced; a few lines of config; CI tests it with Caddy's own authority | one more image to pin and scan |
+
+It is off unless `.env` sets `COMPOSE_PROFILES=proxy`: which proxy fronts Pulse is the operator's choice, and a host
+behind a load balancer of its own leaves it off (Caddy replaces every incoming `X-Forwarded-For`, so behind a load
+balancer every client would look like it). The contract had the production template turn it on; the owner's rule
+of 2026-12-14 (ship a safe default, usually off, and choose no provider) turned that round. For the same reason
+`PULSE_PROXY_TLS` has no default: `acme` asks Let's Encrypt, a provider, and `internal` gives a certificate no
+browser trusts. The proxy stops at start, naming the setting, until both `PULSE_DOMAIN` and `PULSE_PROXY_TLS` are set.
+HTTP/3 is off because only TCP 443 is published. Caddy gets no Docker socket and no volume but `caddydata` and the
+Caddyfile (read-only), joins only `pulse_edge`, a network of its own that the release overlay adds to `api` and
+nothing else (so Redis and Postgres are out of its reach), publishes 80 and 443 on IPv4 only (Docker would hand
+IPv6 connections to it through its userland proxy, which hides the client's address), and keeps its admin endpoint on its own loopback, where its
+health check reads it.
+
+### D7. `.env` readable by the deploy account only
+
+On one host the secret store is the deploy account's `.env`, mode 600, with a copy of its secrets in acksession's
+password manager. `make deploy-check` refuses any other mode, naming `chmod 600 .env`, before running Docker.
+A `*_FILE` variant of each secret is not built: on one host the files would sit on the same disk as `.env`, and
+reading a container's environment already takes root. Signal: a platform that mounts secrets as files.
+
+### D8. A weekly scan of what production runs
+
+Jobs `released-images-list` and `released-images` in `ci.yml`, on `schedule` and `workflow_dispatch` only, so they
+block no pull request, merge or release. They run Grype as the other gates do (`.grype.yaml`, fixed only, High and
+above) on the newest release that is not withdrawn (`.github/compat_baseline.py`), both its images, and on every
+image of `compose.yaml` that is not built and not in the demo profile (postgres, redis, caddy; a new one is picked
+up). A release that published no `pulse-backup` says so in the run's summary and is skipped. Red means a PATCH
+release or a digest pull request (DEBUGGING.md). Rejected: gating pull requests on the upstream postgres image
+(35 fixable Highs on 2026-12-10 that Pulse cannot fix; ADR 0043 rejected that many dated exceptions), and building
+Pulse's own Postgres image.
+
+### D9. `docs/DEPLOY.md` is the operator's one procedure
+
+README's _Running one_, _A planned stop_, _Rolling back_ and _First install, or upgrading from v0.1.0_ moved there
+as they were. The README keeps each heading with a pointer, so the links in old release notes, ADRs and Pulse's own
+messages still land. New there: what is tested, the host, the first deployment, the proxy check, the steps for
+handover and a "Tried on" table.
+
+### D10. The timed drill on staging: at handover
+
+A fresh host, a new user, `docs/DEPLOY.md` only: first deployment of a release, upgrade to the next with a
+migration, rollback, each step timed. It needs acksession's staging host and two releases that carry the
+artefact, so it is not a criterion of this work (the owner, 2026-12-14): `docs/DEPLOY.md` lists it under
+_To do at handover_, and it is a known limit until it is done.
 
 ## Consequences
 
@@ -111,6 +212,8 @@ the artefact is v0.3.0 and v0.4.0-rc.1. Where and when is the owner's.
 - The first real run of `build` and `promote` is the next tag, unless the owner runs the rehearsal first.
 - A host on a checkout from before this pulls `pulse-backup` at its first upgrade; the `backups` volume is kept.
 - Rolling back to v0.2.0 needs `PULSE_BACKUP_VERSION` set to the release being left.
+- A release host runs with memory limits and api and worker off `pulse-targets`; development is unchanged.
+- HTTPS through the shipped proxy is tested in CI on every pull request.
 
 ## Known limits
 
@@ -118,16 +221,27 @@ the artefact is v0.3.0 and v0.4.0-rc.1. Where and when is the owner's.
   unsigned (ADR 0043).
 - Released images age: a base-image fix reaches production only with a PATCH release.
 - Untagged candidates from failed releases stay until deleted by hand.
-- A tag pushed on a commit outside `main` publishes that commit's images. Nothing in the workflow checks where the
-  tagged commit is; the release procedure and the repository's write access do. Signal to revisit: a second person
-  who may push tags, or a tag protection rule.
+- Nobody has yet deployed Pulse from `docs/DEPLOY.md` alone on a fresh host (D10, at handover).
+- The tag check runs from the tagged commit's own workflow: it catches mistakes, not a writer (D2).
+- The shipped proxy serves IPv4 clients only, and that a remote client keeps its address was not tried on a real
+  host (D6); `docs/DEPLOY.md`, _The proxy check_, step 4 checks it.
+- Postgres has no memory limit. A container killed at its limit restarts; a worker loses its running check and can
+  leave an alert `pending`; Redis loses about a second of queue.
+- Upstream postgres, redis and caddy can carry fixable Highs Pulse cannot fix; the weekly scan reports them and a
+  red run is seen only by whoever watches the repository's Actions.
+- The memory defaults come from one machine and one load, and the worker's grew during the measurement; another
+  load needs its own measurement.
 - amd64 only.
-- One host: no HA, a single point of failure.
+- The tested configuration is one host: no HA, a single point of failure.
 
 ## When to revisit
 
-- **acksession picks a platform.** On Kubernetes: `/health` as liveness, `/ready` as readiness, `migrate_all` as a
-  pre-upgrade job, the secret store; the images and `release.yml` stay.
+- **acksession picks a platform**: D1's table says what changes; the images and `release.yml` stay.
+- **An OOM kill in production** (`docker inspect --format '{{.State.OOMKilled}}'`): measure that service under the
+  real load and raise its default.
+- **A load balancer of acksession's in front of Pulse**: the shipped proxy stays off, or gets `trusted_proxies`.
+- **IPv6 clients**: `enable_ipv6` on `pulse_edge` and an IPv6 publish, tried with step 4 of the proxy check.
+- **A second person who may push tags**: a GitHub tag ruleset limiting who may create `v*` tags.
 - **An arm64 host**: a multi-platform build in `build`, and `ci` on each platform.
 - **The registry moves**: `PULSE_REGISTRY` on the hosts, the image names in `release.yml`.
 - **acksession requires signing or an admission policy**: sign the digests in `promote`.

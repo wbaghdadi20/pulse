@@ -1,0 +1,431 @@
+# Deploying Pulse
+
+The operator's procedures: the first deployment, an upgrade, a planned stop, a
+rollback, and the checks after each. Every command is typed on the host, as the
+deploy account, in the checkout's directory, unless a step says otherwise.
+
+## What Pulse ships and tests
+
+Pulse ships two images per release, `pulse` (api, worker and beat) and
+`pulse-backup` (the backup service), and the Compose files that run them. What it
+tests is Docker Compose on one Linux host with those images: CI's `compose` job
+starts that stack on every pull request, with the shipped TLS proxy, the memory
+limits and the networks below. Where to run it (a VM, a cluster, a managed
+container service) is the operator's choice; [ADR 0053](adr/0053-deployment-artefact.md)
+lists what changes on other platforms.
+
+What runs on the host, from `compose.yaml` and `compose.release.yaml`:
+
+| Service | Image | Memory limit (`.env`) | Networks |
+|---|---|---|---|
+| `api` | `pulse` | `PULSE_API_MEMORY`, 512m | `pulse_default`, `pulse_edge`; `127.0.0.1:8100` on the host |
+| `worker` | `pulse` | `PULSE_WORKER_MEMORY`, 960m; `PULSE_WORKER_CONCURRENCY`, 4 | `pulse_default` |
+| `beat` | `pulse` | `PULSE_BEAT_MEMORY`, 192m | `pulse_default` |
+| `backup` | `pulse-backup` | `PULSE_BACKUP_MEMORY`, 128m | `pulse_default` |
+| `redis` | `redis`, by digest | `PULSE_REDIS_MEMORY`, 128m | `pulse_default` |
+| `postgres` | `postgres`, by digest | none | `pulse_default` |
+| `proxy`, optional | `caddy`, by digest | `PULSE_PROXY_MEMORY`, 128m | `pulse_edge` only; ports 80 and 443 on IPv4 |
+
+A container past its limit is killed and restarted; Postgres has none, so the
+host's own out-of-memory killer never picks it first. The defaults are about
+twice the peaks measured under load (ADR 0053). Which container was killed, and
+what to raise: DEBUGGING.md, _A container was killed for its memory_.
+
+## The host
+
+- Linux, amd64. 2 CPUs and 4 GB of memory hold the defaults above with Postgres
+  beside them; disk for the database and seven days of dumps.
+- Docker Engine 28.3.3 or later (`docker version --format '{{.Server.Version}}'`),
+  with the Compose plugin of the same Docker release or newer (`docker compose version`).
+  Why that engine: README, _Behind a TLS proxy_. The overlay's `!reset` and
+  `!override` were tried on Compose 5.6.1 and on CI's runner.
+- An account that runs Docker and owns the checkout and `.env` (the deploy
+  account).
+- Pulling the images: the packages `ghcr.io/wbaghdadi20/pulse` and
+  `ghcr.io/wbaghdadi20/pulse-backup`. While they are private, log in once, as the
+  deploy account, with a GitHub token that has the `read:packages` scope and no
+  other (never the token that publishes):
+  `docker login ghcr.io --username <GitHub account>`, then the token at the
+  `Password:` prompt. Docker keeps it in `~/.docker/config.json`. Undo:
+  `docker logout ghcr.io`. Images moved to another registry: `PULSE_REGISTRY` in
+  `.env` (README, _Configuration_).
+- Outbound access to the monitored services, and the firewall rules of README,
+  _Production network_, once that section exists. Until then this step is open:
+  the host's firewall is the operator's to set.
+- IPv4 for clients: an A record for the host name and no AAAA record. The shipped
+  proxy listens on IPv4 only (README, _The shipped proxy_ says why).
+- Rootful Docker with its iptables rules on (the default). Rootless Docker, or a
+  daemon with `"iptables": false`, hands every connection to a published port
+  through a userland proxy, so the proxy sees one address for every client, over
+  IPv4 too, and every client shares one login limit. Neither is supported.
+- TLS in front of Pulse, always: Pulse never ends TLS itself, and clients must
+  never reach it over plain HTTP from outside the host. Either the shipped proxy (Caddy, the `proxy` profile:
+  a name in public DNS pointing at the host and ports 80 and 443 open, or
+  `PULSE_PROXY_TLS=internal` on a staging host), or a proxy or load balancer of
+  your own (README, _Behind a TLS proxy_ says what it must do).
+
+## First deployment
+
+From nothing to a running release, `v0.3.0` standing for it.
+
+1. `git clone --branch v0.3.0 https://github.com/wbaghdadi20/pulse.git pulse`, then
+   `cd pulse`: the release's Compose files and `Makefile` (`--branch` takes a tag;
+   git says it is in a detached HEAD). Undo: `cd ..`, then `rm -rf pulse`.
+2. `cp .env.production.example .env`, then `chmod 600 .env`: the deploy account
+   alone may read it; it holds every secret of the host. Undo: `rm .env`.
+3. Fill in `.env`, each blank value, with the comments in it:
+   - the four secrets, each generated with the line above it, and the relay's
+     password; keep a copy of all five in your password manager, outside the host;
+   - `PULSE_VERSION=v0.3.0`;
+   - `DJANGO_ALLOWED_HOSTS`: your host name, next to `localhost`;
+   - `PULSE_WEBHOOK_URL` and the mail relay (`PULSE_EMAIL_*`);
+   - HTTPS: with the shipped proxy, uncomment `COMPOSE_PROFILES=proxy` and set
+     `PULSE_DOMAIN` to the host name and `PULSE_PROXY_TLS` to `acme` (or
+     `internal` without public DNS); with your own, leave the three as they are;
+   - `PULSE_HSTS_SECONDS=3600` for the first hour (README, _Behind a TLS proxy_).
+   Undo: edit the file again.
+4. `make deploy-check`: first refuses a `.env` other accounts can read
+   (`.env has mode 644, so other accounts can read or change it: chmod 600 .env`),
+   then pulls the image and runs Django's deployment checklist in a one-off
+   container. It prints `System check identified no issues (2 silenced).`.
+   Nothing to undo.
+5. `make up`: pulls every image, creates the database and migrates it
+   (`migrate_all`), then starts every service and waits until each is healthy.
+   Undo: `make down` (stops every container; the data stays in the volumes).
+6. `make deployed`: the digest of each Pulse image, to compare with the release
+   notes' _Images_ (as in step 6 of _Running one_). Nothing to undo.
+7. `make releases`: `public`, the template and no organization yet, each `ready`
+   at the release. Nothing to undo.
+8. With the shipped proxy: _The proxy check_, below. With your own: the checks of
+   README, _Behind a TLS proxy_.
+9. After an hour without surprises: `PULSE_HSTS_SECONDS=31536000` in `.env`, then
+   `make up`. Undo: set it back and `make up` (a browser that saw the longer value
+   keeps to HTTPS until it runs out).
+10. The first account and its organization: `POST /signup` at your host name over
+    HTTPS, as in README, _Quick start_, step 8.
+
+Never prune the images of the release that runs, nor those of the one before it,
+until the next upgrade has succeeded: a rollback reuses them when the registry
+cannot be reached.
+
+## The proxy check
+
+On a host that runs the shipped proxy (`COMPOSE_PROFILES=proxy`), with your host
+name in place of `pulse.example.com`, from any machine:
+
+1. `curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}\n' http://pulse.example.com/health`
+   prints `308 https://pulse.example.com/health`: plain HTTP goes to HTTPS.
+   Changes nothing.
+2. `curl --silent --show-error --head https://pulse.example.com/health` prints
+   `HTTP/2 200` and a `strict-transport-security` line, with no certificate
+   error. A certificate error, or `curl: (35)`: step 3. Changes nothing.
+3. `make logs SERVICE=proxy`: Caddy's log, followed (Ctrl+C stops). An ACME
+   error names its cause: the name does not resolve to this host, or port 80 or
+   443 is closed. Fix DNS or the firewall; Caddy retries by itself. Changes
+   nothing.
+4. Pulse sees each client's own address. From one machine:
+   `for i in 1 2 3 4 5 6; do curl --silent --output /dev/null --write-out '%{http_code} ' -H 'Content-Type: application/json' -d "{\"email\":\"check$i@example.com\",\"password\":\"not-the-password\"}" https://pulse.example.com/login; done; echo`
+   prints `401 401 401 401 401 429`: six failed logins, the sixth over the limit of
+   5 a minute for one address. Then, within the same minute, the same command from
+   a second machine with another public address prints `401` first. A `429` there
+   means both machines reach Pulse as one address (an IPv6 path, rootless Docker,
+   a daemon with `"iptables": false`, or a load balancer in front): every client
+   then shares one limit. No account is touched
+   (the emails exist nowhere); the first machine waits a minute to log in again.
+
+With `PULSE_PROXY_TLS=internal`, curl does not trust Caddy's own authority: add
+`--insecure` to step 2 on a staging host, or trust its root, which
+`docker compose -f compose.yaml -f compose.release.yaml cp proxy:/data/caddy/pki/authorities/local/root.crt caddy-root.crt`
+copies out of the container (then `--cacert caddy-root.crt`).
+
+## Running one
+
+A release migrates first and changes the code after: the version that runs keeps
+serving and checking while the new version's `migrate_all` moves every schema, and
+only then are `api`, `worker`, `beat` and `backup` replaced. Every release's migrations work
+with the version before it ([ADR 0041](adr/0041-releases-that-stay-compatible.md));
+CI's `compat` job runs the previous release on the new schema to prove it. A
+release whose migration cannot work that way says so in its preflight, and runs as
+_A planned stop_, below.
+
+Install releases in turn, none skipped, planned stops included: CI proves each
+release against the one before it only, so going from v0.2.0 straight to v0.4.0
+would run v0.4.0's migrations under v0.2.0, untested. `migrate_all` (so `make
+preflight` and `make up`) refuses it before changing anything, when a schema's
+newest release (`public`, the template, an organization) is older than the one
+this release was proven against:
+`A schema of this database holds release 0.2.0's migrations at most, and 0.4.0 was proven against 0.3.0 only: install 0.3.0 first, or run it again if it stopped partway`.
+So a v0.3.0 whose `migrate_all` stopped partway is finished by running v0.3.0
+again, not by going on to v0.4.0.
+A release withdrawn after a rollback (_Rolling back_) is not one to install: the
+release after it is proven against the one that runs.
+
+`compose.release.yaml` replaces the `build:` of `api`, `worker`, `beat` and `backup`
+with the published images, `ghcr.io/wbaghdadi20/pulse:<tag>` and
+`ghcr.io/wbaghdadi20/pulse-backup:<tag>`: nothing of Pulse's is built on the host,
+and `--build` builds nothing. `PULSE_REGISTRY` in `.env` names another registry
+for both (`registry.example.com/pulse-team`, without a trailing `/`), once the
+images move there. `catcher`, `flaky` and `mailpit` are test tools in the `demo`
+profile, which a production `.env` does not have: they are neither built nor
+started.
+The checkout gives the Compose files and the `Makefile`, so it is the tag
+`PULSE_VERSION` names (`git checkout v0.3.0`), or newer. A host on v0.2.0 keeps
+the v0.2.0 checkout: from a newer one, `backup` pulls `pulse-backup:v0.2.0`, which
+was never published, and the pull fails.
+`PULSE_VERSION` lives in `.env`, so every make target, from any shell (a new login,
+`sudo`), runs the same release (README, _Shortcuts_). A `PULSE_VERSION` exported in
+the shell wins over `.env`: `unset PULSE_VERSION PULSE_BACKUP_VERSION` before these
+steps if you ever exported them. `sed -i` below edits `.env` in place and keeps its
+mode. Type each step in the checkout's directory, on the host.
+
+A production host's `.env` starts from the production template
+(`cp .env.production.example .env`, then every blank value filled in, and
+`PULSE_VERSION` set to the tag), and Pulse is reached through a TLS proxy (README, _Behind
+a TLS proxy_). Always name the files with `-f`, as below, or use `make` with
+`PULSE_VERSION` set: a bare `docker compose up` merges `compose.override.yaml`, the
+development build under `runserver`.
+
+1. `git fetch --tags origin`, then `git checkout v0.3.0`: the release's Compose
+   files and `Makefile` (`v0.3.0` stands for the version to run). Undo:
+   `git checkout <the version that runs>`.
+2. `sed -i 's/^PULSE_VERSION=.*/PULSE_VERSION=v0.3.0/' .env`: the version to run, in `.env`. Every
+   `make` target then uses `compose.release.yaml` and that image. After a rollback
+   to v0.2.0, also `sed -i '/^PULSE_BACKUP_VERSION=/d' .env`, so `backup` follows
+   the release again. Undo: the same lines with the version that runs (and
+   `echo 'PULSE_BACKUP_VERSION=<its value>' >> .env` if you removed it).
+3. `make deploy-check`: `.env`'s mode, then Django's deployment checklist, in a one-off container of
+   the new image (`--no-deps`, so nothing else starts). It prints
+   `System check identified no issues (2 silenced).` when `.env` is fit for
+   production. Nothing to undo.
+4. `make preflight`: in a one-off container of the new image (`run --rm`), while
+   the running version stays up, `migrate_all --preflight` reads every
+   organization and changes nothing. It prints
+   `Nothing to refuse in <n> organizations.`; or it lists each monitor a
+   migration of the new version would refuse and ends with an error (stop there:
+   README's _Troubleshooting_ says what to do with each monitor); or it ends with
+   `this version needs a planned stop` and the migrations that need it (stop
+   there: _A planned stop_). Nothing to undo.
+5. `make up`: `migrate_all` in a one-off container of the new image migrates
+   `public`, the template and every organization while the running version serves
+   them, then `up -d --build --wait` replaces `api`, `worker`, `beat` and `backup`
+   with the new images, one by one, and waits for each to be healthy. Undo: _Rolling back_.
+6. `make deployed`: for `api`, `worker`, `beat` and `backup`, the image each runs
+   and its digest in the registry
+   (`api: ghcr.io/wbaghdadi20/pulse:v0.3.0 ghcr.io/wbaghdadi20/pulse@sha256:…`).
+   Each digest must be the one the release notes list under _Images_ for that
+   image. A different one means the tag in the registry no longer names the
+   images CI tested: roll back (_Rolling back_) and tell whoever cuts releases.
+   It changes nothing. Nothing to undo.
+7. `make releases`: every schema should be `ready` at the new version; it ends
+   with an error naming how many are not. Nothing to undo.
+
+`migrate_all` runs the preflight's checks again before it moves any schema, so a
+skipped preflight changes nothing either: `make up` stops at the same list. A
+`migrate_all` that stops halfway (a lock it waited more than 5 s for, an error)
+prints which schema failed, logs it at ERROR (`schema not migrated`, with the
+organization's slug and public id, or the schema for `public` and the template), and `make up` stops before replacing anything: the running version keeps
+serving the schemas migrated so far, which it supports. That schema stays
+`migrating` in `make releases`. Fix the cause and run `make up` again: it applies
+what is left. One `migrate_all` runs at a time from the template on: a second one
+started meanwhile stops before the template with
+`Another migrate_all is running on this database`.
+
+If every run says so but none is running (its host or container went away without
+closing its connection, and Postgres keeps the lock until TCP gives up on it), end
+the session that holds the lock. Type each step on the host, in the checkout the
+stack runs from; steps 2 and 3 at the psql prompt step 1 opens:
+
+1. `make psql` opens psql on Pulse's database in the `postgres` container. Undo:
+   `\q`.
+2. `SELECT l.pid, a.datname, l.granted, a.client_addr, a.application_name, now() - a.backend_start AS connected_for FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND l.classid = 0 AND l.objid = 7011986 AND l.objsubid = 1 AND l.granted;`
+   lists the session holding the run lock in this database only: `7011986` is
+   `MIGRATE_ALL_LOCK` in `orgs/management/commands/migrate_all.py`, held as one key
+   (`classid = 0`, `objsubid = 1`), and `granted` leaves out a run waiting for it.
+   It shows the process id, the database, the client's address and name, and how
+   long the session has been connected; a run connects it just before taking the
+   lock, so that is about how long the lock has been held. Check that no
+   `migrate_all` from that address is still running. Changes nothing.
+3. `SELECT pg_terminate_backend(pid) FROM pg_locks WHERE pid = <pid> AND locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND classid = 0 AND objid = 7011986 AND objsubid = 1 AND granted;`
+   with `<pid>` the number step 2 printed: it ends that session only, and only if
+   it still holds the run lock here; it prints `t`. No row means that session no
+   longer holds it: run step 2 again. No undo: the session belonged to a run that
+   had already stopped (a run whose session is ended stops before marking anything
+   more `ready`). Then `\q`, and `make up` again.
+
+Signups go on during a release. A new organization is a copy of the template, and
+Pulse copies one that its own release, or the release after it, finished
+migrating. While the template is being migrated, after a run that stopped in it,
+or when it is more than one release ahead, signups answer 503 and the api logs
+`organization not created` with the reason, until `migrate_all` finishes it
+([ADR 0041](adr/0041-releases-that-stay-compatible.md)).
+
+If `make up` fails after migrating because `api`, `worker` or `beat` exited, a
+setting in `.env` is probably out of its bounds: read the message with
+`docker compose -f compose.yaml -f compose.release.yaml logs {api|worker|beat}`
+(one of the three), fix `.env`, and run `make up` again (README, _Troubleshooting_); or
+roll back.
+
+A database's first version with organizations, a new one included, takes other
+steps: _First install, or upgrading from v0.1.0_, below.
+
+The first release with `pulse-backup` (v0.3.0) on a host that built `backup` from
+the checkout: `make up` pulls `pulse-backup` and recreates `backup` from it. The
+volume `backups`, with every dump, is kept.
+
+A new package on ghcr.io is private, even when the repository is public. Until
+its visibility is changed (each package's page on GitHub, `pulse` and
+`pulse-backup`, _Package settings_, _Change visibility_), pulling needs
+`docker login ghcr.io` with a token that has the `read:packages` scope and no
+other: never the token that publishes. Docker keeps the login in the deploy
+account's `~/.docker/config.json`.
+
+## A planned stop
+
+A migration that cannot work with the version before it (a table rewritten, a
+column dropped in one release) is listed in `PLANNED_STOPS`
+(`orgs/management/commands/migrate_all.py`) with its reason, and its release
+notes say so. Its preflight ends with
+`migrate_all would migrate nothing: this version needs a planned stop` and one
+line per migration. Announce the stop to clients first: for its length, no check
+runs, and the API and the status pages do not answer.
+
+1. `git fetch --tags origin`, then `git checkout v0.3.0`, then
+   `sed -i 's/^PULSE_VERSION=.*/PULSE_VERSION=v0.3.0/' .env`: the version to run, as in _Running one_,
+   steps 1 and 2. Undo: `git checkout <the version that runs>`, then the `sed` line
+   with that version.
+2. `make preflight`: lists the migrations that need the stop, with their reasons,
+   and changes nothing. Nothing to undo.
+3. `make down`: stops every container; the data stays. Undo, before the next step:
+   `git checkout <the version that ran>`, the `sed` line with that version, then
+   `make up`.
+4. `make up`: `migrate_all` checks that no other client is connected to the
+   database (it names any it finds, and changes nothing), prints
+   `Planned stop: <migration>: <reason>` for each, migrates, and the new version
+   starts. Undo: that migration's own steps in its release's notes, or a restore
+   from before (docs/RESTORE.md).
+
+`migrate_all` sees only processes that hold a connection at that moment: a process
+between two requests holds none. `make down` is what stops them; the check only
+backs it up.
+
+## Rolling back
+
+The version before runs on the newer schema, so going back is running it again.
+
+1. `sed -i 's/^PULSE_VERSION=.*/PULSE_VERSION=<the previous release>/' .env`: its
+   `migrate_all` finds nothing to apply (Django ignores the newer migrations it
+   does not know). The checkout stays the newer release's. Undo: the same line
+   with the newer release. Back to v0.2.0, which published no `pulse-backup`, also
+   `echo 'PULSE_BACKUP_VERSION=<the newer release>' >> .env`: the backup image to
+   run is the one of the release that migrated the database, and the newer
+   release's migrations stay. Undo: `sed -i '/^PULSE_BACKUP_VERSION=/d' .env`.
+2. `make up`: replaces `api`, `worker`, `beat` and `backup` with the previous
+   images. Data
+   the newer version wrote stays, and the previous version reads what it knows of
+   it. Signups keep working: a template a newer release migrated is cloned with
+   its records ([ADR 0026](adr/0026-schema-per-tenant.md), amended
+   2026-12-10). Undo: `sed -i 's/^PULSE_VERSION=.*/PULSE_VERSION=<the newer release>/' .env`, then
+   `make up`.
+3. `make releases`: every schema `ready` at the previous release, each line ending
+   `newest <the newer release>`, since the newer migrations stay. Nothing to undo.
+4. Withdraw the newer release, on a branch of `main`, so CI compares the next
+   release with the one that runs (`.github/compat_baseline.py`):
+
+   ```bash
+   git switch --create chore/withdraw-v0.3.0 origin/main
+   echo "v0.3.0  # rolled back on 2027-01-12: checks stopped in acme" >> .github/withdrawn_releases.txt
+   git commit --message "chore: withdraw v0.3.0" .github/withdrawn_releases.txt
+   git push --set-upstream origin chore/withdraw-v0.3.0
+   ```
+
+   (`v0.3.0` stands for the newer release, after `#` the date and why.) Open a pull
+   request from it; once merged, every pull request is compared with the release
+   before. Undo: a pull request that removes the line.
+
+One release back at a time, newest first: a release's schema is promised to work
+with the release before it, not older ones. A second rollback in a row leaves the
+template holding migrations the older code was never proven against: signups
+answer 503 (`make releases` shows which release is newest). Past one release, restore a dump from
+before (docs/RESTORE.md). A version with organizations cannot go back to v0.1.0:
+its monitors are in `public`.
+
+## First install, or upgrading from v0.1.0
+
+A database's first migration to a version with organizations differs from
+_Running one_:
+
+- That migration includes `orgs.0006`, which refuses while any other process is
+  connected to the database, even an empty one. So it runs with everything
+  stopped, in a one-off container.
+- v0.1.0 keeps its monitors and accounts in `public`, and nothing moves them into
+  an organization. `migrate_all` refuses such a database and changes nothing:
+  `This database is from before organizations (public.monitors exists)`. Keep
+  v0.1.0 on it, or recreate it, which deletes its data: every person signs up
+  again, with their organization.
+
+```bash
+export PULSE_VERSION=v0.2.0
+docker compose -f compose.yaml -f compose.release.yaml pull api worker beat backup
+docker compose -f compose.yaml -f compose.release.yaml down
+docker compose -f compose.yaml -f compose.release.yaml run --rm api python manage.py migrate_all
+docker compose -f compose.yaml -f compose.release.yaml up -d --build --wait
+```
+
+`v0.2.0` stands for the version being installed. The backup image must be the
+one of the release that migrated the database: v0.2.0 published none, so a first
+install of v0.2.0 is typed in a checkout of the tag v0.2.0 (`git checkout v0.2.0`),
+whose `compose.release.yaml` builds `backup` from that checkout. A newer
+`pulse-backup` on a database only v0.2.0 migrated fails the restore of one
+organization (it records the restore in `public.operator_events`, a table v0.2.0
+does not have). On a v0.1.0 database, recreate it
+by running `down -v` instead of `down` in the third line; that deletes its data.
+`down` alone keeps the data: undo it, before `migrate_all` has run, with
+`PULSE_VERSION` set back to the version that ran and the `up -d --build --wait` line. A
+`migrate_all` that stops prints which schema failed; fix the cause and run it again.
+
+After the upgrade, every person logs in once more: tokens from before sessions
+have no `sid` and answer 401. A `.env` copied from an older `.env.example` sets
+`PULSE_JWT_TTL_SECONDS=3600`; set it to `900`, or delete the line, for access
+tokens of 15 minutes.
+
+Upgrading to v0.2.0 from a host set up before the production defaults
+([ADR 0042](adr/0042-production-defaults-on-one-compose-host.md)):
+
+- `.env` needs `PULSE_WEBHOOK_URL`, your alert receiver: without it nothing starts.
+  Compare `.env` with `.env.production.example` for the other new lines
+  (`PULSE_HTTPS`, `PULSE_HSTS_SECONDS`).
+- Redis moves to the named volume `redisdata`. The first `up` starts it empty: the
+  alerts queued or retrying at that moment stay `pending`. Upgrade with no incident
+  open, or look at pending alerts afterwards.
+- The api answers on `127.0.0.1:8100` only. Anything that reached it from another
+  machine goes through the TLS proxy now (README, _Behind a TLS proxy_).
+- `catcher` and `flaky` from before keep running, outside the `demo` profile. Remove
+  them once, on the host, in the repository's root folder:
+
+  ```bash
+  docker compose -f compose.yaml -f compose.release.yaml --profile demo rm --stop --force catcher flaky
+  ```
+
+  `--profile demo` lets Compose see the two services, `rm --stop --force` stops and
+  removes their containers without asking. Nothing else is touched. Undo: none
+  needed; a production host does not run them.
+
+## To do at handover
+
+Run once on acksession's staging host, by whoever will run production, following
+this file alone, with each step timed:
+
+1. _First deployment_ of a release A.
+2. _Running one_: the upgrade to the next release B, which carries at least one
+   migration.
+3. _Rolling back_ to A.
+
+Write the host, the date, the two releases and the times in _Tried on_. Until it
+is done, nobody has deployed Pulse from this file on a fresh machine: that is a
+known limit (ADR 0053).
+
+## Tried on
+
+| Date | Where | What | Times |
+|---|---|---|---|
+| 2026-12-14 | The developer's machine, Compose 5.6.1, a Compose project of its own, images built from the branch under the overlay's names, ports moved | _The proxy check_ steps 1 to 3 with `PULSE_PROXY_TLS=internal`, and step 4's first machine (the second machine not tried); `deploy-check`'s mode refusal; memory limits, worker concurrency and networks; the proxy reaching only `api`; the stack migrated and started from the overlay, healthy; the `sed` and `echo` edits of `.env` on a copy (mode kept); `git clone --branch` on a tag | not timed |
