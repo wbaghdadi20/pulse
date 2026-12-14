@@ -9,7 +9,14 @@ from django.apps import apps
 from django.conf import settings
 from django.db import models
 
-from accounts.models import AccountEvent, RecoveryProof, RefreshToken, Session, User
+from accounts.models import (
+    AccountEvent,
+    PasswordReset,
+    RecoveryProof,
+    RefreshToken,
+    Session,
+    User,
+)
 from core.models import OutgoingMail
 from orgs.models import Invite, Membership, OperatorEvent, Organization
 
@@ -31,8 +38,9 @@ NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
     },
 }
 
-# A restored account comes back logged out and without its account events or recovery
-# proofs, so that no refresh token or proof from before the dump works again. A restored organization comes
+# A restored account comes back logged out and without its account events, recovery
+# proofs or password-reset links, so that no refresh token, proof or link from before
+# the dump works again. A restored organization comes
 # back without its invites, so that no invite used or revoked since the dump works
 # again (docs/adr/0029, amended for invites). Its outgoing mail records stay where
 # they are: they say what the installation sent, kept 30 days (docs/adr/0045).
@@ -43,6 +51,7 @@ LEFT_OUT: set[type[models.Model]] = {
     RefreshToken,
     AccountEvent,
     RecoveryProof,
+    PasswordReset,
     Invite,
     OutgoingMail,
 }
