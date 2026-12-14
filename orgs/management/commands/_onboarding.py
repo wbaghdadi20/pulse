@@ -35,10 +35,12 @@ def refusals() -> Iterator[None]:
 
 
 def write_invitation(write: Callable[[str], Any], new: NewInvite) -> None:
-    """The token alone on the last line: scripts read it there (docs/adr/0049)."""
+    """The token alone on the last line: scripts read it there (docs/adr/0049).
+    When Pulse sends mail, the owner gets it by mail and no line holds it."""
     until = new.invite.expires_at.astimezone(UTC)
-    write(
-        f"Owner invitation for {new.invite.email}, valid until "
-        f"{until:%Y-%m-%d %H:%M} UTC, shown once:"
-    )
+    valid = f"Owner invitation for {new.invite.email}, valid until {until:%Y-%m-%d %H:%M} UTC"
+    if new.token is None:
+        write(f"{valid}, sent by mail.")
+        return
+    write(f"{valid}, shown once:")
     write(new.token)

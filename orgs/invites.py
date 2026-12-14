@@ -1,6 +1,7 @@
-"""Invites: a one-time token for one email and a role, shown once to the inviter, who
-hands it over. Only its sha256 is kept. Why no email and no temporary password:
-docs/adr/0040. No HTTP in here."""
+"""Invites: a one-time token for one email and a role. When Pulse sends mail, the
+token goes by mail to that address only, made by the mail task (docs/adr/0050);
+otherwise it is shown once to the inviter, who hands it over (docs/adr/0040). Only
+its sha256 is kept. No HTTP in here."""
 
 import hashlib
 import secrets
@@ -8,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from django.db import IntegrityError, connection, transaction
-from django.db.models import QuerySet
+from django.db.models import F, QuerySet
 from django.utils import timezone
 
 from accounts.errors import ReauthRequired
@@ -17,6 +18,7 @@ from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
 from core.db import violated_constraint
+from core.mail import mail_on
 
 from . import members, policy
 from .errors import (
@@ -28,7 +30,7 @@ from .errors import (
 )
 from .models import INVITE_ROLES, Invite, InviteMailStatus, Membership, Organization
 from .policy import Action
-from .tenancy import in_schema
+from .tenancy import in_schema, on_commit
 
 INVITE_TTL = timedelta(days=7)
 
@@ -50,10 +52,11 @@ def token_hash(token: str) -> str:
 
 @dataclass(frozen=True)
 class NewInvite:
-    """A new invite and its token, which exists nowhere else: shown once."""
+    """A new invite and, when Pulse sends no mail, its token, which exists nowhere
+    else: shown once. None when the token goes by mail."""
 
     invite: Invite
-    token: str = field(repr=False)
+    token: str | None = field(repr=False)
 
 
 def create_invite(
@@ -72,7 +75,7 @@ def create_invite(
         raise OwnerRoleFixed
     now = now or timezone.now()
     email = User.objects.normalize_email(email)
-    token = new_token()
+    token = None if mail_on() else new_token()
     with transaction.atomic():
         org = members.lock_organization(caller.organization_id)
         actor = members.require_again(caller, INVITE_ACTION[role])
@@ -84,7 +87,7 @@ def create_invite(
             organization=org,
             email=email,
             role=role,
-            token_hash=token_hash(token),
+            token_hash=None if token is None else token_hash(token),
             created_by_id=actor.user_id,
             created_at=now,
             expires_at=now + INVITE_TTL,
@@ -98,6 +101,8 @@ def create_invite(
                 after={"email": email, "role": role, "expires_at": invite.expires_at},
                 subject=email,
             )
+        if token is None:
+            queue_mail(invite)
     members.log_change(
         "invite_created", actor.user_id, f"invite {invite.pk} as {role}", org
     )
@@ -109,26 +114,51 @@ def create_owner_invite(
 ) -> NewInvite:
     """The invitation of the organization's first owner, made by no one: the
     operator's (docs/adr/0049). In the caller's transaction, which locked the
-    organization or just created it, and records the change."""
+    organization or just created it, and records the change. Mailed when Pulse
+    sends mail, as any invite."""
     assert connection.in_atomic_block, "the caller's transaction records it"
     now = now or timezone.now()
-    token = new_token()
+    token = None if mail_on() else new_token()
     try:
         with transaction.atomic():
             invite = Invite.objects.create(
                 organization=org,
                 email=User.objects.normalize_email(email),
                 role=Membership.Role.OWNER,
-                token_hash=token_hash(token),
+                token_hash=None if token is None else token_hash(token),
                 created_by=None,
                 created_at=now,
                 expires_at=now + INVITE_TTL,
+                mail_status=InviteMailStatus.NOT_SENT,
             )
     except IntegrityError as exc:
         if violated_constraint(exc) == "uq_invite_one_pending_owner":
             raise OwnerInvitePending(org.slug) from exc
         raise
+    if token is None:
+        queue_mail(invite)
     return NewInvite(invite, token)
+
+
+def queue_mail(invite: Invite) -> int:
+    """In the caller's transaction, under the organization's lock: the invite's next
+    mail round, with no token until its task makes one, so an earlier token stops
+    working at once. The task is queued from inside the organization once the
+    transaction commits. Its round."""
+    assert connection.in_atomic_block, "queued with the change that asks for it"
+    Invite.objects.filter(pk=invite.pk).update(
+        token_hash=None,
+        mail_round=F("mail_round") + 1,
+        mail_status=InviteMailStatus.QUEUED,
+    )
+    invite.refresh_from_db(fields=["token_hash", "mail_round", "mail_status"])
+    round = invite.mail_round
+    # Not at the top: orgs.tasks imports invite_mail, which imports this module.
+    from .tasks import send_invite_mail
+
+    with in_schema(invite.organization.schema_name):
+        on_commit(lambda: send_invite_mail.delay(invite.pk, round))
+    return round
 
 
 def pending_invites(org: Organization, now: datetime | None = None) -> QuerySet[Invite]:

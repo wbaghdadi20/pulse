@@ -27,7 +27,7 @@ from orgs import onboarding
 from orgs.models import Membership, Organization
 from orgs.operator_log import OperatorAction
 from tests.accounts.test_signup_organization import SIGNUP
-from tests.conftest import MONITOR_PAYLOAD, TenantClient, membership_of
+from tests.conftest import MONITOR_PAYLOAD, TenantClient, handed, membership_of
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
 
@@ -229,14 +229,14 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
         "Umbrella", "umbrella", "ivy@example.com", **OPS
     )
     resent = onboarding.reissue_owner_invite("umbrella", **OPS)
-    run.seen |= {umbrella.invite.token, resent.token}
+    run.seen |= {handed(umbrella.invite), handed(resent)}
     accounts.signup_by_invite(
-        "ivy@example.com", PASSWORDS["ivy@example.com"], resent.token
+        "ivy@example.com", PASSWORDS["ivy@example.com"], handed(resent)
     )
     hooli = onboarding.create_with_owner_invite(
         "Hooli", "hooli", "jo@example.com", **OPS
     )
-    run.seen.add(hooli.invite.token)
+    run.seen.add(handed(hooli.invite))
     onboarding.drop_unclaimed("hooli", confirm=True, **OPS)
 
     org = Organization.objects.get(slug=SLUG)

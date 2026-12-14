@@ -9,8 +9,9 @@ from orgs.management.commands._onboarding import refusals, who, write_invitation
 
 class Command(BaseCommand):
     help = (
-        "Create an organization with no member, and print its owner's invitation "
-        "token, shown once: hand it to the owner, who signs up or accepts with it."
+        "Create an organization with no member, and its owner's invitation: mailed "
+        "to the owner when Pulse sends mail, otherwise its token printed, shown "
+        "once: hand it to the owner, who signs up or accepts with it."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:

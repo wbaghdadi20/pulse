@@ -14,7 +14,7 @@ from accounts.models import User
 from orgs import invites, members
 from orgs.errors import InvalidInvite, NotTransferable, RoleNotAllowed
 from orgs.models import Invite, Membership, Organization
-from tests.conftest import owner_problems
+from tests.conftest import handed, owner_problems
 from tests.teams.test_team_delete_race import while_the_first_holds
 
 EMAILS = [
@@ -123,7 +123,7 @@ def test_an_admin_invite_accepted_during_the_transfer_is_not_valid(at_once):
 
     def accept() -> str:
         try:
-            invites.accept_invite(invitee, made.token)
+            invites.accept_invite(invitee, handed(made))
         except InvalidInvite:
             return "not valid"
         return "joined"

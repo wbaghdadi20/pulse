@@ -2,12 +2,9 @@ from typing import Any
 
 from celery import Task, shared_task
 
-from . import password_reset, recovery, services
+from core.mail import MAIL_SOFT_TIME_LIMIT_S, MAIL_TIME_LIMIT_S
 
-# A whole attempt, the relay's slowness included: smtplib's timeout bounds each read
-# only (docs/adr/0045, D8).
-MAIL_SOFT_TIME_LIMIT_S = 50
-MAIL_TIME_LIMIT_S = 60
+from . import password_reset, recovery, services
 
 
 @shared_task

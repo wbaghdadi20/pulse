@@ -31,6 +31,7 @@ from orgs.operator_log import OperatorAction
 from tests.conftest import (
     TenantClient,
     client_for,
+    handed,
     membership_of,
     owner_problems,
     schemas_without_a_row,
@@ -107,7 +108,7 @@ def test_it_has_no_member_and_one_pending_owner_invitation_for_seven_days(db):
     assert (invite.used_at, invite.revoked_at) == (None, None)
     assert invite.expires_at - invite.created_at == timedelta(days=7)
     assert invite.created_at >= before
-    assert invite.token_hash == hashlib.sha256(made.invite.token.encode()).hexdigest()
+    assert invite.token_hash == hashlib.sha256(handed(made.invite).encode()).hexdigest()
     assert owner_problems() == []
 
 
@@ -158,11 +159,11 @@ def test_the_operator_log_names_the_operator_and_never_the_email_or_token(db, ca
     assert invite.token_hash is not None
     for event in (created, issued):
         assert OWNER not in str(event.changes)
-        assert made.invite.token not in str(event.changes)
+        assert handed(made.invite) not in str(event.changes)
         assert invite.token_hash not in str(event.changes)
     for record in caplog.records:
-        assert made.invite.token not in record.getMessage()
-        assert made.invite.token not in str(record.__dict__)
+        assert handed(made.invite) not in record.getMessage()
+        assert handed(made.invite) not in str(record.__dict__)
 
 
 def test_an_email_with_capitals_is_kept_as_its_account_would_be(db):
@@ -245,7 +246,7 @@ def test_a_failure_after_the_clone_takes_the_schema_back(monkeypatch):
 def test_signing_up_with_the_owner_invitation_makes_the_only_owner(db):
     made = create()
 
-    response = sign_up(made.invite.token)
+    response = sign_up(handed(made.invite))
 
     assert response.status_code == 201
     assert response.json()["organization"]["role"] == "owner"
@@ -263,7 +264,7 @@ def test_someone_with_an_account_accepts_it_and_keeps_their_organization(globex)
     made = create()
 
     response = client_for(carol, "globex").post(
-        "/invites/accept", {"token": made.invite.token}, format="json"
+        "/invites/accept", {"token": handed(made.invite)}, format="json"
     )
 
     assert response.status_code == 201, response.json()
@@ -275,9 +276,9 @@ def test_someone_with_an_account_accepts_it_and_keeps_their_organization(globex)
 
 def test_the_token_works_once(db):
     made = create()
-    assert sign_up(made.invite.token).status_code == 201
+    assert sign_up(handed(made.invite)).status_code == 201
 
-    again = sign_up(made.invite.token, "other@globex.test")
+    again = sign_up(handed(made.invite), "other@globex.test")
 
     assert again.status_code == 400
     assert again.json() == {"invite_token": ["This invite is not valid."]}
@@ -324,8 +325,8 @@ def test_resending_ends_the_old_token_and_the_new_one_works(db):
     old = Invite.objects.get(pk=made.invite.invite.pk)
     assert old.revoked_at is not None
     assert (new.invite.email, new.invite.role) == (OWNER, "owner")
-    assert sign_up(made.invite.token).status_code == 400
-    assert sign_up(new.token).status_code == 201
+    assert sign_up(handed(made.invite)).status_code == 400
+    assert sign_up(handed(new)).status_code == 201
     issued = events_of("initech")[-1]
     assert (issued.action, issued.actor, issued.ran_by) == (
         OperatorAction.OWNER_INVITE_ISSUED,
@@ -354,7 +355,7 @@ def test_resending_works_after_the_invitation_expired(db):
 
 def test_resending_is_refused_once_claimed(db):
     made = create()
-    sign_up(made.invite.token)
+    sign_up(handed(made.invite))
 
     with pytest.raises(OrganizationClaimed):
         onboarding.reissue_owner_invite("initech", **OPERATOR)
@@ -440,7 +441,7 @@ def test_dropping_writes_one_log_line_without_the_token(db, caplog):
     ]
     assert line.getMessage() == "organization_dropped: initech, nobody had joined"
     assert line.__dict__["organization_id"] == str(made.organization.public_id)
-    assert made.invite.token not in str(line.__dict__)
+    assert handed(made.invite) not in str(line.__dict__)
 
 
 def test_the_slug_can_be_used_again_after_a_drop(db):
@@ -461,7 +462,7 @@ def test_an_unclaimed_organization_never_breaks_the_one_owner_rule(db):
 @pytest.mark.parametrize("confirm", [False, True])
 def test_dropping_is_refused_with_a_member(db, confirm):
     made = create()
-    sign_up(made.invite.token)
+    sign_up(handed(made.invite))
 
     with pytest.raises(OrganizationClaimed):
         onboarding.drop_unclaimed("initech", confirm=confirm, **OPERATOR)
@@ -471,7 +472,7 @@ def test_dropping_is_refused_with_a_member(db, confirm):
 
 def test_dropping_is_refused_with_a_member_whose_account_was_deleted(db):
     made = create()
-    sign_up(made.invite.token)
+    sign_up(handed(made.invite))
     User.objects.filter(email=OWNER).delete()
 
     with pytest.raises(OrganizationClaimed):
@@ -499,9 +500,9 @@ def test_a_token_of_a_dropped_organization_is_one_more_bad_token(db):
     made = create()
     onboarding.drop_unclaimed("initech", confirm=True, **OPERATOR)
 
-    response = sign_up(made.invite.token)
+    response = sign_up(handed(made.invite))
 
     assert response.status_code == 400
     assert response.json() == {"invite_token": ["This invite is not valid."]}
     with pytest.raises(InvalidInvite), transaction.atomic():
-        invites.claim(made.invite.token, OWNER, "token", timezone.now())
+        invites.claim(handed(made.invite), OWNER, "token", timezone.now())

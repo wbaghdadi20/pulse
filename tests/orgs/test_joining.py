@@ -13,7 +13,13 @@ from orgs import invites
 from orgs.errors import InvalidInvite
 from orgs.models import Invite, Membership, Organization
 from teams.models import TeamMember
-from tests.conftest import TenantClient, client_for, membership_of, owner_problems
+from tests.conftest import (
+    TenantClient,
+    client_for,
+    handed,
+    membership_of,
+    owner_problems,
+)
 from tests.orgs.conftest import PASSWORD
 
 pytestmark = pytest.mark.django_db
@@ -48,7 +54,7 @@ def erin(globex) -> User:
 
 @pytest.mark.parametrize("role", [MEMBER, ADMIN])
 def test_dan_signs_up_with_the_token_and_joins_with_its_role(alice, acme, role):
-    token = made(alice, "dan@example.com", role).token
+    token = handed(made(alice, "dan@example.com", role))
     organizations = Organization.objects.count()
 
     response = sign_up(token)
@@ -79,7 +85,7 @@ def test_dan_signs_up_with_the_token_and_joins_with_its_role(alice, acme, role):
 
 
 def test_dan_then_logs_in_with_his_own_password_and_reads_acme(alice, acme):
-    sign_up(made(alice, "dan@example.com").token, email="Dan@Example.com")
+    sign_up(handed(made(alice, "dan@example.com")), email="Dan@Example.com")
 
     login = TenantClient().post(
         "/login", {"email": "dan@example.com", "password": PASSWORD}, format="json"
@@ -101,7 +107,7 @@ def test_dan_then_logs_in_with_his_own_password_and_reads_acme(alice, acme):
 
 @pytest.mark.parametrize("field", ["organization_name", "slug"])
 def test_organization_fields_with_a_token_are_a_400_on_those_fields(alice, field):
-    token = made(alice, "dan@example.com").token
+    token = handed(made(alice, "dan@example.com"))
 
     response = sign_up(token, **{field: "dans"})
 
@@ -113,14 +119,14 @@ def test_organization_fields_with_a_token_are_a_400_on_those_fields(alice, field
 
 def test_both_organization_fields_with_a_token_are_named_together(alice):
     response = sign_up(
-        made(alice, "dan@example.com").token, organization_name="Dans", slug="dans"
+        handed(made(alice, "dan@example.com")), organization_name="Dans", slug="dans"
     )
 
     assert set(response.json()) == {"organization_name", "slug"}
 
 
 def test_the_password_rules_of_sign_up_apply(alice):
-    token = made(alice, "dan@example.com").token
+    token = handed(made(alice, "dan@example.com"))
     body = {"email": "dan@example.com", "password": "12345678", "invite_token": token}
 
     response = TenantClient().post("/signup", body, format="json")
@@ -131,7 +137,7 @@ def test_the_password_rules_of_sign_up_apply(alice):
 
 
 def test_an_email_with_an_account_is_a_409_and_the_invite_stays_unused(alice, erin):
-    token = made(alice, "erin@example.com").token
+    token = handed(made(alice, "erin@example.com"))
 
     response = sign_up(token, email="erin@example.com")
 
@@ -155,7 +161,7 @@ def test_without_a_token_sign_up_still_needs_its_organization(anon):
 
 
 def test_erin_accepts_and_globex_is_untouched(alice, acme, erin, globex):
-    token = made(alice, "erin@example.com").token
+    token = handed(made(alice, "erin@example.com"))
     globex_before = list(Membership.objects.filter(user=erin).values())
 
     response = accept(erin, token)
@@ -188,13 +194,13 @@ def test_accepting_needs_a_token(alice):
 
 
 def test_the_email_matches_whatever_its_case(alice, erin):
-    token = made(alice, "ERIN@example.com").token
+    token = handed(made(alice, "ERIN@example.com"))
 
     assert accept(erin, token).status_code == 201
 
 
 def test_an_active_member_gets_409_and_the_invite_stays_pending(alice, carol):
-    token = made(alice, "erin@example.com").token
+    token = handed(made(alice, "erin@example.com"))
     Invite.objects.update(email="carol@example.com")  # made before Carol joined
 
     response = accept(carol.user, token)
@@ -210,8 +216,8 @@ def test_an_active_member_gets_409_and_the_invite_stays_pending(alice, carol):
 def test_of_two_invites_for_one_email_the_first_used_joins_and_the_other_is_a_409(
     alice, bob, erin
 ):
-    first = made(alice, "erin@example.com").token
-    second = made(bob, "erin@example.com").token
+    first = handed(made(alice, "erin@example.com"))
+    second = handed(made(bob, "erin@example.com"))
 
     assert accept(erin, second).status_code == 201
     assert accept(erin, first).status_code == 409
@@ -232,8 +238,8 @@ def every_kind_of_bad_token(alice: Membership) -> dict[str, str]:
     ]:
         new = made(alice, "erin@example.com")
         Invite.objects.filter(pk=new.invite.pk).update(**change)
-        kinds[kind] = new.token
-    kinds["for another email"] = made(alice, "someone@example.com").token
+        kinds[kind] = handed(new)
+    kinds["for another email"] = handed(made(alice, "someone@example.com"))
     kinds["blank"] = " "
     return kinds
 
@@ -270,14 +276,14 @@ def test_an_invite_works_until_its_seventh_day_ends(alice, erin):
     created = new.invite.created_at
 
     with pytest.raises(InvalidInvite):
-        invites.accept_invite(erin, new.token, now=created + timedelta(days=7))
+        invites.accept_invite(erin, handed(new), now=created + timedelta(days=7))
     assert invites.accept_invite(
-        erin, new.token, now=created + timedelta(days=7, seconds=-1)
+        erin, handed(new), now=created + timedelta(days=7, seconds=-1)
     )
 
 
 def test_a_token_works_once(alice, erin):
-    token = made(alice, "erin@example.com").token
+    token = handed(made(alice, "erin@example.com"))
     assert accept(erin, token).status_code == 201
     Membership.objects.filter(user=erin, organization__slug="acme").delete()
 
@@ -290,9 +296,9 @@ def test_a_token_from_another_organization_joins_that_one_only(globex):
     gina = membership_of(
         User.objects.create_user("gina@example.com"), globex, Membership.Role.OWNER
     )
-    token = invites.create_invite(
-        gina, "dan@example.com", MEMBER, recent_password=True
-    ).token
+    token = handed(
+        invites.create_invite(gina, "dan@example.com", MEMBER, recent_password=True)
+    )
 
     response = TenantClient("acme").post(
         "/signup",
@@ -309,11 +315,11 @@ def test_joining_logs_who_joined_where_and_never_the_token(
 ):
     caplog.set_level(logging.INFO)
     if by == "accept":
-        token = made(alice, "erin@example.com").token
+        token = handed(made(alice, "erin@example.com"))
         accept(erin, token)
         joiner = erin
     else:
-        token = made(alice, "dan@example.com").token
+        token = handed(made(alice, "dan@example.com"))
         sign_up(token)
         joiner = User.objects.get(email="dan@example.com")
 

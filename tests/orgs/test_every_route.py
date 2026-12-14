@@ -46,6 +46,7 @@ from tests.conftest import (
     create_destination,
     create_monitor,
     create_team,
+    handed,
     membership_of,
     postgres_schema,
     schema_of,
@@ -389,12 +390,14 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         Membership.Role.OWNER,
     )
     tokens = {
-        caller.name: invites.create_invite(
-            initech_owner,
-            f"{caller.name}@example.com",
-            Membership.Role.MEMBER,
-            recent_password=True,
-        ).token
+        caller.name: handed(
+            invites.create_invite(
+                initech_owner,
+                f"{caller.name}@example.com",
+                Membership.Role.MEMBER,
+                recent_password=True,
+            )
+        )
         for caller in callers
     }
     return Rows(

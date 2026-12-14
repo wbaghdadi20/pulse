@@ -20,6 +20,7 @@ from orgs import onboarding, operator_log, services
 from orgs.models import OperatorEvent, Organization
 from orgs.operator_log import OperatorAction
 from tests.accounts.test_signup_organization import SIGNUP
+from tests.conftest import handed
 
 pytestmark = pytest.mark.starts_in_public
 
@@ -291,4 +292,4 @@ def test_the_log_shows_an_owner_invitation_issued_and_an_organization_dropped(be
     assert f'"public_id":"{made.organization.public_id}"' in dropped
     for line in (created, issued, dropped):
         assert "carol" not in line
-        assert made.invite.token not in line
+        assert handed(made.invite) not in line

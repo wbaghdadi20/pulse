@@ -11,7 +11,7 @@ from orgs import invites, members
 from orgs.errors import InvalidInvite, OwnerRoleFixed, RoleNotAllowed
 from orgs.models import Invite, Membership
 from teams.models import TeamMember, TeamRole
-from tests.conftest import create_team, membership_of, owner_problems
+from tests.conftest import create_team, handed, membership_of, owner_problems
 from tests.orgs.conftest import logged_in
 
 pytestmark = pytest.mark.django_db
@@ -218,7 +218,7 @@ def test_demoting_an_admin_revokes_their_pending_invites_and_no_one_elses(alice,
     }
     dan = User.objects.create_user("dan@example.com")
     with pytest.raises(InvalidInvite):
-        invites.accept_invite(dan, theirs.token)
+        invites.accept_invite(dan, handed(theirs))
 
 
 def test_demoting_an_admin_here_keeps_their_invites_of_another_organization(

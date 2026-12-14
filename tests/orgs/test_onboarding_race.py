@@ -14,7 +14,7 @@ from accounts.models import User
 from orgs import onboarding
 from orgs.errors import InvalidInvite, OrganizationClaimed
 from orgs.models import Invite, Membership, OperatorEvent, Organization
-from tests.conftest import on_test_database
+from tests.conftest import handed, on_test_database
 from tests.orgs.test_invite_race import waits_for_a_lock
 
 SLUG = "race-onboarding"
@@ -53,7 +53,7 @@ def at_once(django_db_setup, django_db_blocker, settings) -> Iterator[str]:
         clean_up()
         try:
             made = onboarding.create_with_owner_invite("Race", SLUG, OWNER, **OPERATOR)
-            yield made.invite.token
+            yield handed(made.invite)
         finally:
             clean_up()
 

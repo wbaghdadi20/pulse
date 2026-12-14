@@ -213,3 +213,26 @@ def test_the_make_targets_take_their_values_typed_here_and_pass_the_operator():
         "drop-unclaimed-organization",
     ):
         assert "$(OPERATOR_ENV)" in recipe(target), target
+
+
+def test_with_mail_on_create_and_resend_say_the_invitation_was_mailed(
+    settings, published, django_capture_on_commit_callbacks
+):
+    """The owner gets the token by mail (docs/adr/0050): no line holds it."""
+    settings.PULSE_EMAIL_HOST = "smtp.relay.test"
+    settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
+    settings.PULSE_PUBLIC_URL = "https://pulse.example.com"
+
+    with django_capture_on_commit_callbacks(execute=True):
+        made = create()
+        resent = run("resend_owner_invite", "initech", "--operator", "Ops Dan")
+
+    invite = Invite.objects.get(organization__slug="initech", revoked_at=None)
+    until = invite.expires_at.strftime("%Y-%m-%d %H:%M")
+    mailed = f"Owner invitation for {OWNER}, valid until {until} UTC, sent by mail."
+    assert len(made) == 2
+    assert made[1].startswith(f"Owner invitation for {OWNER}, valid until ")
+    assert made[1].endswith(" UTC, sent by mail.")
+    assert resent == [mailed]
+    assert not any(TOKEN.match(line) for line in [*made, *resent])
+    assert [m.task for m in published] == ["orgs.tasks.send_invite_mail"] * 2
