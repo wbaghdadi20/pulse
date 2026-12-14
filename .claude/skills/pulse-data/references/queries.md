@@ -3,8 +3,9 @@
 `checks` (one row per check: 8,640 a day for a 10 s monitor) and `check_hours` (one per monitor and hour) are the
 large tables, in every organization's schema. Everything else is small.
 
-1. **One read function per resource** (`monitors.services._monitors(caller)`): `select_related` and the newest check as
-   one correlated subquery, so a list is one query (ADR 0012). Add what a serializer needs there, not in the
+1. **One read function per resource** (`monitors.services._monitors(caller)`): `select_related`, the newest check as
+   one correlated subquery and the open incidents' kinds as an `ArraySubquery` (on the partial unique index of open
+   incidents, for `state`, ADR 0047), so a list is one query (ADR 0012). Add what a serializer needs there, not in the
    serializer, and pin the count with `django_assert_num_queries`.
 2. **Services return lazy querysets**; the paginator adds `LIMIT`. Large or growing lists offer keyset pages
    (`core.pagination.AfterIdPagination`, ADR 0011).

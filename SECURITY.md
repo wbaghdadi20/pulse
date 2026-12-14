@@ -183,7 +183,12 @@ monitor, and a change outside the caller's roles is a 403.
 
 The public status page is the deliberate exception: it shows the monitors of every
 member of the organization, but only those with `is_public` set (default off), and nothing about the
-others is read. `tests/monitors/test_status_page.py`.
+others is read. `tests/monitors/test_status_page.py`. For each one it shows its name,
+`state`, `stale`, uptime, p95 and its latest incidents, and, while the monitor is
+`unknown` or `stale`, `not_checked_since`: when Pulse last had a result for it. That
+tells the public when Pulse itself stopped checking a public monitor, on purpose
+(the truthful status, [ADR 0047](docs/adr/0047-truthful-status.md)); nothing about
+a private monitor, its state included, is read for the page.
 
 **Since organizations (the Tenancy task).** The same attack across organizations finds
 nothing to read: each organization's monitors are in its own Postgres schema, and

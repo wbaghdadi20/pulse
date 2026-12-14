@@ -154,9 +154,9 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
     curl -s localhost:8100/t/my-team/status | python3 -m json.tool
     ```
 
-    `shop` is listed with `"state": "up"`. `uptime_percent` is `null` until the
-    first check has run, and the page is cached for 15 seconds, so give it half
-    a minute. In a browser, http://localhost:8100/t/my-team/status/live shows the same
+    `shop` is listed with `"state": "unknown"` until its first check has run, then
+    `"up"`; `uptime_percent` is `null` until then too. The page is cached for 15
+    seconds, so give it half a minute. In a browser, http://localhost:8100/t/my-team/status/live shows the same
     page and updates by itself.
 
 11. Optional: watch it notice an outage. Stop `shop`, and about 30 seconds later
@@ -261,7 +261,7 @@ the released images, and leave `shop` alone.
 | `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query over raw checks (`monitors/uptime.py`) in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. Over 7 days it is the whole uptime query; over 30 and 90, once the hourly roll-up has reached into the window, the API reads the hourly sums and runs this query only on the checks since (_Data retention_). On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
-| `make status` | Prints the state (`up`, `degraded`, `maintenance` or `down`) and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
+| `make status` | Prints the state (`up`, `degraded`, `maintenance`, `down` or `unknown`) and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
 | `make rollup` | Queues the hourly roll-up of checks now (_Data retention_) |
 | `make backup` | One dump of the whole database now, into the `backups` volume (_Backups_) |
 | `make backups` | Lists the dumps, oldest first, with their time and size |
@@ -1896,7 +1896,7 @@ again: no rows either, and one check where there had been six.
 
 `GET /t/<slug>/status` is public: no login. For each of the organization's monitors
 with `is_public` set, whatever its team or contact, it returns `state`,
-`uptime_percent` (checks run during maintenance left out), `maintenance_percent`
+`stale`, `not_checked_since`, `uptime_percent` (checks run during maintenance left out), `maintenance_percent`
 and `p95_latency_ms` over the last 90 days, and its three latest incidents opened
 since it was last made public: an incident opened while it was private, whose
 cause a team member may have typed, is never listed, and still sets its `state`
@@ -1908,13 +1908,40 @@ not on it at all.
 | `down`        | an `availability` incident is open                                                        |
 | `degraded`    | else, a `latency` incident is open: answering, but slowly; its cause names the threshold  |
 | `maintenance` | else, a maintenance window is open (`maintenance_until` is ahead)                         |
+| `unknown`     | else, Pulse has no result newer than the monitor's freshness limit, or none at all          |
 | `up`          | otherwise                                                                                 |
 
 An open incident wins over maintenance: an outage that began before the window
 is still shown as one ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)).
-More values may come (a planned `unknown`, for a monitor not checked when it
-should have been): a page that reads `state` should show a value it does not
-know as unknown.
+Both win over `unknown`. More values may come: a page that reads `state` should
+show a value it does not know as unknown.
+
+**Freshness.** A result stays fresh for the larger of 3 × `interval_s` and 180 s,
+counted from the last result's start: a monitor checked every 10 s or 60 s turns
+`unknown` 180 s after its last result, one checked every 3,600 s after 3 hours.
+So when `worker` or `beat` stops, or Redis is down and scheduled checks cannot
+run, every monitor turns `unknown` within a few minutes instead of staying `up`.
+`unknown` is not an incident: nothing opens, resolves or alerts. An incident
+that is open when the checks stop stays open, with `stale` true and
+`not_checked_since` the time of the last result; `not_checked_since` is also set
+on an `unknown` monitor, and null otherwise. The monitor API shows the same
+`state` and `stale` for each monitor (`GET /t/<slug>/monitors/`). The rule is one
+function, `monitors.state.state_of`
+([ADR 0047](docs/adr/0047-truthful-status.md)).
+
+**Results that finish late.** A check is dated when its probe starts, on the
+database clock, and `last_checked_at` never moves back. A scheduled check that
+times out after 30 s is older than a check now that started 5 s after it, so it
+neither replaces the newer result as `latest_check` nor counts after it in the
+incident rules.
+
+**Changing `interval_s`.** The next check is due one new interval after the last
+result, or at its current time if that is sooner (now if it was never checked).
+Shortening 3,600 s to 60 s on a monitor last checked 30 minutes ago makes it
+`unknown` at once and due at once: the next 10 s tick checks it. Lengthening 60 s
+to 3,600 s keeps its next slot; the freshness limit always uses the current
+interval, so a monitor `unknown` under the old interval can be `up` again under
+the new one without a new check.
 
 ```bash
 curl -s localhost:8100/t/my-team/status | python -m json.tool
@@ -1941,9 +1968,11 @@ docker compose exec redis redis-cli -n 1 ttl org_17::1:status:page   # the schem
 http://localhost:8100/t/my-team/status/live is the same page for a browser. It asks
 `/t/my-team/status` every 5 seconds and redraws when something changed, so an incident
 shows up, and clears, with nobody refreshing. It draws `up` green, `degraded`
-amber, `maintenance` blue and `down` red, and its first line counts the monitors
-that are not up, the worst first ("Of 4: 1 down, 1 degraded"); a state it does
-not know is counted under its own name, uncoloured.
+amber, `maintenance` blue, `down` red and `unknown` grey, and its first line counts
+the monitors that are not up, the worst first ("Of 4: 1 down, 1 degraded, 1 not
+checked recently"); a state it does not know is counted under its own name,
+uncoloured. An `unknown` monitor says "not checked recently, last check <time>"
+(or "not checked yet"), and a `stale` one "not checked since <time>".
 
 Most of those requests cost almost nothing. `/t/<slug>/status` sends an `ETag`, the page
 sends it back as `If-None-Match`, and while nothing has changed the answer is

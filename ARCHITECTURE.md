@@ -1225,6 +1225,7 @@ sequenceDiagram
     V->>S: check_monitor_now(caller, monitor)
     S->>S: require(caller, CHECK_MONITOR, its team): 403 otherwise
     S->>S: check_monitor(monitor)
+    S->>DB: SELECT clock_timestamp(): checked_at, before the probe
     S->>P: probe(monitor)
     P->>P: ssrf.safe_address: resolve the host once, judge every address
     alt an address is internal and the host is not allow-listed
@@ -1240,7 +1241,7 @@ sequenceDiagram
     I->>DB: SELECT the monitor's window again, with its open incidents of both kinds
     Note over S,J: verdict.during_maintenance: in a window, and no availability<br/>incident open since before it, the check is marked
     S->>DB: INSERT check with its outcome and mark
-    S->>DB: UPDATE monitor SET last_checked_at
+    S->>DB: UPDATE monitor SET last_checked_at = GREATEST(last_checked_at, checked_at)
     S->>I: evaluate(monitor, the open incidents, checked_at, threshold)
     alt in a window, and no incident of either kind open since before it
         Note over I: nothing opens or resolves
@@ -1292,9 +1293,10 @@ sequenceDiagram
         Note over W: another worker is checking this monitor, skip
     else lock taken
         W->>DB: SELECT monitor
+        W->>DB: SELECT clock_timestamp(): checked_at, before the probe
         W->>T: probe: resolve and judge the host, then request that address
         T-->>W: result, or blocked without a request
-        W->>DB: judge it, then as in check now: the open incident,<br/>INSERT check, UPDATE last_checked_at
+        W->>DB: judge it, then as in check now: the open incident,<br/>INSERT check, UPDATE last_checked_at = GREATEST(it, checked_at)
         W->>W: the incident rules, as in check now
         W->>R1: delete the key if it still holds our token
     end
@@ -1372,10 +1374,11 @@ sequenceDiagram
     alt hit
         C-->>P: the page
     else miss
-        P->>DB: public monitors
         P->>DB: uptime, maintenance share and p95 per public monitor over 90 days
         P->>DB: their open incidents
         P->>DB: their latest 3 incidents each
+        P->>DB: public monitors, with last_checked_at and interval_s
+        Note over P: each one's state from state.state_of(monitor, its open kinds, now)
         P->>C: SET org_17::1:status:page, expires in 15 s
     end
     P-->>V: page
@@ -1775,10 +1778,20 @@ The state a public monitor shows on the status page:
 
 | Open incidents                     | `state`    |
 | ---------------------------------- | ---------- |
-| an `availability` one              | `down`     |
-| a `latency` one only               | `degraded`, with the latency incident's cause, on the public page too |
+| an `availability` one              | `down`, and `stale` when no result is newer than the freshness limit |
+| a `latency` one only               | `degraded`, with the latency incident's cause, on the public page too; `stale` as for `down` |
 | none, during maintenance           | `maintenance` |
+| none, no result newer than the freshness limit, or none at all | `unknown` |
 | none                               | `up`       |
+
+The freshness limit is the larger of 3 × `interval_s` and 180 s
+(`monitors.state`, [ADR 0047](docs/adr/0047-truthful-status.md)). The monitor API
+(`state`, `stale`) and the status API show the same state for the same monitor
+and clock: both call `state.state_of`. `unknown` is a state, never an incident: it
+opens, resolves and alerts nothing, so an incident left unchecked stays open and
+`stale`. A check is dated when its probe starts, on the database clock, and
+`last_checked_at` never moves back, so a result that finishes late never
+overrides a newer one.
 
 An open incident wins over maintenance: an outage that began before the window
 is still an outage. Checks run during maintenance are stored with
@@ -1788,9 +1801,7 @@ is open, for the same reason
 ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)); a latency
 incident does not change which checks are marked. The
 page lists only the incidents opened since a monitor was last made public, so a cause typed
-while it was private never appears ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)). The later
-"`unknown` state" ticket adds `unknown`, for a monitor not checked when it
-should have been, between `maintenance` and `up`.
+while it was private never appears ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md)).
 
 ### Alert
 
@@ -2003,6 +2014,7 @@ table after them lists every record.
 | [0043](docs/adr/0043-supply-chain-checks.md) | Accepted, built: supply-chain checks: Dependabot for pip, Dockerfiles, compose images and actions; pip-audit and a Grype scan of the runtime and backup images in CI, weekly too; actions pinned by commit, base images by digest; SBOM and provenance on released images; rotating DJANGO_SECRET_KEY |
 | [0044](docs/adr/0044-audit-log.md) | Accepted, built: one audit entry per change in the organization's schema, written by the service in the change's transaction, with who acted (email or key prefix, organization and team role then), the target, the fields that changed with before and after, and the request id; cascades as one entry plus one `system` entry per row; operator acts (organizations created, recovery proofs, ending every session, restoring an organization and its undo) in `public.operator_events`, read with `make operator-log`; a guard test maps every public service function |
 | [0045](docs/adr/0045-outgoing-email.md) | Accepted, built: outgoing email through one SMTP relay the operator configures (`MAILERS`, Pulse's backend keeping the relay's answer); TLS with a verified certificate outside development; plain text, one connection a message, headers made safe in one place; limits for the installation a minute and each organization an hour, exact under an advisory lock with a reserved row; each outcome in `public.outgoing_mail` without address or content, 30 days; never in a request or the caller's transaction; Mailpit in development; `make send-test-email` |
+| [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2088,6 +2100,9 @@ request.
 | `sent` means the relay accepted the message | bounces and complaints after that stay in the relay's dashboards | until bounces must reach Pulse: a provider's HTTP API (ADR 0045, _When to revisit_) |
 | Every message's reservation takes one advisory lock | messages are reserved one at a time across the installation | until volume nears the 10,000 a minute `PULSE_EMAIL_MAX_PER_MINUTE` allows (ADR 0045) |
 | The operator's test message is neither limited nor recorded | `make send-test-email` run in a loop is not counted | accepted: it is the operator's tool (ADR 0045) |
+| A monitor's state on the public page lags | up to `PULSE_STATUS_CACHE_SECONDS` (15 s) after it turns `unknown` or `stale` | accepted: the page's cache (ADRs 0009, 0047) |
+| A monitor checked rarely turns `unknown` only after three of its intervals | one checked hourly is `unknown` 3 hours after its last result, a daily one after 3 days | accepted: the freshness rule (ADR 0047); a per-monitor limit if asked |
+| The freshness limit uses the current interval | a lengthened interval can turn an `unknown` monitor `up` without a new check | accepted: interval history is not kept (ADR 0047) |
 
 ### Planned: limits the planned design keeps (ADRs 0034 to 0039)
 

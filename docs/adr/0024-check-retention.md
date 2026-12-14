@@ -214,3 +214,13 @@ MB. The first run over a week of 1,008,000 checks takes 2.6 to 3.2 s where it to
 numbers and the signals: ADR 0038's amendment of 2026-12-03.
 
 When to revisit: this note makes no choice of its own; the signals are ADR 0038's.
+
+## Amended 2026-12-14: a check is dated when its probe starts ([ADR 0047](0047-truthful-status.md))
+
+The sentence under "Consequences", "A check's row is written when its probe
+finishes", now reads: a check is dated when its probe starts, and its row is
+written when the probe finishes, at most `CHECK_TIME_LIMIT_S` (75 s) later. A
+check dated in an hour can therefore arrive up to 75 s after that hour ends;
+`SETTLE` (5 minutes) still covers it, so the roll-up's rule does not change.
+
+When to revisit: if `CHECK_TIME_LIMIT_S` ever exceeds `SETTLE`.
