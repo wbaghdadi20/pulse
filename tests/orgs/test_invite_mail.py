@@ -345,3 +345,29 @@ def test_with_mail_off_the_owners_invitation_still_shows_its_token():
         0,
         invites.token_hash(made.invite.token),
     )
+
+
+def test_the_task_retries_through_celery_to_the_end_and_ends_not_sent(
+    alice, mail_on, monkeypatch, caplog
+):
+    """Each of the schedule's 6 waits is used, then the invite is not_sent with no
+    hash and one ERROR line: no retry cap of Celery's cuts it short."""
+    invite = made(alice)
+    failing(monkeypatch, MailUnavailable("no answer"))
+    tried: list[int] = []
+    attempt = invite_mail.attempt
+
+    def counted(invite_id: int, round: int, tries: int = 0) -> float | None:
+        tried.append(tries)
+        return attempt(invite_id, round, tries)
+
+    monkeypatch.setattr(invite_mail, "attempt", counted)
+    caplog.set_level(logging.INFO)
+
+    result = tasks.send_invite_mail.apply(args=(invite.pk, 1))
+
+    assert result.successful(), result.result
+    assert tried == list(range(len(invite_mail.INVITE_MAIL_DELAYS_S) + 1))
+    assert state(invite) == ("not_sent", 1, None)
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [r.getMessage() for r in errors] == ["invite mail not sent"]

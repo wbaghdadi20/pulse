@@ -28,20 +28,26 @@ def delete_expired_password_resets() -> int:
 
 
 @shared_task(
-    bind=True, soft_time_limit=MAIL_SOFT_TIME_LIMIT_S, time_limit=MAIL_TIME_LIMIT_S
+    bind=True,
+    soft_time_limit=MAIL_SOFT_TIME_LIMIT_S,
+    time_limit=MAIL_TIME_LIMIT_S,
+    max_retries=len(password_reset.RESET_MAIL_DELAYS_S),
 )
 def send_password_reset(self: Task[Any, Any], user_id: int | None) -> None:
     """The account's id, None for an email with no account: never the email, which
     the worker logs on receiving the message, nor the token, made in the attempt."""
     wait = password_reset.send_link(user_id, self.request.retries)
     if wait is not None:
-        raise self.retry(countdown=wait, max_retries=None)
+        raise self.retry(countdown=wait)
 
 
 @shared_task(
-    bind=True, soft_time_limit=MAIL_SOFT_TIME_LIMIT_S, time_limit=MAIL_TIME_LIMIT_S
+    bind=True,
+    soft_time_limit=MAIL_SOFT_TIME_LIMIT_S,
+    time_limit=MAIL_TIME_LIMIT_S,
+    max_retries=len(password_reset.NOTICE_MAIL_DELAYS_S),
 )
 def send_password_notice(self: Task[Any, Any], user_id: int) -> None:
     wait = password_reset.send_notice(user_id, self.request.retries)
     if wait is not None:
-        raise self.retry(countdown=wait, max_retries=None)
+        raise self.retry(countdown=wait)
