@@ -28,14 +28,6 @@ MEMBER = Membership.Role.MEMBER
 LINK = re.compile(r"https://pulse\.example\.com/invites/accept#token=([\w-]+)")
 
 
-@pytest.fixture
-def mail_on(settings):
-    settings.PULSE_EMAIL_HOST = "smtp.relay.test"
-    settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
-    settings.PULSE_PUBLIC_URL = "https://pulse.example.com"
-    return settings
-
-
 def made(by: Membership, email: str = "dan@example.com", role=MEMBER) -> Invite:
     return invites.create_invite(by, email, role, recent_password=True).invite
 

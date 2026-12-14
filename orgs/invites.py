@@ -5,6 +5,8 @@ its sha256 is kept. No HTTP in here."""
 
 import hashlib
 import secrets
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -17,7 +19,9 @@ from accounts.models import User
 from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
+from core import ratelimit
 from core.db import violated_constraint
+from core.errors import TooManyAttemptsError
 from core.mail import mail_on
 
 from . import members, policy
@@ -25,9 +29,11 @@ from .errors import (
     AlreadyAMember,
     InvalidInvite,
     InviteNotFound,
+    InvitesNotMailed,
     OwnerInvitePending,
     OwnerRoleFixed,
 )
+from .limits import limits_of
 from .models import INVITE_ROLES, Invite, InviteMailStatus, Membership, Organization
 from .policy import Action
 from .tenancy import in_schema, on_commit
@@ -159,6 +165,84 @@ def queue_mail(invite: Invite) -> int:
     with in_schema(invite.organization.schema_name):
         on_commit(lambda: send_invite_mail.delay(invite.pk, round))
     return round
+
+
+HOUR_S = 3600
+counts_clock: Callable[[], float] = time.time
+
+
+def resend_invite(
+    caller: Membership, pk: int, *, recent_password: bool, now: datetime | None = None
+) -> Invite:
+    """A new mail round for a pending invite of the caller's organization: its old
+    token stops working, and it works 7 days from now. Whoever may make an invite of
+    its role may resend it, a few times an hour (docs/adr/0050)."""
+    now = now or timezone.now()
+    # The checks run once here, so a refused caller spends no count, then again
+    # under the lock after it.
+    _, invite = _resendable(caller, pk, recent_password, now)
+    org = invite.organization
+    with ratelimit.fail_closed():
+        decision = ratelimit.fixed_window(
+            f"invite-resend:{invite.pk}",
+            limits_of(org).invite_resends_per_hour,
+            counts_clock(),
+            window_s=HOUR_S,
+        )
+    if not decision.allowed:
+        raise TooManyAttemptsError(
+            decision.retry_after, limit="invite_resends_per_hour"
+        )
+    with transaction.atomic():
+        org = members.lock_organization(caller.organization_id)
+        actor, invite = _resendable(caller, pk, recent_password, now, locked=True)
+        before = invite.expires_at
+        invite.expires_at = now + INVITE_TTL
+        Invite.objects.filter(pk=invite.pk).update(expires_at=invite.expires_at)
+        queue_mail(invite)
+        with in_schema(org.schema_name):
+            audit.record(
+                policy.Actor.of(actor),
+                Audited.INVITE_RESENT,
+                Target.invite(invite),
+                before={"expires_at": before},
+                after={"expires_at": invite.expires_at},
+                subject=invite.email,
+            )
+    members.log_change(
+        "invite_resent",
+        actor.user_id,
+        f"invite {invite.pk} round {invite.mail_round}",
+        org,
+    )
+    return invite
+
+
+def _resendable(
+    caller: Membership,
+    pk: int,
+    recent_password: bool,
+    now: datetime,
+    *,
+    locked: bool = False,
+) -> tuple[Membership, Invite]:
+    """The caller read again and the invite, or the refusal, in the route's order."""
+    actor = members.require_again(caller, Action.INVITE_MEMBER)
+    pending = Invite.objects.pending(now).select_related("organization", "created_by")
+    if locked:
+        pending = pending.select_for_update(of=("self",))
+    invite = pending.filter(
+        pk=pk, organization_id=caller.organization_id, role__in=INVITE_ROLES
+    ).first()
+    if invite is None:
+        raise InviteNotFound(pk)
+    role = Membership.Role(invite.role)
+    policy.require(policy.Actor.of(actor), INVITE_ACTION[role])
+    if role == Membership.Role.ADMIN and not recent_password:
+        raise ReauthRequired
+    if not mail_on():
+        raise InvitesNotMailed
+    return actor, invite
 
 
 def pending_invites(org: Organization, now: datetime | None = None) -> QuerySet[Invite]:

@@ -114,6 +114,9 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("invite-list", "post"): Case(201, {"email": "new@example.com", "role": "admin"}),
     ("invite-detail", "delete"): Case(204),
     ("invite-detail", "options"): Case(200),
+    # Pulse sends no mail in these tests: nothing to resend (docs/adr/0050).
+    ("invite-resend", "post"): Case(409),
+    ("invite-resend", "options"): Case(200),
     ("member-list", "get"): Case(200),
     ("member-list", "head"): Case(200),
     ("member-list", "options"): Case(200),
@@ -299,6 +302,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "team-member-detail pk": lambda rows: rows.team.pk,
     "membership_id": lambda rows: rows.teammate.pk,
     "invite-detail pk": lambda rows: rows.invite.pk,
+    "invite-resend pk": lambda rows: rows.invite.pk,
     "member-detail pk": lambda rows: rows.colleague.pk,
     "api-key-detail pk": lambda rows: rows.key.pk,
     "destination-detail pk": lambda rows: rows.destination.pk,

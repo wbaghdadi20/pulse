@@ -14,6 +14,7 @@ from . import slugs
 from .serializers import (
     InviteCreateSerializer,
     InvitePageSerializer,
+    InviteSerializer,
     InviteTokenSerializer,
     MembershipSerializer,
     NewInviteSerializer,
@@ -262,6 +263,64 @@ invites_destroy = extend_schema(
             no_invite="Invite 7 not found.",
         ),
     },
+)
+
+invites_resend = extend_schema(
+    operation_id="invites_resend",
+    summary="Mail an invite again",
+    description=(
+        "Only when Pulse sends mail. The invite gets a new token, mailed to its "
+        "address; the one mailed before stops working at once. It works for 7 days "
+        "from now. An invite to be a member: the owner and admins. An invite to be "
+        "an admin: the owner only, with a recent password. At most 3 times an invite "
+        "in a clock hour. No body. "
+        f"{openapi.KEY_REFUSED_TEXT}"
+    ),
+    tags=["organizations"],
+    parameters=[*TENANT_PARAMETERS, INVITE_ID, PEOPLE_NO_STORE],
+    request=None,
+    responses={
+        200: InviteSerializer,
+        403: ROLE_OR_REAUTH,
+        **openapi.TENANT_TOKEN_ERRORS,
+        404: openapi.error(
+            f"{SAME_404} Or no invite of this organization with this id is pending: "
+            "used, revoked, expired and unknown answer the same.",
+            no_organization="Not found.",
+            no_invite="Invite 7 not found.",
+        ),
+        409: openapi.error(
+            "Pulse sends no mail: there is nothing to resend.",
+            mail_off="Pulse sends no mail: revoke this invite and make a new one to "
+            "hand over its token.",
+        ),
+        429: openapi.tenant_throttled(
+            "Or this invite was resent 3 times this clock hour: `limit` is "
+            "`invite_resends_per_hour`.",
+            invite_resent_too_often={
+                "detail": openapi.THROTTLED_TEXT,
+                "limit": "invite_resends_per_hour",
+            },
+        ),
+        503: openapi.error(
+            "The resends cannot be counted right now. Try again after `Retry-After` "
+            "seconds.",
+            unavailable="Rate limits cannot be counted right now; try again shortly.",
+        ),
+    },
+    examples=[
+        OpenApiExample(
+            "Mailed again",
+            response_only=True,
+            status_codes=[200],
+            value={
+                **NEW_DEV_INVITE,
+                "expires_at": "2026-12-12T09:00:00Z",
+                "created_by": "owner@acme.example",
+                "mail_status": "queued",
+            },
+        ),
+    ],
 )
 
 invites_accept = extend_schema(

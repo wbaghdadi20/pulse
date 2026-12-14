@@ -175,3 +175,11 @@ class NoOwnerInvite(ConflictError):
     def __init__(self, slug: str) -> None:
         super().__init__(f"{slug} has no owner invitation to resend.")
         self.slug = slug
+
+
+class InvitesNotMailed(ConflictError):
+    def __init__(self) -> None:
+        super().__init__(
+            "Pulse sends no mail: revoke this invite and make a new one to hand over "
+            "its token."
+        )

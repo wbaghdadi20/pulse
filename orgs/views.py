@@ -131,6 +131,24 @@ class InviteDetailView(ActionsByMethod):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class InviteResendView(ActionsByMethod):
+    """/t/<slug>/invites/<pk>/resend/ : mailing a pending invite again, with a new
+    token. An admin's invite is the owner's to resend: the service checks that."""
+
+    actions = {"POST": Action.INVITE_MEMBER}
+
+    @openapi.invites_resend
+    def post(self, request: Request, pk: int) -> Response:
+        invite = invites.resend_invite(
+            current_membership(request),
+            pk,
+            recent_password=accounts.password_is_recent(current_access(request).claims),
+        )
+        return Response(
+            InviteSerializer(invite).data, headers={"Cache-Control": "no-store"}
+        )
+
+
 class MemberListView(ActionsByMethod):
     """/t/<slug>/members/ : the organization's members."""
 

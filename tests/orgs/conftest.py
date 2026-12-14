@@ -44,3 +44,12 @@ def bob(alice) -> Membership:
 @pytest.fixture
 def carol(alice) -> Membership:
     return person("carol@example.com", Membership.Role.MEMBER)
+
+
+@pytest.fixture
+def mail_on(settings):
+    """Pulse sends mail through a relay, its links on a public URL."""
+    settings.PULSE_EMAIL_HOST = "smtp.relay.test"
+    settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
+    settings.PULSE_PUBLIC_URL = "https://pulse.example.com"
+    return settings
