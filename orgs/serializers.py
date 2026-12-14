@@ -223,17 +223,17 @@ class InviteSerializer(serializers.ModelSerializer[Invite]):
 
 class NewInviteSerializer(serializers.Serializer[Any]):
     """The invite just made. Its token only when Pulse sends no mail, and only in
-    this answer."""
+    this answer; null otherwise."""
 
     id = serializers.IntegerField(source="invite.id")
     email = serializers.EmailField(source="invite.email")
     role = serializers.ChoiceField(source="invite.role", choices=INVITE_ROLES)
     token = serializers.CharField(
-        required=False,
+        allow_null=True,
         help_text="Only when Pulse sends no mail: hand it to the invitee yourself. "
         "Pulse keeps only its hash, so it cannot be shown again. It works once, for 7 "
-        "days, for this email only. When Pulse sends mail, the invitee gets it by "
-        "mail and this answer leaves it out.",
+        "days, for this email only. Null when Pulse sends mail: the invitee gets it "
+        "by mail.",
     )
     created_at = serializers.DateTimeField(source="invite.created_at")
     expires_at = serializers.DateTimeField(source="invite.expires_at")
@@ -242,12 +242,6 @@ class NewInviteSerializer(serializers.Serializer[Any]):
         choices=InviteMailStatus.choices,
         help_text=MAIL_STATUS_HELP,
     )
-
-    def to_representation(self, instance: Any) -> dict[str, Any]:
-        shown = super().to_representation(instance)
-        if shown["token"] is None:
-            del shown["token"]
-        return shown
 
 
 # DRF's LimitOffsetPagination, for GET /t/<slug>/invites/.

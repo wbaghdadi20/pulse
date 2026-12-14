@@ -19,6 +19,7 @@ from tests.conftest import (
     contact_problems,
     create_monitor,
     create_team,
+    handed,
     membership_of,
     owner_problems,
     team_member_problems,
@@ -193,10 +194,10 @@ def test_the_former_owners_admin_invites_are_revoked_and_their_member_invites_wo
 
     with pytest.raises(InvalidInvite):
         invites.accept_invite(
-            User.objects.create_user("dan@example.com"), admin_invite.token
+            User.objects.create_user("dan@example.com"), handed(admin_invite)
         )
     joined = invites.accept_invite(
-        User.objects.create_user("erin@example.com"), member_invite.token
+        User.objects.create_user("erin@example.com"), handed(member_invite)
     )
     assert joined.role == MEMBER
 
@@ -207,7 +208,7 @@ def test_the_former_owners_admin_invite_token_answers_the_one_400(alice, bob):
 
     transfer(alice, {"membership_id": bob.pk})
 
-    response = dan.post("/invites/accept", {"token": made.token})
+    response = dan.post("/invites/accept", {"token": handed(made)})
     assert (response.status_code, response.json()) == (
         400,
         {"token": ["This invite is not valid."]},

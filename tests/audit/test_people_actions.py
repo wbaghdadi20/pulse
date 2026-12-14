@@ -7,7 +7,7 @@ from accounts.models import User
 from orgs import invites
 from orgs.models import Invite, Membership, Organization
 from tests.accounts.test_signup_organization import SIGNUP
-from tests.conftest import client_for, membership_of
+from tests.conftest import client_for, handed, membership_of
 
 from .conftest import REQUEST_ID, actor_of, as_, entries, only_entry, person
 
@@ -193,7 +193,7 @@ def test_signing_up_with_an_invite_records_the_join_in_its_organization(
     with globex:
         owner = membership_of(User.objects.create_user("gina@example.com"), globex)
         invite = made(owner, "dan@example.com").invite
-        token = made(owner, "dan@example.com").token
+        token = handed(made(owner, "dan@example.com"))
         already = len(entries())
 
     response = anon.post(
@@ -226,7 +226,7 @@ def test_signing_up_with_an_invite_records_the_join_in_its_organization(
 def test_accepting_an_invite_records_the_join(acme, globex):
     with globex:
         owner = membership_of(User.objects.create_user("gina@example.com"), globex)
-        token = made(owner, "erin@example.com", ADMIN).token
+        token = handed(made(owner, "erin@example.com", ADMIN))
         already = len(entries())
     erin = User.objects.create_user("erin@example.com")
     membership_of(erin, acme)

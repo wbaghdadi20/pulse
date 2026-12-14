@@ -76,6 +76,10 @@ MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
 # smtplib's timeout, per read, for a task's message (ADR 0045, D8).
 MAIL_TIMEOUT_S = 10
+# A mail task's whole attempt, the relay's slowness included: the timeout above
+# bounds each read only.
+MAIL_SOFT_TIME_LIMIT_S = 50
+MAIL_TIME_LIMIT_S = 60
 RETRY_JITTER = 0.1
 _rng = random.Random()
 

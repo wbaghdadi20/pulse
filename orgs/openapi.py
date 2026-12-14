@@ -178,9 +178,12 @@ invites_create = extend_schema(
     operation_id="invites_create",
     summary="Invite someone",
     description=(
-        "Makes a one-time invite for this email and role, and answers its `token`, "
-        "this once: Pulse sends no email and keeps only a hash. Hand the token to "
-        "the invitee yourself. Someone new signs up with it (`POST /signup` with "
+        "Makes a one-time invite for this email and role. When Pulse sends mail, the "
+        "invitee gets its token by mail at this address, and the answer's `token` is "
+        "null: `mail_status` says where the mail is (`GET /t/<slug>/invites/` later). "
+        "When Pulse sends no mail, the answer holds the `token`, this once, and "
+        "`mail_status` is `not_sent`: hand it to the invitee yourself. Pulse keeps "
+        "only a hash. Someone new signs up with it (`POST /signup` with "
         "`invite_token`); someone with an account accepts it (`POST "
         "/invites/accept`). It works once, for 7 days, and only for an account with "
         "this email.\n\n"
@@ -222,7 +225,13 @@ invites_create = extend_schema(
             value={"email": "new.dev@acme.example", "role": "member"},
         ),
         OpenApiExample(
-            "A new developer, as a member",
+            "Pulse sends mail",
+            response_only=True,
+            status_codes=[201],
+            value={**NEW_DEV_INVITE, "token": None, "mail_status": "queued"},
+        ),
+        OpenApiExample(
+            "Pulse sends no mail",
             response_only=True,
             status_codes=[201],
             value={**NEW_DEV_INVITE, "token": "k9Vb..."},

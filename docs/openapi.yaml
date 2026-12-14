@@ -1652,7 +1652,7 @@ paths:
     post:
       operationId: invites_create
       description: |-
-        Makes a one-time invite for this email and role, and answers its `token`, this once: Pulse sends no email and keeps only a hash. Hand the token to the invitee yourself. Someone new signs up with it (`POST /signup` with `invite_token`); someone with an account accepts it (`POST /invites/accept`). It works once, for 7 days, and only for an account with this email.
+        Makes a one-time invite for this email and role. When Pulse sends mail, the invitee gets its token by mail at this address, and the answer's `token` is null: `mail_status` says where the mail is (`GET /t/<slug>/invites/` later). When Pulse sends no mail, the answer holds the `token`, this once, and `mail_status` is `not_sent`: hand it to the invitee yourself. Pulse keeps only a hash. Someone new signs up with it (`POST /signup` with `invite_token`); someone with an account accepts it (`POST /invites/accept`). It works once, for 7 days, and only for an account with this email.
 
         The answer is the same whether or not the email has an account. Inviting a `member`: the owner and admins. Inviting an `admin`: the owner only, with the password typed in the last 5 minutes. An email that is an active member here already: `409`. Several invites for one email may be pending; the first one used joins, the others then answer `409`. A new member is in no team: a lead or an admin adds them to one. An API key gets 403 `key_not_allowed`.
       summary: Invite someone
@@ -1702,7 +1702,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/NewInvite'
               examples:
-                ANewDeveloper,AsAMember:
+                PulseSendsMail:
+                  value:
+                    id: 7
+                    email: new.dev@acme.example
+                    role: member
+                    created_at: '2026-12-03T09:00:00Z'
+                    expires_at: '2026-12-10T09:00:00Z'
+                    mail_status: queued
+                    token: null
+                  summary: Pulse sends mail
+                PulseSendsNoMail:
                   value:
                     id: 7
                     email: new.dev@acme.example
@@ -1711,7 +1721,7 @@ paths:
                     expires_at: '2026-12-10T09:00:00Z'
                     mail_status: not_sent
                     token: k9Vb...
-                  summary: A new developer, as a member
+                  summary: Pulse sends no mail
           description: ''
         '400':
           content:
@@ -10473,7 +10483,7 @@ components:
       type: object
       description: |-
         The invite just made. Its token only when Pulse sends no mail, and only in
-        this answer.
+        this answer; null otherwise.
       properties:
         id:
           type: integer
@@ -10484,10 +10494,11 @@ components:
           $ref: '#/components/schemas/AdminOrMemberEnum'
         token:
           type: string
+          nullable: true
           description: 'Only when Pulse sends no mail: hand it to the invitee yourself.
             Pulse keeps only its hash, so it cannot be shown again. It works once,
-            for 7 days, for this email only. When Pulse sends mail, the invitee gets
-            it by mail and this answer leaves it out.'
+            for 7 days, for this email only. Null when Pulse sends mail: the invitee
+            gets it by mail.'
         created_at:
           type: string
           format: date-time

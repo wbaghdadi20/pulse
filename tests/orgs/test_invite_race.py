@@ -13,6 +13,7 @@ from accounts.models import User
 from orgs import invites, members
 from orgs.errors import AlreadyAMember, InvalidInvite, RoleNotAllowed
 from orgs.models import Invite, Membership, Organization
+from tests.conftest import handed
 
 EMAILS = [
     "race-owner@example.com",
@@ -46,9 +47,11 @@ def invited(org: Organization, invites_made: int) -> tuple[User, list[str]]:
         role=Membership.Role.OWNER,
     )
     tokens = [
-        invites.create_invite(
-            owner, EMAILS[1], Membership.Role.MEMBER, recent_password=True
-        ).token
+        handed(
+            invites.create_invite(
+                owner, EMAILS[1], Membership.Role.MEMBER, recent_password=True
+            )
+        )
         for _ in range(invites_made)
     ]
     return User.objects.create_user(EMAILS[1]), tokens

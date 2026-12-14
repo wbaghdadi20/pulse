@@ -61,7 +61,7 @@ from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
 from notifications.secrets import seal_credentials
 from notifications.strategies import fingerprint
-from orgs import lookup, middleware, releases, schemas, template
+from orgs import invites, lookup, middleware, releases, schemas, template
 from orgs import services as orgs
 from orgs.models import Membership, Organization
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
@@ -935,3 +935,10 @@ def one_clock_minute(monkeypatch: pytest.MonkeyPatch) -> None:
         "limiter",
         staticmethod(partial(fixed_window, now=1_800_000_030)),
     )
+
+
+def handed(new: invites.NewInvite) -> str:
+    """The token of an invite made while Pulse sends no mail, as the inviter hands it
+    over (docs/adr/0040)."""
+    assert new.token is not None, "this invite's token went by mail"
+    return new.token
