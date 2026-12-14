@@ -22,7 +22,7 @@ h11==0.16.0
 httpcore==1.0.9
 httpx==0.29.0
 idna==3.21
-inflection==0.5.1
+inflection==0.6.1
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 kombu==5.7.0
