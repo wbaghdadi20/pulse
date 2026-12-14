@@ -19,7 +19,17 @@
                                                public id; --confirm applies it
     python3 backup.py restore-tenant-undo ORG_ID
                                                that organization's restore taken back
-    python3 backup.py health                   exit 1 while dumps fail, until one succeeds
+    python3 backup.py health                   exit 1 while dumps or their off-site copies
+                                               fail, until one succeeds, or are late
+    python3 backup.py offsite-init             make the off-site repository, once
+    python3 backup.py offsite-list             the dumps off-site, oldest first
+    python3 backup.py offsite-fetch NAME|latest
+                                               bring one dump back from off-site
+    python3 backup.py offsite-check            restic check of the off-site repository
+    python3 backup.py offsite-unlock           remove the locks a stopped restic left
+
+Every dump is copied off-site with restic when PULSE_BACKUP_OFFSITE_REPOSITORY is
+set (.env.backup; docs/adr/0052-offsite-backups.md).
 
 It reaches Postgres through libpq's variables (PGHOST, PGUSER, PGPASSWORD,
 PGDATABASE) and its tools: pg_dump, pg_restore, psql. The steps to follow:
@@ -40,10 +50,11 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
+from urllib.parse import unquote
 
 DIRECTORY = Path("/backups")
 
@@ -190,11 +201,22 @@ def dumps(directory: Path) -> list[Dump]:
     return sorted(found, key=lambda dump: dump.started)
 
 
+class LockWaitStopped(Exception):
+    """exclusive() gave up waiting at its until."""
+
+
 @contextmanager
-def exclusive(directory: Path) -> Iterator[None]:
+def exclusive(
+    directory: Path,
+    name: str = ".lock",
+    what: str = "a dump or restore",
+    until: datetime | None = None,
+    now: Callable[[], datetime] = utcnow,
+) -> Iterator[None]:
     """One dump or restore at a time in this directory, across processes: a
-    scheduled dump and a make target take turns, and the waiting one says so."""
-    path = directory / ".lock"
+    scheduled dump and a make target take turns, and the waiting one says so.
+    With until, LockWaitStopped once it passes without the lock."""
+    path = directory / name
     with path.open("a") as lock:
         if os.geteuid() == 0:  # export and import run as root: keep it the owner's
             owner = directory.stat()
@@ -203,11 +225,21 @@ def exclusive(directory: Path) -> Iterator[None]:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print(
-                f"Waiting for a dump or restore in {directory} to finish...",
+                f"Waiting for {what} in {directory} to finish...",
                 file=sys.stderr,
                 flush=True,
             )
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            if until is None:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            else:
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if now() >= until:
+                            raise LockWaitStopped(what) from None
+                        time.sleep(1)
         yield
 
 
@@ -394,30 +426,51 @@ def serve(
     now: Callable[[], datetime] = utcnow,
     sleep: Callable[[float], None] = time.sleep,
     make_dump: Callable[[Path, int], Dump | None] = dump,
+    sync: Callable[[Path, datetime], bool] | None = None,
+    off: tuple[str, str] | None = None,
 ) -> None:
-    """Dump on every slot, for ever. A failed dump is logged and tried again every
-    RETRY_S until the next slot. A missed slot (the service was not running), or a
-    last dump that failed, is made up at start."""
+    """Dump on every slot, for ever, and copy off-site after each dump when sync
+    is given, never past the next slot; without it, log off once. A failed dump
+    or copy is logged and tried again every RETRY_S until the next slot; a dump
+    made is not made again for its copy. A missed slot (the service was not
+    running), or a last dump or copy that failed, is made up at start."""
     upcoming = next_slot(now(), interval_hours)
     log(
         "INFO",
         f"backups every {interval_hours} h from 02:00 UTC, kept {keep_days} days; "
         f"next at {upcoming.isoformat()}",
     )
+    if sync is None:
+        log(*(off or ("WARNING", OFFSITE_OFF)))
     write_record(serving_path(directory), {"since": now().isoformat()})
 
     def wait_until(moment: datetime) -> None:
         while (left := (moment - now()).total_seconds()) > 0:
             sleep(min(left, MAX_NAP_S))
 
-    def attempt() -> None:
+    def copied() -> bool:
+        if sync is None:
+            return True
+        try:
+            return sync(directory, next_slot(now(), interval_hours))
+        except Exception as exc:  # the schedule outlives any one copy
+            # Its type only: its text may hold what restic printed, unredacted.
+            log("ERROR", f"offsite copy failed: {type(exc).__name__} in backup.py")
+            mark_offsite_failing(
+                directory, now(), "an error in backup.py: make logs SERVICE=backup"
+            )
+            return False
+
+    def attempt(made: bool = False) -> None:
         while True:
-            try:
-                if make_dump(directory, keep_days) is not None:
-                    return
-            except Exception as exc:  # the schedule outlives any one dump
-                log("ERROR", f"dump failed: {exc!r}")
-                mark_failing(directory, now())
+            if not made:
+                try:
+                    made = make_dump(directory, keep_days) is not None
+                except Exception as exc:  # the schedule outlives any one dump
+                    log("ERROR", f"dump failed: {exc!r}")
+                    mark_failing(directory, now())
+            if copied() and made:
+                return
             retry = now() + timedelta(seconds=RETRY_S)
             if retry >= next_slot(now(), interval_hours):
                 return
@@ -427,12 +480,15 @@ def serve(
     failed_last = failing_path(directory).exists()
     if failed_last:  # healthy while it tries again: up --wait does not fail on it
         failing_path(directory).unlink(missing_ok=True)
-    if (
+    if sync is not None and offsite_state(directory).get("failing_since"):
+        record_offsite(directory, failing_since=None, reason=None)
+    due = (
         failed_last
         or not found
         or now() - found[-1].started >= timedelta(hours=interval_hours)
-    ):
-        attempt()
+    )
+    if due or sync is not None:
+        attempt(made=not due)
     while True:
         wait_until(next_slot(now(), interval_hours))
         attempt()
@@ -503,6 +559,791 @@ def import_dump(directory: Path, source: Path) -> str:
         owner = directory.stat()
         copy_file(source, target, owner.st_uid, owner.st_gid)
     return f"{target.name} imported: make backups lists it"
+
+
+# Off-site copies (docs/adr/0052-offsite-backups.md)
+
+OFFSITE_KEEP_DAYS = Setting("PULSE_BACKUP_OFFSITE_KEEP_DAYS", 35, 0, 3650)
+OFFSITE_PREFIX = "PULSE_BACKUP_OFFSITE_"
+# Every remote kind restic 0.20 has, but rclone:, whose program the image lacks.
+OFFSITE_KINDS = ("s3:", "rest:", "sftp:", "b2:", "azure:", "gs:", "swift:")
+# Pulse's keys stay apart from the dumps (docs/adr/0046-destinations.md): one in
+# backup's environment means .env.backup was made from .env.
+PULSE_KEYS = (
+    "PULSE_SECRETS_KEY",
+    "PULSE_SECRETS_KEY_PREVIOUS",
+    "DJANGO_SECRET_KEY",
+    "PULSE_JWT_SECRET",
+    "PULSE_WEBHOOK_SECRET",
+    "PULSE_EMAIL_PASSWORD",
+)
+OFFSITE_OWN = frozenset(
+    {"REPOSITORY", "PASSWORD", "KEEP_DAYS", "FETCH_ONLY", "SSH_KEY", "SSH_KNOWN_HOSTS"}
+)
+# restic's own names for its storages' credentials and places; each is set in
+# .env.backup as PULSE_BACKUP_OFFSITE_<name>.
+RESTIC_BACKEND = frozenset(
+    {
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_DEFAULT_REGION",
+        "RESTIC_REST_USERNAME",
+        "RESTIC_REST_PASSWORD",
+        "B2_ACCOUNT_ID",
+        "B2_ACCOUNT_KEY",
+        "AZURE_ACCOUNT_NAME",
+        "AZURE_ACCOUNT_KEY",
+        "AZURE_ACCOUNT_SAS",
+        "AZURE_ENDPOINT_SUFFIX",
+        "GOOGLE_PROJECT_ID",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "OS_AUTH_URL",
+        "OS_REGION_NAME",
+        "OS_USERNAME",
+        "OS_USER_ID",
+        "OS_PASSWORD",
+        "OS_TENANT_ID",
+        "OS_TENANT_NAME",
+        "OS_USER_DOMAIN_NAME",
+        "OS_USER_DOMAIN_ID",
+        "OS_PROJECT_NAME",
+        "OS_PROJECT_DOMAIN_NAME",
+        "OS_PROJECT_DOMAIN_ID",
+        "OS_TRUST_ID",
+        "OS_APPLICATION_CREDENTIAL_ID",
+        "OS_APPLICATION_CREDENTIAL_NAME",
+        "OS_APPLICATION_CREDENTIAL_SECRET",
+        "OS_STORAGE_URL",
+        "OS_AUTH_TOKEN",
+        "ST_AUTH",
+        "ST_USER",
+        "ST_KEY",
+    }
+)
+# Given as the file's content; restic is handed a path.
+RESTIC_BACKEND_FILES = ("GOOGLE_APPLICATION_CREDENTIALS",)
+OFFSITE_NEEDS = {
+    "s3": ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
+    "sftp": ("SSH_KEY", "SSH_KNOWN_HOSTS"),
+}
+SECRET_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|SAS|CREDENTIAL")
+OFFSITE_TAG = "pulse-dump"
+OFFSITE_TIMEOUT_S = 30 * 60
+PRUNE_TIMEOUT_S = 60 * 60
+PRUNE_EVERY = timedelta(hours=24)
+OFFSITE_LATE = timedelta(hours=2)
+RETRY_LOCK = "5m"
+# restic's --time is read in the local time zone.
+RESTIC_TIME = "%Y-%m-%d %H:%M:%S"
+RESTIC_EXITS = {
+    10: "no repository at the configured address: make backup-offsite-init",
+    11: "the repository is locked by another restic",
+    12: "wrong repository password",
+}
+OFFSITE_OFF = "off-site copy off: PULSE_BACKUP_OFFSITE_REPOSITORY is not set"
+OFFSITE_FETCH_ONLY = (
+    "off-site fetch only: PULSE_BACKUP_OFFSITE_FETCH_ONLY is true, so this machine"
+    " lists and fetches and never writes to the repository"
+)
+TRUE_WORDS = ("true", "1", "yes", "on")
+FALSE_WORDS = ("false", "0", "no", "off", "")
+USERINFO = re.compile(r"(?<=://)[^/\s]*@")
+SSH_SAID = "subprocess ssh: "
+
+
+class OffsiteFailed(Refused):
+    """A restic call that failed; the message is redacted."""
+
+
+class OffsiteStopped(OffsiteFailed):
+    """A restic call stopped at its deadline: the next dump comes first."""
+
+
+RESTIC_RUNNING: set[subprocess.Popen[str]] = set()
+# Docker's stop waits 10 s before it kills the container.
+RESTIC_STOP_S = 8
+
+
+def run_restic(
+    args: Sequence[str], *, timeout: float, **kwargs: Any
+) -> subprocess.CompletedProcess[str]:
+    """subprocess.run, but a restic stopped by its timeout or by stop_restic() gets
+    SIGTERM, on which it removes its lock: a killed one leaves a lock that holds
+    every check and prune until a later copy removes it (offsite_sync)."""
+    with subprocess.Popen(args, **kwargs) as process:
+        RESTIC_RUNNING.add(process)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(RESTIC_STOP_S)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            raise
+        finally:
+            RESTIC_RUNNING.discard(process)
+    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+
+
+def stop_restic() -> None:
+    """SIGTERM to every restic running, then wait for each while its pipes are
+    still open: restic writes as it cleans up, and a closed pipe kills it before
+    it removes its lock."""
+    running = list(RESTIC_RUNNING)
+    for process in running:
+        process.terminate()
+    for process in running:
+        try:
+            process.wait(RESTIC_STOP_S)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+
+def stopped_at(
+    until: datetime,
+    now: Callable[[], datetime],
+    run: Callable[..., subprocess.CompletedProcess[str]],
+) -> Callable[..., subprocess.CompletedProcess[str]]:
+    """run, with every call's timeout cut short so that none outlasts until."""
+
+    def bounded(args: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        left = (until - now()).total_seconds()
+        if left <= 0:
+            raise OffsiteStopped(f"stopped at {until.isoformat()}")
+        cut = left < kwargs["timeout"]
+        try:
+            return run(args, **(kwargs | {"timeout": left} if cut else kwargs))
+        except subprocess.TimeoutExpired:
+            if cut:
+                raise OffsiteStopped(f"stopped at {until.isoformat()}") from None
+            raise
+
+    return bounded
+
+
+@dataclass(frozen=True)
+class Offsite:
+    """Where the dumps are copied, and the secrets to reach it, from .env.backup."""
+
+    repository: str = field(repr=False)
+    password: str = field(repr=False)
+    keep_days: int = OFFSITE_KEEP_DAYS.default
+    backend: Mapping[str, str] = field(default_factory=dict, repr=False)
+    ssh_key: str = field(default="", repr=False)
+    ssh_known_hosts: str = ""
+    fetch_only: bool = False
+
+    @classmethod
+    def of(cls, environ: Mapping[str, str]) -> "Offsite | None":
+        """None when no repository is set. Refused, naming the variable but never
+        its value, for a configuration that cannot work."""
+        for key in PULSE_KEYS:
+            if key in environ:
+                raise Refused(
+                    f"{key} is one of Pulse's keys, kept apart from the dumps:"
+                    f" .env.backup holds {OFFSITE_PREFIX}* settings only"
+                )
+        keep_days = OFFSITE_KEEP_DAYS.read(environ)
+        given = {
+            name.removeprefix(OFFSITE_PREFIX): value.strip()
+            for name, value in environ.items()
+            if name.startswith(OFFSITE_PREFIX)
+        }
+        unknown = sorted(given.keys() - OFFSITE_OWN - RESTIC_BACKEND)
+        if unknown:
+            raise Refused(
+                f"{OFFSITE_PREFIX}{unknown[0]} is not a setting of the off-site copy"
+            )
+        repository, password = given.get("REPOSITORY", ""), given.get("PASSWORD", "")
+        fetch_only = given.get("FETCH_ONLY", "").lower()
+        if fetch_only not in TRUE_WORDS + FALSE_WORDS:
+            raise Refused(f"{OFFSITE_PREFIX}FETCH_ONLY: true or false")
+        if not repository:
+            return None
+        if not repository.startswith(OFFSITE_KINDS):
+            raise Refused(
+                f"{OFFSITE_PREFIX}REPOSITORY: a remote restic repository is needed"
+                f" ({', '.join(OFFSITE_KINDS)})"
+            )
+        if not password:
+            raise Refused(
+                f"{OFFSITE_PREFIX}PASSWORD is needed with {OFFSITE_PREFIX}REPOSITORY"
+            )
+        kind = repository.split(":", 1)[0]
+        for name in OFFSITE_NEEDS.get(kind, ()):
+            if not given.get(name):
+                raise Refused(
+                    f"{OFFSITE_PREFIX}{name} is needed with a {kind}: repository"
+                )
+        backend = {
+            name: value
+            for name, value in given.items()
+            if name in RESTIC_BACKEND and value
+        }
+        return cls(
+            repository,
+            password,
+            keep_days,
+            backend,
+            given.get("SSH_KEY", ""),
+            given.get("SSH_KNOWN_HOSTS", ""),
+            fetch_only in TRUE_WORDS,
+        )
+
+    @contextmanager
+    def prepared(self, directory: Path) -> Iterator[tuple[dict[str, str], list[str]]]:
+        """restic's whole environment and options: these values, never restic's
+        own variables from the container's. Keys that ssh and Google's client
+        read from files are written for this call only, outside the volume."""
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/var/lib/postgresql"),
+            "TZ": "UTC",
+            "RESTIC_REPOSITORY": self.repository,
+            "RESTIC_PASSWORD": self.password,
+            "RESTIC_CACHE_DIR": str(directory / ".restic-cache"),
+        } | {
+            name: value
+            for name, value in self.backend.items()
+            if name not in RESTIC_BACKEND_FILES
+        }
+        files = {
+            name: self.backend[name]
+            for name in RESTIC_BACKEND_FILES
+            if self.backend.get(name)
+        }
+        if self.ssh_key:
+            files |= {
+                "key": one_per_line(self.ssh_key),
+                "known_hosts": one_per_line(self.ssh_known_hosts),
+            }
+        if not files:
+            yield env, []
+            return
+        with tempfile.TemporaryDirectory(prefix="restic-") as folder:
+            written = {name: Path(folder) / name for name in files}
+            for name, content in files.items():
+                handle = os.open(
+                    written[name], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+                )
+                with os.fdopen(handle, "w") as file:
+                    file.write(content)
+            env |= {
+                name: str(written[name])
+                for name in RESTIC_BACKEND_FILES
+                if name in written
+            }
+            options = []
+            if self.ssh_key:
+                ssh = [
+                    f"-i {written['key']}",
+                    f"-o UserKnownHostsFile={written['known_hosts']}",
+                    "-o StrictHostKeyChecking=yes",
+                    "-o BatchMode=yes",
+                    "-o IdentitiesOnly=yes",
+                ]
+                options = ["--option", f"sftp.args={' '.join(ssh)}"]
+            yield env, options
+
+    def environment(self, directory: Path) -> dict[str, str]:
+        with self.prepared(directory) as (env, _):
+            return env
+
+    def redact(self, text: str) -> str:
+        userinfo = re.search(r"://([^/\s]*)@", self.repository)
+        secrets = [
+            self.password,
+            *(
+                value
+                for name, value in self.backend.items()
+                if SECRET_NAME.search(name)
+            ),
+        ]
+        if userinfo:  # user:password, and its password alone, as given and decoded
+            given = [userinfo[1], *userinfo[1].split(":", 1)[1:]]
+            secrets += [*given, *map(unquote, given)]
+        for secret in sorted(filter(None, secrets), key=len, reverse=True):
+            text = text.replace(secret, "***")
+        return USERINFO.sub("***@", text)
+
+
+def one_per_line(content: str) -> str:
+    """A key or known_hosts pasted on one line with \\n, or across lines in quotes:
+    the file ssh reads."""
+    if "\n" not in content:
+        content = content.replace("\\n", "\n")
+    return content.rstrip("\n") + "\n"
+
+
+def restic(
+    directory: Path,
+    offsite: Offsite,
+    *args: str,
+    timeout: int = OFFSITE_TIMEOUT_S,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_restic,
+    stdout: IO[bytes] | None = None,
+) -> str:
+    """One restic call; its output, or OffsiteFailed with a redacted reason."""
+    try:
+        with offsite.prepared(directory) as (env, options):
+            result = run(
+                ["restic", *options, *args],
+                env=env,
+                stdout=stdout if stdout is not None else subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                timeout=timeout,
+            )
+    except subprocess.TimeoutExpired as exc:
+        raise OffsiteFailed(f"timed out after {exc.timeout} s") from None
+    except OSError as exc:
+        raise OffsiteFailed(offsite.redact(str(exc))) from None
+    if result.returncode != 0:
+        said = RESTIC_EXITS.get(result.returncode) or restic_reason(result.stderr)
+        raise OffsiteFailed(
+            offsite.redact(said or f"restic exited {result.returncode}")
+        )
+    return result.stdout or ""
+
+
+def restic_reason(stderr: str | None) -> str:
+    """restic's own reason, its last line, after its retries and advice; with
+    sftp:, ssh's last word, which restic's leaves out."""
+    lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
+    fatal = [
+        re.sub(r"^(Fatal: )+", "", line) for line in lines if line.startswith("Fatal:")
+    ]
+    said = (fatal or lines or [""])[-1]
+    ssh = [line for line in lines if line.startswith(SSH_SAID)]
+    if ssh and ssh[-1] != said:
+        said = f"{said} ({ssh[-1].removeprefix(SSH_SAID)})"
+    return said[:500]
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    id: str
+    name: str
+    path: str
+    started: datetime
+    size: int | None
+
+
+def offsite_snapshots(
+    directory: Path,
+    offsite: Offsite,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_restic,
+) -> list[Snapshot]:
+    """The dumps of this database off-site, oldest first; one per name, the
+    newest snapshot where a dump was copied twice."""
+    found: dict[str, Snapshot] = {}
+    listed = restic(
+        directory,
+        offsite,
+        "snapshots",
+        "--json",
+        "--no-lock",
+        "--host",
+        database(),
+        "--tag",
+        OFFSITE_TAG,
+        run=run,
+    )
+    for snapshot in json.loads(listed or "[]") or []:
+        for path in snapshot.get("paths") or []:
+            started = started_at(Path(path).name)
+            if started:
+                summary = snapshot.get("summary") or {}
+                found[Path(path).name] = Snapshot(
+                    snapshot["id"],
+                    Path(path).name,
+                    path,
+                    started,
+                    summary.get("total_bytes_processed"),
+                )
+    return sorted(found.values(), key=lambda s: s.started)
+
+
+def offsite_path(directory: Path) -> Path:
+    return directory / ".offsite"
+
+
+def offsite_state(directory: Path) -> dict[str, Any]:
+    try:
+        record = json.loads(offsite_path(directory).read_text())
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+OFFSITE_FIELDS = (
+    "last_good",
+    "last_good_at",
+    "verified_at",
+    "failing_since",
+    "reason",
+    "pruned_at",
+    "prune_tried_at",
+    "prune_failing_since",
+    "prune_reason",
+)
+
+
+def record_offsite(directory: Path, **changes: Any) -> None:
+    record = {field: None for field in OFFSITE_FIELDS}
+    record |= {k: v for k, v in offsite_state(directory).items() if k in record}
+    try:
+        write_record(offsite_path(directory), record | changes)
+    except OSError as exc:
+        log("ERROR", f"the off-site state could not be recorded: {exc}")
+
+
+def mark_offsite_failing(directory: Path, at: datetime, why: str) -> None:
+    since = offsite_state(directory).get("failing_since") or at.isoformat()
+    record_offsite(directory, failing_since=since, reason=why)
+
+
+def offsite_upload(
+    directory: Path,
+    offsite: Offsite,
+    dump: Dump,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_restic,
+) -> None:
+    restic(
+        directory,
+        offsite,
+        "backup",
+        "--quiet",
+        "--host",
+        database(),
+        "--tag",
+        OFFSITE_TAG,
+        "--time",
+        dump.started.strftime(RESTIC_TIME),
+        "--retry-lock",
+        RETRY_LOCK,
+        str(dump.path),
+        run=run,
+    )
+
+
+def offsite_sync(
+    directory: Path,
+    offsite: Offsite,
+    now: Callable[[], datetime] = utcnow,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_restic,
+    until: datetime | None = None,
+) -> bool:
+    """Copy the local dumps missing off-site, newest first, check the repository,
+    and record the newest checked copy; then prune once a day. False: it failed,
+    was logged and recorded, or it stopped at until, the next dump's time, to go
+    on after it. Never changes a local dump."""
+    if until is not None:
+        run = stopped_at(until, now, run)
+    try:
+        with exclusive(directory, ".offsite.lock", "an off-site copy", until, now):
+            return offsite_copy(directory, offsite, now, run)
+    except LockWaitStopped:
+        log(
+            "WARNING",
+            f"offsite copy stopped at {until.isoformat() if until else ''}: another"
+            " copy held the volume; it goes on after the next dump",
+        )
+        return False
+
+
+def offsite_copy(
+    directory: Path,
+    offsite: Offsite,
+    now: Callable[[], datetime],
+    run: Callable[..., subprocess.CompletedProcess[str]],
+) -> bool:
+    """offsite_sync's work, under its lock."""
+    try:
+        # restic never ignores a lock, however stale: a killed restic's would
+        # hold every check until removed. unlock removes only stale ones.
+        restic(directory, offsite, "unlock", run=run)
+        there = {s.name for s in offsite_snapshots(directory, offsite, run)}
+        local = dumps(directory)
+        missing = [d for d in reversed(local) if d.path.name not in there]
+        if offsite.keep_days and local:
+            # Not sent again once forgotten there: PULSE_BACKUP_KEEP_DAYS may be longer.
+            cutoff = local[-1].started - timedelta(days=offsite.keep_days)
+            missing = [d for d in missing if d.started >= cutoff]
+        for dump in missing:
+            clock = time.monotonic()
+            try:
+                offsite_upload(directory, offsite, dump, run)
+            except OffsiteFailed:
+                if dump.path.exists():
+                    raise
+                log(
+                    "INFO",
+                    f"offsite {dump.path.name} skipped: removed from {directory}",
+                    file=dump.path.name,
+                )
+                continue
+            log(
+                "INFO",
+                f"offsite {dump.path.name} uploaded",
+                file=dump.path.name,
+                bytes=dump.size,
+                duration_s=round(time.monotonic() - clock, 1),
+            )
+        restic(directory, offsite, "check", "--retry-lock", RETRY_LOCK, run=run)
+        checked = offsite_snapshots(directory, offsite, run)
+    except OffsiteStopped as exc:
+        log("WARNING", f"offsite copy {exc}: it goes on after the next dump")
+        return False
+    except OffsiteFailed as exc:
+        offsite_failed(directory, now(), str(exc), dumps(directory))
+        return False
+    if checked:
+        record_offsite(
+            directory,
+            last_good=checked[-1].name,
+            last_good_at=checked[-1].started.isoformat(),
+            verified_at=now().isoformat(),
+            failing_since=None,
+            reason=None,
+        )
+    else:
+        record_offsite(directory, failing_since=None, reason=None)
+    if offsite.keep_days:
+        offsite_forget(directory, offsite, now, run)
+    return True
+
+
+def offsite_failed(directory: Path, at: datetime, why: str, kept: list[Dump]) -> None:
+    mark_offsite_failing(directory, at, why)
+    log(
+        "ERROR",
+        f"offsite copy failed: {why}",
+        file=kept[-1].path.name if kept else None,
+        last_good=offsite_state(directory).get("last_good"),
+    )
+
+
+def offsite_forget(
+    directory: Path,
+    offsite: Offsite,
+    now: Callable[[], datetime],
+    run: Callable[..., subprocess.CompletedProcess[str]],
+) -> None:
+    """At most once a day: forget the copies older than keep_days before the
+    newest, and free their space. A failure is logged and recorded; the copies
+    are still fresh, so it does not make the service unhealthy."""
+    tried = offsite_state(directory).get("prune_tried_at")
+    if tried and now() - datetime.fromisoformat(tried) < PRUNE_EVERY:
+        return
+    record_offsite(directory, prune_tried_at=now().isoformat())
+    try:
+        said = restic(
+            directory,
+            offsite,
+            "forget",
+            "--json",
+            "--quiet",
+            "--host",
+            database(),
+            "--tag",
+            OFFSITE_TAG,
+            "--group-by",
+            "host",
+            "--keep-within",
+            f"{offsite.keep_days}d",
+            "--prune",
+            "--retry-lock",
+            RETRY_LOCK,
+            timeout=PRUNE_TIMEOUT_S,
+            run=run,
+        )
+    except OffsiteStopped as exc:
+        log("WARNING", f"offsite pruning {exc}: it goes on after the next dump")
+        return
+    except OffsiteFailed as exc:
+        since = offsite_state(directory).get("prune_failing_since")
+        record_offsite(
+            directory,
+            prune_failing_since=since or now().isoformat(),
+            prune_reason=str(exc),
+        )
+        log("ERROR", f"offsite pruning failed: {exc}")
+        return
+    groups = json.loads(said.splitlines()[0]) if said.strip() else []
+    forgotten = sum(len(group.get("remove") or []) for group in groups)
+    record_offsite(
+        directory,
+        pruned_at=now().isoformat(),
+        prune_failing_since=None,
+        prune_reason=None,
+    )
+    log(
+        "INFO",
+        f"offsite pruned: {forgotten} forgotten, {offsite.keep_days} days kept",
+        forgotten=forgotten,
+    )
+
+
+def offsite_health(
+    directory: Path,
+    interval_hours: int = INTERVAL_HOURS.default,
+    now: Callable[[], datetime] = utcnow,
+    keep_days: int = OFFSITE_KEEP_DAYS.default,
+) -> tuple[bool, str]:
+    """Unhealthy from a failed copy until one succeeds, and when no copy was
+    checked for an interval and two hours while the service ran."""
+    record = offsite_state(directory)
+    newest = record.get("last_good")
+    pruning = []
+    if not keep_days:
+        pruning.append(
+            f"off-site pruning off: PULSE_BACKUP_OFFSITE_KEEP_DAYS={keep_days}"
+        )
+    elif record.get("prune_failing_since"):
+        pruning.append(
+            f"off-site pruning failing since {record['prune_failing_since']}:"
+            f" {record.get('prune_reason')}"
+        )
+
+    def said(first: str) -> str:
+        return "\n".join([first, *pruning])
+
+    if record.get("failing_since"):
+        return (
+            False,
+            said(
+                f"off-site copies failing since {record['failing_since']}:"
+                f" {record.get('reason')}"
+            ),
+        )
+    started = recorded_time(serving_path(directory))
+    latest = [
+        datetime.fromisoformat(moment)
+        for moment in (record.get("last_good_at"), started)
+        if moment
+    ]
+    late = timedelta(hours=interval_hours) + OFFSITE_LATE
+    if latest and now() - max(latest) > late:
+        hours = int(late.total_seconds() // 3600)
+        return (
+            False,
+            said(
+                f"off-site: no checked copy for more than {hours} h;"
+                f" the newest is {newest or 'none'}"
+            ),
+        )
+    if newest:
+        return True, said(
+            f"off-site: the newest checked copy is {newest} ({record['last_good_at']})"
+        )
+    return True, said("off-site: no copy yet")
+
+
+def offsite_init(
+    directory: Path,
+    offsite: Offsite,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_restic,
+) -> str:
+    restic(directory, offsite, "init", run=run)
+    return (
+        f"Off-site repository made at {offsite.redact(offsite.repository)}."
+        " Keep its password with .env.backup in the secret store: without it no copy"
+        " can be read."
+    )
+
+
+def offsite_check(
+    directory: Path,
+    offsite: Offsite,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_restic,
+) -> str:
+    """restic check, as each copy runs it, recording nothing."""
+    said = restic(directory, offsite, "check", "--retry-lock", RETRY_LOCK, run=run)
+    return offsite.redact(said.strip())
+
+
+def offsite_unlock(
+    directory: Path,
+    offsite: Offsite,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_restic,
+) -> str:
+    """restic unlock: only locks of a restic gone or older than 30 minutes."""
+    restic(directory, offsite, "unlock", run=run)
+    return "Stale locks removed from the off-site repository."
+
+
+def offsite_listing(
+    directory: Path,
+    offsite: Offsite,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_restic,
+) -> str:
+    found = offsite_snapshots(directory, offsite, run)
+    first = [OFFSITE_FETCH_ONLY] if offsite.fetch_only else []
+    if not found:
+        return "\n".join(
+            [*first, "No dump off-site yet: make backup makes one and copies it."]
+        )
+    lines = [
+        f"{s.started:%Y-%m-%d %H:%M:%S} UTC  "
+        f"{megabytes(s.size) if s.size is not None else '?':>10}  {s.name}"
+        for s in found
+    ]
+    return "\n".join(
+        [*first, *lines, f"{len(found)} dump{'' if len(found) == 1 else 's'} off-site"]
+    )
+
+
+def offsite_fetch(
+    directory: Path,
+    offsite: Offsite,
+    name: str,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_restic,
+) -> str:
+    """Bring one dump back from off-site into the directory, whole or not at all,
+    as if it had been made here. `latest`: the newest there."""
+    if name != "latest" and (not started_at(name) or Path(name).name != name):
+        raise Refused(
+            f"{name} is not a dump of {database()} (named {database()}-<UTC time>.dump)"
+        )
+    with exclusive(directory):
+        found = offsite_snapshots(directory, offsite, run)
+        if name == "latest":
+            if not found:
+                raise Refused("no dump off-site yet")
+            name = found[-1].name
+        target = directory / name
+        if target.exists():
+            raise Refused(f"{name} is already in {directory}")
+        wanted = [s for s in found if s.name == name]
+        if not wanted:
+            raise Refused(
+                f"{name} is not in the off-site repository: make backups-offsite"
+                " lists them"
+            )
+        partial = directory / f".{name}.partial"
+        try:
+            with partial.open("wb") as out:
+                partial.chmod(0o600)
+                restic(
+                    directory,
+                    offsite,
+                    "dump",
+                    "--no-lock",
+                    wanted[0].id,
+                    wanted[0].path,
+                    run=run,
+                    stdout=out,
+                )
+            fsync(partial)
+            partial.rename(target)
+            fsync(directory)
+        finally:
+            partial.unlink(missing_ok=True)
+    return f"{name} fetched: make backups lists it"
 
 
 # Talking to Postgres
@@ -1511,9 +2352,14 @@ def main(argv: Sequence[str], environ: Mapping[str, str] = os.environ) -> int:
 
     def stop(*_: object) -> None:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)  # let the clean-up finish
+        stop_restic()
         sys.exit(stopped)
 
     signal.signal(signal.SIGTERM, stop)
+    try:
+        offsite, refused = Offsite.of(environ), None
+    except Refused as exc:  # local dumps and restores go on without the copy
+        offsite, refused = None, f"off-site settings refused: {exc}"
     try:
         if command == "serve":
             interval, keep = INTERVAL_HOURS.read(environ), KEEP_DAYS.read(environ)
@@ -1521,15 +2367,39 @@ def main(argv: Sequence[str], environ: Mapping[str, str] = os.environ) -> int:
                 remove_partials(DIRECTORY)
                 for leftover in (check_database(), scratch_database()):
                     drop(leftover, force=True)
-            serve(DIRECTORY, interval, keep)
+            sync = None
+            off = ("WARNING", OFFSITE_OFF)
+            if refused:
+                off = ("ERROR", f"{refused}; local dumps go on")
+            elif offsite is not None and offsite.fetch_only:
+                off = ("WARNING", OFFSITE_FETCH_ONLY)
+            elif offsite is not None:
+                copies_to = offsite
+                log("INFO", f"off-site copies to {offsite.redact(offsite.repository)}")
+
+                def sync(directory: Path, until: datetime) -> bool:
+                    return offsite_sync(directory, copies_to, until=until)
+
+            serve(DIRECTORY, interval, keep, sync=sync, off=off)
         elif command == "dump":
-            return 0 if dump(DIRECTORY, KEEP_DAYS.read(environ)) else 1
+            return dump_command(KEEP_DAYS.read(environ), offsite, refused)
         elif command == "health":
-            healthy, said = health(DIRECTORY, INTERVAL_HOURS.read(environ))
+            interval = INTERVAL_HOURS.read(environ)
+            healthy, said = health(DIRECTORY, interval)
+            copies_healthy, copies_said = (
+                (False, refused)
+                if refused
+                else (True, OFFSITE_OFF)
+                if offsite is None
+                else (True, OFFSITE_FETCH_ONLY)
+                if offsite.fetch_only
+                else offsite_health(DIRECTORY, interval, keep_days=offsite.keep_days)
+            )
             print(said)
-            return 0 if healthy else 1
+            print(copies_said)
+            return 0 if healthy and copies_healthy else 1
         else:
-            print(run_command(command, args))
+            print(run_command(command, args, offsite, refused))
     except Refused as exc:
         if command == "serve":
             log("ERROR", f"backup not started: {exc}")
@@ -1539,16 +2409,61 @@ def main(argv: Sequence[str], environ: Mapping[str, str] = os.environ) -> int:
     return 0
 
 
+def dump_command(
+    keep_days: int, offsite: Offsite | None, refused: str | None = None
+) -> int:
+    made = dump(DIRECTORY, keep_days) is not None
+    if refused:
+        print(
+            f"{'The dump was made' if made else 'The dump failed'}; no off-site copy:"
+            f" {refused}",
+            file=sys.stderr,
+        )
+        return 1
+    if offsite is None or offsite.fetch_only:
+        return 0 if made else 1
+    copied = offsite_sync(DIRECTORY, offsite)
+    if made and copied:
+        return 0
+    failed = (
+        "The dump was made; its off-site copy failed"
+        if made
+        else "The dump failed; the older dumps are copied off-site"
+        if copied
+        else "The dump and its off-site copy failed"
+    )
+    print(f"{failed}: make logs SERVICE=backup says why", file=sys.stderr)
+    return 1
+
+
 CONFIRMED = ("restore-undo", "restore-done", "restore-tenant", "restore-tenant-undo")
 
 
-def run_command(command: str, args: Sequence[str]) -> str:
+def run_command(
+    command: str,
+    args: Sequence[str],
+    offsite: Offsite | None = None,
+    refused: str | None = None,
+) -> str:
     confirm = command in CONFIRMED and args[-1:] == ["--confirm"]
     if confirm:
         args = args[:-1]
     keep = command == "check" and args[-1:] == ["--keep"]
     if keep:
         args = args[:-1]
+
+    def configured(writes: bool = False) -> Offsite:
+        if refused:
+            raise Refused(refused)
+        if offsite is None:
+            raise Refused(f"{OFFSITE_OFF} in .env.backup")
+        if writes and offsite.fetch_only:
+            raise Refused(
+                f"{OFFSITE_PREFIX}FETCH_ONLY is true: this machine never writes to"
+                " the off-site repository"
+            )
+        return offsite
+
     commands: dict[str, tuple[int, Callable[..., str]]] = {
         "list": (0, lambda: listing(DIRECTORY)),
         "export": (1, lambda folder: export(DIRECTORY, Path(folder))),
@@ -1567,6 +2482,14 @@ def run_command(command: str, args: Sequence[str]) -> str:
         "restore-tenant-undo": (
             1,
             lambda org_id: restore_tenant_undo(DIRECTORY, org_id, confirm=confirm),
+        ),
+        "offsite-init": (0, lambda: offsite_init(DIRECTORY, configured(True))),
+        "offsite-list": (0, lambda: offsite_listing(DIRECTORY, configured())),
+        "offsite-check": (0, lambda: offsite_check(DIRECTORY, configured(True))),
+        "offsite-unlock": (0, lambda: offsite_unlock(DIRECTORY, configured(True))),
+        "offsite-fetch": (
+            1,
+            lambda name: offsite_fetch(DIRECTORY, configured(), name),
         ),
     }
     if command not in commands or len(args) != commands[command][0]:
