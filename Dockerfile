@@ -51,6 +51,7 @@ COPY audit/ audit/
 COPY config/ config/
 COPY core/ core/
 COPY monitors/ monitors/
+COPY notifications/ notifications/
 COPY orgs/ orgs/
 COPY teams/ teams/
 

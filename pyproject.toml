@@ -80,7 +80,7 @@ also_copy = [
 [tool.ruff.lint.isort]
 # shop/ is a second project in this repo; name its packages so isort groups them
 # as first-party there too (ruff otherwise decides by whether the file exists at the root).
-known-first-party = ["accounts", "apikeys", "audit", "catalog", "config", "core", "monitors", "orgs", "teams", "tests"]
+known-first-party = ["accounts", "apikeys", "audit", "catalog", "config", "core", "monitors", "notifications", "orgs", "teams", "tests"]
 
 [tool.mypy]
 # --strict for the source; see the override below for the tests.
@@ -90,7 +90,7 @@ warn_unreachable = true
 plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
 # Explicit: shop/ and flaky/ are separate apps with their own settings and
 # dependencies, and shop/ reuses the package names config/ and core/.
-files = ["accounts", "apikeys", "audit", "backup", "config", "core", "monitors", "orgs", "teams", "tests", "manage.py", ".github"]
+files = ["accounts", "apikeys", "audit", "backup", "config", "core", "monitors", "notifications", "orgs", "teams", "tests", "manage.py", ".github"]
 exclude = ["/migrations/"]
 # Typed (py.typed), but its classes' __init__ and __init_subclass__ are not.
 untyped_calls_exclude = ["drf_spectacular"]
