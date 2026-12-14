@@ -1,15 +1,18 @@
 """The secrets scan's rule for API keys (.gitleaks.toml), and the gitleaks version
 pre-commit and CI run, which have to agree."""
 
+import base64
 import re
 import tomllib
 from typing import Any
 
 import pytest
 import yaml
+from cryptography.fernet import Fernet
 
 from apikeys import keys
 from apikeys.openapi import EXAMPLE_KEY
+from core import system_checks
 from tests.conftest import token_for
 from tests.test_project_files import ROOT, load
 
@@ -45,10 +48,19 @@ def allowlists() -> dict[str, Any]:
     return {a["description"]: a for a in config()["allowlists"]}
 
 
-def test_only_the_documented_example_key_and_the_empty_template_secret_are_allowed():
+PLACEHOLDER_SECRETS_KEYS = [
+    "ZGV2ZWxvcG1lbnQtb25seS1ub3QtYS1zZWNyZXQtMDE=",
+    "Y2ktb25seS1ub3QtYS1zZWNyZXQta2V5LTAxMjM0NTY=",
+    "c3RhcnQtY2hlY2tzLXRlc3Qtbm90LWEtc2VjcmV0LTA=",
+    "bG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQtMDEyMzQ=",
+]
+
+
+def test_only_the_example_key_the_empty_template_secret_and_the_placeholder_secrets_keys_are_allowed():
     allowed = allowlists()
     example = allowed.pop("The documented example key")
     template = allowed.pop("The empty PULSE_JWT_SECRET= of the production template")
+    placeholders = allowed.pop("The placeholder PULSE_SECRETS_KEY values")
 
     assert allowed == {}
     assert example == {
@@ -63,6 +75,20 @@ def test_only_the_documented_example_key_and_the_empty_template_secret_are_allow
         "regexTarget": "match",
         "regexes": [r"^PULSE_JWT_SECRET=\nPULSE_JWT_TTL_SECONDS=\d+\s?$"],
     }
+    assert placeholders == {
+        "description": "The placeholder PULSE_SECRETS_KEY values",
+        "regexes": [f"^{key}$" for key in PLACEHOLDER_SECRETS_KEYS],
+    }
+
+
+def test_the_placeholder_secrets_keys_are_the_refused_ones_and_allow_no_other_key():
+    assert set(PLACEHOLDER_SECRETS_KEYS) == system_checks.PLACEHOLDER_SECRETS_KEYS
+    for key in PLACEHOLDER_SECRETS_KEYS:
+        assert b"not-a-secret" in base64.urlsafe_b64decode(key)
+    regexes = allowlists()["The placeholder PULSE_SECRETS_KEY values"]["regexes"]
+
+    fresh = Fernet.generate_key().decode()
+    assert not any(re.search(regex, fresh) for regex in regexes)
 
 
 def test_the_template_allowance_takes_only_the_empty_secret_and_its_next_line():

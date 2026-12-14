@@ -89,6 +89,11 @@ jobs:
           # HEAD's history only: the other branches fetched alongside are theirs to scan.
           "$RUNNER_TEMP/gitleaks" git --config .gitleaks.toml --redact --exit-code 1 --log-opts=HEAD .
 
+      # A key of this run's own: a key published in the repository fails the start
+      # checks with DEBUG off (pulse.E033).
+      - name: Secrets key
+        run: echo "PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')" >> "$GITHUB_ENV"
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
@@ -239,10 +244,11 @@ jobs:
 
       - name: A production .env from the template
         run: |
-          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_WEBHOOK_SECRET|POSTGRES_PASSWORD|PULSE_WEBHOOK_URL|PULSE_VERSION)=' .env.production.example > .env
+          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_WEBHOOK_SECRET|PULSE_SECRETS_KEY|POSTGRES_PASSWORD|PULSE_WEBHOOK_URL|PULSE_VERSION)=' .env.production.example > .env
           for name in DJANGO_SECRET_KEY PULSE_JWT_SECRET PULSE_WEBHOOK_SECRET POSTGRES_PASSWORD; do
             echo "$name=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" >> .env
           done
+          echo "PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')" >> .env
           echo "PULSE_WEBHOOK_URL=https://receiver.invalid/webhook" >> .env
           docker network create pulse-targets
 
@@ -349,6 +355,11 @@ jobs:
         with:
           # The tags and their commits: the baseline is the last release.
           fetch-depth: 0
+
+      # A key of this run's own: a key published in the repository fails the start
+      # checks with DEBUG off (pulse.E033).
+      - name: Secrets key
+        run: echo "PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')" >> "$GITHUB_ENV"
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

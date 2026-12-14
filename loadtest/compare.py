@@ -9,12 +9,14 @@ Standard library only: it runs with the machine's python3.
 
 import argparse
 import ast
+import base64
 import datetime
 import hashlib
 import json
 import os
 import platform
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,9 @@ COMPOSE_FILE = "loadtest/compose.compare.yaml"
 LOCUSTFILE = "loadtest/locustfile_compare.py"
 SIDES = ("base", "head")
 PORTS = {"base": 18101, "head": 18102}
+# A key of the run's own: a key published in the repository fails the start checks
+# with DEBUG off (pulse.E033). Load test data holds no secret to keep.
+SECRETS_KEY = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
 ENDPOINTS = ("monitor list", "uptime, 30 days", "status page")
 LOCUST = ROOT / "loadtest/.venv/bin/locust"
 PSQL = ["exec", "-T", "postgres", "psql", "-U", "pulse", "-d", "pulse_loadtest"]
@@ -52,6 +57,7 @@ def compose(side: str, setup: dict, *args: str, **kwargs) -> str:
         **os.environ,
         "COMPARE_IMAGE": setup["sides"][side]["image"],
         "COMPARE_PORT": str(PORTS[side]),
+        "PULSE_SECRETS_KEY": SECRETS_KEY,
         "WEB_CONCURRENCY": str(setup["workload"]["workers"]),
     }
     project = f"pulse-compare-{side}"
@@ -704,7 +710,12 @@ def remove_projects() -> None:
             COMPOSE_FILE,
             "down",
             "-v",
-            env={**os.environ, "COMPARE_IMAGE": "none", "COMPARE_PORT": "0"},
+            env={
+                **os.environ,
+                "COMPARE_IMAGE": "none",
+                "COMPARE_PORT": "0",
+                "PULSE_SECRETS_KEY": SECRETS_KEY,
+            },
         )
 
 

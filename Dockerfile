@@ -30,6 +30,7 @@ COPY . .
 RUN DJANGO_SECRET_KEY=collectstatic POSTGRES_DB=collectstatic POSTGRES_USER=collectstatic \
     POSTGRES_PASSWORD=collectstatic POSTGRES_HOST=collectstatic CELERY_BROKER_URL=collectstatic \
     PULSE_WEBHOOK_URL=collectstatic PULSE_WEBHOOK_SECRET=collectstatic PULSE_JWT_SECRET=collectstatic \
+    PULSE_SECRETS_KEY=collectstatic \
     python manage.py collectstatic --no-input --ignore '*.html' \
         --ignore 'drf_spectacular_sidecar/redoc/*'
 
@@ -57,6 +58,7 @@ COPY teams/ teams/
 RUN DJANGO_SECRET_KEY=collectstatic POSTGRES_DB=collectstatic POSTGRES_USER=collectstatic \
     POSTGRES_PASSWORD=collectstatic POSTGRES_HOST=collectstatic CELERY_BROKER_URL=collectstatic \
     PULSE_WEBHOOK_URL=collectstatic PULSE_WEBHOOK_SECRET=collectstatic PULSE_JWT_SECRET=collectstatic \
+    PULSE_SECRETS_KEY=collectstatic \
     python manage.py collectstatic --no-input --ignore '*.html' \
         --ignore 'drf_spectacular_sidecar/redoc/*'
 

@@ -21,6 +21,7 @@ services:
       POSTGRES_PASSWORD: loadtest-only-not-a-secret
       POSTGRES_HOST: postgres
       PULSE_JWT_SECRET: loadtest-only-not-a-secret-but-32-characters-long
+      PULSE_SECRETS_KEY: ${PULSE_SECRETS_KEY:?a key of the run's own, made by loadtest/compare.py}
       CELERY_BROKER_URL: redis://redis:6379/0
       PULSE_REDIS_URL: redis://redis:6379/1
       PULSE_WEBHOOK_URL: http://catcher:8000/webhook

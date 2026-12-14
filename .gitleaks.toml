@@ -25,3 +25,15 @@ condition = "AND"
 paths = ['''^\.env\.production\.example$''']
 regexTarget = "match"
 regexes = ['''^PULSE_JWT_SECRET=\nPULSE_JWT_TTL_SECONDS=\d+\s?$''']
+
+# Placeholder Fernet keys for PULSE_SECRETS_KEY: each is the URL-safe base64 of 32
+# readable bytes saying where it belongs (development-only-not-a-secret-01, and so
+# on). Only these exact values; any other key is still found.
+[[allowlists]]
+description = "The placeholder PULSE_SECRETS_KEY values"
+regexes = [
+  '''^ZGV2ZWxvcG1lbnQtb25seS1ub3QtYS1zZWNyZXQtMDE=$''',
+  '''^Y2ktb25seS1ub3QtYS1zZWNyZXQta2V5LTAxMjM0NTY=$''',
+  '''^c3RhcnQtY2hlY2tzLXRlc3Qtbm90LWEtc2VjcmV0LTA=$''',
+  '''^bG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQtMDEyMzQ=$''',
+]

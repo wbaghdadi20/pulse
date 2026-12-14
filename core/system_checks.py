@@ -6,6 +6,8 @@ id instead of surfacing later as a monitor that never opens an incident, or an
 alert that is retried for hours.
 """
 
+import base64
+import binascii
 from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlsplit
@@ -320,6 +322,86 @@ def _public_url_problem(value: str) -> str | None:
             "carry a token."
         )
     return None
+
+
+# Every PULSE_SECRETS_KEY value Pulse's repository has published: development's,
+# CI's, the start checks' and the load test's.
+PLACEHOLDER_SECRETS_KEYS = frozenset(
+    {
+        "ZGV2ZWxvcG1lbnQtb25seS1ub3QtYS1zZWNyZXQtMDE=",
+        "Y2ktb25seS1ub3QtYS1zZWNyZXQta2V5LTAxMjM0NTY=",
+        "c3RhcnQtY2hlY2tzLXRlc3Qtbm90LWEtc2VjcmV0LTA=",
+        "bG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQtMDEyMzQ=",
+    }
+)
+_PLACEHOLDER_BYTES = frozenset(
+    base64.urlsafe_b64decode(key) for key in PLACEHOLDER_SECRETS_KEYS
+)
+
+
+@register(SETTINGS_TAG)
+def check_secrets_keys(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[CheckMessage]:
+    """The value is never printed: it is the key to every secret kept."""
+    generate = (
+        'python3 -c "import base64, secrets; '
+        'print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"'
+    )
+    messages: list[CheckMessage] = []
+    if not _is_fernet_key(settings.PULSE_SECRETS_KEY):
+        messages.append(
+            Error(
+                "PULSE_SECRETS_KEY is not a Fernet key (32 bytes in URL-safe base64: "
+                "44 characters, nothing around or between them).",
+                hint=f"Set the key the stored secrets were sealed with, kept apart "
+                f"from the dumps; a new installation generates one: {generate}",
+                id="pulse.E026",
+            )
+        )
+    previous = settings.PULSE_SECRETS_KEY_PREVIOUS
+    if previous and not _is_fernet_key(previous):
+        messages.append(
+            Error(
+                "PULSE_SECRETS_KEY_PREVIOUS is set and is not a Fernet key (44 "
+                "characters, nothing around or between them).",
+                hint="Set it to the key PULSE_SECRETS_KEY held before the change, or "
+                "leave it blank once make reencrypt-secrets reports none remaining.",
+                id="pulse.E027",
+            )
+        )
+    if not settings.DEBUG:
+        for name in ("PULSE_SECRETS_KEY", "PULSE_SECRETS_KEY_PREVIOUS"):
+            if _decoded(getattr(settings, name)) in _PLACEHOLDER_BYTES:
+                messages.append(
+                    Error(
+                        f"{name} is a placeholder key published in Pulse's "
+                        "repository: anyone can open what it seals.",
+                        hint=f"Outside development, generate a key of your own: "
+                        f"{generate}",
+                        id="pulse.E033",
+                    )
+                )
+    return messages
+
+
+def _is_fernet_key(value: str) -> bool:
+    """32 bytes, written exactly as base64 writes them. Fernet's own decoder drops
+    what is outside the alphabet, so a key with a space, a dot or a newline in it
+    would open the same secrets while comparing as another value."""
+    raw = _decoded(value)
+    return (
+        raw is not None
+        and len(raw) == 32
+        and base64.urlsafe_b64encode(raw).decode() == value
+    )
+
+
+def _decoded(value: str) -> bytes | None:
+    try:
+        return base64.urlsafe_b64decode(value)
+    except binascii.Error, ValueError:
+        return None
 
 
 def _fits_raw_checks(name: str, *, never: str) -> list[Error]:
