@@ -84,7 +84,8 @@ def test_main_writes_the_outputs_and_the_step_summary(tmp_path, monkeypatch, cap
 
 
 def test_a_baseline_commit_given_is_built_from_source(monkeypatch, capsys):
-    shown = SCHEMA.format("0.2.0")
+    """The baseline at this commit's own version: no break allowed."""
+    shown = (ROOT / "docs" / "openapi.yaml").read_text()
     monkeypatch.setenv("COMPAT_BASELINE", "0123abcd")
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setitem(SCRIPT["main"].__globals__, "_git", lambda *args: shown)

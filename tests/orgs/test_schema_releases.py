@@ -19,7 +19,7 @@ from orgs.errors import TemplateNotReady
 from orgs.management.commands import migrate_all
 from orgs.management.commands.migrate_all import MIGRATE_ALL_LOCK
 from orgs.preflight import PlannedStop
-from orgs.releases import RELEASE, Recorded
+from orgs.releases import PREVIOUS_RELEASE, RELEASE, Recorded
 from orgs.template import TEMPLATE_SCHEMA
 from tests.conftest import organization_row
 from tests.orgs.test_migrate_all import last_monitors_migration
@@ -81,12 +81,12 @@ def forget(schema: str) -> None:
 
 
 def test_migrate_all_records_every_schema_ready_at_this_release(acme, globex):
-    record(acme.schema_name, "0.1.0", "0.1.0", "", state="migrating")
+    record(acme.schema_name, PREVIOUS_RELEASE, PREVIOUS_RELEASE, "", state="migrating")
 
     call_command("migrate_all", "--no-input", verbosity=0)
 
     assert releases.recorded(acme.schema_name) == Recorded(
-        RELEASE, RELEASE, "0.1.0", "ready"
+        RELEASE, RELEASE, PREVIOUS_RELEASE, "ready"
     )
     for schema in ("public", TEMPLATE_SCHEMA, globex.schema_name):
         recorded = releases.recorded(schema)
@@ -95,13 +95,13 @@ def test_migrate_all_records_every_schema_ready_at_this_release(acme, globex):
 
 
 def test_a_release_run_again_keeps_the_release_before_it(acme):
-    record(acme.schema_name, "0.1.0", "0.1.0", "", state="ready")
+    record(acme.schema_name, PREVIOUS_RELEASE, PREVIOUS_RELEASE, "", state="ready")
 
     call_command("migrate_all", "--no-input", verbosity=0)
     call_command("migrate_all", "--no-input", verbosity=0)
 
     assert releases.recorded(acme.schema_name) == Recorded(
-        RELEASE, RELEASE, "0.1.0", "ready"
+        RELEASE, RELEASE, PREVIOUS_RELEASE, "ready"
     )
 
 

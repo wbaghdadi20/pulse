@@ -13,7 +13,7 @@ from packaging.version import Version
 RELEASE = str(settings.SPECTACULAR_SETTINGS["VERSION"])
 # The release CI proved this code's migrations against: set with each version bump,
 # checked by the compat job (README, Releases, Cutting one).
-PREVIOUS_RELEASE = "0.1.0"
+PREVIOUS_RELEASE = "0.2.0"
 TABLE = "public.schema_releases"
 TEMPLATE_SCHEMA: str = settings.TENANT_BASE_SCHEMA
 
