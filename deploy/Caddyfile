@@ -1,0 +1,15 @@
+# The optional TLS proxy (compose.yaml, profile proxy). Without trusted_proxies,
+# reverse_proxy replaces a client's X-Forwarded-For and X-Forwarded-Proto with its own.
+# No HTTP/3: compose.yaml publishes 443 over TCP only.
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$PULSE_DOMAIN} {
+	tls {
+		issuer {$PULSE_PROXY_TLS}
+	}
+	reverse_proxy api:8000
+}

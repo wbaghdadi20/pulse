@@ -1,4 +1,5 @@
-# Runs the published images instead of building any. Used on top of compose.yaml:
+# Runs the published images instead of building any, with a production host's
+# limits. Used on top of compose.yaml:
 #
 #   PULSE_VERSION=v0.3.0 docker compose -f compose.yaml -f compose.release.yaml up -d
 #
@@ -6,20 +7,53 @@
 # PULSE_REGISTRY moves every image to another registry, without a trailing `/`.
 # PULSE_BACKUP_VERSION is set only to roll back to a release that published no
 # pulse-backup image: the backup image stays the one of the release that migrated
-# the database (README, Rolling back).
+# the database (docs/DEPLOY.md, Rolling back).
+# Memory limits, worker concurrency and networks: docs/adr/0053.
 services:
   api:
     image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
     build: !reset null
+    networks: !override [default, edge]
+    deploy:
+      resources:
+        limits:
+          memory: ${PULSE_API_MEMORY:-512m}
 
   worker:
     image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
     build: !reset null
+    command: celery -A config --quiet worker --concurrency ${PULSE_WORKER_CONCURRENCY:-4}
+    networks: !override [default]
+    deploy:
+      resources:
+        limits:
+          memory: ${PULSE_WORKER_MEMORY:-960m}
 
   beat:
     image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
     build: !reset null
+    deploy:
+      resources:
+        limits:
+          memory: ${PULSE_BEAT_MEMORY:-192m}
+
+  # No maxmemory: the queue must never evict (docs/adr/0053).
+  redis:
+    deploy:
+      resources:
+        limits:
+          memory: ${PULSE_REDIS_MEMORY:-128m}
 
   backup:
     image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse-backup:${PULSE_BACKUP_VERSION:-${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}}
     build: !reset null
+    deploy:
+      resources:
+        limits:
+          memory: ${PULSE_BACKUP_MEMORY:-128m}
+
+  proxy:
+    deploy:
+      resources:
+        limits:
+          memory: ${PULSE_PROXY_MEMORY:-128m}
