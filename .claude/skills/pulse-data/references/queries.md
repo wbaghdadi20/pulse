@@ -15,7 +15,12 @@ large tables, in every organization's schema. Everything else is small.
    and `during_maintenance` (ADRs 0022, 0037). A query over a window that reads another column of `checks` visits the
    heap: measure it (ADR 0038's amendment has the numbers and the signal to widen the index).
 5. **Windows longer than the raw retention** read hourly sums from `check_hours` up to `rolled_up_until()` and raw
-   checks after (`uptime.Window`, ADR 0024).
+   checks after (`uptime.Window`, ADR 0024). Coverage (`uptime.COVERAGE`, ADR 0047) is one raw statement over the
+   same split: the monitors' query from the ORM (`.query.sql_with_params()`) as its inner query, each monitor's
+   raw checks in a `LATERAL ... OFFSET 0` over its `(monitor_id, checked_at)` range (without the fence Postgres pulls
+   it into a join that scans every check), hours from `generate_series` and a running `max() OVER` of the newest
+   hour with a check; one row per monitor and day comes back. The roll-up's boundary inside it is
+   `retention.newest_hour()`, the queryset `rolled_up_until()` reads too: one definition, no extra query.
 6. **Idempotent upserts** use `INSERT ... ON CONFLICT (...) DO UPDATE` on a unique constraint (`retention.hourly`).
 7. **Many rows at once**: `core.db.delete_at_once(qs)` (one DELETE, database cascades, no signals), `QuerySet.update`
    with `F`/`Case` (no signals, no `save()`). Never `delete_at_once` on monitors.

@@ -1222,6 +1222,8 @@ monitor checked every minute, it answers (each object on one line here):
     "outcomes": {"up": 42199, "degraded": 0, "down": 926},
     "uptime_percent": 97.85,
     "maintenance_percent": 1.08,
+    "coverage_percent": 100.0,
+    "hours_without_checks": 0,
     "slow_percent": 0.0,
     "status_classes": {"1xx": 0, "2xx": 40777, "3xx": 1422, "4xx": 74, "5xx": 425, "other": 73},
     "status_codes": [
@@ -1248,6 +1250,9 @@ monitor checked every minute, it answers (each object on one line here):
   the uptime endpoint's over the same window. `slow_percent` is the share of
   correct answers (`up` and `degraded`) that were `degraded`: slower than the
   monitor's threshold (_Slow responses_), so 0 for a monitor that has none.
+- `coverage_percent` and `hours_without_checks` say how much of the window Pulse
+  had a fresh result for (_Status page_, Coverage); with `per=day` each day has
+  its own, so a gap shows on the day it happened.
 - `status_classes` always has its six keys, summed from `status_codes`. `other`
   counts the codes from 600 to 999, which the standard does not define and which
   are always `down`. `status_codes` lists the codes received, whatever the
@@ -1548,7 +1553,8 @@ server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
 ### Uptime query and its index
 
 `GET /t/<slug>/monitors/<id>/uptime/` runs a single aggregate query; no check rows are
-loaded into Python. This is the SQL the ORM generates (`<since>` = now − days):
+loaded into Python. A second read-only statement gives its coverage
+(`uptime.COVERAGE`, _Status page_), one row per day. This is the SQL the ORM generates (`<since>` = now − days):
 
 ```sql
 SELECT AVG(("checks"."ok")::integer) AS "up_ratio",
@@ -2028,8 +2034,8 @@ again: no rows either, and one check where there had been six.
 
 `GET /t/<slug>/status` is public: no login. For each of the organization's monitors
 with `is_public` set, whatever its team or contact, it returns `state`,
-`stale`, `not_checked_since`, `uptime_percent` (checks run during maintenance left out), `maintenance_percent`
-and `p95_latency_ms` over the last 90 days, and its three latest incidents opened
+`stale`, `not_checked_since`, `uptime_percent` (checks run during maintenance left out), `maintenance_percent`,
+`p95_latency_ms`, `coverage_percent` and `hours_without_checks` over the last 90 days, and its three latest incidents opened
 since it was last made public: an incident opened while it was private, whose
 cause a team member may have typed, is never listed, and still sets its `state`
 while it is open. It never returns a monitor's URL, team or contact, and a private monitor is
@@ -2075,11 +2081,24 @@ to 3,600 s keeps its next slot; the freshness limit always uses the current
 interval, so a monitor `unknown` under the old interval can be `up` again under
 the new one without a new check.
 
+**Coverage.** Uptime counts the checks Pulse made: hours with no check are not
+counted as up, they are counted apart. `coverage_percent` is the share of the
+window's whole UTC hours during which the monitor had a fresh result (an hour is
+covered when it, or an hour before it within the freshness limit, holds a check),
+and `hours_without_checks` the hours that had none. A monitor checked every minute
+for 4 hours and then not at all for 20 reads 100% up, 16.67% covered and 20 hours
+without checks over that day. One checked every 2 hours, or once a day, as
+configured, is fully covered. Hours whose checks all ran during maintenance are
+left out of both; hours before the monitor was created are not counted, and its
+creation hour and the current hour count only once covered. The uptime endpoint,
+the breakdown (each day too) and this page carry both fields
+([ADR 0047](docs/adr/0047-truthful-status.md)).
+
 ```bash
 curl -s localhost:8100/t/my-team/status | python -m json.tool
 ```
 
-The page takes at most seven queries whatever the number of monitors, and they
+The page takes at most eight queries whatever the number of monitors, and they
 add up 90 days of checks. So it is cached in Redis under `status:page:<release>`
 (`<release>` is `info.version` of `docs/openapi.yaml`, shown on `/docs`; releases
 up to 0.2.0 used `status:page`), one per organization (the key starts with
@@ -2107,7 +2126,9 @@ amber, `maintenance` blue, `down` red and `unknown` grey, and its first line cou
 the monitors that are not up, the worst first ("Of 4: 1 down, 1 degraded, 1 not
 checked recently"); a state it does not know is counted under its own name,
 uncoloured. An `unknown` monitor says "not checked recently, last check <time>"
-(or "not checked yet"), and a `stale` one "not checked since <time>".
+(or "not checked yet"), and a `stale` one "not checked since <time>". Under
+90 days of coverage it adds "observed <n>% of the period, <h> hours without
+checks" to the monitor's numbers.
 
 Most of those requests cost almost nothing. `/t/<slug>/status` sends an `ETag`, the page
 sends it back as `If-None-Match`, and while nothing has changed the answer is

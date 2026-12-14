@@ -195,7 +195,8 @@ monitor, and a change outside the caller's roles is a 403.
 The public status page is the deliberate exception: it shows the monitors of every
 member of the organization, but only those with `is_public` set (default off), and nothing about the
 others is read. `tests/monitors/test_status_page.py`. For each one it shows its name,
-`state`, `stale`, uptime, p95 and its latest incidents, and, while the monitor is
+`state`, `stale`, uptime, p95, coverage (`coverage_percent`, `hours_without_checks`:
+how much of 90 days Pulse had a fresh result for) and its latest incidents, and, while the monitor is
 `unknown` or `stale`, `not_checked_since`: when Pulse last had a result for it. That
 tells the public when Pulse itself stopped checking a public monitor, on purpose
 (the truthful status, [ADR 0047](docs/adr/0047-truthful-status.md)); nothing about
@@ -830,7 +831,11 @@ ordinary apostrophe was a syntax error.
 %s", [owner_id, name])`. The statement and the values travel separately and the
 database never parses a value. The Django ORM does this for every query, and so
 does every raw statement Pulse has: `seed_checks`, the roll-up, and since the Tenancy task
-the statements of `orgs/services.py` and `orgs/template.py`.
+the statements of `orgs/services.py` and `orgs/template.py`. Coverage
+(`monitors/uptime.py`, `COVERAGE`) formats two queries the ORM compiled into its
+text: the monitors' query and `retention.newest_hour()`'s, whose values stay
+parameters; every value it adds is a `%s` parameter, and its tables are
+unqualified (the connection's schema).
 
 **The test.** `tests/monitors/test_sql_injection.py` holds both versions and runs
 the same inputs through each. Through the API, the attack string is stored and
