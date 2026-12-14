@@ -370,6 +370,8 @@ CELERY_TASK_TENANT_CACHE_SECONDS = 60
 PULSE_WEBHOOK_URL = env_str("PULSE_WEBHOOK_URL")
 PULSE_WEBHOOK_SECRET = env_str("PULSE_WEBHOOK_SECRET")
 PULSE_ALERT_MAX_ATTEMPTS = env_int("PULSE_ALERT_MAX_ATTEMPTS", default=5)
+# Days a deleted monitor can be restored, stored on it when it is deleted.
+PULSE_GRACE_DAYS = env_int("PULSE_GRACE_DAYS", default=7)
 PULSE_WEBHOOK_TIMEOUT_S = env_int("PULSE_WEBHOOK_TIMEOUT_S", default=5)
 
 # Outgoing mail, through one SMTP relay (core/mail.py, docs/adr/0045). A blank host
