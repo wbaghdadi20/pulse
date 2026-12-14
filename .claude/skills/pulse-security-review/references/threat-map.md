@@ -203,7 +203,7 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
   `disallowedTools` narrowed; a ruff banned API, a pre-commit hook, a review script or `sensitive-paths.txt` loosened; a review step or an `AGENTS.md`
   rule dropped or weakened.
 
-## 12. Backups and restore (ADR 0029; SECURITY.md "In the backups", "In a restore")
+## 12. Backups and restore (ADRs 0029, 0052; SECURITY.md "In the backups", "Off-site", "In a restore")
 
 Dumps hold every organization's data and password hashes; only the `backup` service mounts them (0700/0600), with the
 database login only. A restore names an organization by public id, overwrites nothing, acts only with `CONFIRM=yes`;
@@ -214,3 +214,9 @@ after a full restore, sessions end and Redis is cleared.
   secret given to the backup service; a restore step without `CONFIRM=yes` or its undo; a migration that changes
   what a dump restores. A restore brings back API keys revoked since the dump: docs/RESTORE.md's step to revoke them
   again (from the `api_key_revoked` lines) must stay.
+- **Off-site copies**: the storage's secrets live in `.env.backup`, which only `backup` reads
+  (`tests/test_project_files.py`); restic gets them through its environment, never argv. Look for: a name added to
+  `RESTIC_BACKEND` that holds a secret but escapes `SECRET_NAME`, so `redact` misses it; a key file written into the
+  `backups` volume or left after the call; ssh without `StrictHostKeyChecking=yes`; an off-site failure that removes,
+  changes or counts a local dump as failed; a command that writes to the repository without being documented as such
+  (drills use a login that cannot change the copies).

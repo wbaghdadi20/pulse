@@ -10,6 +10,13 @@ docker compose run --rm catcher pytest -q              # the catcher's own tests
 docker compose run --rm backup python3 -m pytest -q    # the backup service's, against the postgres service
 ```
 
+The backup tests' off-site part copies to restic's local backend in the test's folder; the rest-server and SSH
+server tests skip unless `BACKUP_TEST_REST_URL`, or `BACKUP_TEST_SFTP_URL` with `BACKUP_TEST_SFTP_KEY` and
+`BACKUP_TEST_SFTP_KNOWN_HOSTS`, are set. CI's `backup` job starts both servers and sets `BACKUP_TEST_*_REQUIRED=1`,
+which turns a missing address into a failure. From a worktree, run the image with `docker run` on a network of your
+own with a `postgres:16`, a `restic/rest-server` (`OPTIONS=--append-only`, `DISABLE_AUTHENTICATION=1`) and an
+`atmoz/sftp` container, the digests as in `ci.yml`.
+
 ## From a second checkout (a git worktree, another clone)
 
 `compose.yaml` has `name: pulse` and `compose.override.yaml` mounts the directory `make up` ran from, so from here
