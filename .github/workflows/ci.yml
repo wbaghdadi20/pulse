@@ -611,7 +611,7 @@ jobs:
   # pulse and pulse-backup, and every third-party image of compose.yaml outside the
   # demo profile. Never on a pull request, a push or a release, so it blocks none.
   released-images-list:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: ${{ !inputs.image && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -670,7 +670,7 @@ jobs:
 
   released-images:
     needs: [released-images-list]
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: ${{ !inputs.image && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

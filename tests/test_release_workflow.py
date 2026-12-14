@@ -252,8 +252,11 @@ def test_the_jobs_that_pull_a_release_candidate_log_in_only_when_given_one():
 
 def test_what_production_runs_is_scanned_weekly_and_blocks_nothing():
     jobs = ci()["jobs"]
+    # Called from release.yml, github.event_name is the release run's own: a
+    # rehearsal started by hand would otherwise run the scan too.
     weekly = (
-        "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+        "${{ !inputs.image && (github.event_name == 'schedule'"
+        " || github.event_name == 'workflow_dispatch') }}"
     )
 
     for name in ("released-images-list", "released-images"):
