@@ -280,3 +280,16 @@ def test_from_public_mail_is_sent_for_any_organization_or_none(mail_on, globex):
         globex,
         None,
     ]
+
+
+@pytest.mark.parametrize(
+    "public_url", ["https://pulse.example.com", "https://pulse.example.com/"]
+)
+def test_a_link_carries_its_token_in_the_fragment_on_the_public_url(
+    settings, public_url
+):
+    settings.PULSE_PUBLIC_URL = public_url
+
+    assert mail.link("/password-reset", "t0ken") == (
+        "https://pulse.example.com/password-reset#token=t0ken"
+    )

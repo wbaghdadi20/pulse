@@ -759,6 +759,7 @@ def mail_off(settings) -> None:
     settings.PULSE_EMAIL_SECURITY = "starttls"
     settings.PULSE_EMAIL_FROM = ""
     settings.PULSE_EMAIL_MAX_PER_MINUTE = 60
+    settings.PULSE_PUBLIC_URL = ""
 
 
 class FakeDNS:

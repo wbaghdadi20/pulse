@@ -356,8 +356,18 @@ def refuse_in_a_request() -> None:
         raise RuntimeError("mail is never sent while serving a request: queue a task")
 
 
+def mail_on() -> bool:
+    return bool(settings.PULSE_EMAIL_HOST)
+
+
+def link(path: str, token: str) -> str:
+    """A link on PULSE_PUBLIC_URL with the token in its fragment, which browsers
+    never send to a server, so no access log on the way holds it."""
+    return f"{settings.PULSE_PUBLIC_URL.rstrip('/')}{path}#token={token}"
+
+
 def require_mail_on() -> None:
-    if not settings.PULSE_EMAIL_HOST:
+    if not mail_on():
         raise MailOff("mail is off: PULSE_EMAIL_HOST is empty")
 
 

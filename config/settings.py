@@ -376,6 +376,9 @@ PULSE_EMAIL_SECURITY = env_str("PULSE_EMAIL_SECURITY", default="starttls")
 PULSE_EMAIL_FROM = env_str("PULSE_EMAIL_FROM", default="")
 # Messages a minute from the whole installation, every organization together.
 PULSE_EMAIL_MAX_PER_MINUTE = env_int("PULSE_EMAIL_MAX_PER_MINUTE", default=60)
+# Where people reach Pulse, such as https://pulse.example.com: links in mail start
+# with it. Needed only when mail is on.
+PULSE_PUBLIC_URL = env_str("PULSE_PUBLIC_URL", default="")
 # Django's settings for the same relay. Tests swap every mailer for the in-memory one.
 MAILERS = {
     "default": {

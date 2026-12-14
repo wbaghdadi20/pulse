@@ -2750,6 +2750,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_EMAIL_SECURITY` | `starttls` (default: plain connection, then STARTTLS, refused if the relay does not offer it), `tls` (encrypted from the first byte) or `none`. The relay's certificate is checked against its host name. `none` only with `DJANGO_DEBUG` true and no password (`pulse.E020`, `pulse.E021`). |
 | `PULSE_EMAIL_FROM`     | The sender of every message: `alerts@example.com` or `Pulse <alerts@example.com>`, on a domain whose SPF, DKIM and DMARC name the relay. Required when `PULSE_EMAIL_HOST` is set. Quote it in `.env` when it has a space. |
 | `PULSE_EMAIL_MAX_PER_MINUTE` | Messages a minute from the whole installation, every organization together; set it to the relay's own limit. 1–10,000, default `60`. Each organization also has `emails_per_hour`, 100 (`orgs/limits.py`). Over either, a message is held back and its caller told how long to wait. |
+| `PULSE_PUBLIC_URL`     | Where people open Pulse, such as `https://pulse.example.com`: the links Pulse mails (a password reset, an invite) start with it, the token after a `#`. Scheme and host, an optional port, nothing after. Required when `PULSE_EMAIL_HOST` is set, and `https://` unless `DJANGO_DEBUG` is true (`pulse.E031`). `http://localhost:8100` in development. |
 | `COMPOSE_PROFILES`     | Read by Docker Compose, not Pulse. `demo` (in `.env.example`) also starts `catcher`, `flaky` and `mailpit`. Never on a production host. |
 
 A production host starts from `.env.production.example` instead
@@ -2905,11 +2906,12 @@ and 2 are done by whoever owns the sending domain and the relay account.
    PULSE_EMAIL_SECURITY=starttls
    PULSE_EMAIL_FROM="Pulse <alerts@<your domain>>"
    PULSE_EMAIL_MAX_PER_MINUTE=<the relay's own limit a minute, 60 if none>
+   PULSE_PUBLIC_URL=https://<the host people open Pulse at>
    ```
 
    Undo: `PULSE_EMAIL_HOST=` (blank) turns mail off again.
 4. **Restart what reads it**: `make up`. `api`, `worker` and `beat` read `.env` at
-   start; a bad value stops them, naming it (`pulse.E017` to `pulse.E023`,
+   start; a bad value stops them, naming it (`pulse.E017` to `pulse.E023`, `pulse.E031`,
    _Troubleshooting_). Undo: the `.env` of before, then `make up`.
 5. **Try it**: `make send-test-email TO=<your address>`. It prints
    `relay answered 250` with the relay's words, and the `Message-ID`, and the message
