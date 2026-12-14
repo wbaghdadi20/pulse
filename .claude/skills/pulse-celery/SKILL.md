@@ -28,7 +28,8 @@ that schema. Called directly (in a test or a service), a task runs in place. No 
    limit on a task that uses `in_each_organization`: it would catch the exception.
 5. **`expires`** when a later message replaces this one (`run_check` with `expires=interval_s`, beat's tick 10 s).
 6. **Retries** only when the receiver fails; a monitored site being down is never a task failure. Copy `send_alert`:
-   `bind=True` and `max_retries`; count the attempt in the row before the side effect (`F("attempts") + 1`), then
+   `bind=True` and `max_retries`; count the attempt in the row before the side effect (`F("attempts") + 1`, only
+   while the row is `pending`: a deletion may have skipped it, ADR 0048), then
    `raise self.retry(exc=exc, countdown=alerting.retry_delay(n)) from exc` (exponential, with jitter). A retry keeps
    the headers, so it stays in its organization. No retry on a domain error or a missing row.
 7. **A setting it reads** gets a bound in `core/system_checks.py`; worker and beat refuse to start on a bad value.

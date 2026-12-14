@@ -691,7 +691,9 @@ so another organization's teams are out of reach (_Database_).
   organization stay. A team that still has monitors is not deleted: 409
   `{"detail": "This team has 4 monitors. Move them to another team or to
   organization level first."}`, so no monitor ends up in no team without someone
-  deciding it. Each deletion writes a log line, `team_deleted`, with who did it.
+  deciding it. Deleted monitors (_Deleting a monitor_) do not count: they move to
+  organization level with the team's deletion, one `monitor.moved` audit entry
+  each. Each deletion writes a log line, `team_deleted`, with who did it.
 - **Moving a monitor**: `PUT /t/<slug>/monitors/<id>/team/` with
   `{"team_id": <a team's id>}`, or `{"team_id": null}` for organization level, by
   the owner or an admin. Only its team changes: its checks, uptime, incidents,
@@ -1383,6 +1385,32 @@ Dynatrace baselining) learn *metric* baselines and need weeks of history. Source
 [ALB health checks](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html),
 [Google SRE Workbook, Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/).
 
+### Deleting a monitor
+
+`DELETE /t/<slug>/monitors/<id>/`, by whoever may delete it (its team's lead, an
+admin or the owner), answers 204. The monitor is not erased:
+
+- From the commit on it is gone from every answer: its detail and every
+  `/monitors/<id>/...` route answer 404, the list and its filters leave it out,
+  and so do the status page and `status/live`. It is never checked again, and a
+  check already running saves nothing.
+- Its checks, hourly rows, incidents and alerts stay, with the monitor, until its
+  `purge_after`: `deleted_at` plus `PULSE_GRACE_DAYS` days (default 7), stored when
+  it is deleted, so changing the setting later changes nothing already deleted.
+  Removing what is past `purge_after` is not built yet; until then those rows stay.
+- Its name is free at once: `POST /monitors/` with the same name answers 201.
+- An incident open at that moment ends as `closed_reason: monitor_deleted`, never
+  `recovered`: the outage did not end, monitoring did. `resolved_at` is the
+  deletion time. The receiver of the incident's `opened` alert gets one
+  `incident.closed` (_Alerts_); an `opened` alert not yet tried is never sent.
+- A second `DELETE` answers 404.
+
+Deleting a monitor is not a way to remove a secret from its URL: the URL stays in
+the database and in backups until the purge. Rotate the token
+([SECURITY.md](SECURITY.md), "In a monitor's URL"). How deletion works, and what
+the previous release does while a release rolls:
+[ADR 0048](docs/adr/0048-soft-deleted-monitors.md).
+
 ### Which endpoints are idempotent
 
 Idempotent means calling it twice leaves the system in the same state as calling it once.
@@ -1605,7 +1633,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 
 | Rule                          | Constraint                                                                               | Violation → API |
 | ----------------------------- | ---------------------------------------------------------------------------------------- | --------------- |
-| Monitor names are unique in an organization | `uq_monitor_name` (unique on `name`, in each organization's schema)        | 409             |
+| Monitor names are unique in an organization | `uq_monitor_name` (unique on `name` among monitors not deleted, in each organization's schema) | 409             |
 | A monitor's `timeout_s` is less than its `interval_s` | `ck_monitor_timeout_below_interval` (check)                      | 400             |
 | A monitor's `interval_s` is at most 86,400 | `ck_monitor_interval_at_most_day` (check), also a validator: the API answers 400 before Postgres sees it | 500, a bug      |
 | A monitor's `degraded_latency_ms` is null, or from 1 to below its `timeout_s` × 1000 | `ck_monitor_degraded_below_timeout` (check) | 400 on `degraded_latency_ms`, also when `timeout_s` was the field lowered |
@@ -1687,13 +1715,13 @@ beat ──every 10 s──▶ redis ──▶ worker: enqueue_due_checks(), in 
 
 ### Alerts
 
-When an incident opens or resolves, Pulse POSTs a signed JSON webhook to the
-catcher. The design is built around one fact: **a task can run twice** (a retry
+When an incident opens or resolves, or is closed because its monitor was deleted,
+Pulse POSTs a signed JSON webhook to the catcher. The design is built around one fact: **a task can run twice** (a retry
 after a timeout where the first attempt did get through, or the same event queued
 twice). Three layers make that harmless:
 
 1. **One row per event.** `alerts` has a unique constraint on `(incident_id, kind)`
-   with kind `opened` or `resolved`. Recording the event twice is a no-op at the
+   with kind `opened`, `resolved` or `closed`. Recording the event twice is a no-op at the
    database, so an incident can never produce two "opened" alerts.
 2. **The task checks before sending.** `send_alert(alert_id)` loads the row and
    stops if its status is no longer `pending`. Running it twice sends once.
@@ -1714,7 +1742,8 @@ task failure: `send_alert` retries with exponential backoff and jitter (attempt 
 waits between 2ⁿ and 2ⁿ⁺¹ seconds, so alerts that failed together don't retry
 together), `PULSE_ALERT_MAX_ATTEMPTS` attempts in all (default 5), counting each attempt in `alerts.attempts` before the
 request so a crash mid-request still counts. After the last failure the row is
-marked `failed`; nothing stays `pending` forever. A *monitored target* being down is never a task
+marked `failed`; nothing stays `pending` forever, except an alert whose task
+message was lost (no sweep yet). A *monitored target* being down is never a task
 failure: `run_check` records the result and finishes normally, so it is never
 retried and uptime numbers stay honest.
 
@@ -1746,6 +1775,16 @@ open when the alert is sent, `recovered` once it recovered. Each attempt reads t
 incident as it is then, as `resolved_at` and `downtime_seconds` do: an `opened`
 alert retried after the incident ended carries how it ended. Values may be added:
 a receiver treats one it does not know as an ending.
+
+**When a monitor is deleted.** Its open incidents close (_Deleting a monitor_).
+An `opened` alert still `pending` with no attempt yet becomes `skipped` and is
+never sent: nobody was told. Each closed incident whose `opened` alert had at
+least one attempt, whatever came of it, gets one alert with `"event":
+"incident.closed"`, `"closed_reason": "monitor_deleted"`, `resolved_at` the
+deletion time and `downtime_seconds` `null` (the outage did not end; monitoring
+did). An ending already owed, a `resolved` of an earlier incident still retrying,
+is still sent. A receiver closes its alert on `incident.closed` as on
+`incident.resolved`.
 
 `organization_id` is the organization the alert is from: its public id, which is
 never given to another organization. `organization` is its slug, for people reading
@@ -2310,7 +2349,7 @@ changes nothing (a `PATCH` sending the stored values) writes nothing either
 
 | Actions | When |
 | --- | --- |
-| `monitor.created`, `monitor.updated`, `monitor.moved`, `monitor.deleted` | a monitor is made, changed (its maintenance window included), moved to another team or deleted |
+| `monitor.created`, `monitor.updated`, `monitor.moved`, `monitor.deleted` | a monitor is made, changed (its maintenance window included), moved to another team (a deleted one to organization level when its team is deleted) or deleted (with `deleted_at`, `purge_after` and the incidents it closed) |
 | `monitor.contact_set`, `monitor.contact_cleared` | its contact is set, cleared, or steps down |
 | `incident.opened` | an incident is opened by hand (automatic incidents are monitoring data, not recorded) |
 | `team.created`, `team.updated`, `team.deleted` | a team is made, renamed or given a threshold, or deleted |
@@ -3576,6 +3615,17 @@ template holding migrations the older code was never proven against: signups
 answer 503 (`make releases` shows which release is newest). Past one release, restore a dump from
 before (docs/RESTORE.md). A version with organizations cannot go back to v0.1.0:
 its monitors are in `public`.
+
+Rolling back the release that brought soft-deleted monitors (`monitors.0027`):
+the previous version lists a deleted monitor as live, shows a public one on the
+status page and erases one it is asked to delete. It never claims one, since a
+deleted monitor is never due, but a member can still check one now, open an
+incident on it by hand or change its interval, which makes it due again. Such an
+incident opens and its `opened` alert goes out; this release never evaluates a
+deleted monitor, so once it runs again that incident stays open and gets no
+closing alert ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)).
+Unapplying `0027` is not part of a rollback: its way back refuses while a deleted
+monitor shares its name with another, and the deleted one is renamed first.
 
 ### First install, or upgrading from v0.1.0
 
