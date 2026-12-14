@@ -548,6 +548,19 @@ control character becomes a space; Bcc, From and the rest of Pulse's own are
 refused), so a monitor's name in a subject cannot add a recipient
 (`tests/core/test_mail.py`).
 
+**Alert destinations.** A webhook or Slack destination's URL is judged by the
+same guard when it is made and whenever it changes, against its own allow list,
+`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` (`catcher` in development, empty in
+production), never monitors' list: a host a monitor may check is not thereby one
+that may receive an organization's alerts. A URL with a user or password, another
+scheme, or over 2048 characters is refused before any lookup; a Slack URL must
+start with `PULSE_SLACK_WEBHOOK_BASE`. Sending will go through `core.outbound`
+only, judged again at each send ([ADR 0046](docs/adr/0046-destinations.md), _Not
+done here_). `tests/notifications/test_destinations.py`: `postgres`, loopback,
+link-local, `10.0.0.1`, `[::1]`, `api` (on monitors' list), another scheme, a
+user and password and a name that does not resolve are refused on create and on
+change; `catcher` passes only through the destination list.
+
 **The test.** `tests/monitors/test_ssrf.py`: monitors for `postgres:5432`,
 `redis:6379`, `169.254.169.254` and `127.0.0.1` are rejected, the allow-listed
 targets are created and checked, a host that turns internal after creation is not
@@ -1385,6 +1398,15 @@ it (`tests/test_project_files.py`). A key change keeps the old key as
 secret (README, _The secrets key_); `make check-secrets` and `make restore-check`
 say how many secrets do not open with the configured keys.
 
+Through the API a webhook's signing secret is answered once, in the `201` that
+makes it, with `Cache-Control: no-store`; no later answer, log line, audit entry
+or error holds it or the full URL (`tests/notifications/test_destinations.py`,
+`tests/audit/test_no_secrets.py`). Destinations are the owner's and admins' to
+list and change; a member gets `403` first, and no API key may touch them
+(`key_not_allowed`): a leaked key could otherwise move an organization's alerts
+to a URL of its choosing. A new URL or address, and a delete, need a password
+typed in the last 5 minutes.
+
 ### In a restore
 
 A restore must not hand an organization's data or access to someone else
@@ -1460,7 +1482,9 @@ A restore must not hand an organization's data or access to someone else
 | A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: every member of the organization. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve; the body is judged before the role, so a member whose role refuses the change learns it too, from a `POST` or a `PATCH` |
-| An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go |
+| An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go. The same holds for `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, and nothing stops an operator listing `api` there; the README warns against it until private hosts are granted per organization |
+| An admin can make Pulse mail any address | an email destination takes any one address, unconfirmed; once alerts are sent to destinations, Pulse mails it within the mail limits. Confirming addresses is in ADR 0046's "When to revisit" |
+| Making or changing a destination waits for DNS | without a timeout of its own, as a monitor's URL does ([ADR 0015](docs/adr/0015-ssrf-guard.md)) |
 | The allow-list is shared by every organization | a host on it can be probed by any organization's members; per-organization grants are not built. Production leaves it empty (`.env.production.example`) |
 | `api` is allow-listed in development, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. See [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | The API's docs are public | anyone can list every route, its fields and its errors, as the repository already shows; building the schema costs CPU, bounded by the rate limit ([ADR 0028](docs/adr/0028-api-documentation.md)) |

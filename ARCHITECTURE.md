@@ -105,7 +105,7 @@ planned is marked.
 
 ```mermaid
 flowchart TB
-    admins["<b>Owner and admins</b><br/>[Person]<br/>Every monitor of the organization;<br/>create and delete teams, move monitors,<br/>make leads, put anyone in a team;<br/>invite people, only the owner makes admins<br/>and hands the organization to one"]
+    admins["<b>Owner and admins</b><br/>[Person]<br/>Every monitor of the organization;<br/>create and delete teams, move monitors,<br/>make leads, put anyone in a team;<br/>invite people, only the owner makes admins<br/>and hands the organization to one;<br/>the API keys and the alert destinations"]
     lead["<b>Team lead</b><br/>[Person]<br/>Publishes and deletes the team's monitors,<br/>maintenance beyond 24 hours, renames<br/>the team and sets its slow-response<br/>default, puts members in it and takes<br/>them out, sets the monitors' contact.<br/>Planned: destinations"]
     member["<b>Team member</b><br/>[Person]<br/>Creates and changes the team's monitors,<br/>checks now, maintenance up to<br/>24 hours from the window's start;<br/>leaves the team"]
     reader["<b>Member in no team</b><br/>[Person]<br/>Reads every monitor<br/>of the organization, changes none;<br/>steps down as a monitor's contact"]
@@ -442,6 +442,7 @@ flowchart TB
         orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations, POST /invites/accept,<br/>GET /t/{slug}/ with the caller's teams,<br/>the invites and members under it;<br/>Allows(action) by method"]
         teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/teams/,<br/>GET, PATCH and DELETE<br/>/t/{slug}/teams/{id}/; POST .../members/,<br/>PATCH and DELETE .../members/{membership_id}/"]
         keyviews["<b>apikeys/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/api-keys/,<br/>DELETE /t/{slug}/api-keys/{id}/;<br/>MANAGE_API_KEYS checked before the body"]
+        destviews["<b>notifications/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/destinations/,<br/>GET .../deleted/, GET, PATCH and DELETE<br/>.../{id}/ (RecentPassword on DELETE),<br/>POST .../{id}/restore/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
         tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public"]
@@ -459,6 +460,8 @@ flowchart TB
         limits["<b>orgs/limits.py</b><br/>limits_of(organization): an organization's<br/>limits, defaults in code; require_below<br/>raises LimitReached"]
         keyservices["<b>apikeys/services.py</b><br/>create_key (under the organization's lock,<br/>the team's row, at most 50 not revoked),<br/>list_keys, revoke_key, delete_ended_keys;<br/>usable_key: failures per address,<br/>last_used_at at most once a minute"]
         keyformat["<b>apikeys/keys.py</b><br/>[Pure function]<br/>generate, checksum (CRC32 in base62),<br/>is_well_formed, prefix_of, hash_of"]
+        destservices["<b>notifications/services.py</b><br/>list, create, change, delete and restore<br/>an organization's destinations: the URL<br/>judged before the transaction, the row under<br/>FOR NO KEY UPDATE, names by the unique index;<br/>a new URL or address needs a recent password"]
+        strategies["<b>notifications/strategies.py</b><br/>[Strategy]<br/>webhook, slack, email: validate a type's<br/>fields, what is shown, what is sealed,<br/>a new webhook's secret"]
         orgtemplate["<b>orgs/template.py</b><br/>The template schema: migrate_template,<br/>check_template; lock_for_clone (its lock<br/>shared, then the clone lock), clone_into<br/>(the schema, the template's<br/>migration records, constraint names restored)"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back;<br/>peek: read without counting"]
@@ -573,6 +576,13 @@ flowchart TB
     teamservices -- "the team's keys" --> keymodels
     http --> keyviews
     keyviews --> keyservices
+    http --> destviews
+    destviews --> destservices
+    destservices -- "require(actor, MANAGE_DESTINATIONS)" --> policy
+    destservices --> strategies
+    strategies -- "safe_address(destination allow list)" --> ssrf
+    destservices --> destmodels
+    destservices -- "destination.*" --> audit
     keyservices --> keyformat
     keyservices -- "failures per address" --> ratelimit
     keyservices --> keymodels
@@ -2197,7 +2207,7 @@ table after them lists every record.
 | [0043](docs/adr/0043-supply-chain-checks.md) | Accepted, built: supply-chain checks: Dependabot for pip, Dockerfiles, compose images and actions; pip-audit and a Grype scan of the runtime and backup images in CI, weekly too; actions pinned by commit, base images by digest; SBOM and provenance on released images; rotating DJANGO_SECRET_KEY |
 | [0044](docs/adr/0044-audit-log.md) | Accepted, built: one audit entry per change in the organization's schema, written by the service in the change's transaction, with who acted (email or key prefix, organization and team role then), the target, the fields that changed with before and after, and the request id; cascades as one entry plus one `system` entry per row; operator acts (organizations created, recovery proofs, ending every session, restoring an organization and its undo) in `public.operator_events`, read with `make operator-log`; a guard test maps every public service function |
 | [0045](docs/adr/0045-outgoing-email.md) | Accepted, built: outgoing email through one SMTP relay the operator configures (`MAILERS`, Pulse's backend keeping the relay's answer); TLS with a verified certificate outside development; plain text, one connection a message, headers made safe in one place; limits for the installation a minute and each organization an hour, exact under an advisory lock with a reserved row; each outcome in `public.outgoing_mail` without address or content, 30 days; never in a request or the caller's transaction; Mailpit in development; `make send-test-email` |
-| [0046](docs/adr/0046-destinations.md) | Accepted, built in parts: destinations in a generic tenant app, `notifications`, which never imports `monitors`; webhook, Slack and email as strategies; `scope` for the later layers; every credential (webhook URL and secret, Slack URL) sealed with Fernet under `PULSE_SECRETS_KEY` with its key id, `reencrypt_secrets` and `check_secrets`, and the restore check opening them in the api image; one outbound path shared with checks (ADR 0015) |
+| [0046](docs/adr/0046-destinations.md) | Accepted, built (sending in ticket 33): destinations in a generic tenant app, `notifications`, which never imports `monitors`; webhook, Slack and email as strategies; `scope` for the later layers; every credential (webhook URL and secret, Slack URL) sealed with Fernet under `PULSE_SECRETS_KEY` with its key id, `reencrypt_secrets` and `check_secrets`, and the restore check opening them in the api image; one outbound path shared with checks (ADR 0015); the endpoints for the owner and admins, never API keys, a recent password for a new URL or address and for a delete, soft delete for `PULSE_GRACE_DAYS` |
 | [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result; uptime comes with `coverage_percent` and `hours_without_checks`, an hour covered when it or an hour before it within the freshness limit holds a check |
 | [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, parts 1 to 3 built: a deleted monitor is hidden by the default manager, never due again (`NEVER_DUE`, for the previous release too), and kept with its history until `purge_after` (`PULSE_GRACE_DAYS`, stored at deletion); its name is free (partial unique index); its open incidents close as `monitor_deleted`, a pending `opened` alert with no attempt is `skipped`, and an `opened` with an attempt gets one `incident.closed`; a team's deleted monitors move to organization level when it is deleted; `POST /monitors/<id>/restore/` (whoever may delete it, before `purge_after`, 409 if its name was taken) and `GET /monitors/deleted/`, the incidents it closed staying closed. How an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted, built: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`; sign-up without an invitation closed by default (`PULSE_SIGNUP`, `open` the operator's choice), 403 `signup_closed` |
@@ -2317,6 +2327,9 @@ request.
 | Anyone can spend an email's reset requests | the account gets unwanted links, at most 3 an hour by default; its owner's own request that hour mails nothing | accepted: their newest link still arrives (ADR 0050) |
 | Reset mail shares the installation's mail minute with alerts | requests for 20 accounts fill one default minute; alerts wait for the next | email destinations (ticket 33) decide how the minute is shared (ADR 0045, 0050) |
 | Reset mails wait on the default queue | behind a backlog of checks | email destinations' `deliveries` queue (ticket 33) |
+| Destinations are kept but nothing sends to them | alerts still go to `PULSE_WEBHOOK_URL` | delivery per destination (ticket 33), through `core.outbound` only (ADR 0046) |
+| Deleted destinations past `purge_after` stay in the table | they can no longer be restored or seen through the API | the purge (ticket 48) |
+| A destination's private host is trusted whatever it resolves to, for every organization | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` is one list; empty in production | per-organization grants (ticket 54) |
 
 ### Planned: limits the planned design keeps (ADRs 0034 to 0039)
 

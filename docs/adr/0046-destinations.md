@@ -1,8 +1,9 @@
 # 46. Destinations: generic delivery, channels as strategies, credentials encrypted
 
 - Status: accepted; built in parts. The outbound path (ADR 0015, amended
-  2026-12-14), the encryption, the `notifications` app and its table on
-  2026-12-14; the endpoints in the next change, which adds its section below. The
+  2026-12-14), the encryption, the `notifications` app and its table, and the
+  endpoints (section "The endpoints") on 2026-12-14. Sending to a destination is
+  not built here (section "Not done here"). The
   ticket's choices (three types, every credential encrypted, `scope`, one outbound
   path, a separate allow list, a password for a URL change, soft delete) were
   accepted by the owner with the phase 2 plan on 2026-12-10; the engineering
@@ -174,6 +175,75 @@ allow every name made of its letters.
   (`drop-check`) whatever that step answered, and fails when any secret does not
   open. The backup image never receives a Pulse key.
 
+## The endpoints
+
+`/t/<slug>/destinations/` (list, create), `deleted/` (the restorable ones),
+`<id>/` (read, `PATCH`, `DELETE`) and `<id>/restore/`. Only `scope=organization`
+rows are listed or found.
+
+- **Who.** The owner and admins (`manage_destinations`, in `orgs.policy`). A
+  member gets `403` `role_not_allowed` first, before an unknown id's `404` and a
+  bad body's `400`, on every route, the lists too: the receivers of an
+  organization's alerts are as sensitive as its people and its keys. An API key
+  gets `403` `key_not_allowed`, whatever its role (the option above).
+- **Types as strategies** (`notifications/strategies.py`): each type validates its
+  own fields and returns what may be shown (`config`), what is sealed
+  (`credentials`) and, for a new webhook, its signing secret. A field of another
+  type, or a `type` the strategies do not know, is a `400` naming it. Email is
+  refused on `type` while mail is off (ADR 0045).
+- **URLs.** At most 2048 characters, `http` or `https`, a host, no user or
+  password, then judged by `core.ssrf` like a monitor's URL but against
+  `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, never monitors' list: a host allowed
+  to be checked is not thereby allowed to receive alerts. Judged before any
+  transaction, on create and on every new URL, so no row lock waits on DNS. A
+  Slack URL must start with `PULSE_SLACK_WEBHOOK_BASE` and have exactly three
+  alphanumeric parts after it, no query.
+- **Shown, never again.** A webhook's URL shows as its scheme, host and a
+  non-default port (`https://hooks.example.com/…`) and a Slack URL as its team and
+  channel; both with an 8-hex fingerprint, so two can be told apart. The
+  webhook's signing secret is answered once, in the `201`, with
+  `Cache-Control: no-store`; logs carry the id, the type and the fingerprint only.
+  `secret` is in every `201`, `null` for Slack and email: every answer field is
+  required (`answer_fields_required`), so present-and-null is the shape the
+  schema can state.
+- **A recent password** for a new `url` or `to`, after the `404` and after the new
+  value is judged, so a bad URL is a `400` whatever the password's age; and for
+  `DELETE`, before anything (it is the route's own check, as on other deletes).
+  Renaming or switching `status` needs none. A webhook keeps its secret when its
+  URL changes; `type` never changes (`400`). A new URL for a webhook whose
+  sealed credentials no configured key opens is a `409` saying to delete it and
+  create it again: its secret cannot be kept, and minting a new one in a `PATCH`
+  would break its receiver unannounced. A Slack destination keeps nothing of its
+  old credentials, so a new URL repairs it. Name and status still change, and
+  `make check-secrets` names such rows. Whether a URL changed is decided on the
+  URL itself, opened under the row's lock, not on its shown fingerprint, which
+  two URLs of one host can share.
+- **Delete** stamps `deleted_at` on the database's clock and `purge_after` that
+  plus `PULSE_GRACE_DAYS` (7, at most 90; one grace period for every soft
+  delete, ADR 0048). **Restore** works until `purge_after`,
+  as it was (an inactive one stays inactive); a live destination holding the name
+  makes it a `409`. Names are unique among live rows (`uq_destination_org_name`);
+  two changes at once are decided by that index and the row lock
+  (`FOR NO KEY UPDATE`), and the loser reads the winner's result.
+- **Audit.** Each change writes `destination.created`, `.updated`, `.deleted` or
+  `.restored` with `name`, `type`, `status` and `config` only; a `PATCH` that
+  changes nothing writes nothing and saves nothing.
+- **Paging.** By id after the last seen (`?after=`, `?limit=`, ADR 0011).
+
+## Not done here
+
+- **Sending** (the next ticket, delivery per destination). Its rule, set now: a
+  destination's request goes only through `core.outbound` (`outbound.client()`
+  and `judged_request`), never through a client of its own, so every alert is
+  judged at send time against the destination allow list, follows no redirect and
+  ignores proxy settings, as checks do. Until then alerts still go to
+  `PULSE_WEBHOOK_URL`, and nothing reads `destinations`.
+- Purging rows past `purge_after`; rotating a webhook's secret; the personal and
+  monitor layers; caps per organization. Each has its ticket.
+- Asking for the password again when creating a destination or restoring one:
+  proposed, not decided by the owner; the ticket's text (a new URL or address, and
+  a delete) is what is built.
+
 ## Consequences
 
 - A dump holds ciphertext for every webhook URL, webhook secret and Slack URL;
@@ -196,12 +266,25 @@ allow every name made of its letters.
   does not hide a URL that can be guessed (the host is shown anyway).
 - `make restore-check` uses one fixed database name: two runs at once collide, as
   before; the second step adds nothing to that.
+- An admin can make Pulse mail any address, within the mail limits (SECURITY.md).
+- Creating or changing a destination waits for DNS without a timeout of its own,
+  as a monitor's URL does (ADR 0015).
+- `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` trusts a name whatever it resolves
+  to, and nothing stops an operator listing `api` there (the README warns), until
+  private hosts are granted per organization.
+- Deleted destinations past `purge_after` stay in the table until the purge is
+  built; they cannot be restored or seen through the API.
 
 ## When to revisit
 
 - A key management service becomes available: envelope encryption with a key per
   organization instead of one key in the environment.
 - A paging channel is required (PagerDuty, Opsgenie): one more strategy.
+- Email destinations take any address unconfirmed: confirm addresses with a code
+  once signup is open to the public again, or when one organization's alerts are
+  seen reaching a mailbox that did not ask for them.
+- Private hosts are granted per organization: both allow lists give way to those
+  grants, and the destination list stops trusting a name for everyone.
 - acksession wants to provision destinations from code: API keys with a narrower
   action than managing every destination, once routes limit what one receives.
 - Re-encryption takes longer than a maintenance window (a batch count or a run
