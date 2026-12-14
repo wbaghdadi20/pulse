@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from cryptography.fernet import Fernet
+from django.core import mail as django_mail
 from django.core.management import call_command
 from django.db import connection
 from django.utils import timezone
@@ -23,7 +24,7 @@ from accounts.models import User
 from audit.actions import Action
 from notifications.models import Destination
 from notifications.secrets import generate, seal_credentials
-from orgs import onboarding
+from orgs import invite_mail, onboarding
 from orgs.models import Membership, Organization
 from orgs.operator_log import OperatorAction
 from tests.accounts.test_signup_organization import SIGNUP
@@ -122,6 +123,23 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     ok(frank_client.post("/invites/accept", {"token": franks["token"]}, format="json"))
     erins = run.invite(owner, "erin@example.com", "member")
     ok(owner.delete(f"/invites/{erins['id']}/"))
+
+    # With mail on: an invite mailed, resent, and mailed again.
+    settings.PULSE_EMAIL_HOST = "smtp.relay.test"
+    settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
+    settings.PULSE_PUBLIC_URL = "https://pulse.example.com"
+    ivans = ok(
+        owner.post(
+            "/invites/", {"email": "ivan@example.com", "role": "member"}, format="json"
+        )
+    )
+    with Organization.objects.get(slug=SLUG):
+        for round in (1, 2):
+            invite_mail.attempt(ivans["id"], round)
+            run.seen.add(django_mail.outbox[-1].body.split("#token=")[1].split()[0])
+            if round == 1:
+                ok(owner.post(f"/invites/{ivans['id']}/resend/"))
+    settings.PULSE_EMAIL_HOST = ""
 
     # Roles: a promotion, then a demotion that revokes the invite made meanwhile.
     ok(owner.patch(f"/members/{member('frank@example.com')}/", {"role": "admin"}))

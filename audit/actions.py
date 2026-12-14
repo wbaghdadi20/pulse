@@ -13,6 +13,7 @@ class Action(StrEnum):
     MEMBER_DEMOTED = "member.demoted"
     INVITE_CREATED = "invite.created"
     INVITE_REVOKED = "invite.revoked"
+    INVITE_RESENT = "invite.resent"
     TEAM_CREATED = "team.created"
     TEAM_UPDATED = "team.updated"
     TEAM_DELETED = "team.deleted"

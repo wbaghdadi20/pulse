@@ -318,6 +318,21 @@ ORGANIZATION_USES = [
         204,
         path=lambda rows: {"pk": rows.invites[Membership.Role.ADMIN]},
     ),
+    # 409: Pulse sends no mail here, which is checked after the role.
+    OrganizationUse(
+        "invite-resend",
+        "post",
+        frozenset({C.INVITE_MEMBER}),
+        409,
+        path=lambda rows: {"pk": rows.invites[Membership.Role.MEMBER]},
+    ),
+    OrganizationUse(
+        "invite-resend",
+        "post",
+        frozenset({C.INVITE_MEMBER, C.INVITE_ADMIN}),
+        409,
+        path=lambda rows: {"pk": rows.invites[Membership.Role.ADMIN]},
+    ),
     OrganizationUse(
         "member-detail",
         "patch",

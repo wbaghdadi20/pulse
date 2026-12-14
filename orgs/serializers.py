@@ -215,8 +215,11 @@ class InviteSerializer(serializers.ModelSerializer[Invite]):
         ]
         read_only_fields: list[Any] = fields
         extra_kwargs = {
-            "id": {"help_text": "Revokes it: `DELETE /t/<slug>/invites/<id>/`."},
-            "expires_at": {"help_text": "7 days after it was made."},
+            "id": {
+                "help_text": "Revokes it: `DELETE /t/<slug>/invites/<id>/`; mails "
+                "it again: `POST /t/<slug>/invites/<id>/resend/`."
+            },
+            "expires_at": {"help_text": "7 days after it was made or last resent."},
             "mail_status": {"help_text": MAIL_STATUS_HELP},
         }
 

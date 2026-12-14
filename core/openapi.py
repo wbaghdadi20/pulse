@@ -62,7 +62,7 @@ class LimitThrottledSerializer(serializers.Serializer[Any]):
     limit = serializers.CharField(
         help_text="`api_key_requests_per_minute`: this key's own; "
         "`organization_requests_per_minute`: every key of the organization's "
-        "together."
+        "together; `invite_resends_per_hour`: the resends of one invite."
     )
 
 
@@ -203,31 +203,40 @@ THROTTLED = error(
     throttled="Request was throttled. Expected available in 42 seconds.",
 )
 THROTTLED_TEXT = "Request was throttled. Expected available in 42 seconds."
+
+
 # Inside an organization an API key is counted per key and per organization, and its
 # 429 names the limit; a person's, and a key's from an address over its failures,
 # do not.
-TENANT_THROTTLED = OpenApiResponse(
-    PolymorphicProxySerializer(
-        component_name="Throttled",
-        serializers=[ErrorSerializer, LimitThrottledSerializer],
-        resource_type_field_name=None,
-    ),
-    "Over a rate limit. `Retry-After` says in how many seconds to try again. A "
-    "person is counted per address. An API key is counted per key and per "
-    "organization, and `limit` names the one reached; an address that sent more "
-    "than 10 wrong keys this minute gets this answer without `limit` for any key.",
-    examples(
-        throttled={"detail": THROTTLED_TEXT},
-        key_over_its_limit={
-            "detail": THROTTLED_TEXT,
-            "limit": "api_key_requests_per_minute",
-        },
-        organization_over_its_limit={
-            "detail": THROTTLED_TEXT,
-            "limit": "organization_requests_per_minute",
-        },
-    ),
-)
+def tenant_throttled(more: str = "", **more_examples: Any) -> OpenApiResponse:
+    """The 429 of a route inside an organization; `more` for a route's own limit."""
+    return OpenApiResponse(
+        PolymorphicProxySerializer(
+            component_name="Throttled",
+            serializers=[ErrorSerializer, LimitThrottledSerializer],
+            resource_type_field_name=None,
+        ),
+        "Over a rate limit. `Retry-After` says in how many seconds to try again. A "
+        "person is counted per address. An API key is counted per key and per "
+        "organization, and `limit` names the one reached; an address that sent more "
+        "than 10 wrong keys this minute gets this answer without `limit` for any "
+        f"key.{' ' + more if more else ''}",
+        examples(
+            throttled={"detail": THROTTLED_TEXT},
+            key_over_its_limit={
+                "detail": THROTTLED_TEXT,
+                "limit": "api_key_requests_per_minute",
+            },
+            organization_over_its_limit={
+                "detail": THROTTLED_TEXT,
+                "limit": "organization_requests_per_minute",
+            },
+            **more_examples,
+        ),
+    )
+
+
+TENANT_THROTTLED = tenant_throttled()
 TENANT_UNAUTHORIZED = error(
     "No token, an invalid or expired one, or one whose session has ended; or an API "
     "key that is unknown here, revoked, expired or mistyped: each answers the same.",

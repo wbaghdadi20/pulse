@@ -14,6 +14,7 @@ LimitName: TypeAlias = Literal[  # noqa: UP040
     "api_key_requests_per_minute",
     "organization_requests_per_minute",
     "emails_per_hour",
+    "invite_resends_per_hour",
 ]
 
 
@@ -26,6 +27,8 @@ class Limits:
     organization_requests_per_minute: int = 600
     # Messages sent for the organization in the last hour (core/mail.py).
     emails_per_hour: int = 100
+    # Resends of one invite in a clock hour (orgs/invites.py).
+    invite_resends_per_hour: int = 3
 
 
 def limits_of(organization: Organization) -> Limits:

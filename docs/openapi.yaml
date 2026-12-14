@@ -1973,6 +1973,201 @@ paths:
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
             `limit` for any key.
+  /t/{slug}/invites/{id}/resend/:
+    post:
+      operationId: invites_resend
+      description: 'Only when Pulse sends mail. The invite gets a new token, mailed
+        to its address; the one mailed before stops working at once. It works for
+        7 days from now. An invite to be a member: the owner and admins. An invite
+        to be an admin: the owner only, with a recent password. At most 3 times an
+        invite in a clock hour. No body. An API key gets 403 `key_not_allowed`.'
+      summary: Mail an invite again
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The invite's `id`, from `GET /t/<slug>/invites/`.
+        required: true
+        examples:
+          '7':
+            value: 7
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps these people''s emails.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite'
+              examples:
+                MailedAgain:
+                  value:
+                    id: 7
+                    email: new.dev@acme.example
+                    role: member
+                    created_at: '2026-12-03T09:00:00Z'
+                    expires_at: '2026-12-12T09:00:00Z'
+                    mail_status: queued
+                    created_by: owner@acme.example
+                  summary: Mailed again
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: your role here does not allow this; confirming
+            the password would not help. `reauth_required`: This action needs your
+            password typed in the last 5 minutes: at a login, or with `POST /reauth`,
+            which answers a token that does. A token from `POST /token/refresh` never
+            does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoInvite:
+                  value:
+                    detail: Invite 7 not found.
+                  summary: no invite
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no invite of this organization
+            with this id is pending: used, revoked, expired and unknown answer the
+            same.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                MailOff:
+                  value:
+                    detail: 'Pulse sends no mail: revoke this invite and make a new
+                      one to hand over its token.'
+                  summary: mail off
+          description: 'Pulse sends no mail: there is nothing to resend.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+                InviteResentTooOften:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: invite_resends_per_hour
+                  summary: invite resent too often
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key. Or this invite was resent 3 times this clock hour:
+            `limit` is `invite_resends_per_hour`.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+          description: The resends cannot be counted right now. Try again after `Retry-After`
+            seconds.
   /t/{slug}/members/:
     get:
       operationId: members_list
@@ -9697,7 +9892,8 @@ components:
         id:
           type: integer
           readOnly: true
-          description: 'Revokes it: `DELETE /t/<slug>/invites/<id>/`.'
+          description: 'Revokes it: `DELETE /t/<slug>/invites/<id>/`; mails it again:
+            `POST /t/<slug>/invites/<id>/resend/`.'
         email:
           type: string
           format: email
@@ -9715,7 +9911,7 @@ components:
           type: string
           format: date-time
           readOnly: true
-          description: 7 days after it was made.
+          description: 7 days after it was made or last resent.
         created_by:
           type: string
           format: email
@@ -9916,7 +10112,8 @@ components:
         limit:
           type: string
           description: '`api_key_requests_per_minute`: this key''s own; `organization_requests_per_minute`:
-            every key of the organization''s together.'
+            every key of the organization''s together; `invite_resends_per_hour`:
+            the resends of one invite.'
       required:
       - detail
       - limit

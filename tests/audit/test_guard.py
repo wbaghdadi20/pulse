@@ -62,6 +62,7 @@ AUDITED: dict[str, set[Action | OperatorAction]] = {
     "orgs.members.record_revoked": {Action.INVITE_REVOKED},
     "orgs.invites.create_invite": {Action.INVITE_CREATED},
     "orgs.invites.revoke_invite": {Action.INVITE_REVOKED},
+    "orgs.invites.resend_invite": {Action.INVITE_RESENT},
     "orgs.invites.join": {Action.MEMBER_JOINED},
     "orgs.invites.accept_invite": {Action.MEMBER_JOINED},
     "orgs.onboarding.create_with_owner_invite": {
