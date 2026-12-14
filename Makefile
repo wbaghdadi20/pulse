@@ -108,7 +108,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions operator-log recovery-proof recovery-proof-end send-test-email logs psql explain status rollup \
+.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end send-test-email logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
@@ -175,6 +175,21 @@ recovery-proof-end: ## End an account's live recovery proof: make recovery-proof
 	$(call typed_here,EMAIL)
 	$(call typed_here,OPERATOR)
 	$(STACK) exec api python manage.py issue_recovery_proof $(call quote,$(EMAIL)) --operator $(call quote,$(OPERATOR)) --ran-by "$$(id -un)" --end
+
+create-organization: ## A customer organization with no member, and its owner's invitation token, shown once: make create-organization SLUG=<slug> NAME=<name> OWNER=<email> OPERATOR=<your name>. Undo: make drop-unclaimed-organization SLUG=<slug> CONFIRM=yes
+	$(call typed_here,SLUG)
+	$(call typed_here,NAME)
+	$(call typed_here,OWNER)
+	$(STACK) exec $(OPERATOR_ENV) api python manage.py create_organization $(call quote,$(SLUG)) --name $(call quote,$(NAME)) --owner $(call quote,$(OWNER))
+
+resend-owner-invite: ## A new owner invitation for an organization nobody joined yet, the last one stops working: make resend-owner-invite SLUG=<slug> OPERATOR=<your name>. No undo needed
+	$(call typed_here,SLUG)
+	$(STACK) exec $(OPERATOR_ENV) api python manage.py resend_owner_invite $(call quote,$(SLUG))
+
+drop-unclaimed-organization: ## What dropping an organization nobody ever joined removes: make drop-unclaimed-organization SLUG=<slug>; CONFIRM=yes drops it, OPERATOR=<your name> names you. Undo: make create-organization again
+	$(call typed_here,SLUG)
+	$(confirmed)
+	$(STACK) exec $(OPERATOR_ENV) api python manage.py drop_unclaimed_organization $(call quote,$(SLUG)) $(if $(filter yes,$(CONFIRM)),--confirm)
 
 send-test-email: ## Send one test message through the relay PULSE_EMAIL_* name, now, and print its answer: make send-test-email TO=<address>
 	$(call typed_here,TO)

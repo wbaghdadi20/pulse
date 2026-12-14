@@ -3,7 +3,7 @@
 import getpass
 import os
 
-from django.core.management.base import CommandError
+from django.core.management.base import CommandError, CommandParser
 
 NAME_MAX_LENGTH = 100
 
@@ -21,3 +21,23 @@ def ran_by(given: str | None) -> str:
     if given is None:
         given = os.environ.get("PULSE_RAN_BY") or getpass.getuser()
     return one_line("--ran-by", given)
+
+
+def operator(given: str | None, login: str) -> str:
+    """The option, else PULSE_OPERATOR (make passes OPERATOR=), else the login."""
+    if given is None:
+        given = os.environ.get("PULSE_OPERATOR", "").strip() or login
+    return one_line("--operator", given)
+
+
+def add_operator_options(parser: CommandParser) -> None:
+    parser.add_argument(
+        "--operator",
+        help="Your name, for the operator log; by default PULSE_OPERATOR, "
+        "else the login.",
+    )
+    parser.add_argument(
+        "--ran-by",
+        help="The login that ran it; by default PULSE_RAN_BY, else this "
+        "process's user.",
+    )
