@@ -157,6 +157,8 @@ tests/apikeys/
 # The review method and the rules every agent reads
 .claude/skills/pulse-review/
 .claude/skills/pulse-security-review/
+# The risk classes and when a review may be replaced or must still happen (step 6)
+.claude/skills/pulse-workflow/
 AGENTS.md
 CLAUDE.md
 # Secrets sealed at rest, the destinations that hold them, and their commands
