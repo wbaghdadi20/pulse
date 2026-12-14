@@ -11,6 +11,7 @@ from typing import Any
 import yaml
 
 from monitors.tasks import CHECK_TIME_LIMIT_S
+from tests.test_supply_chain import ComposeLoader
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -433,4 +434,58 @@ def test_the_backup_service_never_receives_the_secrets_key():
     names = environment if isinstance(environment, list) else list(environment)
 
     assert not [name for name in names if "SECRETS" in str(name)]
-    assert "env_file" not in backup
+    assert backup.get("env_file") == [{"path": ".env.backup", "required": False}]
+
+
+OFFSITE_VARIABLES = re.compile(r"PULSE_BACKUP_OFFSITE_\w+")
+
+
+def test_only_the_backup_service_reads_the_off_site_secrets():
+    """.env.backup holds the means to read every copy and hide it: never api, worker or
+    beat, which fetch customers' URLs (docs/adr/0052-offsite-backups.md)."""
+    services = load("compose.yaml")["services"]
+    readers = {
+        name
+        for name, service in services.items()
+        for entry in service.get("env_file") or []
+        if (entry["path"] if isinstance(entry, dict) else entry) == ".env.backup"
+    }
+
+    assert readers == {"backup"}
+    assert {"path": ".env.backup", "required": False} in services["backup"]["env_file"]
+
+
+def test_the_backup_service_has_a_hostname_of_its_own():
+    """Each copy runs restic unlock, which removes a lock as stale when its process
+    is gone on the same host: a hostname shared with another container or the host
+    would let it remove a live one (docs/adr/0052-offsite-backups.md)."""
+    for path in sorted(ROOT.glob("compose*.yaml")):
+        services = yaml.load(path.read_text(), ComposeLoader).get("services", {})
+        backup = services.get("backup") or {}
+        name = path.name
+        assert "hostname" not in backup, name
+        assert backup.get("network_mode") is None, name
+        assert backup.get("uts") is None, name
+    for ignore in (".gitignore", ".dockerignore"):
+        assert ".env.backup" in (ROOT / ignore).read_text().splitlines()
+
+
+def test_the_off_site_template_names_only_variables_the_backup_service_reads():
+    backup = runpy.run_path(str(ROOT / "backup/backup.py"))
+    template = env_file(".env.backup.example")
+    shown = set(OFFSITE_VARIABLES.findall((ROOT / ".env.backup.example").read_text()))
+    accepted = {
+        f"PULSE_BACKUP_OFFSITE_{name}"
+        for name in backup["OFFSITE_OWN"] | backup["RESTIC_BACKEND"]
+    }
+
+    assert set(template) == {
+        "PULSE_BACKUP_OFFSITE_REPOSITORY",
+        "PULSE_BACKUP_OFFSITE_PASSWORD",
+        "PULSE_BACKUP_OFFSITE_KEEP_DAYS",
+    }
+    assert set(template.values()) == {""}, "secrets and choices are the operator's"
+    assert shown <= accepted
+    assert {f"PULSE_BACKUP_OFFSITE_{name}" for name in backup["OFFSITE_OWN"]} <= shown
+    for other in (".env.example", ".env.production.example"):
+        assert not OFFSITE_VARIABLES.search((ROOT / other).read_text())
