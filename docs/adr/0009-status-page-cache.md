@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-12-03 (the `maintenance` state, ADR 0038)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038) and 2026-12-14 (the release in the key, ADR 0048)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -104,3 +104,13 @@ incident opens or resolves, which drops the key like any incident.
 **When to revisit.** `PULSE_STATUS_CACHE_SECONDS` raised above about a minute,
 or a visitor reports `maintenance` shown after a window: cache the page no
 longer than until the earliest window end.
+
+## Amended 2026-12-14: the release in the key ([ADR 0048](0048-soft-deleted-monitors.md))
+
+The key is `status:page:<release>`. While two releases serve, during a roll or
+after a rollback, each reads and writes its own page, so neither serves a page
+whose shape the other built. A change drops this release's page and the
+previous release's (`status:page` up to 0.2.0, which had no release in the key),
+so a monitor made private or deleted leaves both pages at once. A change made
+through the previous release drops only its own page: this release's shows it
+within `PULSE_STATUS_CACHE_SECONDS`, as a window that ends by itself does.
