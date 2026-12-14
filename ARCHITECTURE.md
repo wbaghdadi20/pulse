@@ -455,6 +455,7 @@ flowchart TB
         checks["<b>monitors/checks.py</b><br/>probe: one HTTP call with a deadline,<br/>what came back as an Observation,<br/>no verdict"]
         audit["<b>audit/recording.py</b><br/>record: one entry in the organization's<br/>schema, in the change's transaction;<br/>the actor's email or key prefix read once;<br/>only the fields that changed"]
         oplog["<b>orgs/operator_log.py</b><br/>record: one operator event in public,<br/>in the act's transaction"]
+        sealed["<b>orgs/sealed.py</b><br/>reencrypt_secrets, check_secrets: public,<br/>then every organization; batches of 500<br/>under FOR NO KEY UPDATE, 2 s lock bound"]
     end
 
     subgraph infra ["Infrastructure"]
@@ -468,6 +469,8 @@ flowchart TB
         cache["<b>Django cache framework</b><br/>[Redis backend]"]
         db["<b>core/db.py</b><br/>PercentileCont, violated_constraint,<br/>check_at_each_statement"]
         logs["<b>core/logs.py</b><br/>[logging, ContextVar, Celery signals]<br/>JSON on stdout; request id, organization<br/>and task id added to every record"]
+        encryption["<b>core/encryption.py</b><br/>[cryptography: Fernet]<br/>seal, unseal, reseal with PULSE_SECRETS_KEY<br/>and the previous key; encrypted_models"]
+        destmodels["<b>notifications/models.py</b><br/>[Django ORM]<br/>Destination: scope, type, the shown config,<br/>credentials sealed with their key id;<br/>in each organization's schema"]
         mail["<b>core/mail.py</b><br/>[Django mail, smtplib]<br/>send: never in a request or the caller's<br/>transaction; a slot under both limits<br/>(advisory lock), the relay, the outcome in<br/>outgoing_mail. transport: one plain-text<br/>message, headers made safe"]
     end
 
@@ -513,6 +516,9 @@ flowchart TB
     accrecovery -- "issued, ended" --> oplog
     accservices -- "sessions.ended" --> oplog
     oplog --> orgmodels
+    sealed --> encryption
+    sealed -- "secrets.reencrypted" --> oplog
+    destmodels -. "credentials sealed by" .-> encryption
     accrecovery --> accmodels
     tasks -- "delete old proofs" --> accrecovery
     accservices --> orgservices
@@ -715,8 +721,10 @@ against, and `migrating` or `ready`; a clone reads the template's (ADR 0041).
 Every other table is in each organization's schema, and in the template
 schema new organizations are cloned from. A tenant table may point at a shared
 one, by id and without a foreign key (`monitors.contact_id`,
-`team_members.membership_id`, `api_keys.created_by_id`); a shared one never points
-into a tenant.
+`team_members.membership_id`, `api_keys.created_by_id`,
+`destinations.membership_id`); a shared one never points into a tenant.
+A column that holds a sealed secret is declared on its model (`ENCRYPTED`,
+ADR 0046): `destinations.credentials_ciphertext`, with its `key_id`.
 
 ```mermaid
 erDiagram
@@ -735,6 +743,7 @@ erDiagram
     TEAM |o--o{ MONITOR : "owns"
     TEAM |o--o{ API_KEY : "has"
     MEMBERSHIP |o--o{ API_KEY : "created, across schemas"
+    MEMBERSHIP |o--o{ DESTINATION : "owns a personal one, across schemas"
     MONITOR ||--o{ CHECK : "is checked by"
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
     MONITOR ||--o{ INCIDENT : "has"
@@ -836,6 +845,22 @@ erDiagram
         timestamptz expires_at "nullable: never"
         timestamptz last_used_at "nullable; written at most once a minute"
         timestamptz revoked_at "nullable"
+    }
+    DESTINATION {
+        bigint id PK
+        varchar scope "organization, personal or resource"
+        bigint membership_id "personal only, a memberships id, no constraint"
+        varchar name "not blank; unique among live ones of its scope"
+        varchar type "webhook, slack or email"
+        jsonb config "only what may be shown"
+        varchar status "active or inactive"
+        varchar status_reason "blank by default"
+        bytea credentials_ciphertext "Fernet token; null for email"
+        varchar key_id "the sealing key's id; blank for email"
+        timestamptz secret_created_at "nullable"
+        timestamptz created_at
+        timestamptz deleted_at "nullable"
+        timestamptz purge_after "set with deleted_at"
     }
     MONITOR {
         bigint id PK
@@ -2101,6 +2126,7 @@ table after them lists every record.
 | [0043](docs/adr/0043-supply-chain-checks.md) | Accepted, built: supply-chain checks: Dependabot for pip, Dockerfiles, compose images and actions; pip-audit and a Grype scan of the runtime and backup images in CI, weekly too; actions pinned by commit, base images by digest; SBOM and provenance on released images; rotating DJANGO_SECRET_KEY |
 | [0044](docs/adr/0044-audit-log.md) | Accepted, built: one audit entry per change in the organization's schema, written by the service in the change's transaction, with who acted (email or key prefix, organization and team role then), the target, the fields that changed with before and after, and the request id; cascades as one entry plus one `system` entry per row; operator acts (organizations created, recovery proofs, ending every session, restoring an organization and its undo) in `public.operator_events`, read with `make operator-log`; a guard test maps every public service function |
 | [0045](docs/adr/0045-outgoing-email.md) | Accepted, built: outgoing email through one SMTP relay the operator configures (`MAILERS`, Pulse's backend keeping the relay's answer); TLS with a verified certificate outside development; plain text, one connection a message, headers made safe in one place; limits for the installation a minute and each organization an hour, exact under an advisory lock with a reserved row; each outcome in `public.outgoing_mail` without address or content, 30 days; never in a request or the caller's transaction; Mailpit in development; `make send-test-email` |
+| [0046](docs/adr/0046-destinations.md) | Accepted, built in parts: destinations in a generic tenant app, `notifications`, which never imports `monitors`; webhook, Slack and email as strategies; `scope` for the later layers; every credential (webhook URL and secret, Slack URL) sealed with Fernet under `PULSE_SECRETS_KEY` with its key id, `reencrypt_secrets` and `check_secrets`, and the restore check opening them in the api image; one outbound path shared with checks (ADR 0015) |
 | [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result |
 | [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, part 1 built: how an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted; built in part: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`. Sign-up closed by default (`PULSE_SIGNUP`) comes in the next pull request |

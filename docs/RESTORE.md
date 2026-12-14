@@ -44,6 +44,17 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
   Keep a copy of them apart from the dumps. A restore works with any `.env`; with
   another `PULSE_JWT_SECRET`, tokens issued before stop working and everyone logs
   in again (the password hashes are in the dump).
+- **The secrets key comes back before Pulse starts.** A dump holds every webhook's
+  and Slack destination's URL and signing secret sealed with `PULSE_SECRETS_KEY`.
+  Put that key in `.env`, and `PULSE_SECRETS_KEY_PREVIOUS` too if a key change was
+  under way when the dump was made, from where it is kept apart from the dumps,
+  before A7 starts Pulse. A4 opens every secret of the dump with it: `failing`
+  above 0 means `.env` holds another key. B runs beside Pulse, whose key opens an
+  organization's restored secrets if the key has not changed since the dump; after
+  a change, run `make reencrypt-secrets` with the old key as
+  `PULSE_SECRETS_KEY_PREVIOUS` once B is done. Without the right key Pulse
+  starts, and those destinations cannot be read or sent to; if every copy of the
+  key is lost, they are entered again (README, _The secrets key_).
 - **Where the dumps are.** In the `backups` volume, on the same disk as the
   database; `make backup-export DIR=<folder>` copies them to a folder that is
   backed up elsewhere (README, _Backups_). If the disk is gone, A2 brings one back.
@@ -98,8 +109,12 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    slug and public id), then the rows of every table in `public` and in every
    organization's schema next to Pulse's database now, and drops it. Tables that
    differ are marked: rows written or deleted since the dump; after a lost disk
-   every one, with `-` on Pulse's side. If it fails, choose another dump.
-   Undo: nothing changed.
+   every one, with `-` on Pulse's side. Then, in a new `api` container with
+   `.env`'s keys, it opens every secret the dump holds (`check_secrets`:
+   `<public id>: ok <n>, failing <n>` per organization and a total), and drops
+   the database whatever that answered. If the restore fails, choose another dump;
+   if only secrets fail, put the dump's key in `.env` (_Before you start_) and run
+   it again. Undo: nothing changed.
 6. **A5. `make restore FILE=<dump>`.** Renames Pulse's database to
    `pulse_before_restore`, restores the dump into a new database, `pulse_restoring`,
    moves its sequences `ID_GAP` ahead, and only then renames it to `pulse`. Says
@@ -289,6 +304,28 @@ dump.
 
 The date and the results of the last restore of each kind, by following this
 page. A restore is tried again when this page or the backup service changes.
+
+### 2026-12-14: A4's secrets step, with a webhook, a Slack and an email destination
+
+On an isolated stack of the checkout (its own Postgres, the backup image built
+from `backup/`, the application on the host), with `acme` holding a webhook, a
+Slack and an email destination sealed with the stack's key (the endpoints that
+create them come in the next change; the rows were written through
+`notifications.secrets.seal_credentials`). The steps `make restore-check` runs,
+one by one:
+
+- `backup.py dump`, then `backup.py check pulse-20261214T213754Z.dump --keep`:
+  `38 tables, 0 differ`, then `pulse_restore_check kept for the next step.`
+- `check_secrets` with `POSTGRES_DB=pulse_restore_check` and the stack's key:
+  `<acme's public id>: ok 2, failing 0`, `total: ok 2, failing 0`, exit 0. The
+  email destination has no secret, so two of three.
+- The same with a newly generated key: `failing notifications.Destination 1` and
+  `2`, `total: ok 0, failing 2`, and the command failed.
+- `backup.py drop-check`: `pulse_restore_check dropped.`; no `pulse_restore_check`
+  left in `pg_database`.
+
+The full restore (A) with destinations created through the API is done again once
+the endpoints are in, and recorded here.
 
 ### 2026-12-02: A and B, as on a host running a release
 

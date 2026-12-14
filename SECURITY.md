@@ -1194,7 +1194,14 @@ reaches the repository is caught by gitleaks: `.gitleaks.toml` adds a rule for
 `pulse_key_` and its 46 characters to gitleaks' own, and allows only the one
 example key of the API's documentation and, in `.env.production.example` only,
 the empty `PULSE_JWT_SECRET=` followed by `PULSE_JWT_TTL_SECONDS=<digits>`, the
-pair gitleaks' generic rule reads as a secret. In the scans Pulse runs (`gitleaks
+pair gitleaks' generic rule reads as a secret, and the four exact placeholder
+values of `PULSE_SECRETS_KEY` the repository has published, each the base64 of a
+phrase that says it is not a secret (`tests/apikeys/test_gitleaks_rule.py` pins
+all three allowances). Anyone can open what those four seal, so with `DEBUG` off
+every process refuses to start with one of them in `PULSE_SECRETS_KEY` or
+`PULSE_SECRETS_KEY_PREVIOUS` (`pulse.E033`, `core/system_checks.py`); only
+`.env.example` still holds one, and CI, the start checks' test and the load test
+make a key per run. In the scans Pulse runs (`gitleaks
 git` in CI and, with `--staged`, in the hook) a value set there, or any other next
 line, is still found; `gitleaks dir` applies the path alone and skips that whole
 file. The pre-commit hook refuses a commit that
@@ -1260,9 +1267,10 @@ something new uses the key (then this section changes, with
 | --- | --- | --- | --- |
 | `PULSE_JWT_SECRET` | access tokens' signature | every access token fails; refresh tokens keep working | section 8, _After a leaked `PULSE_JWT_SECRET`_ |
 | `DJANGO_SECRET_KEY` | the Redis keys of the per-email wrong-password and password-reset counts | the counts start again; nothing else | below |
+| `PULSE_SECRETS_KEY` | every webhook URL, webhook secret and Slack URL kept in the database, and in every dump | with the old key in `PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` moves them all, nothing stops working. Dumps taken before still open with the old key, so after a leak the destinations' URLs and secrets are replaced at their source too | README, _The secrets key_ |
 | `PULSE_WEBHOOK_SECRET` | alerts' `X-Pulse-Signature` | one secret, no overlap: the receiver at `PULSE_WEBHOOK_URL` rejects alerts signed with the new value until it has it, so change both together. In development the catcher (profile `demo`) gets the same `.env` value through compose, so `make up` changes both sides | change it in `.env`, then `make up` |
 
-When: after `.env` or the host leaks (then rotate all three, the JWT secret
+When: after `.env` or the host leaks (then rotate all four, the JWT secret
 first), or by policy. On the host, in the checkout the stack runs from:
 
 1. Print a new key. Changes nothing:
@@ -1319,8 +1327,25 @@ each dump is mode 0600, written under that user's umask of 077 so no other
 process can read a half-written one. The service gets only the database's login
 from `.env`, not `PULSE_JWT_SECRET`, `DJANGO_SECRET_KEY` or `PULSE_WEBHOOK_SECRET`,
 and those keys are never in the database: a stolen dump cannot sign a token or an
-alert. Keep the keys apart from the dumps. Locally the dumps are on the same disk;
+alert. Nor does it get `PULSE_SECRETS_KEY`: the destinations' secrets in a stolen
+dump stay sealed (_Sealed in the database_). Keep the keys apart from the dumps. Locally the dumps are on the same disk;
 the copy production keeps elsewhere needs the same protection as the database.
+
+### Sealed in the database
+
+A webhook destination's URL and signing secret, and a Slack destination's URL,
+are credentials: a URL often carries a token in its path. They are kept sealed
+with Fernet under `PULSE_SECRETS_KEY` (`core/encryption.py`,
+[ADR 0046](docs/adr/0046-destinations.md)), with the id of the key that sealed
+them; the row keeps in clear only what may be shown: the scheme, host and port,
+and the first 8 hex characters of the URL's SHA-256. A dump therefore reveals
+the shown hosts, the fingerprints and email destinations' addresses, never a
+URL or a secret. The key is required at start and checked to be a Fernet key
+(`pulse.E026`); it is never in a dump and the `backup` container never receives
+it (`tests/test_project_files.py`). A key change keeps the old key as
+`PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` has moved every
+secret (README, _The secrets key_); `make check-secrets` and `make restore-check`
+say how many secrets do not open with the configured keys.
 
 ### In a restore
 
@@ -1432,6 +1457,9 @@ A restore must not hand an organization's data or access to someone else
 | Reset mail shares the installation's mail minute with alerts | only accounts get mail, 3 an hour each by default: requests for 20 accounts from 12 client addresses fill the default 60 a minute, and alerts wait for the next minute ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)) |
 | Whoever reads the account's mailbox can reset its password | for 30 minutes after each request, as with any mailed link; the notice mail tells the owner, and every session ends so they notice too |
 | Reset requests are counted in fixed windows | up to twice `PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR` (6 by default) for an email across an hour's edge, and twice the address limit across a minute's |
+| One installation key opens every organization's sealed secrets | whoever holds `PULSE_SECRETS_KEY` and a dump reads every webhook URL, webhook secret and Slack URL; a key per organization comes with a key management service ([ADR 0046](docs/adr/0046-destinations.md), _When to revisit_) |
+| Losing every copy of `PULSE_SECRETS_KEY` loses the destinations' secrets | Pulse starts with a new key, but each webhook and Slack destination is entered again, and webhook receivers get new secrets (README, _The secrets key_) |
+| A destination's URL fingerprint is 32 bits of an unsalted SHA-256 | it tells two URLs apart; it does not hide a URL that can be guessed, whose host is shown anyway |
 | GitHub enforces no check on `main` | a pull request with a red or unfinished `ci`, or with no review, can be merged; only the rule in [AGENTS.md](AGENTS.md), _Git and pull requests_, stops it. Branch protection needs a paid plan or a public repository ([ADR 0020](docs/adr/0020-ci-and-releases.md), amended 2026-12-07) |
 
 ## Account lockout
