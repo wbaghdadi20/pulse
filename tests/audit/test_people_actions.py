@@ -39,6 +39,7 @@ def test_making_an_invite(api, user):
     assert entry["subject_email"] == "dan@example.com"
     assert set(entry["changes"]) == {"email", "role", "expires_at"}
     assert entry["request_id"] == REQUEST_ID
+    assert invite.token_hash is not None
     assert token not in str(entry) and invite.token_hash not in str(entry)
 
 

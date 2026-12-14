@@ -155,6 +155,7 @@ def test_the_operator_log_names_the_operator_and_never_the_email_or_token(db, ca
         "invite_id": invite.pk,
         "expires_at": DjangoJSONEncoder().default(invite.expires_at),
     }
+    assert invite.token_hash is not None
     for event in (created, issued):
         assert OWNER not in str(event.changes)
         assert made.invite.token not in str(event.changes)

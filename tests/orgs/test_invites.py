@@ -80,7 +80,16 @@ def test_the_answer_holds_the_token_once_and_the_invite(alice):
     assert response["Cache-Control"] == "no-store"
     body = response.json()
     new = Invite.objects.get()
-    assert set(body) == {"id", "email", "role", "token", "created_at", "expires_at"}
+    assert set(body) == {
+        "id",
+        "email",
+        "role",
+        "token",
+        "created_at",
+        "expires_at",
+        "mail_status",
+    }
+    assert body["mail_status"] == "not_sent"
     assert (body["id"], body["email"], body["role"]) == (
         new.pk,
         "dan@example.com",
@@ -226,6 +235,7 @@ def test_owner_and_admin_list_the_pending_invites_newest_first(alice, bob):
             "created_at": older.created_at.isoformat().replace("+00:00", "Z"),
             "expires_at": older.expires_at.isoformat().replace("+00:00", "Z"),
             "created_by": "alice@example.com",
+            "mail_status": "not_sent",
         }
         assert page["results"][0]["created_by"] == "bob@example.com"
 

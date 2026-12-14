@@ -26,7 +26,7 @@ from .errors import (
     OwnerInvitePending,
     OwnerRoleFixed,
 )
-from .models import INVITE_ROLES, Invite, Membership, Organization
+from .models import INVITE_ROLES, Invite, InviteMailStatus, Membership, Organization
 from .policy import Action
 from .tenancy import in_schema
 
@@ -88,6 +88,7 @@ def create_invite(
             created_by_id=actor.user_id,
             created_at=now,
             expires_at=now + INVITE_TTL,
+            mail_status=InviteMailStatus.NOT_SENT,
         )
         with in_schema(org.schema_name):
             audit.record(

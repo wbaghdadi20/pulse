@@ -4,7 +4,7 @@ refused, and what deleting an account or an organization does to them."""
 from datetime import timedelta
 
 import pytest
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from accounts.models import User
@@ -93,3 +93,31 @@ def test_an_organization_has_at_most_one_pending_owner_invite(acme):
     assert insert_fails(acme, role="admin", token_hash="5" * 64) is None
     globex = Organization.objects.get(slug="globex")
     assert insert_fails(globex, role="owner", token_hash="6" * 64) is None
+
+
+def test_the_database_refuses_an_unknown_mail_status_and_a_negative_round(acme):
+    assert insert_fails(acme, mail_status="bounced") == "ck_invite_mail_status"
+    assert insert_fails(acme, mail_round=-1) == "ck_invite_mail_round"
+
+
+def test_invites_waiting_for_their_mail_may_both_have_no_hash(acme):
+    invite_row(acme, token_hash=None)
+
+    assert insert_fails(acme, token_hash=None) is None
+
+
+def test_the_previous_releases_insert_gets_no_mail_and_round_zero(acme):
+    """It names neither column (docs/adr/0041): the database fills them."""
+    now = timezone.now()
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO invites (organization_id, email, role, token_hash,"
+            " created_at, expires_at) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            [acme.pk, "dan@example.com", "member", "c" * 64, now, now],
+        )
+        (pk,) = cursor.fetchone()
+
+    assert Invite.objects.values_list("mail_status", "mail_round").get(pk=pk) == (
+        "not_sent",
+        0,
+    )

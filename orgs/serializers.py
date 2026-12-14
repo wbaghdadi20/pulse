@@ -7,7 +7,14 @@ from rest_framework import serializers
 from core.serializers import WholeOnPatch
 from teams.models import TeamMember
 
-from .models import INVITE_ROLES, Invite, Membership, MembershipRole, Organization
+from .models import (
+    INVITE_ROLES,
+    Invite,
+    InviteMailStatus,
+    Membership,
+    MembershipRole,
+    Organization,
+)
 from .permissions import current_key
 from .tenancy import current_schema
 
@@ -170,6 +177,15 @@ class InviteCreateSerializer(serializers.Serializer[Any]):
     role = serializers.ChoiceField(choices=INVITE_ROLES, help_text=INVITE_ROLE_HELP)
 
 
+MAIL_STATUS_HELP = (
+    "Where its newest mail is. `queued`: waiting to go, or being retried. `sent`: "
+    "the mail relay took it, which says nothing of the inbox. `refused`: the relay "
+    "refused the address for good. `not_sent`: no mail goes for it: Pulse sends no "
+    "mail (hand the token over yourself), or the retries ran out. Resend or revoke "
+    "an invite that is `refused` or `not_sent`."
+)
+
+
 class InviteSerializer(serializers.ModelSerializer[Invite]):
     """A pending invite: not used, revoked or expired. Never its token."""
 
@@ -188,27 +204,50 @@ class InviteSerializer(serializers.ModelSerializer[Invite]):
 
     class Meta:
         model = Invite
-        fields = ["id", "email", "role", "created_at", "expires_at", "created_by"]
+        fields = [
+            "id",
+            "email",
+            "role",
+            "created_at",
+            "expires_at",
+            "created_by",
+            "mail_status",
+        ]
         read_only_fields: list[Any] = fields
         extra_kwargs = {
             "id": {"help_text": "Revokes it: `DELETE /t/<slug>/invites/<id>/`."},
             "expires_at": {"help_text": "7 days after it was made."},
+            "mail_status": {"help_text": MAIL_STATUS_HELP},
         }
 
 
 class NewInviteSerializer(serializers.Serializer[Any]):
-    """The invite just made, and its token: shown in this answer only."""
+    """The invite just made. Its token only when Pulse sends no mail, and only in
+    this answer."""
 
     id = serializers.IntegerField(source="invite.id")
     email = serializers.EmailField(source="invite.email")
     role = serializers.ChoiceField(source="invite.role", choices=INVITE_ROLES)
     token = serializers.CharField(
-        help_text="Hand it to the invitee yourself: Pulse sends no email and keeps "
-        "only its hash, so it cannot be shown again. It works once, for 7 days, for "
-        "this email only."
+        required=False,
+        help_text="Only when Pulse sends no mail: hand it to the invitee yourself. "
+        "Pulse keeps only its hash, so it cannot be shown again. It works once, for 7 "
+        "days, for this email only. When Pulse sends mail, the invitee gets it by "
+        "mail and this answer leaves it out.",
     )
     created_at = serializers.DateTimeField(source="invite.created_at")
     expires_at = serializers.DateTimeField(source="invite.expires_at")
+    mail_status = serializers.ChoiceField(
+        source="invite.mail_status",
+        choices=InviteMailStatus.choices,
+        help_text=MAIL_STATUS_HELP,
+    )
+
+    def to_representation(self, instance: Any) -> dict[str, Any]:
+        shown = super().to_representation(instance)
+        if shown["token"] is None:
+            del shown["token"]
+        return shown
 
 
 # DRF's LimitOffsetPagination, for GET /t/<slug>/invites/.

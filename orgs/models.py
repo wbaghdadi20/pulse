@@ -12,7 +12,7 @@ from django.db.models.lookups import Exact
 from django_tenants.models import TenantMixin
 
 from accounts.models import User
-from core.db import ClockTimestamp, FixedCharField, JsonbTypeof
+from core.db import ClockTimestamp, JsonbTypeof, NullableFixedCharField
 
 from .errors import PublicIdChanged, SlugChanged
 from .schemas import PREFIX
@@ -173,19 +173,37 @@ class InviteQuerySet(models.QuerySet["Invite"]):
         )
 
 
+class InviteMailStatus(models.TextChoices):
+    """Where an invite's newest mail is: waiting or being retried, accepted by the
+    relay, refused for good, or never going (mail off, or the retries ran out)."""
+
+    QUEUED = "queued"
+    SENT = "sent"
+    REFUSED = "refused"
+    NOT_SENT = "not_sent"
+
+
 class Invite(models.Model):
     """A one-time invitation into an organization, for one email and a role. Only the
-    token's sha256 is kept (docs/adr/0040)."""
+    token's sha256 is kept (docs/adr/0040); none while its mail waits to be sent
+    (docs/adr/0050)."""
 
     organization = models.ForeignKey(
         Organization, on_delete=models.DB_CASCADE, related_name="invites"
     )
     email = models.EmailField()
     role = models.CharField(max_length=20, choices=MembershipRole.choices)
-    token_hash = FixedCharField(max_length=64)
+    token_hash = NullableFixedCharField(max_length=64, null=True, blank=True)
     created_by = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.DB_SET_NULL, related_name="+"
     )
+    mail_status = models.CharField(
+        max_length=8,
+        choices=InviteMailStatus.choices,
+        db_default=InviteMailStatus.NOT_SENT,
+    )
+    # Each mail of the invite has the next round; a task for an older one does nothing.
+    mail_round = models.SmallIntegerField(db_default=0)
     created_at = models.DateTimeField()
     expires_at = models.DateTimeField()
     used_at = models.DateTimeField(null=True, blank=True)
@@ -213,6 +231,13 @@ class Invite(models.Model):
                     revoked_at__isnull=True,
                 ),
                 name="uq_invite_one_pending_owner",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(mail_status__in=InviteMailStatus.values),
+                name="ck_invite_mail_status",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(mail_round__gte=0), name="ck_invite_mail_round"
             ),
         ]
 
