@@ -33,6 +33,7 @@ import jwt
 import psycopg
 import pytest
 import redis
+from cryptography.fernet import Fernet
 from django.apps import apps
 from django.conf import settings as django_settings
 from django.core.cache import cache, caches
@@ -745,6 +746,17 @@ def local_cache(settings) -> None:
     }
     cache.clear()
     caches["ratelimit"].clear()
+
+
+TESTS_SECRETS_KEY = Fernet.generate_key().decode()
+
+
+@pytest.fixture(autouse=True)
+def own_secrets_key(settings) -> None:
+    """Every test starts with a key of the run's own, whatever .env says: tests run
+    with DEBUG false, where development's placeholder key fails the start checks."""
+    settings.PULSE_SECRETS_KEY = TESTS_SECRETS_KEY
+    settings.PULSE_SECRETS_KEY_PREVIOUS = ""
 
 
 @pytest.fixture(autouse=True)

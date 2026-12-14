@@ -16,6 +16,7 @@ for _name in (
     "PULSE_WEBHOOK_URL",
     "PULSE_WEBHOOK_SECRET",
     "PULSE_JWT_SECRET",
+    "PULSE_SECRETS_KEY",
 ):
     os.environ.setdefault(_name, "typecheck")
 

@@ -334,6 +334,13 @@ SPECTACULAR_SETTINGS = {
 PULSE_JWT_SECRET = env_str("PULSE_JWT_SECRET")
 PULSE_JWT_TTL_SECONDS = env_int("PULSE_JWT_TTL_SECONDS", default=900)
 
+# Seals the secrets Pulse keeps in the database (core/encryption.py). A Fernet key,
+# kept apart from the dumps: without it they cannot be read. While a key change is
+# under way, the old key is PULSE_SECRETS_KEY_PREVIOUS (README, "Changing the
+# secrets key").
+PULSE_SECRETS_KEY = env_str("PULSE_SECRETS_KEY")
+PULSE_SECRETS_KEY_PREVIOUS = env_str("PULSE_SECRETS_KEY_PREVIOUS", default="")
+
 
 # Pulse
 # Flap protection: how many checks in a row before an incident opens / resolves.

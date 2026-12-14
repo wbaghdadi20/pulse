@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import Fernet
 from django.core.checks import Warning, run_checks
 
 
@@ -435,4 +436,121 @@ def test_a_public_url_with_or_without_a_port_or_a_final_slash_passes(mail_on, va
 def test_with_mail_off_the_public_url_may_be_anything(mail_on):
     mail_on.PULSE_EMAIL_HOST = ""
     mail_on.PULSE_PUBLIC_URL = "ftp://nowhere"
+
+    assert pulse_errors() == []
+
+
+# --- The secrets key ---
+
+FERNET_KEY = Fernet.generate_key().decode()
+OTHER_FERNET_KEY = Fernet.generate_key().decode()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "not-a-key", "x" * 44, "ZGV2ZWxvcG1lbnQtb25seS1ub3QtYS1zZWNyZXQtMD"],
+    ids=["blank", "not base64", "44 characters, not base64", "too short"],
+)
+def test_a_secrets_key_that_is_not_a_fernet_key_is_refused_without_printing_it(
+    settings, value
+):
+    settings.PULSE_SECRETS_KEY = value
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E026"
+    if value:
+        assert value not in f"{error.msg} {error.hint}"
+
+
+@pytest.mark.parametrize("value", ["x", "not-a-key"])
+def test_a_previous_secrets_key_that_is_not_a_fernet_key_is_refused(settings, value):
+    settings.PULSE_SECRETS_KEY_PREVIOUS = value
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E027"
+    assert value not in f"{error.msg} {error.hint}"
+
+
+PLACEHOLDERS = [
+    "ZGV2ZWxvcG1lbnQtb25seS1ub3QtYS1zZWNyZXQtMDE=",
+    "Y2ktb25seS1ub3QtYS1zZWNyZXQta2V5LTAxMjM0NTY=",
+    "c3RhcnQtY2hlY2tzLXRlc3Qtbm90LWEtc2VjcmV0LTA=",
+    "bG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQtMDEyMzQ=",
+]
+
+
+@pytest.mark.parametrize("name", ["PULSE_SECRETS_KEY", "PULSE_SECRETS_KEY_PREVIOUS"])
+@pytest.mark.parametrize("placeholder", PLACEHOLDERS)
+def test_a_published_placeholder_key_is_refused_outside_development(
+    settings, name, placeholder
+):
+    settings.DEBUG = False
+    setattr(settings, name, placeholder)
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E033"
+    assert name in error.msg
+    assert placeholder not in f"{error.msg} {error.hint}"
+
+
+@pytest.mark.parametrize("name", ["PULSE_SECRETS_KEY", "PULSE_SECRETS_KEY_PREVIOUS"])
+def test_a_published_placeholder_key_passes_in_development(settings, name):
+    settings.DEBUG = True
+    setattr(settings, name, PLACEHOLDERS[0])
+
+    assert pulse_errors() == []
+
+
+NOT_CANONICAL = {
+    "trailing whitespace": lambda key: key + " ",
+    "a CRLF": lambda key: key + "\r\n",
+    "an inner space": lambda key: key[:20] + " " + key[20:],
+    "an inner dot": lambda key: key[:20] + "." + key[20:],
+}
+CODES = {"PULSE_SECRETS_KEY": "pulse.E026", "PULSE_SECRETS_KEY_PREVIOUS": "pulse.E027"}
+
+
+@pytest.mark.parametrize("name", list(CODES))
+@pytest.mark.parametrize(
+    "change", list(NOT_CANONICAL.values()), ids=list(NOT_CANONICAL)
+)
+def test_a_key_fernet_would_open_but_not_as_written_is_refused(settings, name, change):
+    """Fernet's decoder drops what is outside its alphabet: such a value opens the
+    same secrets as the key, yet compares as another."""
+    setattr(settings, name, change(FERNET_KEY))
+
+    (error,) = pulse_errors()
+
+    assert error.id == CODES[name]
+
+
+@pytest.mark.parametrize("name", list(CODES))
+@pytest.mark.parametrize(
+    "change", list(NOT_CANONICAL.values()), ids=list(NOT_CANONICAL)
+)
+def test_a_placeholder_written_another_way_is_still_a_placeholder(
+    settings, name, change
+):
+    settings.DEBUG = False
+    setattr(settings, name, change(PLACEHOLDERS[0]))
+
+    assert {e.id for e in pulse_errors()} == {CODES[name], "pulse.E033"}
+
+
+def test_the_hints_give_a_command_that_needs_only_python3(settings):
+    settings.PULSE_SECRETS_KEY = "not-a-key"
+
+    (error,) = pulse_errors()
+
+    assert 'python3 -c "import base64, secrets;' in error.hint
+    assert "cryptography" not in error.hint
+
+
+def test_two_fernet_keys_pass(settings):
+    settings.PULSE_SECRETS_KEY = FERNET_KEY
+    settings.PULSE_SECRETS_KEY_PREVIOUS = OTHER_FERNET_KEY
+
     assert pulse_errors() == []

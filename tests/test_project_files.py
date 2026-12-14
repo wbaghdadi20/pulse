@@ -209,6 +209,7 @@ def test_the_production_template_starts_nothing_until_its_secrets_are_set():
     blank = [
         "DJANGO_SECRET_KEY",
         "PULSE_JWT_SECRET",
+        "PULSE_SECRETS_KEY",
         "PULSE_WEBHOOK_SECRET",
         "POSTGRES_PASSWORD",
         "PULSE_WEBHOOK_URL",
@@ -241,3 +242,13 @@ def test_the_image_copies_every_package_the_app_runs():
     copied = set(re.findall(r"^COPY (\w+)/ \1/$", runtime, flags=re.M))
 
     assert copied == packages() - {"tests"}
+
+
+def test_the_backup_service_never_receives_the_secrets_key():
+    """A dump and the key that opens its secrets are kept apart (docs/adr/0046)."""
+    backup = compose_service("backup")
+    environment = backup.get("environment", {})
+    names = environment if isinstance(environment, list) else list(environment)
+
+    assert not [name for name in names if "SECRETS" in str(name)]
+    assert "env_file" not in backup

@@ -1,4 +1,5 @@
-"""The outbound guard and transport depend on no Pulse app, so every app can use them.
+"""The outbound guard, the transport and the encryption depend on no Pulse app, so
+every app can use them.
 
 `core` as a package imports apps elsewhere (its system checks, mail), so the rule
 holds per module: each file below is read and its imports listed.
@@ -32,6 +33,8 @@ def test_the_list_of_apps_is_not_empty():
     assert {"monitors", "orgs", "accounts"} <= PULSE_APPS
 
 
-@pytest.mark.parametrize("module", ["core/ssrf.py", "core/outbound.py"])
+@pytest.mark.parametrize(
+    "module", ["core/ssrf.py", "core/outbound.py", "core/encryption.py"]
+)
 def test_the_module_imports_no_pulse_app(module):
     assert imported_top_level_names(ROOT / module) & PULSE_APPS == set()

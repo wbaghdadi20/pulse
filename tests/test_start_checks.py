@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from cryptography.fernet import Fernet
 
 ROOT = Path(__file__).resolve().parent.parent
 START_TIMEOUT_S = 60
@@ -63,6 +64,7 @@ def base_env(tmp_path: Path) -> dict[str, str]:
         "PULSE_WEBHOOK_URL": "https://receiver.invalid/webhook",
         "PULSE_WEBHOOK_SECRET": "start-checks-test",
         "PULSE_JWT_SECRET": "start-checks-test-0123456789abcdef0123456789abcdef",
+        "PULSE_SECRETS_KEY": Fernet.generate_key().decode(),
         "PULSE_LOG_LEVEL": "INFO",
     }
 
