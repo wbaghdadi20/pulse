@@ -267,7 +267,7 @@ SPECTACULAR_SETTINGS = {
     "TITLE": "Pulse API",
     # The next release, without its v. A tag that is not v + this fails the release
     # workflow (README, Releases, Cutting one).
-    "VERSION": "0.2.0",
+    "VERSION": "0.3.0",
     "DESCRIPTION": API_DESCRIPTION,
     "TAGS": [
         {
