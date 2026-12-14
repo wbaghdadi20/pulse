@@ -6,12 +6,14 @@ there is no test transaction: the fixtures clean up."""
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from io import StringIO
 
 import pytest
 from cryptography.fernet import Fernet
 from django.core.management import call_command
 from django.db import connection, transaction
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -20,7 +22,13 @@ from notifications import secrets as destination_secrets
 from notifications import services
 from orgs.models import Membership, OperatorEvent
 from orgs.policy import Actor
-from tests.conftest import client_for, create_destination, membership_of
+from tests.conftest import (
+    TenantClient,
+    client_for,
+    create_destination,
+    membership_of,
+    token_for,
+)
 from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
 from tests.teams.test_team_delete_race import while_the_first_holds
 
@@ -144,3 +152,27 @@ def test_reencrypt_never_writes_back_the_url_a_change_replaced(admin, settings):
         }
     finally:
         OperatorEvent.objects.filter(action="secrets.reencrypted").delete()
+
+
+def test_switching_on_one_just_switched_off_needs_the_password(admin):
+    row = create_destination("On-call")
+    user = User.objects.get(email=EMAIL)
+    stale = TenantClient()
+    stale.credentials(
+        HTTP_AUTHORIZATION="Bearer "
+        + token_for(user, now=timezone.now() - timedelta(minutes=10))
+    )
+
+    answer = while_the_first_holds(
+        lambda: services.change_destination(
+            admin.actor, row.pk, {"status": "inactive"}, recent_password=False
+        ),
+        lambda: stale.patch(
+            f"/destinations/{row.pk}/", {"status": "active"}, format="json"
+        ),
+    )
+
+    assert answer.status_code == 403
+    assert answer.json()["code"] == "reauth_required"
+    row.refresh_from_db()
+    assert row.status == "inactive"

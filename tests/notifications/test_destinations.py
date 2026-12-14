@@ -449,8 +449,10 @@ def test_a_field_of_another_type_is_refused_naming_it(admin, mail_on, body, fiel
 # --- C-T6: a recent password ---------------------------------------------------------
 
 
-def test_a_new_url_needs_a_recent_password_after_the_404_and_the_400(stale_admin):
-    made = create(stale_admin, url=WEBHOOK_URL).json()
+def test_a_new_url_needs_a_recent_password_after_the_404_and_the_400(
+    admin, stale_admin
+):
+    made = create(admin, url=WEBHOOK_URL).json()
     place = f"/destinations/{made['id']}/"
 
     unknown = stale_admin.patch(
@@ -467,8 +469,8 @@ def test_a_new_url_needs_a_recent_password_after_the_404_and_the_400(stale_admin
     assert name_only.status_code == 200
 
 
-def test_a_new_address_needs_a_recent_password(stale_admin, mail_on):
-    made = create(stale_admin, type="email", to="oncall@acme.test").json()
+def test_a_new_address_needs_a_recent_password(admin, stale_admin, mail_on):
+    made = create(admin, type="email", to="oncall@acme.test").json()
 
     response = stale_admin.patch(
         f"/destinations/{made['id']}/", {"to": "other@acme.test"}, format="json"
@@ -501,6 +503,43 @@ def test_the_type_cannot_change(admin):
 
     assert response.status_code == 400
     assert list(response.json()) == ["type"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"url": WEBHOOK_URL}, {"url": "http://127.0.0.1/"}, {"name": ""}],
+    ids=["good", "refused url", "blank name"],
+)
+def test_creating_needs_a_recent_password_before_the_body_is_read(stale_admin, body):
+    response = create(stale_admin, **body)
+
+    assert (response.status_code, response.json()) == (403, REAUTH_REQUIRED)
+    assert not Destination.objects.exists()
+
+
+def test_restoring_needs_a_recent_password_even_for_an_unknown_id(stale_admin, admin):
+    gone = create_destination("Old", deleted=True)
+
+    unknown = stale_admin.post("/destinations/999999/restore/")
+    known = stale_admin.post(f"/destinations/{gone.pk}/restore/")
+    done = admin.post(f"/destinations/{gone.pk}/restore/")
+
+    assert (unknown.status_code, unknown.json()) == (403, REAUTH_REQUIRED)
+    assert (known.status_code, known.json()) == (403, REAUTH_REQUIRED)
+    assert done.status_code == 200
+
+
+def test_a_member_hears_about_the_role_before_the_password(acme):
+    stale_member = client_of(
+        person("stale-member@example.com", Membership.Role.MEMBER),
+        minutes_since_login=10,
+    )
+
+    created = create(stale_member, url=WEBHOOK_URL)
+    restored = stale_member.post("/destinations/999999/restore/")
+
+    assert (created.status_code, created.json()) == (403, ROLE_NOT_ALLOWED)
+    assert (restored.status_code, restored.json()) == (403, ROLE_NOT_ALLOWED)
 
 
 def test_delete_needs_a_recent_password_even_for_an_unknown_id(stale_admin, admin):
@@ -739,3 +778,33 @@ def test_a_new_url_is_kept_even_when_its_shown_part_matches_the_old_one(
         "url": "https://hooks.example.com/new",
         "secret": made["secret"],
     }
+
+
+def test_restore_asks_the_password_only_of_a_post(stale_admin):
+    gone = create_destination("Old", deleted=True)
+    place = f"/destinations/{gone.pk}/restore/"
+
+    assert stale_admin.options(place).status_code == 200
+    assert stale_admin.get(place).status_code == 405
+
+
+def test_switching_a_destination_back_on_needs_a_recent_password(admin, stale_admin):
+    made = create(admin, url=WEBHOOK_URL).json()
+    place = f"/destinations/{made['id']}/"
+
+    off = stale_admin.patch(place, {"status": "inactive"}, format="json")
+    on = stale_admin.patch(place, {"status": "active"}, format="json")
+    unknown = stale_admin.patch(
+        "/destinations/999999/", {"status": "active"}, format="json"
+    )
+    bad = stale_admin.patch(place, {"status": "active", "name": ""}, format="json")
+    still_off = Destination.objects.get(pk=made["id"]).status
+    back_on = admin.patch(place, {"status": "active"}, format="json")
+    again = stale_admin.patch(place, {"status": "active"}, format="json")
+
+    assert off.status_code == 200
+    assert (on.status_code, on.json()) == (403, REAUTH_REQUIRED)
+    assert (unknown.status_code, bad.status_code) == (404, 400)
+    assert still_off == "inactive"
+    assert back_on.json()["status"] == "active"
+    assert again.status_code == 200

@@ -7499,13 +7499,14 @@ paths:
             `limit` for any key.
     post:
       operationId: destinations_create
-      description: A `webhook` (`url`), a `slack` incoming webhook (`url`) or an `email`
-        address (`to`). A URL must be http or https on a public address, judged as
-        monitors' are, and is kept sealed; a Slack URL must start with this Pulse's
-        Slack base and have three parts. A webhook's signing secret is in `secret`,
-        in this answer only. Email needs mail set up on this Pulse. For the owner
-        and admins; the role is checked before any lookup or body. An API key gets
-        403 `key_not_allowed`.
+      description: 'A `webhook` (`url`), a `slack` incoming webhook (`url`) or an
+        `email` address (`to`). A URL must be http or https on a public address, judged
+        as monitors'' are, and is kept sealed; a Slack URL must start with this Pulse''s
+        Slack base and have three parts. A webhook''s signing secret is in `secret`,
+        in this answer only. Email needs mail set up on this Pulse. Needs a recent
+        password, asked before the body is read: a new destination receives every
+        alert. For the owner and admins; the role is checked before any lookup or
+        body. An API key gets 403 `key_not_allowed`.'
       summary: Add a destination
       parameters:
       - in: path
@@ -7688,13 +7689,21 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
                 KeyNotAllowed:
                   value:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
-          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+          description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
+            This action needs your password typed in the last 5 minutes: at a login,
+            or with `POST /reauth`, which answers a token that does. A token from
+            `POST /token/refresh` never does. Confirm, then send the action again
+            with the new token. `key_not_allowed`: an API key never does this.'
         '404':
           content:
             application/json:
@@ -8071,10 +8080,11 @@ paths:
       description: 'Any of `name`, `status` and the type''s `url` or `to`. A new URL
         or address is judged as on create, then needs a recent password: it redirects
         every alert. A webhook keeps its secret. `status` `inactive` stops everything
-        going to it, as after a leaked URL. The type cannot change. Order of answers:
-        404, then 409 for a URL no key opens, then 400, then 403 `reauth_required`.
-        For the owner and admins; the role is checked before any lookup or body. An
-        API key gets 403 `key_not_allowed`.'
+        going to it, as after a leaked URL; switching it back to `active` needs a
+        recent password too. The type cannot change. Order of answers: 404, then 409
+        for a URL no key opens, then 400, then 403 `reauth_required`. For the owner
+        and admins; the role is checked before any lookup or body. An API key gets
+        403 `key_not_allowed`.'
       summary: Change a destination
       parameters:
       - in: path
@@ -8439,8 +8449,9 @@ paths:
     post:
       operationId: destinations_restore
       description: Back as it was when deleted, an inactive one inactive. Until its
-        `purge_after`; after that, 404. No body. For the owner and admins; the role
-        is checked before any lookup or body. An API key gets 403 `key_not_allowed`.
+        `purge_after`; after that, 404. Needs a recent password, asked before the
+        lookup. No body. For the owner and admins; the role is checked before any
+        lookup or body. An API key gets 403 `key_not_allowed`.
       summary: Restore a deleted destination
       parameters:
       - in: path
@@ -8532,13 +8543,21 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
                 KeyNotAllowed:
                   value:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
-          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+          description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
+            This action needs your password typed in the last 5 minutes: at a login,
+            or with `POST /reauth`, which answers a token that does. A token from
+            `POST /token/refresh` never does. Confirm, then send the action again
+            with the new token. `key_not_allowed`: an API key never does this.'
         '404':
           content:
             application/json:

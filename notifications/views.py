@@ -29,9 +29,16 @@ MANAGE = Action.MANAGE_DESTINATIONS
 
 
 class DestinationListView(ActionsByMethod):
-    """/t/<slug>/destinations/ : the organization's destinations, and making one."""
+    """/t/<slug>/destinations/ : the organization's destinations, and making one,
+    which needs a recent password before the body is read."""
 
     actions = {"GET": MANAGE, "HEAD": MANAGE, "POST": MANAGE}
+
+    def get_permissions(self) -> list[Any]:
+        permissions = super().get_permissions()
+        if self.request.method == "POST":
+            permissions.append(RecentPassword())
+        return permissions
 
     @openapi.destinations_list
     def get(self, request: Request) -> Response:
@@ -119,9 +126,16 @@ class DestinationDetailView(ActionsByMethod):
 
 
 class DestinationRestoreView(ActionsByMethod):
-    """/t/<slug>/destinations/<pk>/restore/ : back, as it was when deleted."""
+    """/t/<slug>/destinations/<pk>/restore/ : back, as it was when deleted. Needs a
+    recent password, asked before the lookup."""
 
     actions = {"POST": MANAGE}
+
+    def get_permissions(self) -> list[Any]:
+        permissions = super().get_permissions()
+        if self.request.method == "POST":
+            permissions.append(RecentPassword())
+        return permissions
 
     @openapi.destinations_restore
     def post(self, request: Request, pk: int) -> Response:
