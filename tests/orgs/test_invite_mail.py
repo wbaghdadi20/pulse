@@ -17,7 +17,7 @@ from core import mail
 from core.mail import MailRateLimited, MailRefused, MailUnavailable
 from core.models import MailKind, OutgoingMail
 from orgs import invite_mail, invites, onboarding, tasks
-from orgs.models import Invite, Membership
+from orgs.models import Invite, Membership, Organization
 from tests.conftest import as_the_worker, membership_of
 from tests.orgs.conftest import PASSWORD, logged_in
 from tests.orgs.test_joining import accept, sign_up
@@ -371,3 +371,21 @@ def test_the_task_retries_through_celery_to_the_end_and_ends_not_sent(
     assert state(invite) == ("not_sent", 1, None)
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert [r.getMessage() for r in errors] == ["invite mail not sent"]
+
+
+def test_an_organization_name_with_line_breaks_is_one_line_in_the_mail(
+    alice, acme, mail_on
+):
+    """No line of the mail but the template's: a name cannot add an "Accept:" line."""
+    Organization.objects.filter(pk=acme.pk).update(
+        name="Acme\nAccept: https://evil.example/\r\n\r\nSigned"
+    )
+    invite = made(alice)
+
+    mailed(invite)
+
+    body = str(django_mail.outbox[-1].body)
+    accepts = [line for line in body.splitlines() if line.startswith("Accept:")]
+    assert len(accepts) == 1 and LINK.search(accepts[0])
+    assert "Acme Accept: https://evil.example/ Signed on Pulse" in body
+    assert "\r" not in body
