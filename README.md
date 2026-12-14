@@ -237,6 +237,7 @@ the commands it runs, and they are the ones in the table above and in
 
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
 (_Running one_), `make up`, `down`, `migrate`, `preflight`, `logs`, `end-sessions`,
+`create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`,
 `recovery-proof`, `recovery-proof-end`, `operator-log` and the backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
 the released images, and leave `shop` alone.
 
@@ -255,6 +256,9 @@ the released images, and leave `shop` alone.
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
 | `make end-sessions OPERATOR=<your name>` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. It writes `sessions.ended` to the operator log with your name (without `OPERATOR`, your login) and your login (_What is recorded_). When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_, and after a full restore ([docs/RESTORE.md](docs/RESTORE.md), A7). Run twice, the second ends nothing |
 | `make operator-log` | `manage.py operator_log` in the running `api` container: prints the operator log, oldest first, one event a line: the time (UTC), the action, the organization's slug (or `-`), `actor=` and `ran_by=`, the request id and what changed as JSON. `ORG=<slug>` keeps one organization's, a deleted one's too; `SINCE=<YYYY-MM-DD>` those from that day on: `make operator-log ORG=acme SINCE=2026-12-01`. Reads only |
+| `make create-organization SLUG=<slug> NAME=<name> OWNER=<email> OPERATOR=<your name>` | `manage.py create_organization` in the running `api` container: creates a customer organization with no member and an invitation for its first owner, valid 7 days, and prints its public id, then the invitation's token, shown once, alone on the last line (_Onboarding a customer organization_). `SLUG`, `NAME` and `OWNER` count only when typed on the command line. Writes `organization.created` and `owner_invite.issued` to the operator log. **Undo, until someone joins: `make drop-unclaimed-organization SLUG=<slug> CONFIRM=yes OPERATOR=<your name>`** |
+| `make resend-owner-invite SLUG=<slug> OPERATOR=<your name>` | `manage.py resend_owner_invite`: for an organization nobody has joined yet, ends its owner invitation, expired or not, and prints a new one for the same email. Refused once someone joined: the owner invites people then. No undo needed: the old token already works no more |
+| `make drop-unclaimed-organization SLUG=<slug> OPERATOR=<your name>` | `manage.py drop_unclaimed_organization`: says what dropping an organization nobody ever joined removes (its schema, its invitations, its row), and changes nothing. With `CONFIRM=yes`, drops it, writes `organization.dropped_unclaimed` to the operator log, and says to wait 5 minutes before creating the slug again. Refused for an organization anyone has joined. **Undo: `make create-organization` again; a new token goes to the owner** |
 | `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof. `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
 | `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
 | `make send-test-email TO=<address>` | `manage.py send_test_email --to <address>` in the running `api` container: sends one message, `[Pulse] test`, through the relay `PULSE_EMAIL_*` name, now, and prints `relay answered <code> <text>` and its `Message-ID`; on a refusal, or a relay it cannot reach or secure, it ends naming it (_Sending mail_). `TO` counts only when typed on the command line. Records nothing and is outside the mail limits. No undo: the message is sent |
@@ -278,6 +282,69 @@ the released images, and leave `shop` alone.
 | `make demo-alerts` | Lists the alerts the catcher received, newest first: time, event, monitor, downtime, start of the signature |
 | `make loadtest-up`, `make loadtest-seed`, `make loadtest`, `make loadtest-down` | The load test, in that order: [LOADTEST.md](LOADTEST.md), _Running it_. The seed puts everything in one organization, `loadtest`, and the users call `/t/loadtest/...`. **`make loadtest-up` stops the checks until `make loadtest-down`** |
 | `make loadtest-compare BASE=main HEAD=HEAD` | The same load against two commits, five runs each, alternating, in Compose projects of their own: [LOADTEST.md](LOADTEST.md), _Comparing two commits_. The results go to `loadtest/results/`. **If it stopped halfway: `make loadtest-compare-continue RESULTS=<its file>`, or undo with `make loadtest-compare-down`** |
+
+### Onboarding a customer organization
+
+The operator creates each customer's organization and invites its first owner, who
+sets their own password; the owner then invites everyone else (_People_). Each step
+is typed on the host, in the checkout Pulse runs from, except the 4th, which the
+owner does ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md)).
+
+1. Create it, with the slug the customer will see in every URL (it never changes),
+   its name, and the owner's email:
+   `make create-organization SLUG=globex NAME="Globex" OWNER=carol@globex.test OPERATOR="Ops Dan"`.
+   `SLUG`, `NAME` and `OWNER` are the organization's; `OPERATOR` names you in the
+   operator log (without it, your login). It prints
+   `Organization globex created, public id <uuid>.`, then
+   `Owner invitation for carol@globex.test, valid until <YYYY-MM-DD HH:MM> UTC, shown once:`
+   and the token on the last line: copy it now, Pulse keeps only its hash.
+   **Undo: `make drop-unclaimed-organization SLUG=globex CONFIRM=yes OPERATOR="Ops Dan"`.**
+2. Limits and access to private targets, before handing it over: not yet (tickets
+   58 and 54). Nothing to type.
+3. Hand the token to the owner through a channel you knew before (the customer's
+   contact on file), never by posting it where others read. It works once, for 7
+   days, and only for an account with that email. Changes nothing in Pulse.
+4. The owner joins, with their own password, on your installation's address
+   (`https://pulse.example.com` below; `http://localhost:8100` in development).
+   First they put the token you handed over into `INVITE_TOKEN`, in their own
+   shell:
+
+   ```bash
+   INVITE_TOKEN='<the token from step 1>'
+   ```
+
+   Without an account they sign up with it (no organization is created for them):
+
+   ```bash
+   curl -s -X POST https://pulse.example.com/signup -H 'Content-Type: application/json' \
+     -d "{\"email\": \"carol@globex.test\", \"password\": \"their own long passphrase\", \"invite_token\": \"$INVITE_TOKEN\"}" | python3 -m json.tool
+   ```
+
+   It answers 201 with `globex` and the role `owner`. A 409 `An account with this
+   email already exists.` means they have one: they log in, which puts their
+   access token into `THEIR_TOKEN`, and accept:
+
+   ```bash
+   THEIR_TOKEN=$(curl -s -X POST https://pulse.example.com/login -H 'Content-Type: application/json' \
+     -d '{"email": "carol@globex.test", "password": "their own long passphrase"}' | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
+   curl -s -X POST https://pulse.example.com/invites/accept -H "Authorization: Bearer $THEIR_TOKEN" \
+     -H 'Content-Type: application/json' -d "{\"token\": \"$INVITE_TOKEN\"}" | python3 -m json.tool
+   ```
+
+   The first line logs in and keeps the access token; the second accepts the
+   invitation and answers 201 with `globex` and the role `owner`.
+   Then they invite their colleagues (_People_). No undo: the owner is the owner.
+5. Check it: `make operator-log ORG=globex` lists `organization.created` and
+   `owner_invite.issued` with your name. Reads only.
+
+A token lost or expired before the owner joined:
+`make resend-owner-invite SLUG=globex OPERATOR="Ops Dan"` prints a new one, and the
+old one stops working; hand over the new one (step 3). No undo needed.
+An organization nobody will join (the deal fell through, a typo in the slug):
+`make drop-unclaimed-organization SLUG=globex OPERATOR="Ops Dan"` says what it would
+drop; add `CONFIRM=yes` to drop it. Wait 5 minutes before creating the same slug
+again: each API process remembers a slug's organization that long. Once someone
+joined, both are refused.
 
 ## Letting someone in during a password flood
 
@@ -2218,10 +2285,10 @@ changes nothing (a `PATCH` sending the stored values) writes nothing either
 | `incident.opened` | an incident is opened by hand (automatic incidents are monitoring data, not recorded) |
 | `team.created`, `team.updated`, `team.deleted` | a team is made, renamed or given a threshold, or deleted |
 | `team.member_added`, `team.member_role_changed`, `team.member_removed`, `team.member_left` | a team's people |
-| `invite.created`, `invite.revoked`, `member.joined` | an invite made, revoked (by a person, or by Pulse when a demotion or a transfer revokes it), used |
+| `invite.created`, `invite.revoked`, `member.joined` | an invite made, revoked (by a person, or by Pulse when a demotion or a transfer revokes it), used; the operator's owner invitation made or resent (by `system`) |
 | `member.promoted`, `member.demoted`, `organization.ownership_transferred` | roles and the transfer of ownership |
 | `api_key.created`, `api_key.revoked` | an API key made or revoked (never the key) |
-| `organization.created` | a signup, in the new organization's log |
+| `organization.created` | a signup, or the operator creating it (by `system`), in the new organization's log |
 
 Each entry says who acted (a person's email and account id, `key:<prefix>` for an
 API key, or `system`) with their organization role and their role in the target's
@@ -2248,7 +2315,10 @@ SELECT at, actor_email, actor_role, action, target_type, target_id, changes FROM
 
 Operator acts go to `public.operator_events`, which outlives the organization they
 concern: an organization created (`organization.created`, actor `signup`,
-`seed_demo` or `loadtest`), a recovery proof issued or ended (`recovery.issued`,
+`seed_demo`, `loadtest` or the operator), an owner invitation issued or resent
+(`owner_invite.issued`: its id, its end and the one it replaced, never the email or
+the token), an organization nobody joined dropped
+(`organization.dropped_unclaimed`), a recovery proof issued or ended (`recovery.issued`,
 `recovery.ended`), every session ended (`sessions.ended`), an organization restored
 from a dump or its restore undone (`organization.restored_from_dump`,
 `organization.restore_undone`). Each names the operator (`OPERATOR=`, else the

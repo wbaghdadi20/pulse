@@ -910,7 +910,7 @@ erDiagram
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
 | `memberships` | `ck_membership_role` check `owner`, `admin` or `member`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner (sign-up makes the first; at least one is the services' to keep) |
-| `invites`   | `uq_invite_token_hash` unique `(token_hash)`; `ck_invite_email_lowercase`; `ck_invite_role` check `admin` or `member`; indexes on `(organization_id)` and `(created_by_id)` | a token finds its invite by hash, and two invites never share one; an organization's pending invites; a demoted admin's pending invites, revoked |
+| `invites`   | `uq_invite_token_hash` unique `(token_hash)`; `ck_invite_email_lowercase`; `ck_invite_role` check `owner`, `admin` or `member`; `uq_invite_one_pending_owner` unique `(organization_id)` where role is `owner` and neither used nor revoked; indexes on `(organization_id)` and `(created_by_id)` | a token finds its invite by hash, and two invites never share one; an organization's pending invites; a demoted admin's pending invites, revoked; at most one pending invitation of a new organization's first owner, the operator's (ADR 0049) |
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; index on `(session_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
@@ -1548,6 +1548,40 @@ A second use of the token waits for the organization's lock, then finds the
 invite used: the 400. A demotion takes the same lock before it revokes the demoted
 admin's pending invites, so it never interleaves with a join.
 
+### An organization the operator creates (ADR 0049)
+
+acksession signs Globex. The operator creates it with no member and hands the
+printed token to Carol, who signs up with it and becomes the owner. Had she an
+account, she would `POST /invites/accept` with it instead.
+
+```mermaid
+sequenceDiagram
+    actor Op as Operator
+    actor Carol
+    participant C as create_organization command
+    participant O as orgs.onboarding
+    participant V as accounts views
+    participant I as orgs.invites
+    participant DB as Postgres
+
+    Op->>C: make create-organization SLUG=globex NAME=Globex OWNER=carol
+    C->>O: create_with_owner_invite: name, slug and email checked before any SQL
+    O->>DB: one transaction: the row, the schema cloned from the template
+    O->>DB: INSERT the owner invite, made by no one, 7 days
+    O->>DB: audit entries by system in globex's schema; operator events organization.created, owner_invite.issued
+    C-->>Op: the public id, then the token alone on the last line
+    Op-->>Carol: the token
+    Carol->>V: POST /signup email, password, invite_token
+    V->>I: claim, as for any invite: the organization FOR UPDATE, then the invite
+    I->>DB: INSERT the account and the owner membership, the invite used
+    V-->>Carol: 201, globex, role owner
+```
+
+Before Carol joins, `make resend-owner-invite` revokes the invitation and issues a
+new one, and `make drop-unclaimed-organization` drops the schema and the row; both
+take the organization's row lock first, so an acceptance at the same moment either
+goes first and makes them refuse, or waits and finds its token no longer works.
+
 ### Transfer of ownership (ADR 0040)
 
 Alice, owner of Acme, hands it to Bob, an admin. One transaction, its locks in the
@@ -2021,6 +2055,7 @@ table after them lists every record.
 | [0045](docs/adr/0045-outgoing-email.md) | Accepted, built: outgoing email through one SMTP relay the operator configures (`MAILERS`, Pulse's backend keeping the relay's answer); TLS with a verified certificate outside development; plain text, one connection a message, headers made safe in one place; limits for the installation a minute and each organization an hour, exact under an advisory lock with a reserved row; each outcome in `public.outgoing_mail` without address or content, 30 days; never in a request or the caller's transaction; Mailpit in development; `make send-test-email` |
 | [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result |
 | [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, part 1 built: how an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
+| [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted; built in part: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`. Sign-up closed by default (`PULSE_SIGNUP`) comes in the next pull request |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2110,6 +2145,9 @@ request.
 | A monitor's state on the public page lags | up to `PULSE_STATUS_CACHE_SECONDS` (15 s) after it turns `unknown` or `stale` | accepted: the page's cache (ADRs 0009, 0047) |
 | A monitor checked rarely turns `unknown` only after three of its intervals | one checked hourly is `unknown` 3 hours after its last result, a daily one after 3 days | accepted: the freshness rule (ADR 0047); a per-monitor limit if asked |
 | The freshness limit uses the current interval | a lengthened interval can turn an `unknown` monitor `up` without a new check | accepted: interval history is not kept (ADR 0047) |
+| An organization the operator created has no owner until its invitation is accepted | the operator carries the token to the owner (not by email until ticket 56); an expired one is reissued with `make resend-owner-invite` | ADR 0049; ticket 56 sends it |
+| Accepting an owner invitation does not check the person's owned-organizations limit | someone can be made the owner of more organizations than the limit allows | ticket 59 adds the check in `orgs.invites.join` |
+| After an unclaimed organization is dropped, API processes may route its slug for up to 5 minutes | its status page answers 500, a logged-in person 404, until each process's slug cache expires | accepted: the command says to wait 5 minutes before reusing the slug (ADR 0049) |
 
 ### Planned: limits the planned design keeps (ADRs 0034 to 0039)
 

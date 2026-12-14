@@ -32,6 +32,13 @@ credentials at all.
 
 - `POST /signup` and `POST /login`. Passwords are hashed with argon2id by Django's
   hasher; the plain password is never stored, logged or returned.
+- **Customer organizations are created by the operator** (`make create-organization`,
+  [ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md)), with
+  no member and an invitation for the first owner, who sets their own password by
+  signing up or accepting with it: the operator never knows it. The commands run in
+  the `api` container, so only a host administrator can run them; no route reaches
+  them. Plain `POST /signup` still creates an organization until the next pull
+  request closes it by default (_What is still open_).
 - Login opens a session of 30 days and returns an access token, a JWT (HS256,
   signed with `PULSE_JWT_SECRET`, valid for `PULSE_JWT_TTL_SECONDS`, 15 minutes by
   default), and a refresh token. `accounts.authentication.JWTAuthentication` reads
@@ -830,7 +837,10 @@ ones in its SQL itself.
 `test_a_hostile_slug_is_refused_before_any_sql`, in `tests/orgs/test_organizations.py`
 and `tests/accounts/test_signup_organization.py`, sends
 `x"; DROP SCHEMA public CASCADE; --` and others through the service and `/signup`,
-and asserts that no query ran at all.
+and asserts that no query ran at all. Dropping an organization nobody joined
+(`orgs/onboarding.py`) runs `DROP SCHEMA` on the schema name read from its row,
+quoted by `psycopg.sql.Identifier`; the slug it is found by goes only into a
+parameter.
 
 ## 7. Reading Pulse from another site (CORS)
 
@@ -1128,7 +1138,10 @@ request headers (the `Authorization` token among them) and request bodies (the
 password on `/login`, `/reauth` and `/signup`, the refresh token on
 `/token/refresh`, an invite's token on `/signup` and `/invites/accept`, a recovery
 proof on `/login`). A recovery proof is printed once, by the command that issues it,
-to the operator's terminal, and stored only as its sha256. The
+to the operator's terminal, and stored only as its sha256; so is an owner
+invitation's token, by `make create-organization` and `make resend-owner-invite`,
+and neither the operator log nor the audit log holds it, nor the owner's email in
+the operator log (`tests/audit/test_no_secrets.py`, `tests/orgs/test_onboarding.py`). The
 line per request has the path only;
 monitors are logged by id; httpx's line per outgoing request, which has the full
 URL, is off. `tests/core/test_request_id.py` checks that a password, a token and a
@@ -1340,6 +1353,8 @@ A restore must not hand an organization's data or access to someone else
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | A slug will be able to change hands once purging is built, and the API is addressed by slug | a person in an old `acme` and in a new one, with a script that kept only the slug, acts on the new one: not unauthorized (access is the caller's membership), but the wrong target. `GET /t/<slug>/` answers `organization_id`, and the README tells script authors to keep it and compare it before acting. Addresses by public id are later ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)) |
 | Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are the Limits task's |
+| An organization the operator creates has no owner until its invitation is accepted | its token is handed over by the operator until invitations go by email (ticket 56); anyone holding it within its 7 days becomes the owner, as with any invite. The owned-organizations limit is not checked at that acceptance until ticket 59 |
+| Whoever can run commands in the `api` container can create organizations and drop one nobody joined | that is a host administrator, who already holds the database; each act writes an operator event with the name and login ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md)) |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
 | A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |

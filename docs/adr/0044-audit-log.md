@@ -230,3 +230,14 @@ and a person's own account (logins, sessions: `account_events`) are not audited.
   ending every session and restoring an organization are security-sensitive
   administrative operations, which the owner's brief says must be audited.
 - The removal criterion moves to ticket 46 (above).
+
+## Amended 2026-12-14: the operator's onboarding acts
+
+Three operator commands write operator events
+([ADR 0049](0049-closed-signup-and-operator-created-organizations.md)):
+`organization.created` (now with the login in `ran_by`), `owner_invite.issued`
+{invite_id, expires_at, revoked_invite_id on a resend} and
+`organization.dropped_unclaimed` {name, slug, public_id}; never the owner's email or
+the token. In the organization's own audit log the operator's acts are entries by
+`system` (`organization.created`, `invite.created`, `invite.revoked`): operators are
+not members, and their names stay in the operator log.

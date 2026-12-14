@@ -284,3 +284,13 @@ with a monitor and a check, and a task message queued under `org_acme`:
   between installations, the integer ids and schema names collide while the public
   ids do not: schemas would then be named after something else, a rename migration
   like this one.
+
+## Amended 2026-12-14: the slug of an organization nobody joined
+
+An organization the operator created and nobody ever joined (no membership, no
+used invite) can be dropped with `make drop-unclaimed-organization`, and its slug is
+free at once: it had no destinations, keys, monitors or members, so nothing outside
+Pulse remembered it. Each API process may still route the slug for up to
+`SLUG_CACHE_SECONDS` (300 s); the command says to wait 5 minutes before creating it
+again ([ADR 0049](0049-closed-signup-and-operator-created-organizations.md), D6).
+Every other slug keeps the rules above.
