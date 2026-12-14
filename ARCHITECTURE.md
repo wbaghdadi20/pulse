@@ -841,7 +841,7 @@ erDiagram
         bigint id PK
         bigint team_id FK "nullable: the organization's own; PROTECT"
         bigint contact_id "a memberships id, no constraint, nullable"
-        varchar name "unique in the organization"
+        varchar name "unique among the organization's monitors not deleted"
         varchar url
         boolean is_public "default false"
         timestamptz public_since "set when made public, null while private"
@@ -857,6 +857,8 @@ erDiagram
         timestamptz next_check_at "indexed, the scheduler cursor"
         timestamptz maintenance_until "nullable"
         timestamptz maintenance_started_at "nullable: start of the last window"
+        timestamptz deleted_at "null while live"
+        timestamptz purge_after "set with deleted_at: restorable until then"
     }
     CHECK {
         bigint id PK
@@ -895,8 +897,8 @@ erDiagram
     ALERT {
         bigint id PK
         bigint incident_id FK
-        varchar kind "opened or resolved"
-        varchar status "pending, sent or failed"
+        varchar kind "opened, resolved or closed"
+        varchar status "pending, sent, failed or skipped"
         smallint attempts
         timestamptz created_at
         timestamptz sent_at "nullable"
@@ -915,7 +917,8 @@ erDiagram
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; index on `(session_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
 | `recovery_proofs` | `uq_recovery_proof_hash` unique `(proof_hash)`; `uq_recovery_proof_live_per_user` unique `(user_id)` where `used_at IS NULL AND ended_at IS NULL`; `ck_recovery_proof_attempts` check `attempts` 0 to 3; `ck_recovery_proof_used_or_ended` check not both | a login finds its proof by hash; one live proof per person, also if two operators issue at once; never more than 3 passwords checked with one proof; a proof is used or ended, not both |
-| `monitors`  | `uq_monitor_name` unique `(name)`, in each organization's schema             | a duplicate name is a 409 in that organization, whoever has the other one |
+| `monitors`  | `uq_monitor_name` unique `(name)` where `deleted_at IS NULL` (a partial unique index), in each organization's schema | a duplicate name among live monitors is a 409 in that organization, whoever has the other one; a deleted monitor's name is free |
+| `monitors`  | `ck_monitor_deleted`: `deleted_at` and `purge_after` both null or both set | a deletion always has its date to purge after |
 | `monitors`  | `ck_monitor_timeout_below_interval` check `timeout_s < interval_s`           | `timeout_s` is below `interval_s`, also when two PATCHes each send one of them |
 | `monitors`  | `ck_monitor_interval_at_most_day` check `interval_s <= 86400`                | no writer stores an interval above a day, the shell and seeds included; the API's validator answers 400 first |
 | `monitors`  | `ck_monitor_degraded_below_timeout` check `degraded_latency_ms` null, or from 1 to below `timeout_s * 1000` | a threshold an answer can cross before it is a timeout, also when two PATCHes each send one of the two; a 400 on `degraded_latency_ms` |
@@ -1383,7 +1386,8 @@ sequenceDiagram
     alt status is not pending
         Note over W: already sent or failed, stop
     else status is pending
-        W->>DB: UPDATE attempts = attempts + 1
+        W->>DB: UPDATE attempts = attempts + 1 WHERE status = pending
+        Note over W: no row: skipped meanwhile by a deletion, stop
         Note over W: serialise once, sign those bytes with HMAC-SHA256
         W->>C: POST /webhook with X-Pulse-Signature
         Note over C: an (organization_id, alert_id) already stored is answered 200, not stored again (for now)
@@ -1407,6 +1411,12 @@ log lines. `orgs.tenancy.on_commit` notes the schema
 the alert was written in and queues `send_alert` from there once the transaction
 commits, whichever schema the connection is in by then, so the message names it.
 A retry is queued from inside the task, in the same schema.
+
+Deleting a monitor writes in the same way, in its own transaction: it locks the
+monitor, closes its open incidents (`monitor_deleted`), locks all of the
+monitor's `opened` alerts (those of ended incidents too), sets every pending one
+to `skipped`, and inserts a `closed` alert through `queue_alert` for each closed
+incident whose `opened` had an attempt; each is queued after the commit like any alert (ADR 0048).
 
 ### Status page: `GET /t/<slug>/status`
 
@@ -1827,6 +1837,8 @@ stateDiagram-v2
     Open --> NoIncident: last M checks all passed
     NoIncident --> NoIncident: anything else
     Open --> Open: anything else
+    Open --> Closed: monitor deleted
+    Closed --> [*]
 ```
 
 N is `PULSE_FAIL_THRESHOLD` (3), M is `PULSE_OK_THRESHOLD` (2). The state is not a
@@ -1838,6 +1850,11 @@ opened by hand during it waits for its end. With no incident open, the machine
 reads only the checks after the newest one run during maintenance, so after a
 window it takes N failures made after it (ADR 0037, ADR 0004's amendment of
 2026-12-02).
+
+`Closed` is an ended incident with `closed_reason = monitor_deleted`: its monitor
+was deleted while it was open, in the deletion's transaction, `resolved_at` the
+deletion time. It stays closed after a restore; the next failing checks open a new
+incident (ADR 0048).
 
 ### The second kind, `latency` (ADR 0038)
 
@@ -1852,6 +1869,8 @@ stateDiagram-v2
     Open --> NoIncident: last M answers all up
     NoIncident --> NoIncident: anything else
     Open --> Open: anything else
+    Open --> Closed: monitor deleted
+    Closed --> [*]
 ```
 
 An answer is a check that is not `down`: the latency rule reads the same last
@@ -1894,13 +1913,33 @@ while it was private never appears ([ADR 0035](docs/adr/0035-roles-in-two-scopes
 
 ```mermaid
 stateDiagram-v2
-    [*] --> pending: incident opened or resolved
+    [*] --> pending: incident opened, resolved, or closed by its monitor's deletion
     pending --> sent: receiver answered 2xx
     pending --> pending: attempt failed, retry scheduled
     pending --> failed: attempt failed and it was the last
+    pending --> skipped: an opened alert with no attempt, its monitor deleted
     sent --> [*]
     failed --> [*]
+    skipped --> [*]
 ```
+
+An attempt is counted only while the alert is `pending`, and the deletion reads
+the `opened` alerts under `FOR UPDATE`: an `opened` alert either counted an
+attempt first, and its incident gets a `closed` alert, or is `skipped` and never
+sent. Endings (`resolved`, `closed`) are never skipped (ADR 0048).
+
+### Monitor
+
+```mermaid
+stateDiagram-v2
+    [*] --> live: POST /monitors/
+    live --> deleted: DELETE, sets deleted_at and purge_after
+    deleted --> [*]: purged after purge_after (ticket 48, not built)
+```
+
+A deleted monitor is left out of every read through `Monitor.objects`, its
+`next_check_at` is set to 9999-12-31 so no release claims it, and its history
+stays. Restore (`deleted` back to `live`) follows in its own pull request.
 
 ## Decisions
 
@@ -2102,7 +2141,7 @@ table after them lists every record.
 | [0044](docs/adr/0044-audit-log.md) | Accepted, built: one audit entry per change in the organization's schema, written by the service in the change's transaction, with who acted (email or key prefix, organization and team role then), the target, the fields that changed with before and after, and the request id; cascades as one entry plus one `system` entry per row; operator acts (organizations created, recovery proofs, ending every session, restoring an organization and its undo) in `public.operator_events`, read with `make operator-log`; a guard test maps every public service function |
 | [0045](docs/adr/0045-outgoing-email.md) | Accepted, built: outgoing email through one SMTP relay the operator configures (`MAILERS`, Pulse's backend keeping the relay's answer); TLS with a verified certificate outside development; plain text, one connection a message, headers made safe in one place; limits for the installation a minute and each organization an hour, exact under an advisory lock with a reserved row; each outcome in `public.outgoing_mail` without address or content, 30 days; never in a request or the caller's transaction; Mailpit in development; `make send-test-email` |
 | [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result |
-| [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, part 1 built: how an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
+| [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, parts 1 and 2 built: a deleted monitor is hidden by the default manager, never due again (`NEVER_DUE`, for the previous release too), and kept with its history until `purge_after` (`PULSE_GRACE_DAYS`, stored at deletion); its name is free (partial unique index); its open incidents close as `monitor_deleted`, a pending `opened` alert with no attempt is `skipped`, and an `opened` with an attempt gets one `incident.closed`; a team's deleted monitors move to organization level when it is deleted. How an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted; built in part: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`. Sign-up closed by default (`PULSE_SIGNUP`) comes in the next pull request |
 | [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset: a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
 
@@ -2121,6 +2160,12 @@ request.
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
 | p95 over 30 and 90 days is read from latency buckets | within 5% of the real one, and the window starts at the top of an hour | accepted: ADR 0024 |
 | Incidents ended by the previous release have no `closed_reason` | during a roll or after a rollback; every answer reads them `recovered`, the only way that release ends one | the next release's contract step: backfill again, then a constraint (ADR 0048) |
+| Under the previous release, deleted monitors are listed as live | during a roll or after a rollback: listed, a public one on the status page, a DELETE erases it, no restore; none is claimed (`NEVER_DUE`), but a check now, an incident opened by hand or an interval change still checks one, and an incident opened that way never gets a closing alert; a previous-release worker can send an `opened` the deletion just skipped | accepted: ADR 0048 |
+| A check in flight at a deletion can be saved after it | one more check row in the history; no incident opens or ends | accepted: ADR 0048 |
+| Deleting a team while its last live monitor is being deleted | can answer 409 for a monitor nobody sees any more; a retry succeeds | accepted: ADR 0048 |
+| Deleted monitors are kept past `purge_after` | rows stay, unlisted, until the purge is built; deletion is not erasure (a URL with a token stays, SECURITY.md) | ticket 48 (the purge) |
+| A `closed` alert can arrive before an `opened` attempt in flight at the deletion | one receiver and no per-destination order yet; a skipped alert keeps no reason | ticket 33 (destinations and deliveries), ADR 0048 |
+| A monitor whose team was deleted comes back at organization level | restorable by the owner and admins only | accepted: ADR 0048 |
 | The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |
 | An alert whose `send_alert` message is lost stays `pending` | broker down at commit, a worker killed mid-task, or a Redis crash, which loses at most about the last second of queue (append-only file, ADR 0042) | not scheduled: a periodic sweep of old pending alerts |

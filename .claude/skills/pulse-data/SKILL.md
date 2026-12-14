@@ -42,7 +42,9 @@ applied migration, and never add to that list to make a new migration pass.
    then, in the organization's schema, the team row, then team member rows (`select_for_update(of=("self",))`). After
    the first lock, re-read the caller (`members.read_again` / `require_again`, or `members.again(actor)` then
    `policy.require` for an `Actor`): a role changed since the request's own check is caught. A new service that locks more than
-   one row follows this order, or its ADR says why it cannot deadlock.
+   one row follows this order, or its ADR says why it cannot deadlock. Deleting a monitor locks the monitor, then
+   its open incidents, then the monitor's `opened` alerts (the alert rows only, `of=("self",)`), each in id order, with no organization or team lock; deleting a
+   team locks its deleted monitors after the team row (ADR 0048).
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
    blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the
    organization row). Claims use `skip_locked=True`, so workers never wait on each other.
@@ -55,7 +57,10 @@ applied migration, and never add to that list to make a new migration pass.
    "skip, the next run catches up" (the claim, the roll-up). Requests and `run_check` have no timeout (a known
    limit, ARCHITECTURE.md).
 7. **`DB_CASCADE` / `DB_SET_NULL`** where rows are deleted by SQL outside Django (`delete_at_once`, a restore's undo).
-   `Monitor`'s children cascade in Python: delete monitors with `monitor.delete()`.
+   `Monitor`'s children cascade in Python. A monitor is deleted by `services.delete_monitor`, which keeps the row
+   (`deleted_at`); only the purge removes rows, with `monitor.delete()`.
+   `Monitor.objects` leaves deleted monitors out, `Monitor.all_objects` does not; a join through `monitor__` is not
+   filtered by either, so a query that must leave them out says `monitor__deleted_at__isnull=True` (ADR 0048).
 8. **Raw SQL**: values as `%s` parameters, names through `psycopg.sql.Identifier`. An ORM subquery is inlined only with
    its own params from `query.sql_with_params()` (`monitors/uptime.py`).
 9. **Races are proven on two real connections**, never mocked: `pulse-testing` recipes, "A race".

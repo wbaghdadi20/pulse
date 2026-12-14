@@ -1303,6 +1303,11 @@ every dump.
 - The URL is in the audit entries of the monitor's creation, its changes and its
   deletion, as written: whoever reads the organization's audit log (ticket 60)
   reads it, and it stays there after the URL is changed. Entries are not masked.
+- Deleting the monitor does not remove its URL. A deleted monitor stays in the
+  organization's schema, and in every dump, until its `purge_after` and the purge
+  (ticket 48, not built yet). A token that was in a URL is rotated at the service
+  it opens; deleting the monitor is not a way to take it back
+  ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)).
 - A check that needs credentials has nowhere to put them yet. When authenticated
   checks are built, their fields are write-only: never returned (`"set": true`
   instead), kept when an update sends `null`, never logged or sent in an alert,
@@ -1388,6 +1393,8 @@ A restore must not hand an organization's data or access to someone else
 | Whoever can run commands in the `api` container can create organizations and drop one nobody joined | that is a host administrator, who already holds the database; each act writes an operator event with the name and login ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md)) |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
+| Deleting a monitor is not erasing it | its URL, checks and incidents stay in the schema and in backups until `purge_after`, and past it until the purge is built (ticket 48). A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
+| Under the previous release, a deleted public monitor is on the status page | during a roll or after a rollback: that release does not know `deleted_at`, so it lists the monitor as live, on the status page too. It never claims it, but a member can still check it now, open an incident by hand or change its interval, which checks it again. Such an incident opens and its `opened` alert goes out; this release never evaluates a deleted monitor, so once it runs again that incident stays open with no closing alert (ADR 0048) |
 | A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |
 | A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: every member of the organization. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |

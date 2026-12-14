@@ -335,6 +335,37 @@ that organization work again at once; nothing is lost, since the refused changes
 were rolled back. No undo is needed: the migration only adds tables, which the
 previous release ignores ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)).
 
+## A monitor disappeared
+
+A monitor is gone from the list and its URL answers 404, and nobody remembers
+deleting it. A deletion keeps the monitor and its history until its
+`purge_after` ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)), and writes
+an audit entry naming who deleted it.
+
+**Which monitors are deleted, and by whom.** On the host, in the checkout the
+stack runs from:
+
+```bash
+make psql
+```
+
+then, in `psql`, for Acme (`slug = 'acme'`; the first line puts the session in
+its schema):
+
+```sql
+SELECT format('SET search_path TO %I', schema_name) FROM organizations WHERE slug = 'acme' \gexec
+SELECT id, name, deleted_at, purge_after FROM monitors WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC;
+SELECT at, actor_email, actor_role, target_id, changes FROM audit_events WHERE action = 'monitor.deleted' ORDER BY at DESC, id DESC LIMIT 20;
+```
+
+The first `SELECT` lists the deleted monitors, newest deletion first; the second,
+who deleted which (`target_id` is the monitor's id) and, in `changes`, the
+incidents the deletion closed. `\q` leaves. Nothing here changes anything.
+
+**Getting it back.** The same name can be used again at once: creating a new
+monitor with it answers 201, with no history. Restoring the deleted one, with its
+history, comes with the restore endpoint (ADR 0048).
+
 ## Mail is not arriving
 
 Pulse hands each message to one SMTP relay and records what the relay said
