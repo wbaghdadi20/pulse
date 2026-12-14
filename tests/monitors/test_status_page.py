@@ -1,13 +1,17 @@
 """GET /status: what the public page says, and how many queries it takes to say it."""
 
-from datetime import timedelta
+import io
+import pickle
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from django.core.cache import cache
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from accounts.models import User
-from monitors import incident_rules, status_page, tasks
+from monitors import incident_rules, state, status_page, tasks
 from monitors.models import Check, Incident, Monitor
 from tests.conftest import MONITOR_PAYLOAD, create_monitor, membership_of
 
@@ -20,8 +24,9 @@ def make_monitor(name: str) -> Monitor:
 
 @pytest.fixture
 def monitor(db) -> Monitor:
-    """Public, unlike the suite-wide `monitor`: a private one is never on the page."""
-    return create_monitor(is_public=True)
+    """Public, unlike the suite-wide `monitor`: a private one is never on the page.
+    Checked just now: one never checked is `unknown`."""
+    return create_monitor(is_public=True, last_checked_at=timezone.now())
 
 
 def add_check(
@@ -154,6 +159,8 @@ def test_the_page_does_not_leak_where_a_monitor_points(api, monitor):
         "id",
         "name",
         "state",
+        "stale",
+        "not_checked_since",
         "uptime_percent",
         "maintenance_percent",
         "p95_latency_ms",
@@ -167,7 +174,7 @@ def test_the_page_is_public(api, monitor):
     assert api.get("/status").status_code == 200
 
 
-@pytest.mark.parametrize("monitors", [1, 8])
+@pytest.mark.parametrize("monitors", [1, 20])
 def test_building_the_page_takes_five_queries_whatever_the_number_of_monitors(
     db, django_assert_num_queries, monitors
 ):
@@ -377,3 +384,127 @@ def test_changing_a_private_monitor_leaves_the_cached_page_alone(
         api.delete(f"/monitors/{private.pk}/")
 
     assert callbacks == []
+
+
+# --- unknown and stale --------------------------------------------------------------
+
+
+def checked(monitor: Monitor, ago: timedelta, now: datetime) -> None:
+    Monitor.objects.filter(pk=monitor.pk).update(last_checked_at=now - ago)
+
+
+def test_a_monitor_not_checked_for_four_minutes_is_unknown(api, monitor):
+    now = timezone.now()
+    checked(monitor, timedelta(minutes=4), now)
+
+    entry = page_entry(api, monitor.name)
+
+    assert (entry["state"], entry["stale"]) == ("unknown", False)
+    assert parse_datetime(entry["not_checked_since"]) == now - timedelta(minutes=4)
+
+
+def test_a_new_monitor_is_unknown_until_its_first_check(api, db):
+    entry = page_entry(api, make_monitor("new").name)
+
+    assert (entry["state"], entry["stale"], entry["not_checked_since"]) == (
+        "unknown",
+        False,
+        None,
+    )
+
+
+def test_an_open_incident_no_longer_checked_is_stale(api, monitor):
+    now = timezone.now()
+    checked(monitor, timedelta(minutes=4), now)
+    Incident.objects.create(monitor=monitor)
+
+    entry = page_entry(api, monitor.name)
+
+    assert (entry["state"], entry["stale"]) == ("down", True)
+    assert parse_datetime(entry["not_checked_since"]) == now - timedelta(minutes=4)
+
+
+def etag_at(now: datetime) -> str:
+    return status_page.etag_of(status_page.build_status_page(now))
+
+
+def test_the_etag_changes_when_a_monitor_turns_unknown(monitor):
+    now = timezone.now()
+    checked(monitor, timedelta(seconds=10), now)
+
+    assert etag_at(now) != etag_at(now + timedelta(minutes=4))
+
+
+def test_the_etag_changes_when_an_open_incident_turns_stale(monitor):
+    now = timezone.now()
+    checked(monitor, timedelta(seconds=10), now)
+    Incident.objects.create(monitor=monitor)
+
+    assert etag_at(now) != etag_at(now + timedelta(minutes=4))
+
+
+def test_the_etag_does_not_change_between_two_checks_that_say_the_same(monitor):
+    now = timezone.now()
+    add_check(monitor, outcome="up", latency_ms=10, age=timedelta(seconds=40))
+    checked(monitor, timedelta(seconds=40), now)
+    before = etag_at(now)
+
+    add_check(monitor, outcome="up", latency_ms=10, age=timedelta(seconds=10))
+    checked(monitor, timedelta(seconds=10), now)
+
+    assert etag_at(now) == before
+
+
+def test_a_private_monitor_not_checked_changes_nothing_on_the_page(monitor):
+    now = timezone.now()
+    checked(monitor, timedelta(seconds=10), now)
+    before = status_page.build_status_page(now)
+
+    hidden = create_monitor(name="hidden", last_checked_at=now - timedelta(hours=1))
+    Incident.objects.create(monitor=hidden)
+
+    assert status_page.build_status_page(now) == before
+
+
+# --- the cached page across releases ------------------------------------------------
+
+PLAIN = (dict, list, str, int, float, bool, type(None), datetime)
+
+
+def plain(value: Any) -> bool:
+    if isinstance(value, dict):
+        return all(type(k) is str and plain(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(plain(item) for item in value)
+    return type(value) in PLAIN
+
+
+class StandardLibraryOnly(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> Any:
+        assert module in {"builtins", "datetime"}, f"{module}.{name}"
+        return super().find_class(module, name)
+
+
+def test_the_cached_page_holds_plain_values_only(api, monitor):
+    """Another release, whose classes live elsewhere, can read it."""
+    Incident.objects.create(monitor=monitor, cause="x")
+    api.get("/status")
+
+    cached = cache.get(status_page.CACHE_KEY)
+    pickled = pickle.dumps(cached, pickle.HIGHEST_PROTOCOL)
+
+    assert plain(list(cached))
+    assert StandardLibraryOnly(io.BytesIO(pickled)).load() == cached
+
+
+def test_a_page_the_previous_release_cached_is_still_read(monitor):
+    """Its states were members of a State class in monitors.status_page."""
+    page = status_page.build_status_page()
+    for entry in page["monitors"]:
+        entry["state"] = state.State(entry["state"])
+    pickled = pickle.dumps(page, protocol=0).replace(
+        b"cmonitors.state\nState\n", b"cmonitors.status_page\nState\n"
+    )
+    assert b"monitors.status_page" in pickled
+
+    assert pickle.loads(pickled)["monitors"][0]["state"] == "up"

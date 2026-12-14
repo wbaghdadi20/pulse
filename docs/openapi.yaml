@@ -2349,6 +2349,8 @@ paths:
                     - id: 41
                       name: erp-login
                       state: degraded
+                      stale: false
+                      not_checked_since: null
                       uptime_percent: 99.99
                       maintenance_percent: 0.0
                       p95_latency_ms: 1180
@@ -2361,6 +2363,8 @@ paths:
                     - id: 5
                       name: shop
                       state: up
+                      stale: false
+                      not_checked_since: null
                       uptime_percent: 99.95
                       maintenance_percent: 0.42
                       p95_latency_ms: 212
@@ -2370,6 +2374,35 @@ paths:
                         cause: database upgrade
                         opened_at: '2026-11-20T22:00:00Z'
                         resolved_at: '2026-11-20T22:14:00Z'
+                Acme,WhilePulseIsNotChecking:
+                  value:
+                    generated_at: '2026-11-25T09:51:07Z'
+                    window_days: 90
+                    monitors:
+                    - id: 41
+                      name: erp-login
+                      state: degraded
+                      stale: true
+                      not_checked_since: '2026-11-25T09:41:00Z'
+                      uptime_percent: 99.99
+                      maintenance_percent: 0.0
+                      p95_latency_ms: 1180
+                      incidents:
+                      - id: 31
+                        kind: latency
+                        cause: 3 checks in a row slower than 800 ms (team default)
+                        opened_at: '2026-11-25T09:38:00Z'
+                        resolved_at: null
+                    - id: 5
+                      name: shop
+                      state: unknown
+                      stale: false
+                      not_checked_since: '2026-11-25T09:41:00Z'
+                      uptime_percent: 99.95
+                      maintenance_percent: 0.42
+                      p95_latency_ms: 212
+                      incidents: []
+                  summary: Acme, while Pulse is not checking
           description: ''
         '304':
           headers:
@@ -2532,6 +2565,8 @@ paths:
                         status_code: 200
                         latency_ms: 84
                         error_type: null
+                      state: up
+                      stale: false
                   summary: limit and offset
                 After:
                   value:
@@ -2569,6 +2604,8 @@ paths:
                         status_code: 200
                         latency_ms: 84
                         error_type: null
+                      state: up
+                      stale: false
                   summary: after
           description: ''
         '400':
@@ -2773,6 +2810,8 @@ paths:
                     maintenance_until: null
                     maintenance_started_at: null
                     latest_check: null
+                    state: unknown
+                    stale: false
                   summary: shop
                 Erp-login:
                   value:
@@ -2807,6 +2846,8 @@ paths:
                     maintenance_until: null
                     maintenance_started_at: null
                     latest_check: null
+                    state: unknown
+                    stale: false
                   summary: erp-login
           description: ''
         '400':
@@ -3065,6 +3106,8 @@ paths:
                       status_code: 200
                       latency_ms: 84
                       error_type: null
+                    state: up
+                    stale: false
                   summary: shop
           description: ''
         '401':
@@ -3247,6 +3290,8 @@ paths:
                       status_code: 200
                       latency_ms: 84
                       error_type: null
+                    state: up
+                    stale: false
                   summary: shop
           description: ''
         '400':
@@ -3627,6 +3672,8 @@ paths:
                       status_code: 200
                       latency_ms: 84
                       error_type: null
+                    state: up
+                    stale: false
                   summary: shop, in ERP
           description: ''
         '400':
@@ -3832,6 +3879,8 @@ paths:
                       status_code: 200
                       latency_ms: 84
                       error_type: null
+                    state: up
+                    stale: false
                   summary: shop, asked of dan
           description: ''
         '400':
@@ -7719,6 +7768,21 @@ components:
           - $ref: '#/components/schemas/LatestCheck'
           readOnly: true
           nullable: true
+        state:
+          allOf:
+          - $ref: '#/components/schemas/StateEnum'
+          readOnly: true
+          description: '`down` while an `availability` incident is open; else `degraded`
+            while a `latency` one is; else `maintenance` while a window is; else `unknown`
+            when Pulse has no result newer than its freshness limit, the larger of
+            3 × `interval_s` and 180 s, or none at all; else `up`. Values may be added:
+            show one you do not know as unknown.'
+        stale:
+          type: boolean
+          readOnly: true
+          description: 'True when the state is `down` or `degraded` and Pulse has
+            no result recent enough, by the rule `state` gives for `unknown`: the
+            incident is still open, and nobody is watching it now.'
       required:
       - assertions
       - contact
@@ -7736,6 +7800,8 @@ components:
       - method
       - name
       - next_check_at
+      - stale
+      - state
       - team
       - time_to_detect_s
       - time_to_resolve_s
@@ -8445,6 +8511,7 @@ components:
       - degraded
       - maintenance
       - down
+      - unknown
       type: string
     StatusClassCounts:
       type: object
@@ -8534,8 +8601,21 @@ components:
           allOf:
           - $ref: '#/components/schemas/StateEnum'
           description: '`down` while an `availability` incident is open; else `degraded`
-            while a `latency` one is; else `maintenance` while a maintenance window
-            is; else `up`. Values may be added: show one you do not know as unknown.'
+            while a `latency` one is; else `maintenance` while a window is; else `unknown`
+            when Pulse has no result recent enough for how often the monitor is checked
+            (three of its check intervals, never less than 180 s), or none at all;
+            else `up`. Values may be added: show one you do not know as unknown.'
+        stale:
+          type: boolean
+          description: 'True when the state is `down` or `degraded` and Pulse has
+            no result recent enough, by the rule `state` gives for `unknown`: the
+            incident is still open, and nobody is watching it now.'
+        not_checked_since:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the last result was, while the monitor is `unknown` or
+            `stale`; null otherwise, and when it was never checked.
         uptime_percent:
           type: number
           format: double
@@ -8563,7 +8643,9 @@ components:
       - incidents
       - maintenance_percent
       - name
+      - not_checked_since
       - p95_latency_ms
+      - stale
       - state
       - uptime_percent
     StatusPage:

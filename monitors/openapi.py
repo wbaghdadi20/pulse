@@ -81,6 +81,8 @@ SHOP = {
         "latency_ms": 84,
         "error_type": None,
     },
+    "state": "up",
+    "stale": False,
 }
 NEW_SHOP = {
     "name": "shop",
@@ -324,7 +326,12 @@ monitors_create = extend_schema(
             "shop",
             response_only=True,
             status_codes=[201],
-            value={**SHOP, "last_checked_at": None, "latest_check": None},
+            value={
+                **SHOP,
+                "last_checked_at": None,
+                "latest_check": None,
+                "state": "unknown",
+            },
         ),
         OpenApiExample(
             "erp-login",
@@ -343,6 +350,7 @@ monitors_create = extend_schema(
                 "last_checked_at": None,
                 "next_check_at": "2026-12-01T10:15:02Z",
                 "latest_check": None,
+                "state": "unknown",
             },
         ),
     ],
@@ -958,6 +966,8 @@ status_retrieve = extend_schema(
                         "id": 41,
                         "name": "erp-login",
                         "state": "degraded",
+                        "stale": False,
+                        "not_checked_since": None,
                         "uptime_percent": 99.99,
                         "maintenance_percent": 0.0,
                         "p95_latency_ms": 1180,
@@ -976,6 +986,8 @@ status_retrieve = extend_schema(
                         "id": 5,
                         "name": "shop",
                         "state": "up",
+                        "stale": False,
+                        "not_checked_since": None,
                         "uptime_percent": 99.95,
                         "maintenance_percent": 0.42,
                         "p95_latency_ms": 212,
@@ -988,6 +1000,48 @@ status_retrieve = extend_schema(
                                 "resolved_at": "2026-11-20T22:14:00Z",
                             }
                         ],
+                    },
+                ],
+            },
+        ),
+        OpenApiExample(
+            "Acme, while Pulse is not checking",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "generated_at": "2026-11-25T09:51:07Z",
+                "window_days": 90,
+                "monitors": [
+                    {
+                        "id": 41,
+                        "name": "erp-login",
+                        "state": "degraded",
+                        "stale": True,
+                        "not_checked_since": "2026-11-25T09:41:00Z",
+                        "uptime_percent": 99.99,
+                        "maintenance_percent": 0.0,
+                        "p95_latency_ms": 1180,
+                        "incidents": [
+                            {
+                                "id": 31,
+                                "kind": "latency",
+                                "cause": "3 checks in a row slower than 800 ms "
+                                "(team default)",
+                                "opened_at": "2026-11-25T09:38:00Z",
+                                "resolved_at": None,
+                            }
+                        ],
+                    },
+                    {
+                        "id": 5,
+                        "name": "shop",
+                        "state": "unknown",
+                        "stale": False,
+                        "not_checked_since": "2026-11-25T09:41:00Z",
+                        "uptime_percent": 99.95,
+                        "maintenance_percent": 0.42,
+                        "p95_latency_ms": 212,
+                        "incidents": [],
                     },
                 ],
             },

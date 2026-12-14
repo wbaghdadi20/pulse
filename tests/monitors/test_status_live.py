@@ -167,3 +167,23 @@ def test_the_live_page_only_answers_get_and_refuses_the_rest_in_json(anon, metho
     assert response.headers["Allow"] == "GET"
     if method != "head":
         assert response.json() == {"detail": f'Method "{method.upper()}" not allowed.'}
+
+
+def test_the_live_page_draws_unknown_grey_and_ranks_it_above_maintenance(anon):
+    page = anon.get("/status/live").content.decode()
+
+    assert "--unknown: #6e7781" in page
+    assert ".unknown .state { color: var(--unknown); }" in page
+    assert ".monitor.unknown { border-color: var(--unknown); }" in page
+    assert 'const WORST_FIRST = ["down", "degraded", "unknown", "maintenance"];' in page
+
+
+def test_the_live_page_says_since_when_a_monitor_is_not_checked(anon):
+    page = anon.get("/status/live").content.decode()
+
+    for words in (
+        "not checked recently, last check",
+        "not checked yet",
+        "not checked since",
+    ):
+        assert words in page

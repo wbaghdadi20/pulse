@@ -760,8 +760,9 @@ def test_a_latency_incident_in_the_window_shows_degraded(erp_login, fake_check):
     assert page_state(erp_login) == "degraded"
 
 
-def test_once_the_window_ends_the_monitor_is_up(erp_login):
+def test_once_the_window_ends_the_monitor_is_up(erp_login, fake_check):
     in_maintenance(erp_login)
+    check(erp_login, fake_check, 1)  # checked in the window: not unknown after it
     end_window(erp_login)
 
     assert page_state(erp_login) == "up"

@@ -13,6 +13,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any, Literal, TypedDict
 
+from django.contrib.postgres.expressions import ArraySubquery
 from django.db import IntegrityError, connection, transaction
 from django.db.models import (
     Case,
@@ -74,8 +75,9 @@ class CheckResult(TypedDict):
 
 def _monitors(caller: Actor) -> QuerySet[Monitor]:
     """Every monitor of the organization, whoever asks (docs/adr/0036): the one place
-    a per-team "members only" switch would filter. Each with its team, its contact
-    and its newest check as `latest_check`, in one query.
+    a per-team "members only" switch would filter. Each with its team, its contact,
+    its newest check as `latest_check` and the kinds of its open incidents as
+    `open_incident_kinds`, in one query.
 
     A correlated subquery builds the check as a JSON object. With LIMIT 1 over the
     (monitor_id, checked_at) index it reads one index entry per monitor.
@@ -93,9 +95,15 @@ def _monitors(caller: Actor) -> QuerySet[Monitor]:
             )
         )[:1]
     )
+    open_kinds = Incident.objects.filter(
+        monitor=OuterRef("pk"), resolved_at__isnull=True
+    ).values("kind")
     return Monitor.objects.select_related(
         "team", "contact__user", "contact__organization"
-    ).annotate(latest_check=Subquery(newest_check))
+    ).annotate(
+        latest_check=Subquery(newest_check),
+        open_incident_kinds=ArraySubquery(open_kinds),
+    )
 
 
 def list_monitors(

@@ -441,7 +441,13 @@ def test_both_outcome_fields_share_the_enum_of_its_decided_name(schema):
 def test_the_status_state_and_the_threshold_source_have_their_enums(schema):
     components = schema["components"]["schemas"]
 
-    assert components["StateEnum"]["enum"] == ["up", "degraded", "maintenance", "down"]
+    assert components["StateEnum"]["enum"] == [
+        "up",
+        "degraded",
+        "maintenance",
+        "down",
+        "unknown",
+    ]
     assert components["ThresholdSourceEnum"]["enum"] == ["monitor", "team"]
     assert components["KindEnum"]["enum"] == ["availability", "latency"]
 

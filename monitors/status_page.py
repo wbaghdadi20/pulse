@@ -11,33 +11,27 @@ from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import models
 from django.db.models import F, Q, QuerySet, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
 from orgs import tenancy
 
-from . import uptime
+from . import state, uptime
 from .models import Incident, Monitor
 
 WINDOW_DAYS = 90
 RECENT_INCIDENTS = 3
 CACHE_KEY = "status:page"
-
-
-class State(models.TextChoices):
-    """A public monitor's state. Values may be added."""
-
-    UP = "up"
-    DEGRADED = "degraded"
-    MAINTENANCE = "maintenance"
-    DOWN = "down"
+# Pages the previous release cached hold members of State pickled under this path
+# (docs/adr/0041): reading one must not fail while both releases share the cache.
+State = state.State
 
 
 def get_status_page() -> tuple[dict[str, Any], str]:
     """The page and its ETag. Cache-aside: the cached pair if there is one, else
-    build it and keep it a while."""
+    build it and keep it a while. The page holds plain values only: a Pulse class
+    in it would tie the cached entry to one release's module paths."""
     cached: tuple[dict[str, Any], str] | None = cache.get(CACHE_KEY)
     if cached is None:
         page = build_status_page()
@@ -95,33 +89,29 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
     # simply absent from them, rather than a key that is missing.
     monitors = [
         {
-            "id": monitor["id"],
-            "name": monitor["name"],
-            "state": _state(
-                open_kinds[monitor["id"]], monitor["maintenance_until"], now
-            ),
-            **_uptime(stats.get(monitor["id"])),
-            "incidents": incidents.get(monitor["id"], []),
+            "id": monitor.pk,
+            "name": monitor.name,
+            **_state(monitor, open_kinds[monitor.pk], now),
+            **_uptime(stats.get(monitor.pk)),
+            "incidents": incidents.get(monitor.pk, []),
         }
         for monitor in Monitor.objects.filter(is_public=True)
         .order_by("name", "id")
-        .values("id", "name", "maintenance_until")
+        .only("id", "name", "maintenance_until", "last_checked_at", "interval_s")
     ]
     return {"generated_at": now, "window_days": WINDOW_DAYS, "monitors": monitors}
 
 
-def _state(
-    open_kinds: set[str], maintenance_until: datetime | None, now: datetime
-) -> str:
-    """An open incident wins over maintenance: an outage that began before the
-    window is still one (docs/adr/0038)."""
-    if Incident.Kind.AVAILABILITY in open_kinds:
-        return State.DOWN
-    if Incident.Kind.LATENCY in open_kinds:
-        return State.DEGRADED
-    if maintenance_until is not None and maintenance_until > now:
-        return State.MAINTENANCE
-    return State.UP
+def _state(monitor: Monitor, open_kinds: set[str], now: datetime) -> dict[str, Any]:
+    """No last-check time unless the monitor is unknown or stale, when it no longer
+    moves: one on every monitor would change the ETag at every check
+    (docs/adr/0025)."""
+    status = state.state_of(monitor, open_kinds, now)
+    return {
+        "state": status.state.value,
+        "stale": status.stale,
+        "not_checked_since": status.not_checked_since,
+    }
 
 
 def _uptime(totals: uptime.Totals | None) -> dict[str, Any]:
