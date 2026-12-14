@@ -61,7 +61,10 @@ A task that sends mail calls `core.mail.send` outside any transaction of its own
 the organization's schema with that organization, and treats `MailRateLimited` (wait `retry_after`) and
 `MailUnavailable` or a temporary `MailRefused` as reasons to retry; a permanent `MailRefused` is final.
 `core.mail.retry_delay(attempt, schedule, retry_after)` gives the wait (a fixed schedule with a tenth of jitter, at
-least the limit's `retry_after`, `None` once spent); `accounts.password_reset._attempt` is the shape to copy. A token a
+least the limit's `retry_after`, `None` once spent); `accounts.password_reset._attempt` is the shape to copy, and
+`orgs.invite_mail.attempt` for an organization's mail (locks, then a round number on the row so a stale task writes
+nothing; its outcome written `WHERE` the round is unchanged). `core.mail.MAIL_SOFT_TIME_LIMIT_S` and
+`MAIL_TIME_LIMIT_S` are the time limits of a task that sends one message. A token a
 mail carries is made in the attempt, never passed in the message (ADR 0050). Its hard time
 limit is the only bound on a whole attempt: smtplib's timeout is per read, and a relay can trickle reply lines without
 end (ADR 0045, D8).

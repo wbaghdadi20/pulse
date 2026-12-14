@@ -274,8 +274,8 @@ the released images, and leave `shop` alone.
 | `make reencrypt-secrets OPERATOR=<your name>` | `manage.py reencrypt_secrets` in a new `api` container: after a key change, seals every secret again with `PULSE_SECRETS_KEY` (_The secrets key_). Safe to run again |
 | `make check-secrets` | `manage.py check_secrets` in a new `api` container: opens every secret with the configured keys and prints `ok <n>, failing <n>` per organization; fails when one does not open. Reads only |
 | `make operator-log` | `manage.py operator_log` in the running `api` container: prints the operator log, oldest first, one event a line: the time (UTC), the action, the organization's slug (or `-`), `actor=` and `ran_by=`, the request id and what changed as JSON. `ORG=<slug>` keeps one organization's, a deleted one's too; `SINCE=<YYYY-MM-DD>` those from that day on: `make operator-log ORG=acme SINCE=2026-12-01`. Reads only |
-| `make create-organization SLUG=<slug> NAME=<name> OWNER=<email> OPERATOR=<your name>` | `manage.py create_organization` in the running `api` container: creates a customer organization with no member and an invitation for its first owner, valid 7 days, and prints its public id, then the invitation's token, shown once, alone on the last line (_Onboarding a customer organization_). `SLUG`, `NAME` and `OWNER` count only when typed on the command line. Writes `organization.created` and `owner_invite.issued` to the operator log. **Undo, until someone joins: `make drop-unclaimed-organization SLUG=<slug> CONFIRM=yes OPERATOR=<your name>`** |
-| `make resend-owner-invite SLUG=<slug> OPERATOR=<your name>` | `manage.py resend_owner_invite`: for an organization nobody has joined yet, ends its owner invitation, expired or not, and prints a new one for the same email. Refused once someone joined: the owner invites people then. No undo needed: the old token already works no more |
+| `make create-organization SLUG=<slug> NAME=<name> OWNER=<email> OPERATOR=<your name>` | `manage.py create_organization` in the running `api` container: creates a customer organization with no member and an invitation for its first owner, valid 7 days, and prints its public id, then the invitation's token, shown once, alone on the last line; when Pulse sends mail, it mails the invitation to the owner instead and prints no token (_Onboarding a customer organization_). `SLUG`, `NAME` and `OWNER` count only when typed on the command line. Writes `organization.created` and `owner_invite.issued` to the operator log. **Undo, until someone joins: `make drop-unclaimed-organization SLUG=<slug> CONFIRM=yes OPERATOR=<your name>`** |
+| `make resend-owner-invite SLUG=<slug> OPERATOR=<your name>` | `manage.py resend_owner_invite`: for an organization nobody has joined yet, ends its owner invitation, expired or not, and prints a new one for the same email (mails it, when Pulse sends mail). Refused once someone joined: the owner invites people then. No undo needed: the old token already works no more |
 | `make drop-unclaimed-organization SLUG=<slug> OPERATOR=<your name>` | `manage.py drop_unclaimed_organization`: says what dropping an organization nobody ever joined removes (its schema, its invitations, its row), and changes nothing. With `CONFIRM=yes`, drops it, writes `organization.dropped_unclaimed` to the operator log, and says to wait 5 minutes before creating the slug again. Refused for an organization anyone has joined. **Undo: `make create-organization` again; a new token goes to the owner** |
 | `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof. `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
 | `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
@@ -315,7 +315,10 @@ owner does ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organiza
    operator log (without it, your login). It prints
    `Organization globex created, public id <uuid>.`, then
    `Owner invitation for carol@globex.test, valid until <YYYY-MM-DD HH:MM> UTC, shown once:`
-   and the token on the last line: copy it now, Pulse keeps only its hash.
+   and the token on the last line: copy it now, Pulse keeps only its hash. When
+   Pulse sends mail (`PULSE_EMAIL_HOST`, _Configuration_), the second line ends
+   `sent by mail.` instead and no token is printed: the owner gets the link by
+   mail, and step 3 has nothing to hand over.
    **Undo: `make drop-unclaimed-organization SLUG=globex CONFIRM=yes OPERATOR="Ops Dan"`.**
 2. Limits and access to private targets, before handing it over: not yet (tickets
    58 and 54). Nothing to type.
@@ -920,13 +923,17 @@ the monitor shortens or ends any window; nobody sets one more than 92 days ahead
 ### People: invites, the member list, roles and ownership
 
 An organization starts with its owner alone. The owner and admins bring people in
-with invites; Pulse sends no email, so an invite is a token the inviter hands over
-([ADR 0040](docs/adr/0040-invites-without-email.md)).
+with invites. When Pulse sends mail, an invite is mailed to the person
+([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)); without mail, it is a
+token the inviter hands over ([ADR 0040](docs/adr/0040-invites-without-email.md)).
 
 - **Inviting.** `POST /t/<slug>/invites/` with `{"email", "role"}`, `role` being
-  `member` or `admin`. The answer (201) holds the invite and its `token`, this once:
-  Pulse keeps only its hash. Send the token to the person yourself (chat, a call);
-  it works once, for 7 days, and only for an account with that email, in any case.
+  `member` or `admin`. When Pulse sends mail, the person gets a link with the token
+  at that address, and the answer (201) holds the invite with `token` null and
+  `mail_status` `queued`. Without mail, the answer holds the `token`, this once,
+  and `mail_status` `not_sent`: send it to the person yourself (chat, a call).
+  Pulse keeps only its hash. The token works once, for 7 days, and only for an
+  account with that email, in any case.
   The answer is the same whether or not the email has an account; an active member
   of this organization already is a 409. The owner and admins invite members; only
   the owner invites admins, with a password typed in the last 5 minutes (_API_, _A
@@ -940,9 +947,16 @@ with invites; Pulse sends no email, so an invite is a token the inviter hands ov
   or an admin adds them to a team (_Roles_). A token that is unknown, used, revoked
   or expired, or for another email, answers one 400 that never says which.
 - **Pending invites.** `GET /t/<slug>/invites/` lists those not used, revoked or
-  expired, newest first, never their tokens; `DELETE /t/<slug>/invites/<id>/`
-  revokes one, and revoking an admin's invite is the owner's. Both for the owner
-  and admins.
+  expired, newest first, never their tokens, each with its `mail_status`:
+  `queued`, `sent` (the mail relay took it), `refused` (the relay refused the
+  address for good) or `not_sent` (no mail goes: mail is off, or the retries ran
+  out). `DELETE /t/<slug>/invites/<id>/` revokes one, and revoking an admin's
+  invite is the owner's. Both for the owner and admins.
+- **Resending.** `POST /t/<slug>/invites/<id>/resend/`, when Pulse sends mail:
+  a new link goes to the same address, the one mailed before stops working, and
+  the invite works 7 days from now. Whoever may make an invite of that role, at
+  most 3 times an invite in a clock hour (429 with `limit`
+  `invite_resends_per_hour`); without mail it is a 409: revoke it and invite again.
 - **The member list.** `GET /t/<slug>/members/`, for the owner and admins: each
   member's membership id, email, role, when they joined and who invited them, by
   id, 20 a page by default (`?limit`, `?offset`).
@@ -965,11 +979,12 @@ with invites; Pulse sends no email, so an invite is a token the inviter hands ov
   ([ADR 0040](docs/adr/0040-invites-without-email.md)).
 
 Each of these changes writes one log line (`invite_created`, `invite_revoked`,
-`invite_accepted`, `member_role_changed`, `ownership_transferred` with the number
+`invite_resent`, `invite_accepted`, `member_role_changed`, `ownership_transferred` with the number
 of invites it revoked) with who did it and where, never the token.
 
 As the owner of `my-team`, with `$TOKEN` from a login of the last 5 minutes
-(_Quick start_, step 8), invite a colleague as a member and keep the token:
+(_Quick start_, step 8), and mail off as in development, invite a colleague as a
+member and keep the token:
 
 ```bash
 INVITE=$(curl -s -X POST localhost:8100/t/my-team/invites/ -H "Authorization: Bearer $TOKEN" \
@@ -3155,8 +3170,9 @@ believed. Why Caddy, and the other options: [ADR 0053](docs/adr/0053-deployment-
 
 Pulse sends mail through one SMTP relay the operator chooses: a company
 workspace's relay, Amazon SES, Postmark or another; every provider speaks SMTP
-([ADR 0045](docs/adr/0045-outgoing-email.md)). Nothing in Pulse sends mail yet but
-`make send-test-email`; email destinations, invites and password reset will.
+([ADR 0045](docs/adr/0045-outgoing-email.md)). It mails password reset links and
+their notices, invites (_People_) and `make send-test-email`'s message; email
+destinations will.
 Without a relay (`PULSE_EMAIL_HOST` blank, the production template's default) mail
 is off.
 
