@@ -13,6 +13,7 @@ LABEL_MAX_LENGTH = 100
 RECOVERY_PROOF_LIFETIME = timedelta(minutes=15)
 RECOVERY_PROOF_ATTEMPTS = 3
 RECOVERY_PROOF_KEPT = timedelta(days=30)
+PASSWORD_RESET_LIFETIME = timedelta(minutes=30)
 
 
 class UserManager(BaseUserManager["User"]):
@@ -126,6 +127,7 @@ class AccountEvent(models.Model):
         REAUTH_FAILED = "reauth_failed"
         RECOVERY_ISSUED = "recovery_issued"
         RECOVERY_LOGIN = "recovery_login"
+        PASSWORD_RESET = "password_reset"
 
     user = models.ForeignKey(
         User, on_delete=models.DB_CASCADE, related_name="events", db_index=False
@@ -189,3 +191,30 @@ class RecoveryProof(models.Model):
 
     def __str__(self) -> str:
         return f"recovery proof {self.pk} of {self.user_id}"
+
+
+class PasswordReset(models.Model):
+    """The live password-reset link of an account, by its token's hash: one per
+    account, gone once used."""
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.DB_CASCADE,
+        related_name="password_resets",
+        db_index=False,
+    )
+    token_hash = FixedCharField(max_length=64)
+    created_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "password_resets"
+        constraints = [
+            models.UniqueConstraint(fields=["user"], name="uq_password_reset_user"),
+            models.UniqueConstraint(
+                fields=["token_hash"], name="uq_password_reset_token_hash"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"password reset {self.pk} of {self.user_id}"
