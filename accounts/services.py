@@ -194,10 +194,14 @@ def start_session(
     proof: recovery.Claim | None = None,
 ) -> Issued:
     """A session for a user whose password was just checked, spending the recovery
-    proof it was claimed with, if any: recovery.ProofGone if that is no longer live."""
+    proof it was claimed with, if any: recovery.ProofGone if that is no longer live,
+    InvalidCredentials if the password changed since it was checked."""
     now = now or timezone.now()
     with transaction.atomic():
         _lock_person(user.pk)
+        # A password reset may have committed since this password was checked.
+        if not User.objects.filter(pk=user.pk, password=user.password).exists():
+            raise InvalidCredentials
         if proof is not None:
             recovery.spend(proof, user.pk, now)
         evicted = _make_room(user.pk, now)

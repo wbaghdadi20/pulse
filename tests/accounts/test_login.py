@@ -1,6 +1,7 @@
 """POST /login: the right password gets a token, and every failure looks the same."""
 
 import pytest
+from django.contrib.auth.hashers import Argon2PasswordHasher
 
 from accounts.models import User
 from tests.conftest import membership_of
@@ -60,3 +61,18 @@ def test_login_does_not_say_what_a_valid_password_looks_like(anon, account):
     response = anon.post("/login", {"email": EMAIL, "password": "1"})
 
     assert response.status_code == 401
+
+
+def test_a_login_rehashes_a_password_hashed_with_older_settings(anon, account):
+    older = Argon2PasswordHasher()
+    older.time_cost = 1
+    old_hash = older.encode(PASSWORD, older.salt())
+    User.objects.filter(pk=account.pk).update(password=old_hash)
+
+    response = anon.post("/login", {"email": EMAIL, "password": PASSWORD})
+
+    assert response.status_code == 200
+    account.refresh_from_db()
+    assert account.password != old_hash
+    assert not Argon2PasswordHasher().must_update(account.password)
+    assert account.check_password(PASSWORD)

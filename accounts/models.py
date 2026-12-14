@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from typing import ClassVar
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
+from django.contrib.auth.hashers import check_password
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
@@ -54,6 +55,20 @@ class User(AbstractBaseUser):
 
     def __str__(self) -> str:
         return self.email
+
+    def check_password(self, raw_password: str | None) -> bool:
+        """Django's, except that the re-hash a check makes of an older hash is
+        written only over the hash it checked: a password changed meanwhile stays."""
+        checked = self.password
+
+        def upgrade(raw: str | None) -> None:
+            self.set_password(raw)
+            self._password = None
+            User.objects.filter(pk=self.pk, password=checked).update(
+                password=self.password
+            )
+
+        return check_password(raw_password, checked, upgrade)
 
 
 class Session(models.Model):
