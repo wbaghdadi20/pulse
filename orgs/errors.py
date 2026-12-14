@@ -145,3 +145,33 @@ class KeyNotAllowed(ForbiddenError):
 
     def __init__(self) -> None:
         super().__init__("An API key cannot do this.", "key_not_allowed")
+
+
+class UnknownOrganization(NotFoundError):
+    """No organization, in any state, has this slug: for the operator's commands."""
+
+    def __init__(self, slug: str) -> None:
+        super().__init__(f"No organization {slug}.")
+        self.slug = slug
+
+
+class OrganizationClaimed(ConflictError):
+    """The organization has, or had, a member or a used invite: it is its owner's
+    now, and the operator's commands for an unclaimed one refuse it."""
+
+
+class OwnerInvitePending(ConflictError):
+    def __init__(self, slug: str) -> None:
+        super().__init__(
+            f"{slug} already has a pending owner invitation: resend it instead."
+        )
+        self.slug = slug
+
+
+class NoOwnerInvite(ConflictError):
+    """No owner invitation was ever made for it: an organization made before the
+    operator's commands, such as the test database's."""
+
+    def __init__(self, slug: str) -> None:
+        super().__init__(f"{slug} has no owner invitation to resend.")
+        self.slug = slug

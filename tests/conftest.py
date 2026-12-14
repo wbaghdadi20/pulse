@@ -660,13 +660,14 @@ def client_with_key(secret: str, slug: str = "acme") -> APIClient:
 
 
 def owner_problems() -> list[str]:
-    """Every organization has exactly one owner, whose account exists. One line per
-    organization that breaks it. The test database's acme and globex have no member
-    until a test adds one: they are left out until then."""
+    """Every organization with a membership has exactly one owner, whose account
+    exists. One line per organization that breaks it. One with no membership at all
+    is unclaimed: its owner has not accepted the operator's invitation yet
+    (docs/adr/0049), as the test database's acme and globex until a test adds one."""
     problems = []
     for org in Organization.objects.active():
         memberships = Membership.objects.filter(organization=org)
-        if org.slug in TENANT_SLUGS and not memberships.exists():
+        if not memberships.exists():
             continue
         owners = memberships.filter(role=Membership.Role.OWNER)
         if owners.count() != 1 or not owners.active().exists():

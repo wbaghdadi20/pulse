@@ -107,6 +107,16 @@ def lock_organization(org_id: int) -> Organization:
     return Organization.objects.select_for_update().get(pk=org_id)
 
 
+def lock_organization_if_any(org_id: int) -> Organization | None:
+    """As lock_organization, or None for an organization deleted before the lock
+    was granted."""
+    assert connection.in_atomic_block, "a lock lasts one transaction"
+    org: Organization | None = (
+        Organization.objects.select_for_update().filter(pk=org_id).first()
+    )
+    return org
+
+
 def read_again(caller: Membership) -> Membership:
     """The caller's membership read again, after the organization's lock: the
     roles of an Actor made from it are the ones that hold. One gone meanwhile may

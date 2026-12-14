@@ -7,7 +7,7 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -16,9 +16,16 @@ from accounts.models import User
 from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
+from core.db import violated_constraint
 
 from . import members, policy
-from .errors import AlreadyAMember, InvalidInvite, InviteNotFound, OwnerRoleFixed
+from .errors import (
+    AlreadyAMember,
+    InvalidInvite,
+    InviteNotFound,
+    OwnerInvitePending,
+    OwnerRoleFixed,
+)
 from .models import INVITE_ROLES, Invite, Membership, Organization
 from .policy import Action
 from .tenancy import in_schema
@@ -96,12 +103,40 @@ def create_invite(
     return NewInvite(invite, token)
 
 
+def create_owner_invite(
+    org: Organization, email: str, now: datetime | None = None
+) -> NewInvite:
+    """The invitation of the organization's first owner, made by no one: the
+    operator's (docs/adr/0049). In the caller's transaction, which locked the
+    organization or just created it, and records the change."""
+    assert connection.in_atomic_block, "the caller's transaction records it"
+    now = now or timezone.now()
+    token = new_token()
+    try:
+        with transaction.atomic():
+            invite = Invite.objects.create(
+                organization=org,
+                email=User.objects.normalize_email(email),
+                role=Membership.Role.OWNER,
+                token_hash=token_hash(token),
+                created_by=None,
+                created_at=now,
+                expires_at=now + INVITE_TTL,
+            )
+    except IntegrityError as exc:
+        if violated_constraint(exc) == "uq_invite_one_pending_owner":
+            raise OwnerInvitePending(org.slug) from exc
+        raise
+    return NewInvite(invite, token)
+
+
 def pending_invites(org: Organization, now: datetime | None = None) -> QuerySet[Invite]:
-    """The organization's invites that still work, newest first, with their makers."""
+    """The organization's invites that still work, newest first, with their makers.
+    Never an owner invitation: the operator's, not the members'."""
     return (
         Invite.objects.pending(now or timezone.now())
         .select_related("created_by")
-        .filter(organization=org)
+        .filter(organization=org, role__in=INVITE_ROLES)
         .order_by("-created_at", "-pk")
     )
 
@@ -116,7 +151,7 @@ def revoke_invite(caller: Membership, pk: int, now: datetime | None = None) -> N
         invite = (
             Invite.objects.pending(now)
             .select_for_update()
-            .filter(pk=pk, organization=org)
+            .filter(pk=pk, organization=org, role__in=INVITE_ROLES)
             .first()
         )
         if invite is None:
@@ -144,7 +179,10 @@ def claim(token: str, email: str, field: str, now: datetime) -> Invite:
     )
     if org_id is None:
         raise InvalidInvite(field)
-    org = members.lock_organization(org_id)
+    # None: the operator dropped the unclaimed organization while this waited.
+    org = members.lock_organization_if_any(org_id)
+    if org is None:
+        raise InvalidInvite(field)
     # Read again after the lock: a use or a revocation committed meanwhile wins.
     invite = (
         Invite.objects.pending(now)

@@ -29,7 +29,12 @@ def check_slug(slug: str) -> None:
 
 
 def create_organization(
-    name: str, slug: str, *, by: str, owner_user_id: int | None = None
+    name: str,
+    slug: str,
+    *,
+    by: str,
+    owner_user_id: int | None = None,
+    ran_by: str = "",
 ) -> Organization:
     """The row and its schema cloned from the template, and its operator event naming
     `by`, whoever or whatever created it. In the caller's transaction if there is one:
@@ -52,6 +57,7 @@ def create_organization(
                 OperatorAction.ORGANIZATION_CREATED,
                 organization=org,
                 changes=changes,
+                ran_by=ran_by,
             )
     return org
 

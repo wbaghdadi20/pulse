@@ -16,7 +16,7 @@ from psycopg import sql
 
 from accounts import recovery
 from accounts.models import User
-from orgs import operator_log, services
+from orgs import onboarding, operator_log, services
 from orgs.models import OperatorEvent, Organization
 from orgs.operator_log import OperatorAction
 from tests.accounts.test_signup_organization import SIGNUP
@@ -268,3 +268,25 @@ def test_the_log_filters_by_organization_and_day(before):
 def test_a_day_that_is_not_one_is_refused(db):
     with pytest.raises(CommandError, match="YYYY-MM-DD"):
         call_command("operator_log", "--since", "yesterday", stdout=StringIO())
+
+
+def test_the_log_shows_an_owner_invitation_issued_and_an_organization_dropped(before):
+    OperatorEvent.objects.all().delete()
+    made = onboarding.create_with_owner_invite(
+        "Initech", "initech", "carol@globex.test", operator="Ops Dan", ran_by="dan"
+    )
+    onboarding.drop_unclaimed("initech", operator="Ops Dan", ran_by="dan", confirm=True)
+    out = StringIO()
+
+    call_command("operator_log", "--org", "initech", stdout=out)
+
+    created, issued, dropped = out.getvalue().splitlines()
+    assert created.split("  ")[1:3] == ["organization.created", "initech"]
+    assert issued.split("  ")[1:3] == ["owner_invite.issued", "initech"]
+    assert dropped.split("  ")[1:3] == ["organization.dropped_unclaimed", "initech"]
+    assert "actor=Ops Dan ran_by=dan" in issued
+    assert f'"invite_id":{made.invite.invite.pk}' in issued
+    assert f'"public_id":"{made.organization.public_id}"' in dropped
+    for line in (created, issued, dropped):
+        assert "carol" not in line
+        assert made.invite.token not in line
