@@ -474,6 +474,23 @@ the relay talked, or reached its hard time limit; it counts like a sent message
 for its minute and its hour, and stays until it is deleted, 30 days on. `\q`
 leaves `psql`.
 
+**An invite that never arrived.** `GET /t/<slug>/invites/` shows its
+`mail_status`. `queued` for more than about 30 minutes: its task was lost (a worker
+killed mid-send, or the broker down when it was queued); `refused`: the relay
+refused the address for good; `not_sent`: mail was off, or the retries ran out. For
+each, `POST /t/<slug>/invites/<id>/resend/` mails a new link (README, _People_). The
+task's lines carry the invite id and round, never the address:
+
+```bash
+docker compose logs --no-log-prefix worker | jq -R -c 'fromjson? | select(.logger == "orgs.invite_mail")'
+```
+
+`invite mailed` is the relay's acceptance; `invite mail refused` (WARNING) a
+permanent refusal; `invite mail not sent` (ERROR) the retries spent, with the
+relay's own line from `core.mail` just before it; `invite mail not sent: the invite
+changed` a task for an invite since revoked, used, expired or resent, which is
+normal.
+
 **In development** every message is on Mailpit's page, http://127.0.0.1:8025, and
 nothing reaches a real mailbox. No page: `make up` (`mailpit` is in the `demo`
 profile).

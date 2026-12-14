@@ -418,6 +418,23 @@ accepts it.
   open_).
 - The member list and the pending invites answer `Cache-Control: no-store`: no
   browser cache keeps their emails.
+- **Since invites by email (2026-12-14, [ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)).**
+  With mail on, nobody but the invitee ever holds the token: the create answer's
+  `token` is null, and the mail task makes the token under the organization's
+  lock, stores its sha256 and mails `<PULSE_PUBLIC_URL>/invites/accept#token=...`
+  to the invite's stored address only. The token is in no task message (ids and a
+  round only), no log line, audit entry or `outgoing_mail` row
+  (`tests/orgs/test_invite_mail.py`, `tests/audit/test_no_secrets.py`). A
+  permanent refusal or spent retries clear the hash, so no unmailed token works. A
+  resend (`POST /t/<slug>/invites/<id>/resend/`, whoever may make an invite of its
+  role, an admin's with a recent password, API keys never) clears the hash and
+  moves the round under the organization's lock: the token mailed before stops at
+  once, and a task of an earlier round writes nothing
+  (`tests/orgs/test_invite_resend_race.py`). Resends are counted per invite, 3 in
+  a clock hour, in Redis inside `fail_closed` (503 when it cannot count); a
+  refused caller spends none. The task runs in the invite's organization's schema
+  and stops for an invite of another organization. With the token gone from the
+  inviter, the sign-up 409 above no longer tells the inviter anything.
 - What the invitee gets: the invite's role, in no team, so a new member reads
   everything and changes nothing until a lead or an admin adds them to a team.
   Their other organizations are untouched.
@@ -1194,7 +1211,8 @@ refresh or access token, a recovery proof, nor any of their sha256s: an invite i
 recorded by its email, role and expiry, a key by its name, prefix, team, role and
 expiry, a recovery proof by its id. They do hold emails (the actor's, the person a
 change is about, an invitee's) and a monitor's URL as written.
-`tests/audit/test_no_secrets.py` signs up, invites, joins, makes and revokes a key,
+`tests/audit/test_no_secrets.py` signs up, invites (by hand-over and by mail,
+with a resend), joins, makes and revokes a key,
 changes a team and a monitor, issues and ends a recovery proof and ends every
 session, then looks for each secret and its sha256 in every row of both tables.
 Entries are in the organization's schema and nowhere else
@@ -1209,7 +1227,8 @@ password on `/login`, `/reauth` and `/signup`, the refresh token on
 `/token/refresh`, an invite's token on `/signup` and `/invites/accept`, a recovery
 proof on `/login`). A recovery proof is printed once, by the command that issues it,
 to the operator's terminal, and stored only as its sha256; so is an owner
-invitation's token, by `make create-organization` and `make resend-owner-invite`,
+invitation's token, by `make create-organization` and `make resend-owner-invite`
+while mail is off (with mail on they print none: it goes by mail),
 and neither the operator log nor the audit log holds it, nor the owner's email in
 the operator log (`tests/audit/test_no_secrets.py`, `tests/orgs/test_onboarding.py`). The
 line per request has the path only;
@@ -1526,6 +1545,8 @@ A restore must not hand an organization's data or access to someone else
 | A relay's refusal may echo the address | Pulse replaces the recipient's full address and the password in what it logs, and the login where it stands alone as a word, not a part of any of them the relay rewrote |
 | A password reset by email leaves API keys and a live recovery proof | keys the person made keep working (they belong to the organization); the proof works only with the new password ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)) |
 | A whole-database restore brings back passwords a reset replaced | a stolen password the owner reset works again; [docs/RESTORE.md](docs/RESTORE.md) A7 says to have those people reset again |
+| An admin can make Pulse mail any address | an invite mails whoever the admin names: at most the organization's `emails_per_hour` (100) plus 3 resends an invite an hour; the mail names the organization as its admins typed it (ADR 0050) |
+| An invite's mail can be lost | a worker killed mid-send or a broker outage at commit leaves it `queued` until someone resends it; `sent` means the relay took it, bounces are not seen |
 | Anyone can spend an email's reset requests | each mails the account a link (at most `PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR` an hour, 3 by default), and the owner's own request later that hour mails nothing; their newest link still arrives |
 | Reset mail shares the installation's mail minute with alerts | only accounts get mail, 3 an hour each by default: requests for 20 accounts from 12 client addresses fill the default 60 a minute, and alerts wait for the next minute ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)) |
 | Whoever reads the account's mailbox can reset its password | for 30 minutes after each request, as with any mailed link; the notice mail tells the owner, and every session ends so they notice too |

@@ -242,3 +242,11 @@ organization (`uq_invite_one_pending_owner`). Members never list or revoke one: 
 list and the revocation read admin and member invites only, so its id answers 404.
 `create_invite` still refuses owner (`OwnerRoleFixed`). `claim()` answers the
 invalid-invite 400 for an organization dropped while it waited for the lock.
+
+## Amended 2026-12-14: invites by email
+
+When Pulse sends mail, the token is no longer handed over: the mail task makes it
+and mails it to the invited address, the create answer's `token` is null, and
+`mail_status` says where the mail is; a resend mails a new one
+([ADR 0050](0050-mail-that-carries-a-token.md), "Amended 2026-12-14"). With mail
+off, everything above holds unchanged.

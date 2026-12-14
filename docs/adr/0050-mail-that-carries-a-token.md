@@ -5,8 +5,9 @@
   that works once for 30 minutes, every session ended after it, a notice mail, the
   counts per address and per email, 503 when they cannot be counted, 404 while mail
   is off) were accepted by the owner with the phase 2 plan on 2026-12-10; the
-  engineering choices below are this ADR's. Invites by email will amend it with
-  their own flow.
+  engineering choices below are this ADR's. Amended 2026-12-14 for invites by
+  email (below), whose API change ships on the 0.3 line: the owner's decision,
+  2026-12-14.
 - Builds on: [ADR 0016](0016-rate-limiting.md) (rate limiting),
   [ADR 0026](0026-schema-per-tenant.md) (public tables, tasks that carry their
   schema), [ADR 0029](0029-backups.md) (tables a restore leaves out),
@@ -200,3 +201,135 @@ in between wins and the login answers 401
 - Mail must wait on its own queue (ticket 33's `deliveries`).
 - Redis outages make 503s on these routes common: an in-process fallback count
   (ticket 42).
+
+## Amended 2026-12-14: invites by email
+
+When Pulse sends mail, an invite's token goes by mail to the invited address, and
+nobody else ever holds it: not the inviter, not the operator for an owner
+invitation. With mail off, ADR 0040's hand-over is unchanged. The token is made by
+the mail task, as a reset link's is (D1).
+
+### Options
+
+How an invite waits for its mail:
+
+| Option | Gives | Costs |
+|---|---|---|
+| **`token_hash` NULL until the task makes the token; `mail_round` numbers the invite's mails, and the task carries `(invite id, round)`** | no token exists before its mail; a resend makes the earlier token dead at once; a task of an older round finds the round moved and does nothing, so it never overwrites a resent token or its status | a nullable hash (`claim` never matches NULL) and one more column |
+| A hash of a random value nobody knows | the column stays NOT NULL | the same effect, said implicitly |
+| The Celery task id on the row instead of a round | no new number | ids are not ordered; a retry and a resend are harder to tell apart |
+
+What the inviter sees (`mail_status`, `ck_invite_mail_status`):
+
+| Value | Meaning |
+|---|---|
+| `queued` | the mail of the current round waits or is being retried |
+| `sent` | the relay took it (ADR 0045's meaning, not "read") |
+| `refused` | the relay refused the address for good; the hash is cleared |
+| `not_sent` | no mail goes for this round: made with mail off, mail turned off before the task ran, or the retries ran out (the hash is cleared) |
+
+The create answer's `token` with mail on:
+
+| Option | Gives | Costs |
+|---|---|---|
+| **Null (the field is always sent, as every answer field is)** | the inviter never holds a token meant for someone else; clients see one shape whatever the mail setting | a breaking change for a client that reads `token` (below) |
+| Left out of the answer | the same | the same break (`response-property-became-optional`), and an answer whose fields depend on a setting |
+| Still answered | no break | the inviter holds the token, the risk the mail removes; the task could not make it (D1) |
+
+Resending:
+
+| Option | Gives | Costs |
+|---|---|---|
+| **`POST /t/<slug>/invites/<id>/resend/`: a new round and 7 new days, at most 3 an invite in a clock hour** | a lost, refused or expired-in-transit mail is one call; the new mail's promise of 7 days holds | an admin can mail an address a few more times (Known limits) |
+| Revoke and invite again | nothing to build | a new id, a new audit trail; the list loses who was invited when |
+
+### Decision
+
+- `POST /t/<slug>/invites/` with mail on inserts the invite with no hash, round 1
+  and `queued`, and queues `orgs.tasks.send_invite_mail(invite id, 1)` from inside
+  the organization after the commit (`invites.queue_mail`). The answer's `token`
+  is null and `mail_status` is `queued`. With mail off: the token, once, and
+  `not_sent`, as before.
+- The task, in the organization's schema: locks the organization's row, then the
+  invite; stops when the invite is no longer pending, of another organization than
+  the schema's, or of another round; marks `not_sent` when mail is off now;
+  otherwise stores the new token's sha256 and commits, then mails
+  `<PULSE_PUBLIC_URL>/invites/accept#token=<token>` to the invite's address
+  (`invite`, the organization's hourly allowance). Its outcome is written with
+  `WHERE mail_round = <round>`: a newer round is left as it is. Retried 30 s to
+  15 minutes (about 30 minutes in all); a permanent refusal (`refused`) or a spent
+  schedule (`not_sent`, an ERROR line `invite mail not sent`) clears the hash, so no
+  unmailed token works. Log lines carry the invite id and round, never the token or
+  the address.
+- The mail says who invited (or "An owner or admin" once that account is gone;
+  "Whoever runs Pulse" for an owner invitation), the organization, the role, the
+  link, its expiry, and the two API calls (`POST /signup` with `invite_token`,
+  `POST /invites/accept` with `token`).
+- `POST /t/<slug>/invites/<id>/resend/`, no body: whoever may make an invite of
+  its role (an admin invite: the owner, with a recent password). 404 as `DELETE`,
+  then the role's 403, 409 while mail is off (nothing to resend: revoke and invite
+  again), then the count `invite-resend:<id>` (`invite_resends_per_hour`, 3, in
+  `orgs.limits`; inside `fail_closed`: 503 when Redis cannot count; 429 with
+  `limit` beyond). The checks run before the count, so a refused caller spends
+  none, and again under the organization's lock: a new round, `queued`,
+  `expires_at` 7 days from now, an audit entry `invite.resent` (`expires_at`
+  before and after), 200 with the invite.
+- The operator's `create_organization` and `resend_owner_invite` go through the
+  same path: mailed when mail is on (the command says "sent by mail" and prints no
+  token), printed once when off.
+- `mail_status` shows wherever invites are listed, to the owner and admins only.
+- A login that re-hashes an older password hash while another login of the same
+  password re-hashed it first keeps the stored hash when the password matches it,
+  so it is not answered 401 (`User.check_password`); a password changed meanwhile
+  still is (C5).
+
+### The API change
+
+oasdiff 1.41.0, against v0.2.0's schema, reports one error:
+`response-property-became-nullable`, `token` of `POST /t/{slug}/invites/` 201.
+ADR 0041 calls that breaking. A client that reads `token` from the create answer
+gets null once the operator turns mail on; with mail off nothing changes. API keys
+can never make invites (`KEY_NEVER`), so only a person's own script could depend
+on it.
+
+| Option | Gives | Costs |
+|---|---|---|
+| **Accept the break on the 0.3 line** | the inviter never holds a token from the first release that mails invites | the 0.3 line opened here and a "Breaking" line in v0.3.0's notes |
+| Keep answering `token` with mail on for one deprecated release, then null | the deprecation policy as written: 90 days and a release of notice | for that release the request makes the token, not the task, and the inviter holds it: the risk the mail removes |
+
+The owner's decision, 2026-12-14: accept the break on the 0.3 line. No client of
+v0.2.0 depends on it, and keeping the token for a release keeps the very risk the
+mail removes. This change opens the line: `SPECTACULAR_SETTINGS["VERSION"]` is
+0.3.0 and `orgs/releases.py` names 0.2.0 as `PREVIOUS_RELEASE`, so CI's `compat`
+job lets this one oasdiff error through (a new minor below 1.0, ADR 0041 B6) and
+still compares the migrations and images with v0.2.0. The field is not marked
+`deprecated`: it stays, and with mail off it still carries the token.
+
+v0.3.0's release notes carry it under "Before upgrading", "Application and API":
+"The API is not backward-compatible with v0.2.0 for one field. With mail on
+(`PULSE_EMAIL_HOST` set), `POST /t/<slug>/invites/` answers `token: null`: the
+invitee gets the token by mail, and a script that read `token` reads `mail_status`
+instead and lets the invitee use the mailed link. With mail off nothing changes."
+Its "Deprecated" section: "None: the field is not deprecated; it is null with mail
+on."
+
+### Known limits
+
+- No web page behind the invite link either: opening it in a browser shows an API
+  error. The mail names the API calls.
+- `sent` means the relay took the mail; bounces are not seen.
+- A mail lost to a worker killed mid-send or a broker outage at commit leaves the
+  invite `queued` until someone resends it.
+- An admin can make Pulse mail any address: at most the organization's
+  `emails_per_hour` (100) plus 3 resends an invite an hour.
+- The resend count is a fixed clock hour: up to 6 across an hour's edge.
+- Invite mails wait behind checks on the default queue (ticket 33's `deliveries`).
+- The mail shows the organization's name as its admins typed it.
+
+### When to revisit
+
+- A web interface exists: the invite link opens a page that signs up or accepts.
+- Bounce handling exists: `refused` from a bounce, not only from the relay's answer.
+- Invites sit `queued` for long (a sweep that requeues them, like ticket 34's for
+  alerts).
+- Mail must wait on its own queue (ticket 33).

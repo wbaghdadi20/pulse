@@ -455,7 +455,7 @@ flowchart TB
         accrecovery["<b>accounts/recovery.py</b><br/>Recovery proofs: issue and end (the<br/>person's row locked first), claim an<br/>attempt before the password check (one<br/>UPDATE, at most 3), spend it in the<br/>session's transaction, delete old ones"]
         orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template; active_tenants.<br/>orgs/lookup.py: every lookup by slug or public id"]
         orgmembers["<b>orgs/members.py</b><br/>active_membership (the session joined),<br/>memberships_of, add_member,<br/>require_active_member, active_member_with_email;<br/>members_of, lock_organization, read_again<br/>and require_again (the role read again<br/>after the lock), change_role, log_change"]
-        orginvites["<b>orgs/invites.py</b><br/>create, list and revoke invites; claim<br/>(a token's invite, once, under the<br/>organization's lock), join, accept_invite"]
+        orginvites["<b>orgs/invites.py</b><br/>create, list, revoke and resend invites;<br/>queue_mail; claim (a token's invite, once,<br/>under the organization's lock), join, accept_invite"]
         policy["<b>orgs/policy.py</b><br/>The role table in two scopes: Action,<br/>its Scope, Actor, allows, require.<br/>A member's team roles read once,<br/>when an action first needs them.<br/>Keys: Actor.of_key, KEY_RULES, KEY_NEVER"]
         limits["<b>orgs/limits.py</b><br/>limits_of(organization): an organization's<br/>limits, defaults in code; require_below<br/>raises LimitReached"]
         keyservices["<b>apikeys/services.py</b><br/>create_key (under the organization's lock,<br/>the team's row, at most 50 not revoked),<br/>list_keys, revoke_key, delete_ended_keys;<br/>usable_key: failures per address,<br/>last_used_at at most once a minute"]
@@ -846,12 +846,14 @@ erDiagram
         bigint organization_id FK "ON DELETE CASCADE"
         varchar email "lowercase"
         varchar role "admin or member, never owner"
-        char token_hash UK "sha256 hex; the token is never stored"
+        char token_hash UK "nullable: no token until its mail task makes one; sha256 hex, the token never stored"
         bigint created_by_id FK "nullable, ON DELETE SET NULL"
         timestamptz created_at
         timestamptz expires_at "created_at plus 7 days"
         timestamptz used_at "nullable; set once"
         timestamptz revoked_at "nullable"
+        varchar mail_status "queued, sent, refused or not_sent"
+        smallint mail_round "0 until mailed; one more for each resend"
     }
     TEAM {
         bigint id PK
@@ -971,7 +973,7 @@ erDiagram
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
 | `memberships` | `ck_membership_role` check `owner`, `admin` or `member`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner (sign-up makes the first; at least one is the services' to keep) |
-| `invites`   | `uq_invite_token_hash` unique `(token_hash)`; `ck_invite_email_lowercase`; `ck_invite_role` check `owner`, `admin` or `member`; `uq_invite_one_pending_owner` unique `(organization_id)` where role is `owner` and neither used nor revoked; indexes on `(organization_id)` and `(created_by_id)` | a token finds its invite by hash, and two invites never share one; an organization's pending invites; a demoted admin's pending invites, revoked; at most one pending invitation of a new organization's first owner, the operator's (ADR 0049) |
+| `invites`   | `uq_invite_token_hash` unique `(token_hash)`, NULLs apart; `ck_invite_email_lowercase`; `ck_invite_role` check `owner`, `admin` or `member`; `ck_invite_mail_status` check `queued`, `sent`, `refused` or `not_sent`; `ck_invite_mail_round` check `>= 0`; `uq_invite_one_pending_owner` unique `(organization_id)` where role is `owner` and neither used nor revoked; indexes on `(organization_id)` and `(created_by_id)` | a token finds its invite by hash, and two invites never share one; an organization's pending invites; a demoted admin's pending invites, revoked; at most one pending invitation of a new organization's first owner, the operator's (ADR 0049) |
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; index on `(session_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
@@ -1624,7 +1626,7 @@ organization is unknown here: keys live in their organization's schema. A usable
 key is counted when it is authenticated, before permissions, so its refused
 requests count too and its 429 comes before any other answer.
 
-### Joining with an invite (ADR 0040)
+### Joining with an invite (ADRs 0040, 0050)
 
 Alice, owner of Acme, invites Dan; Dan has no account, so he signs up with the
 token. Erin, who has an account, would `POST /invites/accept` with it instead,
@@ -1638,6 +1640,7 @@ sequenceDiagram
     participant AS as accounts.services
     participant I as orgs.invites
     participant M as orgs.members
+    participant T as orgs.invite_mail, in the worker
     participant DB as Postgres
 
     Alice->>V: POST /t/acme/invites/ email dan, role member
@@ -1646,8 +1649,16 @@ sequenceDiagram
     I->>DB: SELECT organization FOR UPDATE
     I->>M: require_again: the caller's membership read again, INVITE_MEMBER checked
     I->>DB: is the email an active member here? no: INSERT the invite with the token's sha256
-    V-->>Alice: 201 with the token, once, Cache-Control no-store
-    Alice-->>Dan: the token, by chat
+    alt mail off
+        V-->>Alice: 201 with the token, once, Cache-Control no-store
+        Alice-->>Dan: the token, by chat
+    else mail on
+        I->>DB: no hash yet, mail_round 1, queued; the task queued in acme after the commit
+        V-->>Alice: 201, token null, mail_status queued
+        T->>DB: organization FOR UPDATE, the invite FOR UPDATE if pending and still round 1: the new token's sha256
+        T-->>Dan: the link with the token after #, through core.mail
+        T->>DB: sent (or refused, or not_sent after the retries, the hash cleared) where the round is still 1
+    end
     Dan->>V: POST /signup email, password, invite_token
     V->>AS: signup_by_invite(email, password, token)
     AS->>I: claim(token, email), in a transaction
@@ -1663,7 +1674,9 @@ sequenceDiagram
 ```
 
 A second use of the token waits for the organization's lock, then finds the
-invite used: the 400. A demotion takes the same lock before it revokes the demoted
+invite used: the 400. A resend (ADR 0050) takes the same lock, clears the hash and
+moves the round on, so the token mailed before stops working at once and a task of
+the earlier round does nothing. A demotion takes the same lock before it revokes the demoted
 admin's pending invites, so it never interleaves with a join.
 
 ### An organization the operator creates (ADR 0049)
@@ -2211,7 +2224,7 @@ table after them lists every record.
 | [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result; uptime comes with `coverage_percent` and `hours_without_checks`, an hour covered when it or an hour before it within the freshness limit holds a check |
 | [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, parts 1 to 3 built: a deleted monitor is hidden by the default manager, never due again (`NEVER_DUE`, for the previous release too), and kept with its history until `purge_after` (`PULSE_GRACE_DAYS`, stored at deletion); its name is free (partial unique index); its open incidents close as `monitor_deleted`, a pending `opened` alert with no attempt is `skipped`, and an `opened` with an attempt gets one `incident.closed`; a team's deleted monitors move to organization level when it is deleted; `POST /monitors/<id>/restore/` (whoever may delete it, before `purge_after`, 409 if its name was taken) and `GET /monitors/deleted/`, the incidents it closed staying closed. How an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted, built: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`; sign-up without an invitation closed by default (`PULSE_SIGNUP`, `open` the operator's choice), 403 `signup_closed` |
-| [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset: a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
+| [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset and, amended, invites by email with a resend route (the create answer's `token` null with mail on: a breaking change, shipped on the 0.3 line by the owner's decision): a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
 | [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); a tag on a commit `main` lacks refused by the release's own check (a guard against mistakes, not writers); `pulse-backup` published beside `pulse`; digests in the release notes, compared on the host with `make deployed`; what Pulse ships and tests is Compose on one Linux host with the release images, the platform being the operator's; `compose.release.yaml` as the production overlay (memory limits, worker concurrency, api and worker off `pulse-targets`); Caddy as an optional TLS proxy, off by default, on a network of its own with the api, IPv4 only; `.env` mode 600; a weekly scan of what production runs; `docs/DEPLOY.md`. The timed drill is a step at handover |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
@@ -2330,6 +2343,8 @@ request.
 | Destinations are kept but nothing sends to them | alerts still go to `PULSE_WEBHOOK_URL` | delivery per destination (ticket 33), through `core.outbound` only (ADR 0046) |
 | Deleted destinations past `purge_after` stay in the table | they can no longer be restored or seen through the API | the purge (ticket 48) |
 | A destination's private host is trusted whatever it resolves to, for every organization | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` is one list; empty in production | per-organization grants (ticket 54) |
+| An invite mail lost by a killed worker or a broker outage stays `queued` | the person gets nothing until someone resends | a sweep that requeues old `queued` invites (ADR 0050) |
+| An invite's `sent` means the relay took it | bounces are not seen | bounce handling (ADR 0050) |
 
 ### Planned: limits the planned design keeps (ADRs 0034 to 0039)
 

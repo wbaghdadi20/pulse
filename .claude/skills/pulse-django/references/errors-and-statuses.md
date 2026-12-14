@@ -39,3 +39,8 @@ Where a later answer would tell the caller about the organization's people, the 
 
 DRF runs authentication, then permissions, then throttles: a person's non-member 404 is not rate-limited. An API key is
 counted when it is authenticated: its 429, which names `limit`, comes before any other answer, refused requests included.
+
+A route's own count (an invite's resends) is the service's: a limit in `orgs/limits.py` (`LimitName`), counted with
+`core.ratelimit.fixed_window` inside `fail_closed()` (503 when Redis cannot count) after the 404 and 403s, so a refused
+caller spends nothing; over it, `TooManyAttemptsError(retry_after, limit=<name>)`. Its schema answer is
+`openapi.tenant_throttled("<what the route counts>", <example name>={...})` (`orgs/openapi.py` `invites_resend`).
