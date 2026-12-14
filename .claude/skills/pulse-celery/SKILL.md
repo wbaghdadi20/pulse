@@ -73,7 +73,7 @@ end (ADR 0045, D8).
 - Locks (ADR 0008): `monitors.locks.acquire(key, ttl_s)` and `release(key, token)`, which deletes only its own token.
   The TTL outlives the task's hard limit. Locks are for one-at-a-time across processes; rules between rows belong to
   the database.
-- Clients are one per process (`@cache` factories in `monitors/clients.py`), never one per task; tests monkeypatch the
+- Clients are one per process (`@cache` factories in `monitors/clients.py` and `core/outbound.py`), never one per task; tests monkeypatch the
   factory. Default tests use LocMem caches, so a key that forgets the schema is caught only by a `redis_db` test or
   review.
 

@@ -30,6 +30,8 @@ orgs/limits.py
 orgs/throttling.py
 
 # Outbound requests and what they carry
+core/ssrf.py
+core/outbound.py
 monitors/ssrf.py
 monitors/clients.py
 monitors/checks.py
@@ -114,6 +116,8 @@ tests/orgs/test_backup_clone_lock.py
 tests/monitors/test_sql_injection.py
 tests/monitors/test_mass_assignment.py
 tests/monitors/test_clients.py
+tests/core/test_outbound.py
+tests/core/test_imports.py
 tests/monitors/test_locks.py
 tests/monitors/test_alerts.py
 tests/monitors/test_status_cors.py

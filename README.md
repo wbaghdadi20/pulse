@@ -3695,14 +3695,14 @@ The kinds of tests, fastest first:
 | `tests/monitors/test_incidents.py`, `test_verdict.py`, `test_validators.py` | pure logic: the state machine, the verdict as a table                | nothing           |
 | `tests/monitors/test_incidents_properties.py`                        | Hypothesis: random up/down sequences through `decide()`, four invariants    | nothing           |
 | `tests/monitors/test_checks.py`                                      | `probe()` against `httpx.MockTransport`: every `error_type`, no network     | nothing           |
-| `tests/monitors/test_clients.py`                                     | the two shared httpx clients against a loopback server that counts connections | nothing        |
+| `tests/core/test_outbound.py`, `tests/monitors/test_clients.py`      | the outbound client and the webhook client against a loopback server that counts connections | nothing        |
 | `tests/monitors/test_api.py`, `test_incident_flow.py`, `test_status_page.py`, `tests/core/` | the full stack through DRF's `APIClient`             | the test database |
 | `tests/monitors/test_claim.py`                                       | claiming due monitors, including a second connection that must not wait      | the test database |
 | `tests/monitors/test_locks.py`, `test_tasks.py`                      | the check lock against a real Redis (database 15, emptied around each test)  | Redis             |
 
 Two things are injectable so tests can control them: `probe(monitor, client=...)`
 takes an httpx client (tests pass a fake transport; production passes nothing and
-gets the process's shared client from `monitors/clients.py`), and
+gets the process's shared client from `core/outbound.py`), and
 `get_uptime(..., now=...)` takes the current time. The database tests are the ones marked `django_db`, so
 `-m "not django_db"` is the unit/integration switch: no extra markers to maintain.
 Coverage is configured in `pyproject.toml`; the suite sits at ~97%.
