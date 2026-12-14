@@ -6,11 +6,15 @@ fixed window exists. Why, and what the others would change: docs/adr/0016-rate-l
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import NamedTuple
 
 from django.core.cache import caches
 from django.utils.connection import ConnectionProxy
+from redis.exceptions import RedisError
+
+from .errors import UnavailableError
 
 WINDOW_S = 60
 # Not the default cache, whose keys carry the organization's schema: one count per
@@ -27,27 +31,30 @@ class Decision(NamedTuple):
 Limiter = Callable[[str, int], Decision]
 
 
-def fixed_window(key: str, limit: int, now: float | None = None) -> Decision:
-    """One counter per client per clock minute; over `limit`, wait for the next minute.
+def fixed_window(
+    key: str, limit: int, now: float | None = None, window_s: int = WINDOW_S
+) -> Decision:
+    """One counter per client per clock window (a minute unless `window_s` says);
+    over `limit`, wait for the next window.
 
     add() creates the counter with its expiry the first time and does nothing after;
     incr() ends in one INCRBY in Redis, so two requests arriving together cannot both
-    read the same count. The counter outlives its minute by less than a minute.
+    read the same count. The counter outlives its window by less than a window.
     """
-    window, elapsed = divmod(int(time.time() if now is None else now), WINDOW_S)
+    window, elapsed = divmod(int(time.time() if now is None else now), window_s)
     counter = f"rl:{key}:{window}"
-    counters.add(counter, 0, timeout=WINDOW_S)
+    counters.add(counter, 0, timeout=window_s)
     try:
         count: int = counters.incr(counter)
     except ValueError:
         # Expired since add(): Django's incr checks EXISTS before its INCRBY.
-        counters.add(counter, 0, timeout=WINDOW_S)
+        counters.add(counter, 0, timeout=window_s)
         count = counters.incr(counter)
     if count == 1:
         # It may have expired between that EXISTS and the INCRBY, which made it
         # again with no expiry.
-        counters.touch(counter, WINDOW_S)
-    return Decision(allowed=count <= limit, retry_after=WINDOW_S - elapsed)
+        counters.touch(counter, window_s)
+    return Decision(allowed=count <= limit, retry_after=window_s - elapsed)
 
 
 def peek(key: str, limit: int, now: float | None = None) -> Decision:
@@ -70,3 +77,15 @@ def give_back(key: str, now: float) -> None:
         # Expired between decr's EXISTS and its INCRBY, which made it again with no
         # expiry.
         counters.delete(counter)
+
+
+@contextmanager
+def fail_closed() -> Iterator[None]:
+    """Redis failing inside it is a 503 with Retry-After, not a request let through
+    uncounted nor a 500: for limits that must hold whenever the route answers."""
+    try:
+        yield
+    except RedisError as exc:
+        raise UnavailableError(
+            "Rate limits cannot be counted right now; try again shortly.", 5
+        ) from exc
