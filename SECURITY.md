@@ -37,8 +37,12 @@ credentials at all.
   no member and an invitation for the first owner, who sets their own password by
   signing up or accepting with it: the operator never knows it. The commands run in
   the `api` container, so only a host administrator can run them; no route reaches
-  them. Plain `POST /signup` still creates an organization until the next pull
-  request closes it by default (_What is still open_).
+  them. Without an invitation `POST /signup` answers 403 `signup_closed`, after the
+  auth rate limit and before the body is validated (a body that is not JSON still
+  gets the parser's 400 or 415 first, as on every endpoint); `accounts.services.signup()` refuses
+  too. `PULSE_SIGNUP=open` lets anyone create an organization again: the operator's
+  choice, never the default (_What is still open_). Any other value stops the
+  processes at start (pulse.E024).
 - `POST /password-reset` and `POST /password-reset/confirm`, only while mail is
   on (404 otherwise): the first mails a link to an account's own address and
   answers the same 202 for every email; the second sets a password with that
@@ -409,7 +413,8 @@ accepts it.
   revoked, expired or for another email answers one 400, the same bytes, at
   sign-up and at accept. At sign-up a working token for an email that has an
   account answers sign-up's 409, so the inviter, who holds the token, can learn
-  it; anyone can at plain `POST /signup` (_What is still open_).
+  it; anyone can at plain `POST /signup` where sign-up is open (_What is still
+  open_).
 - The member list and the pending invites answer `Cache-Control: no-store`: no
   browser cache keeps their emails.
 - What the invitee gets: the invite's role, in no team, so a new member reads
@@ -1413,7 +1418,7 @@ A restore must not hand an organization's data or access to someone else
 | Nothing caps the invites of an organization | an owner or admin can make as many as the request limit of their address allows; no email is sent, so it costs only rows |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | A slug will be able to change hands once purging is built, and the API is addressed by slug | a person in an old `acme` and in a new one, with a script that kept only the slug, acts on the new one: not unauthorized (access is the caller's membership), but the wrong target. `GET /t/<slug>/` answers `organization_id`, and the README tells script authors to keep it and compare it before acting. Addresses by public id are later ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)) |
-| Anyone can sign up, and every signup creates a schema that stays | only the limit of 5 signups a minute per address bounds how many; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Limits are the Limits task's |
+| `PULSE_SIGNUP=open` lets anyone sign up, and every signup creates a schema that stays | closed is the default and the value in both `.env` templates; an operator who opens it gets public registration with no email verification, bounded only by 5 signups a minute per address; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Email verification and limits on new organizations come before public registration ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md), "When to revisit") |
 | An organization the operator creates has no owner until its invitation is accepted | its token is handed over by the operator until invitations go by email (ticket 56); anyone holding it within its 7 days becomes the owner, as with any invite. The owned-organizations limit is not checked at that acceptance until ticket 59 |
 | Whoever can run commands in the `api` container can create organizations and drop one nobody joined | that is a host administrator, who already holds the database; each act writes an operator event with the name and login ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md)) |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |

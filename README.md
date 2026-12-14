@@ -94,13 +94,25 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
    Expected: `HTTP/1.1 200 OK` with
    `{"status":"ok","checks":{"database":"ok","redis":"ok"}}`.
 
-8. Sign up, which creates your account and your organization with you as its
-   owner, and log in. Everything except `/health`, `/ready`, `/token/refresh` and
-   an organization's status page needs the access token:
+8. Create your organization, sign up with its owner invitation, and log in.
+   Sign-up without an invitation is closed (`PULSE_SIGNUP=closed`, _Configuration_):
+   as the operator, create the organization and its owner's invitation:
+
+   ```bash
+   make create-organization SLUG=my-team NAME="My team" OWNER=you@example.com
+   ```
+
+   `SLUG` is in every URL of the organization, `NAME` its name, `OWNER` the email
+   you sign up with. The last line it prints is the invitation token: put it into
+   `INVITE_TOKEN` (`INVITE_TOKEN=<that line>`). Undo:
+   `make drop-unclaimed-organization SLUG=my-team CONFIRM=yes`. Then, as the owner,
+   sign up with it and your own password, and log in. Everything except `/health`,
+   `/ready`, `/token/refresh` and an organization's status page needs the access
+   token:
 
    ```bash
    curl -X POST localhost:8100/signup -H 'Content-Type: application/json' \
-     -d '{"email": "you@example.com", "password": "a long passphrase", "organization_name": "My team", "slug": "my-team"}'
+     -d "{\"email\": \"you@example.com\", \"password\": \"a long passphrase\", \"invite_token\": \"$INVITE_TOKEN\"}"
    ANSWER=$(curl -s -X POST localhost:8100/login -H 'Content-Type: application/json' \
      -d '{"email": "you@example.com", "password": "a long passphrase"}')
    TOKEN=$(echo "$ANSWER" | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
@@ -2794,6 +2806,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365 and at least both thresholds, default `7`. |
 | `PULSE_BACKUP_INTERVAL_HOURS` | Hours between dumps, counted from 02:00 UTC (_Backups_). 1–168, default `24`. Up to this much data can be lost. With a number that divides 24 the dumps are at the same hours every day. Read by `backup` only, which refuses to start, naming it, outside the range. |
 | `PULSE_BACKUP_KEEP_DAYS` | Days of dumps kept. 1–365, default `7`. After each dump, those older than the newest dump at least this many days older than it are removed, so one that old always stays: with daily dumps, 8. Read by `backup` only. |
+| `PULSE_SIGNUP` | `closed` (default): `POST /signup` works only with an invitation, and the operator creates each organization (_Onboarding a customer organization_); without one it answers 403 `signup_closed`. `open`: anyone who reaches `/signup` creates an account and an organization, with no email verification, bounded only by `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` ([SECURITY.md](SECURITY.md), _1_). Which one an installation runs is the operator's choice; any other value stops api, worker and beat at start (pulse.E024). |
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
 | `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Required: `http://catcher:8000/webhook` in development (`.env.example`); in production, your receiver. Without it api, worker and beat stop at start: `PULSE_WEBHOOK_URL is not set`. |
@@ -3257,6 +3270,10 @@ page is http://127.0.0.1:8025 (_Development_).
 - **`dump ... not removed:` in `make logs SERVICE=backup`**: an old dump could not
   be deleted (the reason follows); the new dump was made. It is tried again after
   the next dump.
+- **Signup answers 403 `signup_closed`**: sign-up without an invitation is closed
+  (`PULSE_SIGNUP=closed`, the default). Create the organization with
+  `make create-organization` and sign up with its invitation token
+  (_Onboarding a customer organization_), or join another with an invite's token.
 - **Signup answers 503**: with `Retry-After: 5`, other signups were being created,
   or another with the same email had not finished, and this one waited longer than
   `PULSE_SIGNUP_LOCK_TIMEOUT_MS`; try again. With
@@ -3682,6 +3699,17 @@ Upgrading to v0.2.0 from a host set up before the production defaults
   removes their containers without asking. Nothing else is touched. Undo: none
   needed; a production host does not run them.
 
+Upgrading from v0.2.0:
+
+- Sign-up without an invitation is closed by default (`PULSE_SIGNUP`,
+  _Configuration_). A `.env` without that line answers 403 `signup_closed` to every
+  `POST /signup` without an invite's token; invitations, existing accounts and
+  their organizations work as before. To keep public sign-up, add the line
+  `PULSE_SIGNUP=open` to `.env` before starting the new version (it is read at
+  start). To close it, leave it out and create each new organization with
+  `make create-organization` (_Onboarding a customer organization_). Undo: change
+  the line, then `make up`.
+
 ## Development
 
 Install the git hooks once after cloning (requires [pre-commit](https://pre-commit.com/)):
@@ -3804,7 +3832,7 @@ The job `ci`, in this order, stopping at the first failure:
 | API schema is current        | `manage.py spectacular --validate --fail-on-warn` into a temporary file, then `diff -u` with `docs/openapi.yaml`. Fails on a warning, an invalid schema or any difference: run `make openapi` and commit the file |
 | Tests (pytest)               | `pytest -n auto --cov`, with `HYPOTHESIS_PROFILE=ci`                 |
 | Image builds (docker build)  | `docker build .`                                                     |
-| Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, sign up with an organization, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
+| Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, create an organization with `create_organization` and sign up with its owner invitation, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
 | A task sent from the command line runs (celery call) | `celery -A config call monitors.tasks.roll_up_checks` from a new container of the image, then wait up to 30 s for the worker's `rolled up` line with the printed task id |
 | Image refuses a bad setting (API, worker, beat) | the image's `CMD`, `celery -A config --quiet worker` and `celery -A config --quiet beat --schedule /tmp/celerybeat-schedule`, each with `PULSE_FAIL_THRESHOLD=8` and no network: each must exit non-zero with the `(pulse.E014)` line |
 | Image has no fixable high or critical vulnerability (grype) | `anchore/scan-action` runs Grype on `pulse:ci` with `.grype.yaml`: fails on a High or Critical that has a fix, printing the table. Last, so a new advisory does not hide whether the image works |
@@ -3844,7 +3872,7 @@ rest:
 | The last release (baseline) | `python .github/compat_baseline.py`: the tag, and whether the version allows a breaking change (a new minor below 1.0, a new major from 1.0) |
 | API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field, unless the version allows it. Then `.github/compat_removals.py`, whatever the version: fails an operation removed without a `deprecated` notice and an `x-sunset` that has passed (a path parameter renamed is the same operation) |
 | New migrations keep the previous release working (script) | `check-migrations.py --since <tag>`: in each migration the tag lacks, a drop, a rename, a removed `uq_` constraint or a `NOT NULL` column without a database default fails unless marked `# contract:` |
-| Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, log in, teams, monitors, check now, uptime, status page, a scheduled check). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
+| Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, teams, monitors, check now, uptime, status page, a scheduled check). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
 
 To run the drill on a machine, build both images, write an env file whose database
 is empty, and run
