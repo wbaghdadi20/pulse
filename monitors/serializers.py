@@ -455,12 +455,36 @@ class MonitorListQuerySerializer(serializers.Serializer[Any]):
         return value == "true"
 
 
+CLOSED_REASON_HELP = (
+    "How it ended, null while it is open: `recovered` (passing checks in a row) or "
+    "`monitor_deleted` (the monitor was deleted while it was open: monitoring "
+    "stopped, the outage did not end). Values may be added."
+)
+ENDED_HELP = "When it ended, whichever way (`closed_reason`); null while it is open."
+
+
 class IncidentSerializer(serializers.ModelSerializer[Incident]):
     """An incident: a time the monitor was down or slow, by `kind`."""
 
+    closed_reason = serializers.ChoiceField(
+        choices=Incident.ClosedReason.choices,
+        source="ending",
+        read_only=True,
+        allow_null=True,
+        help_text=CLOSED_REASON_HELP,
+    )
+
     class Meta:
         model = Incident
-        fields = ["id", "monitor", "kind", "opened_at", "resolved_at", "cause"]
+        fields = [
+            "id",
+            "monitor",
+            "kind",
+            "opened_at",
+            "resolved_at",
+            "closed_reason",
+            "cause",
+        ]
         read_only_fields = ["id", "monitor", "opened_at", "resolved_at"]
         # The "one open incident per kind" rule is enforced by the database, not by DRF.
         validators: list[Any] = []
@@ -474,7 +498,7 @@ class IncidentSerializer(serializers.ModelSerializer[Incident]):
                 "help_text": "Why, in a few words: written by Pulse for one it "
                 "opened, given or empty for one opened by hand."
             },
-            "resolved_at": {"help_text": "null while it is open."},
+            "resolved_at": {"help_text": ENDED_HELP},
         }
 
 
@@ -682,8 +706,11 @@ class StatusIncidentSerializer(serializers.Serializer[Any]):
     kind = serializers.ChoiceField(choices=Incident.Kind.choices)
     cause = serializers.CharField()
     opened_at = serializers.DateTimeField()
-    resolved_at = serializers.DateTimeField(
-        allow_null=True, help_text="null while it is open."
+    resolved_at = serializers.DateTimeField(allow_null=True, help_text=ENDED_HELP)
+    closed_reason = serializers.ChoiceField(
+        choices=Incident.ClosedReason.choices,
+        allow_null=True,
+        help_text=CLOSED_REASON_HELP,
     )
 
 

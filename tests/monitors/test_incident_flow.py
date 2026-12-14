@@ -61,6 +61,7 @@ def test_incident_resolves_after_two_successes(monitor, fake_check):
     services.check_monitor(monitor)
     incident.refresh_from_db()
     assert incident.resolved_at is not None
+    assert incident.closed_reason == Incident.ClosedReason.RECOVERED
     assert not open_incidents(monitor).exists()
 
 

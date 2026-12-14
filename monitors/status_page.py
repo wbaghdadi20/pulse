@@ -14,15 +14,17 @@ from django.core.cache import cache
 from django.db.models import F, Q, QuerySet, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
+from packaging.version import Version
 
-from orgs import tenancy
+from orgs import releases, tenancy
 
 from . import state, uptime
 from .models import Incident, Monitor
 
 WINDOW_DAYS = 90
 RECENT_INCIDENTS = 3
-CACHE_KEY = "status:page"
+# The last release whose key had no release in it.
+LAST_RELEASE_WITHOUT_KEY = "0.2.0"
 # Pages the previous release cached hold members of State pickled under this path
 # (docs/adr/0041): reading one must not fail while both releases share the cache.
 State = state.State
@@ -32,12 +34,23 @@ def get_status_page() -> tuple[dict[str, Any], str]:
     """The page and its ETag. Cache-aside: the cached pair if there is one, else
     build it and keep it a while. The page holds plain values only: a Pulse class
     in it would tie the cached entry to one release's module paths."""
-    cached: tuple[dict[str, Any], str] | None = cache.get(CACHE_KEY)
+    cached: tuple[dict[str, Any], str] | None = cache.get(cache_key())
     if cached is None:
         page = build_status_page()
         cached = (page, etag_of(page))
-        cache.set(CACHE_KEY, cached, settings.PULSE_STATUS_CACHE_SECONDS)
+        cache.set(cache_key(), cached, settings.PULSE_STATUS_CACHE_SECONDS)
     return cached
+
+
+def cache_key(release: str | None = None) -> str:
+    """The key `release` (this one by default) keeps its page under. With the
+    release: while two releases serve, neither serves a page the other built, whose
+    shape may differ (docs/adr/0048). The schema is added by the cache's key
+    function."""
+    release = release or releases.RELEASE
+    if Version(release) <= Version(LAST_RELEASE_WITHOUT_KEY):
+        return "status:page"
+    return f"status:page:{release}"
 
 
 def etag_of(page: dict[str, Any]) -> str:
@@ -57,9 +70,11 @@ def invalidate() -> None:
 
     Not before: a request arriving in between would rebuild the page from the old
     rows and cache that for a full TTL. The page of the organization that changed:
-    the key is the schema's.
+    the key is the schema's. The previous release's page too: while both serve, a
+    monitor made private or deleted must leave both.
     """
-    tenancy.on_commit(lambda: cache.delete(CACHE_KEY))
+    keys = [cache_key(), cache_key(releases.PREVIOUS_RELEASE)]
+    tenancy.on_commit(lambda: cache.delete_many(keys))
 
 
 def build_status_page(now: datetime | None = None) -> dict[str, Any]:
@@ -76,6 +91,7 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
         open_kinds[monitor_id].add(kind)
     incidents: defaultdict[int, list[dict[str, Any]]] = defaultdict(list)
     for incident in _recent_incidents():
+        ending = incident.ending
         incidents[incident.monitor_id].append(
             {
                 "id": incident.pk,
@@ -83,6 +99,7 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
                 "cause": incident.cause,
                 "opened_at": incident.opened_at,
                 "resolved_at": incident.resolved_at,
+                "closed_reason": None if ending is None else str(ending),
             }
         )
     # Monitors last: one created or deleted while the queries above ran is then

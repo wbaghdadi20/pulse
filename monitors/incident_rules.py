@@ -201,9 +201,16 @@ def open_incident_for(
 
 
 def resolve_incident(incident: Incident, now: datetime | None = None) -> Incident:
+    """Ends it as recovered, unless it has ended meanwhile: then nothing changes
+    and no alert goes out. An incident ends once, whichever way."""
+    resolved_at = now or timezone.now()
     with transaction.atomic():
-        incident.resolved_at = now or timezone.now()
-        incident.save(update_fields=["resolved_at"])
-        alerting.queue_alert(incident, Alert.Kind.RESOLVED)
-        status_page.invalidate()
+        ended = Incident.objects.filter(
+            pk=incident.pk, resolved_at__isnull=True
+        ).update(resolved_at=resolved_at, closed_reason=Incident.ClosedReason.RECOVERED)
+        if ended:
+            incident.resolved_at = resolved_at
+            incident.closed_reason = Incident.ClosedReason.RECOVERED
+            alerting.queue_alert(incident, Alert.Kind.RESOLVED)
+            status_page.invalidate()
     return incident

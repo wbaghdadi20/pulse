@@ -13,6 +13,7 @@ from django.utils.dateparse import parse_datetime
 from accounts.models import User
 from monitors import incident_rules, state, status_page, tasks
 from monitors.models import Check, Incident, Monitor
+from orgs import releases
 from tests.conftest import MONITOR_PAYLOAD, create_monitor, membership_of
 
 pytestmark = pytest.mark.django_db
@@ -140,7 +141,16 @@ def test_only_the_latest_incidents_are_listed_newest_first(api, monitor):
 
     assert [i["cause"] for i in incidents] == ["now", "2 days ago", "3 days ago"]
     assert incidents[0]["resolved_at"] is None
-    assert set(incidents[0]) == {"id", "kind", "cause", "opened_at", "resolved_at"}
+    assert incidents[0]["closed_reason"] is None
+    assert incidents[1]["closed_reason"] == "recovered"
+    assert set(incidents[0]) == {
+        "id",
+        "kind",
+        "cause",
+        "opened_at",
+        "resolved_at",
+        "closed_reason",
+    }
 
 
 def test_monitors_are_listed_by_name(api, db):
@@ -227,7 +237,7 @@ def test_the_page_is_kept_for_the_configured_seconds(
 
     api.get("/status")
 
-    assert cache.kept == [("status:page", 7)]
+    assert cache.kept == [(status_page.cache_key(), 7)]
 
 
 def test_zero_seconds_turns_the_cache_off(
@@ -486,11 +496,18 @@ class StandardLibraryOnly(pickle.Unpickler):
 
 
 def test_the_cached_page_holds_plain_values_only(api, monitor):
-    """Another release, whose classes live elsewhere, can read it."""
+    """Another release, whose classes live elsewhere, can read it. One incident is
+    open, and one the previous release ended without a reason."""
     Incident.objects.create(monitor=monitor, cause="x")
+    Incident.objects.create(
+        monitor=monitor,
+        cause="y",
+        opened_at=timezone.now() - timedelta(hours=2),
+        resolved_at=timezone.now() - timedelta(hours=1),
+    )
     api.get("/status")
 
-    cached = cache.get(status_page.CACHE_KEY)
+    cached = cache.get(status_page.cache_key())
     pickled = pickle.dumps(cached, pickle.HIGHEST_PROTOCOL)
 
     assert plain(list(cached))
@@ -508,3 +525,68 @@ def test_a_page_the_previous_release_cached_is_still_read(monitor):
     assert b"monitors.status_page" in pickled
 
     assert pickle.loads(pickled)["monitors"][0]["state"] == "up"
+
+
+def test_the_cache_key_carries_the_release(monkeypatch):
+    """A page cached by another release, whose shape may differ, is never served."""
+    current = status_page.cache_key()
+    monkeypatch.setattr(releases, "RELEASE", "9.9.9")
+
+    assert status_page.cache_key() == "status:page:9.9.9" != current
+
+
+@pytest.fixture
+def next_release(monkeypatch) -> None:
+    """The release that ships the release in the key, beside v0.2.0, whose key had
+    none."""
+    monkeypatch.setattr(releases, "RELEASE", "0.3.0")
+    monkeypatch.setattr(releases, "PREVIOUS_RELEASE", "0.2.0")
+
+
+def test_a_page_the_previous_release_cached_is_not_served(api, monitor, next_release):
+    cache.set("status:page", ({"monitors": []}, 'W/"old"'))
+
+    assert [m["name"] for m in api.get("/status").json()["monitors"]] == [monitor.name]
+
+
+def test_an_ended_incident_reads_recovered_on_the_page_with_or_without_a_reason(
+    api, monitor
+):
+    """One recovered now, and one the previous release ended, writing no reason."""
+    old = Incident.objects.create(
+        monitor=monitor,
+        opened_at=timezone.now() - timedelta(hours=2),
+        resolved_at=timezone.now() - timedelta(hours=1),
+    )
+    new = Incident.objects.create(
+        monitor=monitor, opened_at=timezone.now() - timedelta(minutes=5)
+    )
+    incident_rules.resolve_incident(new)
+
+    reasons = {
+        i["id"]: i["closed_reason"] for i in page_entry(api, monitor.name)["incidents"]
+    }
+    assert reasons == {old.pk: "recovered", new.pk: "recovered"}
+    assert Incident.objects.get(pk=old.pk).closed_reason is None
+
+
+def test_each_release_has_the_key_it_kept_its_page_under():
+    assert status_page.cache_key("0.1.0") == "status:page"
+    assert status_page.cache_key("0.2.0") == "status:page"
+    assert status_page.cache_key("0.3.0") == "status:page:0.3.0"
+
+
+def test_a_change_drops_the_previous_releases_page_too(
+    django_capture_on_commit_callbacks, next_release
+):
+    """While both serve, a monitor made private or deleted leaves both pages."""
+    previous = status_page.cache_key(releases.PREVIOUS_RELEASE)
+    assert previous != status_page.cache_key()
+    cache.set(previous, "the previous release's page")
+    cache.set(status_page.cache_key(), "this release's page")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        status_page.invalidate()
+
+    assert cache.get(previous) is None
+    assert cache.get(status_page.cache_key()) is None
