@@ -183,6 +183,11 @@ services:
     # its own volume (docs/adr/0029-backups.md).
     build: ./backup
     # Only the database's login from .env: none of Pulse's keys reach the dumps' side.
+    # The off-site copy's address and secrets come from .env.backup, read by this
+    # service alone (docs/adr/0052-offsite-backups.md); without it, no off-site copy.
+    env_file:
+      - path: .env.backup
+        required: false
     environment:
       PGHOST: postgres
       PGDATABASE: ${POSTGRES_DB:?set POSTGRES_DB in .env}
@@ -196,7 +201,8 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
-    # Unhealthy 3 minutes after a dump fails, or when the schedule stops.
+    # Unhealthy 3 minutes after a dump or its off-site copy fails, or when either
+    # stops.
     healthcheck:
       test: ["CMD", "python3", "backup.py", "health"]
       interval: 10s

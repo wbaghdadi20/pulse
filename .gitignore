@@ -5,6 +5,7 @@ __pycache__/
 
 # Secrets
 .env
+.env.backup
 
 # Django local DB
 db.sqlite3

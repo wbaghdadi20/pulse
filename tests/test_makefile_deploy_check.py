@@ -13,12 +13,16 @@ pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="needs make
 
 
 def deploy_check(
-    tmp_path: Path, mode: int
+    tmp_path: Path, mode: int, backup_mode: int | None = None
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     shutil.copy(ROOT / "Makefile", tmp_path / "Makefile")
     env_file = tmp_path / ".env"
     env_file.write_text("PULSE_VERSION=v0.3.0\n")
     env_file.chmod(mode)
+    if backup_mode is not None:
+        backup_env = tmp_path / ".env.backup"
+        backup_env.write_text("PULSE_BACKUP_OFFSITE_REPOSITORY=\n")
+        backup_env.chmod(backup_mode)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "docker-calls"
@@ -55,3 +59,23 @@ def test_an_env_only_its_owner_can_open_goes_on_to_the_checklist(tmp_path):
     (call,) = calls.read_text().splitlines()
     assert call.startswith("compose -f compose.yaml -f compose.release.yaml run ")
     assert call.endswith("api python manage.py check --deploy --fail-level WARNING")
+
+
+def test_an_env_backup_other_accounts_can_open_is_refused_too(tmp_path):
+    """It holds the off-site repository's password and the storage's login
+    (docs/adr/0052-offsite-backups.md)."""
+    result, calls = deploy_check(tmp_path, 0o600, backup_mode=0o644)
+
+    assert result.returncode != 0
+    assert (
+        ".env.backup has mode 644, so other accounts can read or change it:"
+        " chmod 600 .env.backup" in (result.stdout + result.stderr)
+    )
+    assert not calls.exists()
+
+
+def test_an_env_backup_only_its_owner_can_open_goes_on(tmp_path):
+    result, calls = deploy_check(tmp_path, 0o600, backup_mode=0o600)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.exists()

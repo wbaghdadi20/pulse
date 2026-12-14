@@ -111,6 +111,7 @@ endef
 .DEFAULT_GOAL := help
 .PHONY: help up down deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end send-test-email logs psql explain status rollup \
 	backup backups backup-export backup-import \
+	backup-offsite-init backups-offsite backup-offsite-fetch backup-offsite-check backup-offsite-unlock \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
@@ -135,9 +136,12 @@ down: ## Stop Pulse and shop (database data is kept)
 migrate: ## Apply migrations to public, the template schema and every organization
 	$(STACK) exec api python manage.py migrate_all
 
-deploy-check: ## On a production host, after editing .env and before make up: .env's mode, then Django's deployment checklist
+deploy-check: ## On a production host, after editing .env and before make up: the mode of .env and .env.backup, then Django's deployment checklist
 	@test -f .env || { echo "No .env yet: docs/DEPLOY.md, First deployment, steps 2 and 3"; exit 1; }
-	@mode=$$(stat -c %a .env); case $$mode in *00) ;; *) echo ".env has mode $$mode, so other accounts can read or change it: chmod 600 .env"; exit 1 ;; esac
+	@for file in .env .env.backup; do \
+		test -f $$file || continue; \
+		mode=$$(stat -c %a $$file); case $$mode in *00) ;; *) echo "$$file has mode $$mode, so other accounts can read or change it: chmod 600 $$file"; exit 1 ;; esac; \
+	done
 	$(STACK) run --build --rm --no-deps api python manage.py check --deploy --fail-level WARNING
 
 deployed: ## The image each Pulse service runs and its registry digest, to compare with the release notes; changes nothing
@@ -245,6 +249,25 @@ backup-import: ## Copy one dump from elsewhere into the backups volume: make bac
 	$(call no_spaces,FILE)
 	@test -f $(call quote,$(FILE)) || { echo "FILE=<path of a .dump on this machine> is needed"; exit 1; }
 	$(STACK) run --rm --no-deps --user root --volume $(call quote,$(abspath $(dir $(FILE))):/import:ro) backup python3 backup.py import $(call quote,/import/$(notdir $(FILE)))
+
+# The off-site repository needs no database: --no-deps, so these work on a fresh host
+# before Postgres is up (docs/RESTORE.md, After a lost host).
+backup-offsite-init: ## Make the off-site repository set in .env.backup, once (docs/adr/0052-offsite-backups.md)
+	$(STACK) run --rm --no-deps backup python3 backup.py offsite-init
+
+backups-offsite: ## The dumps off-site, oldest first, with their time and size
+	$(STACK) run --rm --no-deps backup python3 backup.py offsite-list
+
+backup-offsite-fetch: ## Bring one dump back from off-site into the backups volume: make backup-offsite-fetch FILE=<dump|latest>
+	$(call no_spaces,FILE)
+	@test -n $(call quote,$(FILE)) || { echo "FILE=<dump|latest> is needed: make backups-offsite lists them"; exit 1; }
+	$(STACK) run --rm --no-deps backup python3 backup.py offsite-fetch $(call quote,$(FILE))
+
+backup-offsite-check: ## Check the off-site repository's structure, as each copy does (DEBUGGING.md)
+	$(STACK) run --rm --no-deps backup python3 backup.py offsite-check
+
+backup-offsite-unlock: ## Remove the off-site locks a stopped restic left (DEBUGGING.md)
+	$(STACK) run --rm --no-deps backup python3 backup.py offsite-unlock
 
 restore-check: ## Restore a dump into a new database, compare its rows with Pulse's, open its secrets with Pulse's key, drop it: make restore-check FILE=<dump>
 	$(require_file)
