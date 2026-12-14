@@ -234,11 +234,62 @@ def test_a_relay_that_is_not_listening_is_unavailable(settings, relay, caplog):
 def test_without_starttls_offered_nothing_is_sent_in_clear(relay, caplog):
     fake = relay(offers=("AUTH PLAIN",), use_tls=True)
 
-    with pytest.raises(MailUnavailable):
+    with pytest.raises(MailUnavailable) as unavailable:
         send_one()
 
     assert "MAIL" not in fake.verbs()
-    assert [r.levelname for r in caplog.records if r.name == "core.mail"] == ["ERROR"]
+    (line,) = [r for r in caplog.records if r.name == "core.mail"]
+    assert line.levelname == "ERROR"
+    assert "no secure connection" in str(unavailable.value)
+    assert "no login" not in str(unavailable.value)
+
+
+class LooksLikeTLS:
+    """A plain socket that passes for the TLS socket STARTTLS would leave."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        return ssl.SSLSocket
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._sock, name)
+
+
+def pretend_starttls(self, *args, **kwargs):
+    self.ehlo_or_helo_if_needed()
+    reply = self.docmd("STARTTLS")
+    self.sock = LooksLikeTLS(self.sock)
+    self.file = None
+    self.helo_resp = self.ehlo_resp = None
+    self.esmtp_features = {}
+    self.does_esmtp = False
+    return reply
+
+
+def test_a_relay_that_offers_no_login_after_starttls_is_the_operators_setting(
+    relay, caplog, monkeypatch
+):
+    monkeypatch.setattr("smtplib.SMTP.starttls", pretend_starttls)
+    fake = relay(
+        {"STARTTLS": "220 2.0.0 Ready to start TLS"},
+        offers=("STARTTLS",),
+        use_tls=True,
+        username=USER,
+        password=PASSWORD,
+    )
+
+    with pytest.raises(MailUnavailable) as unavailable:
+        send_one()
+
+    assert fake.verbs()[:3] == ["EHLO", "STARTTLS", "EHLO"]
+    assert "MAIL" not in fake.verbs()
+    (line,) = [r for r in caplog.records if r.name == "core.mail"]
+    assert line.levelname == "ERROR"
+    assert "no login" in str(unavailable.value)
+    assert "no secure connection" not in str(unavailable.value)
 
 
 def test_a_relay_that_offers_no_login_is_the_operators_setting(relay, caplog):
