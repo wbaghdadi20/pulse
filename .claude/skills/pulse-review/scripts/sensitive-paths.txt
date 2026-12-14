@@ -20,6 +20,8 @@ orgs/policy.py
 orgs/permissions.py
 orgs/members.py
 orgs/invites.py
+orgs/invite_mail.py
+orgs/tasks.py
 # The operator creates organizations, issues owner invitations, drops schemas
 orgs/onboarding.py
 orgs/management/commands/_onboarding.py
@@ -126,6 +128,9 @@ tests/core/test_error_answers.py
 tests/orgs/test_alerts_per_organization.py
 tests/orgs/test_invites.py
 tests/orgs/test_invite_rows.py
+tests/orgs/test_invite_mail.py
+tests/orgs/test_invite_resend.py
+tests/orgs/test_invite_resend_race.py
 tests/orgs/test_onboarding.py
 tests/orgs/test_onboarding_race.py
 tests/orgs/test_onboarding_commands.py

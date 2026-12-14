@@ -175,7 +175,12 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    an organization nobody has joined yet is in no owner's list: for each one, run
    `make resend-owner-invite SLUG=<slug> OPERATOR=<your name>` (`make operator-log`
    lists the `owner_invite.issued` events, by slug), so that a token from before
-   the dump stops working, and hand the new one over again. For an organization
+   the dump stops working, and hand the new one over again (with mail on, the
+   command mails it to the owner and prints none). With mail on, an invite resent
+   since the dump has its earlier token back, which only the invitee's earlier mail
+   holds, and an invite the dump has as `queued` has no mail task behind it: the
+   owner or an admin resends those (`POST /t/<slug>/invites/<id>/resend/`), which
+   ends the earlier token too. For an organization
    with members it answers `<slug> already has members` and changes nothing. API keys come back
    as the dump had them too: one revoked since works again, until it expires or is
    revoked again. Tell each organization's owner to list its keys
