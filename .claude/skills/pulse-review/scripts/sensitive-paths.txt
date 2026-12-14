@@ -126,6 +126,8 @@ tests/orgs/test_contact.py
 tests/core/test_mail.py
 tests/core/test_mail_smtp.py
 tests/core/test_mail_limits.py
+tests/audit/test_isolation.py
+tests/audit/test_no_secrets.py
 tests/conftest.py
 tests/accounts/
 tests/apikeys/

@@ -37,7 +37,7 @@ Report the real numbers (passed, failed, skipped, time) in the PR's "How it was 
 |---|---|
 | `relation "..." does not exist`, or a column missing after a migration change | The kept test database: `--create-db` |
 | Passes alone, fails with `-n auto` | A literal schema name, a Redis key without `redis_db`, or a `committed` test that left rows |
-| `committed` fails with rows in public | The test created users, memberships or organizations and did not delete them |
+| `committed` fails with rows in public | The test created users, memberships, organizations or operator events (a signup, a recovery proof) and did not delete them |
 | `assert_in_acme` fails | A default fixture (`user`, `monitor`) used outside acme: name your own member |
 | A 404 where a 403 was expected | The caller is not a member of that organization, or the role check runs before the lookup |
 | `TemplateNotReady` in a test that migrates | The template was left behind, or a test left its `schema_releases` row `migrating` or at another release: migrate with `migrate_all`, or `--create-db` |

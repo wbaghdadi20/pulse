@@ -9,7 +9,7 @@ Most diffs touch 2 to 4 areas; every area still gets its line.
 | `orgs/middleware.py`, `orgs/tenancy.py`, `orgs/lookup.py`, `orgs/template.py`, `orgs/schemas.py`, `orgs/tenant_urls.py`, `config/urls*.py`, a schema switch | 1, 3 |
 | `orgs/policy.py`, `orgs/permissions.py`, `orgs/members.py`, `orgs/invites.py`, a write in `*/services.py`, a new route | 2, 3 |
 | A new or changed error, status, list, or lookup by email or slug | 3 |
-| `monitors/ssrf.py`, `clients.py`, `checks.py`, `validators.py`, `alerting.py`, a new outbound call | 4 |
+| `monitors/ssrf.py`, `clients.py`, `checks.py`, `validators.py`, `alerting.py`, `core/mail.py`, a new outbound call | 4 |
 | A field that could hold a credential, URL fields, logs | 5 |
 | `accounts/`, `make end-sessions`, `make recovery-proof` | 6, 7 |
 | `apikeys/`, `orgs/limits.py`, `orgs/throttling.py` | 2, 5, 6, 7 |
@@ -29,7 +29,7 @@ background work runs in the schema its message names. Kept by `orgs/middleware.p
 `orgs/worker.py` and the schema-prefixed default cache.
 
 - **Held by**: `tests/orgs/test_every_route.py`, `test_tenancy.py`, `test_task_schemas.py`, `test_after_commit.py`,
-  `test_alerts_per_organization.py` (all in `tests/orgs/`).
+  `test_alerts_per_organization.py` (all in `tests/orgs/`); audit entries, `tests/audit/test_isolation.py`.
 - **Look for**: a query in public that reads a tenant table, or the reverse; a schema switch outside `orgs.tenancy`
   (`check-tenant-boundaries.py`); Django's `on_commit` behind a `# noqa`; a task queued before commit or from the
   wrong schema; a hand-built key on the unprefixed `ratelimit` cache; a membership id written without
@@ -67,9 +67,12 @@ only what their role already shows.
 A check or webhook connects only to an address resolved and judged once (`monitors/ssrf.safe_address`), with the name
 in `Host` and SNI, no cookies, no redirects, no proxy variables (`monitors/clients.py`). Only
 `PULSE_ALLOWED_PRIVATE_HOSTS`, from the environment, names a private host; every organization shares it, so
-`.env.production.example` leaves it empty.
+`.env.production.example` leaves it empty. Mail goes only to the operator's relay (`PULSE_EMAIL_HOST`), which no API
+call changes, so the guard does not judge it; a recipient is one plain address and no value adds a header
+(`core/mail.py`).
 
-- **Held by**: `tests/monitors/test_ssrf.py`, `test_clients.py`; every other test resolves through the fake `dns`.
+- **Held by**: `tests/monitors/test_ssrf.py`, `test_clients.py`; every other test resolves through the fake `dns`;
+  mail, `tests/core/test_mail.py`.
 - **Look for**: a new outbound call that skips `safe_address`, resolves the name again, or uses another client;
   redirects or `trust_env` turned on; a user-supplied host or port reaching any HTTP client; an allow-list the API can
   extend.
@@ -82,7 +85,8 @@ fields are write-only; tokens never in URLs; secrets only from the environment.
 - **Held by**: `tests/monitors/test_url_credentials.py`, `tests/core/test_request_id.py` (no password, token, key or
   query string in any log line), `tests/apikeys/test_never_shown.py` (a key shown once, its hash never),
   `tests/apikeys/test_gitleaks_rule.py`, `tests/accounts/test_sessions.py`, `tests/orgs/test_invites.py`,
-  `test_joining.py`.
+  `test_joining.py`, `tests/audit/test_no_secrets.py` (no secret or its sha256 in audit entries or operator events),
+  `tests/core/test_mail_smtp.py` (no address, content or relay login in a log line).
 - **Look for**: a token, key or password in a URL or query parameter; a log call with a body, header or token; a
   credential returned by a serializer (an API key's `key` outside the 201 that makes it, or its `key_hash`); an alert
   payload with a secret; a secret default in `config/settings.py` or `.env.example`; a real-looking value in a test;

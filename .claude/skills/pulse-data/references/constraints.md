@@ -27,8 +27,8 @@ a 500, and a bug. The serializer's generated unique validator is switched off, s
 | A reference inside a schema | A foreign key (deferred: SKILL.md rule 5) | Mapped by name where it can race |
 | A reference across schemas | No constraint: writers check, tests check (`pulse-tenancy`) | 400 (`NotAnActiveMember`, `NoActiveMemberWithEmail`) |
 
-ADR 0003's amendment of 2026-12-07 lists every single-row rule as it is today: the 18 `CHECK` constraints and the
-rules that are still validators only (an older one gets its constraint when its column next changes or a bad row is
+ADR 0003's amendment of 2026-12-07 lists every single-row rule as it was that day: the 18 `CHECK` constraints and the
+rules that were validators only (an older one gets its constraint when its column next changes or a bad row is
 found).
 
 ## Adding one
