@@ -776,6 +776,43 @@ def test_the_check_restores_into_a_new_database_and_compares_every_table(db, dir
     assert not backup.exists(f"{db}_restore_check"), "dropped when done"
 
 
+def test_a_kept_check_leaves_its_database_for_the_next_step(db, directory):
+    """make restore-check opens the restored secrets with Pulse's key in the api
+    image, which this container never gets, then drops the database."""
+    name = made(directory)
+
+    said = backup.check(directory, name, keep=True)
+
+    assert backup.exists(f"{db}_restore_check")
+    assert said.endswith(f"{db}_restore_check kept for the next step.")
+    assert backup.run_command("drop-check", []) == f"{db}_restore_check dropped."
+    assert not backup.exists(f"{db}_restore_check")
+
+
+def test_a_kept_check_that_fails_leaves_nothing(db, directory, monkeypatch):
+    name = made(directory)
+
+    def fails(*args: Any) -> None:
+        raise backup.Refused("the restore failed")
+
+    monkeypatch.setattr(backup, "restore_into", fails)
+
+    with pytest.raises(backup.Refused):
+        backup.check(directory, name, keep=True)
+
+    assert not backup.exists(f"{db}_restore_check")
+
+
+def test_keep_is_read_from_the_command_line(db, directory, monkeypatch):
+    monkeypatch.setattr(backup, "DIRECTORY", directory)
+    name = made(directory)
+
+    backup.run_command("check", [name, "--keep"])
+
+    assert backup.exists(f"{db}_restore_check")
+    backup.run_command("drop-check", [])
+
+
 def test_rows_are_counted_one_table_per_statement(db, monkeypatch):
     sent: list[str] = []
     real = backup.psql

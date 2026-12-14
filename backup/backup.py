@@ -6,8 +6,10 @@
     python3 backup.py list                     the dumps, oldest first, with time and size
     python3 backup.py export FOLDER            copy the dumps not yet there into FOLDER
     python3 backup.py import FILE              copy one dump in from elsewhere
-    python3 backup.py check FILE               restore into a new database, compare the
-                                               row counts with Pulse's, drop it again
+    python3 backup.py check FILE [--keep]      restore into a new database, compare the
+                                               row counts with Pulse's, drop it again;
+                                               --keep leaves it for the next step
+    python3 backup.py drop-check               drop the database check --keep left
     python3 backup.py restore FILE             Pulse's database is kept aside, and the
                                                dump restored into a new one
     python3 backup.py restore-undo             the kept database comes back
@@ -710,25 +712,36 @@ END $$;
 USER_SCHEMAS = "n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')"
 
 
-def check(directory: Path, name: str) -> str:
+def check(directory: Path, name: str, *, keep: bool = False) -> str:
     """Restore the dump into a new database, compare its row counts with Pulse's
-    now, then drop it. Pulse is not touched."""
+    now, then drop it. Pulse is not touched. keep: leave it, restored, for the step
+    that opens its secrets with Pulse's key (make restore-check), which drops it
+    with drop-check; a failed restore is dropped all the same."""
     path = dump_named(directory, name)
     target = check_database()
     with exclusive(directory):  # one restore at a time: the names are fixed
         drop(target, force=True)
+        kept = False
         try:
             create(target)
             restore_into(target, path)
             restored, names = row_counts(target), organizations_in(target)
+            kept = keep
         finally:
-            drop(target, force=True)
+            if not kept:
+                drop(target, force=True)
     source = None
     if exists(database()):
         source = row_counts(database())
         for schema, label in organizations_in(database()).items():
             names.setdefault(schema, f"{label}, only in {database()}")
-    return with_names(names, comparison(restored, source, (target, database())))
+    said = with_names(names, comparison(restored, source, (target, database())))
+    return f"{said}\n\n{target} kept for the next step." if kept else said
+
+
+def drop_check() -> str:
+    drop(check_database(), force=True)
+    return f"{check_database()} dropped."
 
 
 def write_record(path: Path, record: Mapping[str, Any]) -> None:
@@ -1533,11 +1546,15 @@ def run_command(command: str, args: Sequence[str]) -> str:
     confirm = command in CONFIRMED and args[-1:] == ["--confirm"]
     if confirm:
         args = args[:-1]
+    keep = command == "check" and args[-1:] == ["--keep"]
+    if keep:
+        args = args[:-1]
     commands: dict[str, tuple[int, Callable[..., str]]] = {
         "list": (0, lambda: listing(DIRECTORY)),
         "export": (1, lambda folder: export(DIRECTORY, Path(folder))),
         "import": (1, lambda file: import_dump(DIRECTORY, Path(file))),
-        "check": (1, lambda name: check(DIRECTORY, name)),
+        "check": (1, lambda name: check(DIRECTORY, name, keep=keep)),
+        "drop-check": (0, drop_check),
         "restore": (1, lambda name: restore(DIRECTORY, name)),
         "restore-undo": (0, lambda: restore_undo(DIRECTORY, confirm=confirm)),
         "restore-done": (0, lambda: restore_done(DIRECTORY, confirm=confirm)),

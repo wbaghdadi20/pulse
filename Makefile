@@ -108,7 +108,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end send-test-email logs psql explain status rollup \
+.PHONY: help up down deploy-check migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end send-test-email logs psql explain status rollup \
 	backup backups backup-export backup-import \
 	restore-check restore restore-undo restore-done \
 	restore-tenant restore-tenant-undo restore-clear-redis \
@@ -162,6 +162,12 @@ release-check: ## Before tagging: is TAG the API version in docs/openapi.yaml? m
 
 end-sessions: ## End every session, everyone logs in again: after changing a leaked PULSE_JWT_SECRET, or a theft. OPERATOR=<your name> names you in the operator log
 	$(STACK) exec $(OPERATOR_ENV) api python manage.py end_sessions
+
+reencrypt-secrets: ## After changing PULSE_SECRETS_KEY (the old one in PULSE_SECRETS_KEY_PREVIOUS): seal every secret again with the new key. OPERATOR=<your name> names you in the operator log
+	$(STACK) run --rm $(OPERATOR_ENV) api python manage.py reencrypt_secrets
+
+check-secrets: ## Open every secret kept with the configured keys and count those that do not open, read-only
+	$(STACK) run --rm api python manage.py check_secrets
 
 operator-log: ## What operators did, oldest first, read-only: make operator-log [ORG=<slug>] [SINCE=<YYYY-MM-DD>]
 	$(STACK) exec api python manage.py operator_log $(if $(ORG),--org $(call quote,$(ORG))) $(if $(SINCE),--since $(call quote,$(SINCE)))
@@ -228,9 +234,10 @@ backup-import: ## Copy one dump from elsewhere into the backups volume: make bac
 	@test -f $(call quote,$(FILE)) || { echo "FILE=<path of a .dump on this machine> is needed"; exit 1; }
 	$(STACK) run --rm --no-deps --user root --volume $(call quote,$(abspath $(dir $(FILE))):/import:ro) backup python3 backup.py import $(call quote,/import/$(notdir $(FILE)))
 
-restore-check: ## Restore a dump into a new database, compare its rows with Pulse's, drop it: make restore-check FILE=<dump>
+restore-check: ## Restore a dump into a new database, compare its rows with Pulse's, open its secrets with Pulse's key, drop it: make restore-check FILE=<dump>
 	$(require_file)
-	$(BACKUP) check $(call quote,$(FILE))
+	$(BACKUP) check $(call quote,$(FILE)) --keep
+	status=0; $(STACK) run --rm api sh -c 'POSTGRES_DB="$${POSTGRES_DB}_restore_check" exec python manage.py check_secrets' || status=$$?; $(BACKUP) drop-check; exit $$status
 
 restore: ## Pulse stopped (make down): its database kept aside, the dump restored in its place: make restore FILE=<dump>. Undo: make restore-undo
 	$(require_file)
