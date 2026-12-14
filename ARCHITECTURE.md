@@ -45,6 +45,7 @@ flowchart TB
     targets["<b>Monitored services</b><br/>[External systems]<br/>flaky and shop today"]
     receiver["<b>Alert receiver</b><br/>[External system]<br/>catcher, standing in for<br/>Slack or PagerDuty"]
     relay["<b>SMTP relay</b><br/>[External system]<br/>The operator's choice (a workspace's<br/>relay, SES, Postmark); Mailpit<br/>in development"]
+    offsite["<b>Off-site storage</b><br/>[External system]<br/>any remote restic repository<br/>the operator chose: rest-server,<br/>S3-compatible, SFTP, others"]
 
     operator -- "/signup, /login, /token/refresh, /reauth, /logout, /me/...,<br/>then /t/{slug}/...<br/>[JSON over HTTP, bearer token]" --> pulse
     visitor -- "GET /t/{slug}/status, no login:<br/>public monitors only, CORS for<br/>every website [JSON over HTTP]" --> pulse
@@ -53,17 +54,19 @@ flowchart TB
     oncall -- "reads alerts<br/>[HTTP]" --> receiver
     pulse -- "mail, plain text, one connection each<br/>[SMTP, STARTTLS or TLS, verified certificate]" --> relay
     pulseop -- "make targets<br/>[shell on the host,<br/>docker compose exec]" --> pulse
+    pulse -- "each dump, encrypted before it leaves<br/>[restic over HTTPS or SSH]" --> offsite
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
     classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff
     classDef external fill:#6b6b6b,stroke:#4a4a4a,color:#ffffff
     class operator,oncall,visitor,pulseop person
     class pulse system
-    class targets,receiver,relay external
+    class targets,receiver,relay,offsite external
 ```
 
-Pulse only reaches services over HTTP, and sends mail only to the one relay its
-operator configures (README, _Sending mail_). It never sees a target's database or cache:
+Pulse only reaches services over HTTP, sends mail only to the one relay its
+operator configures (README, _Sending mail_), and copies its dumps only to the
+off-site storage named in `.env.backup` (ADR 0052). It never sees a target's database or cache:
 it learns about them through the target's own deep health check.
 
 Trust boundaries: a person is whoever holds a valid token. The Pulse operator is
@@ -154,12 +157,13 @@ flowchart TB
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The tick visits every one;<br/>the session cleanup runs in public"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships,<br/>outgoing_mail<br/>tenant_template, and one schema per<br/>organization: monitors, teams, API keys,<br/>checks, incidents, alerts")]
-        backup["<b>backup</b><br/>[Container: Python, pg_dump 16]<br/>Dumps the whole database at 02:00 UTC,<br/>keeps a week of dumps in its own volume;<br/>the restores run in it"]
+        backup["<b>backup</b><br/>[Container: Python, pg_dump 16]<br/>Dumps the whole database at 02:00 UTC,<br/>keeps a week of dumps in its own volume,<br/>copies each off-site with restic;<br/>the restores run in it"]
     end
 
     targets["<b>flaky, shop</b><br/>[External systems: FastAPI, Django]<br/>Monitored services"]
     catcher["<b>catcher</b><br/>[External system: FastAPI]<br/>Alert inbox, verifies signatures"]
     relay["<b>SMTP relay</b><br/>[External system]<br/>The operator's; mailpit in development"]
+    offsite["<b>Off-site storage</b><br/>[External system]<br/>a remote restic repository"]
 
     operator -- "REST calls with a bearer token<br/>or an API key<br/>[JSON over HTTP, host port 8100]" --> api
     visitor -- "GET /t/{slug}/status, CORS for every website<br/>[JSON over HTTP]" --> api
@@ -174,6 +178,7 @@ flowchart TB
     worker -- "signed alert<br/>[HTTP POST, HMAC-SHA256]" --> catcher
     worker -- "core.mail.send from a task<br/>[SMTP, STARTTLS or TLS]" --> relay
     backup -- "pg_dump, pg_restore<br/>[SQL]" --> postgres
+    backup -- "each dump, check, forget, fetch<br/>[restic over HTTPS or SSH, .env.backup's login]" --> offsite
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
     classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
@@ -182,7 +187,7 @@ flowchart TB
     class operator,visitor person
     class api,beat,worker,backup container
     class redis,postgres store
-    class targets,catcher,relay external
+    class targets,catcher,relay,offsite external
 ```
 
 Mail is sent by tasks in `worker`, never by a request (`core/mail.py`); the
@@ -195,7 +200,7 @@ operator's `make send-test-email` sends one from the `api` container.
 | `beat`     | exactly one, two would queue everything twice | schedule file in `/tmp`       |
 | `redis`    | single instance                              | queued tasks, locks, the cached page and rate limit counters; no named volume, all of it can be lost |
 | `postgres` | single instance                              | the system of record (volume `pgdata`): `public`, the template schema, one schema per organization |
-| `backup`   | exactly one: two would dump twice             | the dumps (volume `backups`, mounted by nothing else), mode 0600 |
+| `backup`   | exactly one: two would dump twice             | the dumps (volume `backups`, mounted by nothing else), mode 0600; the off-site state (`.offsite`) and restic's cache there; the only service given `.env.backup` |
 
 `api` can queue a task as well as `worker`: "check now" runs the same service code,
 and if that check opens an incident, the alert is queued from the request.
@@ -403,7 +408,7 @@ form, so PID 1 is the process itself and not a shell that would keep the signal.
 | `api`     | gunicorn takes no new request and answers those in flight, for up to 30 s | 35 s  |
 | `worker`  | Celery's warm shutdown: takes no new task, finishes the running ones    | 80 s, above the 75 s limit of a check |
 | `beat`    | exits; the tick it misses is caught by the next one                     | Docker's default, 10 s |
-| `backup`  | exits; a dump in progress is stopped and its partial file removed, and a slot missed while stopped is dumped at the next start | Docker's default, 10 s |
+| `backup`  | exits; a dump in progress is stopped and its partial file removed, and a slot missed while stopped is dumped at the next start; a restic call in progress gets SIGTERM and up to 8 s to remove its lock before `backup` exits (a killed restic's lock holds every check and prune until the next copy removes it, once restic counts it stale: 30 minutes at most), and the copy goes on at the next start | Docker's default, 10 s |
 
 What a kill costs instead: [ADR 0021](docs/adr/0021-early-ack-and-grace-period.md).
 
@@ -2204,7 +2209,7 @@ table after them lists every record.
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034); amended: a template up to one release ahead of the code, and fully migrated, is cloned with its migration records (ADR 0041) |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
-| [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone; amended 2026-12-03: an organization restored alone comes back without its invites |
+| [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone; amended 2026-12-03: an organization restored alone comes back without its invites; amended 2026-12-14: off-site copies are ADR 0052's |
 | [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
@@ -2225,6 +2230,7 @@ table after them lists every record.
 | [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, parts 1 to 3 built: a deleted monitor is hidden by the default manager, never due again (`NEVER_DUE`, for the previous release too), and kept with its history until `purge_after` (`PULSE_GRACE_DAYS`, stored at deletion); its name is free (partial unique index); its open incidents close as `monitor_deleted`, a pending `opened` alert with no attempt is `skipped`, and an `opened` with an attempt gets one `incident.closed`; a team's deleted monitors move to organization level when it is deleted; `POST /monitors/<id>/restore/` (whoever may delete it, before `purge_after`, 409 if its name was taken) and `GET /monitors/deleted/`, the incidents it closed staying closed. How an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted, built: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`; sign-up without an invitation closed by default (`PULSE_SIGNUP`, `open` the operator's choice), 403 `signup_closed` |
 | [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset and, amended, invites by email with a resend route (the create answer's `token` null with mail on: a breaking change, shipped on the 0.3 line by the owner's decision): a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
+| [0052](docs/adr/0052-offsite-backups.md) | Accepted, built: each dump copied off-site with restic to any remote repository the operator chooses (Pulse picks no provider), encrypted before it leaves; secrets in `.env.backup`, read by `backup` alone; `restic check` after each upload, 35 days kept from the newest; `health` fails on a failed or late copy (interval + 2 h), and 39 publishes `.offsite`'s fields; RPO 1 h and RTO 4 h proposed; restore from the copy on a fresh host |
 | [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); a tag on a commit `main` lacks refused by the release's own check (a guard against mistakes, not writers); `pulse-backup` published beside `pulse`; digests in the release notes, compared on the host with `make deployed`; what Pulse ships and tests is Compose on one Linux host with the release images, the platform being the operator's; `compose.release.yaml` as the production overlay (memory limits, worker concurrency, api and worker off `pulse-targets`); Caddy as an optional TLS proxy, off by default, on a network of its own with the api, IPv4 only; `.env` mode 600; a weekly scan of what production runs; `docs/DEPLOY.md`. The timed drill is a step at handover |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
@@ -2313,9 +2319,13 @@ request.
 | A whole-database restore rewinds the operator log to the dump; `restore-tenant` brings an organization's audit entries back as of the dump | the entries after the dump are lost with the rows they describe; the restore itself is an operator event | accepted: ADR 0044 |
 | Changes made with SQL or outside the services write no audit entry | a change made in the database shell leaves no trace in the log; `seed_demo` writes its people and team directly (its monitors are recorded) | accepted: ADR 0044, with the signal for triggers |
 | Removals, deleting and restoring organizations and monitors, limits, secret rotation and private targets have no actions yet | none of them exists; the guard test makes each ticket that builds one add its actions | tickets 45 to 48, 58, 37 and 54 |
-| Backups are daily `pg_dump`s on the same disk | a restore loses up to a day of writes; locally a lost disk takes the dumps too | accepted: production copies them elsewhere (README, _Backups_); WAL archiving is a research note (ADR 0029) |
+| Backups are `pg_dump`s on the same disk, copied off-site | a restore loses the writes since the newest dump with a checked off-site copy (hourly in production, daily in development); without `.env.backup` a lost disk takes the dumps too | accepted (ADR 0052); WAL archiving is a research note (ADR 0029) |
 | A dump holds a lock on every table and sequence | 16 per organization and 197 more, out of 51,200 slots (`max_locks_per_transaction=512`): about 3,200 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
-| Nobody outside Docker is told when dumps fail | `backup` turns unhealthy from a failed dump until one succeeds, or after two intervals without a dump, and restarts if it stops; nothing watches either | until a monitor of the host exists (ADR 0029, amended 2026-12-01) |
+| Nobody outside Docker is told when dumps or their off-site copies fail | `backup` turns unhealthy from a failed dump until one succeeds, or after two intervals without a dump, from a failed off-site copy until one succeeds, or after the interval and 2 hours without a checked copy, and restarts if it stops; nothing watches either | until ticket 39's metric and alert rule read `.offsite` (ADR 0052), and a monitor of the host exists (ADR 0029, amended 2026-12-01) |
+| An unreachable off-site storage is reported 15 to 18 minutes late | restic retries a backend error for up to 15 minutes before it fails; health turns false 3 minutes after | accepted: no supported restic option bounds it (ADR 0052) |
+| The off-site copies' immutability is the storage's | Pulse cannot see how the chosen storage is set up (Object Lock on a bucket, `--append-only` on a rest-server; an SSH account can delete); with the login it holds, an intruder can hide S3 objects behind delete markers, recovered by hand with the provider's tools | the operator sets the storage up as README, _The off-site copy_, says; the drill checks it (ADR 0052) |
+| The server holds the off-site repository's password | whoever takes the server reads the copies, as they read the database | accepted: the provider and a stolen storage key read nothing (ADR 0052) |
+| An upload is stopped at the next dump's slot | a copy that takes longer than the interval never finishes; health turns false once no copy was checked for the interval and 2 hours | when an upload passes a tenth of the interval (ADR 0052, _When to revisit_) |
 | A dump is told from another stack's by its name only | its prefix is `POSTGRES_DB`, `pulse` everywhere: a development dump imported on the production host would be restored there | until a second environment's dumps can reach the host (ADR 0029, amended 2026-12-01); `make restore-check` names every organization in the dump first |
 | A message's timeout bounds each read from the relay, not the conversation | a relay, or anyone on the path before STARTTLS, that sends reply lines just inside the timeout holds a sending task until its hard time limit (ADR 0045) | accepted: the calling task's hard time limit is the bound; a task that sends sizes it as a whole-attempt deadline |
 | A message the relay accepted is sent again if recording that fails and its caller retries | a mailbox can get the same mail twice when Postgres fails at that moment | accepted: at least once (ADR 0045) |

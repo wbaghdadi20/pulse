@@ -1166,7 +1166,10 @@ What runs in Pulse and builds it is pinned, watched and scanned
 - **Scanned.** The runtime image and the backup image (which holds every dump
   and the database login) are scanned with Grype; a High or Critical with a fix
   fails. The backup image installs Debian's security updates at build time, as
-  the official Postgres image lags them. Every Monday, `released-images` runs the
+  the official Postgres image lags them. Its restic binary is downloaded with
+  `ADD --checksum`, the sha256 of its release's signed checksums; a test fails on
+  a download without one. Dependabot cannot bump it ([ADR 0052](docs/adr/0052-offsite-backups.md)).
+  Every Monday, `released-images` runs the
   same scan on what production runs: the newest release's two images, and the
   postgres, redis and caddy digests of `compose.yaml` (ADR 0053, D8). It is off
   the merge and release paths: a red run asks for a digest pull request or a PATCH
@@ -1398,8 +1401,68 @@ process can read a half-written one. The service gets only the database's login
 from `.env`, not `PULSE_JWT_SECRET`, `DJANGO_SECRET_KEY` or `PULSE_WEBHOOK_SECRET`,
 and those keys are never in the database: a stolen dump cannot sign a token or an
 alert. Nor does it get `PULSE_SECRETS_KEY`: the destinations' secrets in a stolen
-dump stay sealed (_Sealed in the database_). Keep the keys apart from the dumps. Locally the dumps are on the same disk;
-the copy production keeps elsewhere needs the same protection as the database.
+dump stay sealed (_Sealed in the database_). Keep the keys apart from the dumps.
+Locally the dumps are on the same disk.
+
+### Off-site
+
+Each dump is copied off-site with restic when `.env.backup` names a repository
+([ADR 0052](docs/adr/0052-offsite-backups.md)), encrypted before it leaves (AES-256,
+every byte authenticated by a MAC when read back), so the storage provider and a
+stolen storage key read nothing.
+
+- **Where the secrets are.** The repository's address, its password and the
+  storage's credentials are in `.env.backup`, which compose gives to `backup` only
+  (`tests/test_project_files.py` fails if another service names it): `api`,
+  `worker` and `beat`, which fetch customers' URLs, never hold the means to read or
+  hide the copies. `backup.py` hands them to restic through the subprocess's
+  environment, never its arguments (`ps` shows those), and builds that environment
+  itself from `PULSE_BACKUP_OFFSITE_*` names it knows, so restic's own variables in
+  the container are never read and an unknown name is refused. An SSH key
+  or a Google key is written to a file only while restic runs, mode 0600, outside
+  the `backups` volume. SFTP refuses a server whose host key is not the one given
+  (`StrictHostKeyChecking=yes`): no trust on first use.
+- **What is shown.** Every reason logged, printed, written to `/backups/.offsite`
+  or refused passes through one function that removes the password, every
+  credential whose restic name says key, secret, token, password or SAS, and the
+  address's user and password, as given and URL-decoded; an address is
+  printed with its user and password as `***`. A setting that cannot work is
+  refused naming the variable, never its value.
+- **What the server's login may do there** depends on the storage the operator
+  chose (README, _The off-site copy_, compares them; Pulse chooses none). A
+  rest-server with `--append-only` refuses every delete and overwrite. On S3-compatible
+  storage: put, get, list and add delete markers on one bucket, versioned and
+  object-locked in compliance mode for the days kept plus a week; never delete a
+  version, bypass a lock or change the bucket. An SSH server's account can delete
+  and overwrite: only that machine's own snapshots protect the copies from whoever
+  holds the Pulse host. The drill checks the rights of the storage in use.
+- **Threats.** A stolen storage login: ciphertext only. Under S3 it can hide
+  objects behind delete markers, and, since it may `PutObject`, write new current
+  versions over the repository's own files (`config`, `keys/`, the index): restic
+  then reads garbage and says `wrong repository password` or `repository contains
+  errors`. The locked older versions survive, and the provider's version tools
+  bring them back (docs/RESTORE.md, H2). Under SFTP it can delete them. A stolen server: reads the copies, as it reads the
+  database (it holds the password); cannot destroy a locked version or anything on
+  an append-only rest-server; can stop new copies, which `backup`'s health shows. A
+  lost password: every copy is unreadable, so it is kept in the secret store with a
+  sealed copy apart from the server and the backups (docs/RESTORE.md, _Before you
+  start_). A drill machine writing to production's repository: RESTORE.md's H1
+  sets `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true` and H2 checks it, so that machine
+  never uploads, checks, prunes or unlocks; where the storage has one, its login
+  also cannot change the copies, and list and fetch take no lock. A rehearsal
+  machine sending to production's customers: it stops at A6, and starts Pulse only
+  after `PULSE_WEBHOOK_URL` points where nothing listens, a new `PULSE_SECRETS_KEY`
+  and `PULSE_WEBHOOK_SECRET`, no mail relay and no proxy, checked by `make
+  check-secrets`;
+  RESTORE.md, step 4 of _After a lost host_, lists each way out with what stops
+  it. Its monitor checks still reach customers' addresses, as production's do.
+- **Pulse's keys stay off the dumps' side.** One of them in `.env.backup` (made
+  from `.env`, say) would reach `backup` beside the dumps it opens: `backup.py`
+  refuses it by name, never printing its value, and health fails.
+- **What restic prints.** Its output is decoded with replacement characters, so
+  bytes that are not text never skip the redaction; an unexpected error is logged
+  by its type alone. `Offsite`'s repr leaves out the address, the password, the
+  credentials and the SSH key.
 
 ### Sealed in the database
 
@@ -1530,7 +1593,10 @@ A restore must not hand an organization's data or access to someone else
 | HTTPS is the proxy's job | with `PULSE_HTTPS` on, Pulse believes `X-Forwarded-Proto`, and with `PULSE_NUM_PROXIES` above 0, `X-Forwarded-For`, from whoever reaches the api. Only the proxy should: the api is published on the host's loopback (`127.0.0.1:8100`). A different publish, any container on `pulse_edge` other than the proxy, any container outside Pulse's own on `pulse_default` (or, in development, `pulse-targets`), or a machine on the host's network segment while Docker Engine is older than 28.3.3 (before 28.0.0 by design; 28.2.0 to 28.3.2 after a firewalld reload, CVE-2025-54388) can claim HTTPS and any client address, and so escape the rate limits per address. The README, _Behind a TLS proxy_, gives the engine floor and a firewall rule for older engines ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)). On a release host api and worker are off `pulse-targets`. The shipped proxy (Caddy, optional) replaces a client's own `X-Forwarded-For` and `X-Forwarded-Proto`, which CI's `compose` job proves through the login limit; put behind a load balancer it would make every client look like the load balancer, so it stays off there ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | HSTS without `includeSubDomains` or `preload` | a first visit over plain HTTP to another subdomain is not covered, and Pulse is not on browsers' preload list. Both wait for Pulse's own host name ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md), _When to revisit_) |
 | Redis keeps its queue on disk | the `redisdata` volume holds queued and retrying tasks (ids, not data), the locks and the cache, which holds public status pages; whoever reads the host's volumes reads them, as `pgdata` is read |
-| Dumps are not encrypted by Pulse | whoever reads the `backups` volume, or the copy kept elsewhere, reads every organization's data and password hashes; encryption at rest is the storage's job |
+| Dumps are not encrypted on the server | whoever reads the `backups` volume, or a copy made by hand with `make backup-export`, reads every organization's data and password hashes; the off-site copies are encrypted, but the server holds their password ([ADR 0052](docs/adr/0052-offsite-backups.md)) |
+| The off-site copies' immutability is the storage's | Pulse cannot see how the storage the operator chose is set up: versioning and Object Lock on a bucket, `--append-only` on a rest-server; an SSH server's account can delete. The drill checks the storage in use. Objects hidden behind delete markers are recovered by hand with the provider's tools |
+| Until ticket 39, only Docker's health shows an off-site failure | nobody is paged when copies fail or go stale; an unreachable storage shows about 18 minutes late (restic retries for 15 minutes, and 0.20 has no option to shorten it) |
+| A snapshot dated in the future moves retention's reference | `--keep-within` counts from the newest copy: a skewed clock, or whoever holds the server (and so the password), can make good copies be forgotten early |
 | A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed: up to one interval longer, since the newest dump at least that old is kept |
 | A dump is accepted by its name, `<POSTGRES_DB>-<time>.dump` | a dump of another stack with the same `POSTGRES_DB` brought in with `make backup-import` would be restored, with that stack's data and accounts; `make restore-check` names its organizations first (ADR 0029, amended 2026-12-01) |
 | The release's SBOM and provenance are not signed | they say what is in the image and how it was built, but anyone who can push to the package can replace them with the image; signing comes with the registry move or acksession's requirements ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |

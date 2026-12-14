@@ -494,3 +494,10 @@ The table "Where a release host's `backup` comes from" now takes its second opti
 `ghcr.io/wbaghdadi20/pulse-backup:<tag>` and `compose.release.yaml` runs it, so the checkout no longer has to
 match the release for `backup`. After a rollback to a release that published none (v0.2.0),
 `PULSE_BACKUP_VERSION` keeps the backup image of the release that migrated the database.
+
+## Amended 2026-12-14: off-site copies
+
+Each dump is copied off-site, encrypted, by the `backup` service when
+`PULSE_BACKUP_OFFSITE_REPOSITORY` is set in `.env.backup`, and `health` fails when
+that copy fails or goes stale: [ADR 0052](0052-offsite-backups.md). `make
+backup-export` and `make backup-import` stay, for a copy by hand.
