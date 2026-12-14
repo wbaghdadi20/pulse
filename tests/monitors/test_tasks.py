@@ -197,5 +197,8 @@ def test_the_lock_outlives_the_longest_a_check_can_run():
 
 def test_beat_schedule_names_registered_tasks():
     """A typo here would only show up as "Received unregistered task" in the worker log."""
+    # As the worker does at start: autodiscovery is lazy, so without this only the
+    # task modules this run's other imports loaded are registered.
+    app.loader.import_default_modules()
     for entry in settings.CELERY_BEAT_SCHEDULE.values():
         assert entry["task"] in app.tasks
