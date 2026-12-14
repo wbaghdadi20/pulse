@@ -11,11 +11,12 @@ from typing import Any
 import pytest
 from celery.app.trace import LOG_RECEIVED
 from django.core import mail as django_mail
+from django.utils import timezone
 from kombu.utils.uuid import uuid
 from pythonjsonlogger.json import JsonFormatter
 
 from accounts import password_reset, tasks
-from accounts.models import PasswordReset, User
+from accounts.models import AccountEvent, PasswordReset, User
 from core import mail
 from core.logs import logging_config
 from core.mail import MailRateLimited, MailRefused, MailUnavailable
@@ -334,3 +335,29 @@ def test_an_account_that_cannot_log_in_gets_nothing_and_its_line_says_so(
     assert [(r.getMessage(), r.user_id) for r in lines] == [
         ("password reset not sent: the account is gone or cannot log in", bob.pk)
     ]
+
+
+def test_the_notice_task_retries_through_celery_to_the_end_of_its_schedule(
+    mail_on, bob, monkeypatch, caplog
+):
+    """Each of the schedule's 6 waits is used, then the task ends with a WARNING: no
+    retry cap of Celery's cuts it short."""
+    AccountEvent.objects.create(
+        user=bob, action=AccountEvent.Action.PASSWORD_RESET, at=timezone.now()
+    )
+    failing(monkeypatch, MailUnavailable("no answer"))
+    tried: list[int] = []
+    send_notice = password_reset.send_notice
+
+    def counted(user_id: int, attempt: int = 0) -> float | None:
+        tried.append(attempt)
+        return send_notice(user_id, attempt)
+
+    monkeypatch.setattr(password_reset, "send_notice", counted)
+    caplog.set_level(logging.INFO)
+
+    result = tasks.send_password_notice.apply(args=(bob.pk,))
+
+    assert result.successful(), result.result
+    assert tried == list(range(len(password_reset.NOTICE_MAIL_DELAYS_S) + 1))
+    assert "password notice not mailed" in [r.getMessage() for r in caplog.records]
