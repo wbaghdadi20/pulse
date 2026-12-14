@@ -408,3 +408,19 @@ def test_an_organization_name_with_line_breaks_is_one_line_in_the_mail(
     assert len(accepts) == 1 and LINK.search(accepts[0])
     assert "Acme Accept: https://evil.example/ Signed on Pulse" in body
     assert "\r" not in body
+
+
+def test_mail_turned_off_between_retries_leaves_no_working_token(
+    alice, mail_on, monkeypatch
+):
+    """The failed attempt stored a token's hash; the relay may have taken that mail.
+    With mail off at the retry, the invite is not_sent and that token works no more."""
+    invite = made(alice)
+    failing(monkeypatch, MailUnavailable("no answer after the message"))
+    assert invite_mail.attempt(invite.pk, 1) is not None
+    assert state(invite)[2] is not None
+    mail_on.PULSE_EMAIL_HOST = ""
+
+    assert invite_mail.attempt(invite.pk, 1, 1) is None
+
+    assert state(invite) == ("not_sent", 1, None)

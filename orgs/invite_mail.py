@@ -89,7 +89,7 @@ def attempt(invite_id: int, mail_round: int, tries: int = 0) -> float | None:
 def _mint(invite_id: int, mail_round: int) -> Minted | None:
     """A new token for a pending invite of this schema's organization whose round is
     still `mail_round`, its hash stored; None, and nothing written, otherwise. Mail off
-    now: the invite is marked not_sent."""
+    now: the invite is marked not_sent, and an earlier attempt's token stops working."""
     now = timezone.now()
     with transaction.atomic():
         org_id = (
@@ -115,7 +115,7 @@ def _mint(invite_id: int, mail_round: int) -> Minted | None:
             return None
         if not mail_on():
             Invite.objects.filter(pk=invite.pk).update(
-                mail_status=InviteMailStatus.NOT_SENT
+                mail_status=InviteMailStatus.NOT_SENT, token_hash=None
             )
             return None
         token = new_token()
