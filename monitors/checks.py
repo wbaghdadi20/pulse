@@ -34,7 +34,7 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
             client,
             monitor.method,
             monitor.url,
-            allowed_private_hosts=settings.PULSE_ALLOWED_PRIVATE_HOSTS,
+            allowed_private_hosts=frozenset(settings.PULSE_ALLOWED_PRIVATE_HOSTS),
             timeout=monitor.timeout_s,
             headers=headers,
         ) as response:

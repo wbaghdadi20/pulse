@@ -1,58 +1,9 @@
-"""The webhook client, against a real socket on loopback.
-
-What matters here is how many TCP connections each client opens, and a mocked
-transport has no connections to count. `server` is a throwaway HTTP/1.1 server in
-a thread that counts every connection it accepts, sets a cookie on every response
-and keeps the Cookie header of every request.
-"""
-
-import threading
-from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-import pytest
+"""The webhook client, against a real socket on loopback (`server`, tests/loopback.py):
+what matters is how many TCP connections it opens, and a mocked transport has none
+to count."""
 
 from core import outbound
 from monitors import clients
-
-
-class CountingServer(ThreadingHTTPServer):
-    connections = 0
-    cookies: list[str | None]  # one per request; None if it carried no cookie
-
-    @property
-    def url(self) -> str:
-        return f"http://127.0.0.1:{self.server_port}/"
-
-
-class Handler(BaseHTTPRequestHandler):
-    server: CountingServer
-    protocol_version = "HTTP/1.1"  # keeps the connection open if the client wants to
-
-    def setup(self) -> None:
-        self.server.connections += 1
-        super().setup()
-
-    def do_GET(self) -> None:
-        self.server.cookies.append(self.headers["Cookie"])
-        self.send_response(200)
-        self.send_header("Set-Cookie", "session=secret")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    def log_message(self, *args: object) -> None:
-        pass
-
-
-@pytest.fixture
-def server() -> Iterator[CountingServer]:
-    with CountingServer(("127.0.0.1", 0), Handler) as httpd:
-        httpd.cookies = []
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
-        yield httpd
-        httpd.shutdown()
-        thread.join()
 
 
 def test_each_client_is_built_once_per_process():

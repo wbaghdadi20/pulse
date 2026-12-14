@@ -29,6 +29,13 @@ def imported_top_level_names(path: Path) -> set[str]:
     return names
 
 
+@pytest.mark.parametrize("module", ["core/ssrf.py", "core/outbound.py"])
+def test_the_outbound_modules_read_no_django_setting(module):
+    """Each caller passes its allow list: a setting read here would apply to
+    every caller."""
+    assert "django" not in imported_top_level_names(ROOT / module)
+
+
 def test_the_list_of_apps_is_not_empty():
     assert {"monitors", "orgs", "accounts"} <= PULSE_APPS
 

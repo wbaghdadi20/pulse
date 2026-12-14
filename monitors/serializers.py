@@ -330,7 +330,8 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         """
         try:
             ssrf.safe_address(
-                value, allowed_private_hosts=settings.PULSE_ALLOWED_PRIVATE_HOSTS
+                value,
+                allowed_private_hosts=frozenset(settings.PULSE_ALLOWED_PRIVATE_HOSTS),
             )
         except ssrf.BlockedAddress:
             raise serializers.ValidationError(
