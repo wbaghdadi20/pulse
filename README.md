@@ -1585,8 +1585,13 @@ latest one, and every dump after it: 8 daily dumps by default
 same major version as `postgres`, so its `pg_dump` and `pg_restore` match the
 server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
 
-- **What can be lost.** Everything written since the last dump: up to one interval,
-  a day by default. A shorter interval loses less and dumps more often.
+- **What can be lost.** Everything written since the newest dump whose off-site
+  copy was uploaded and checked (below): about one interval, a day by default,
+  an hour in production (`.env.production.example`, the RPO proposed in
+  [ADR 0052](docs/adr/0052-offsite-backups.md)). A shorter interval loses less and
+  dumps more often. At hourly, `PULSE_BACKUP_KEEP_DAYS=7` keeps about 169 dumps on
+  the disk (169 times a dump's size); acksession may lower it, since the off-site
+  copy holds 35 days.
 - **Where the dumps are.** In the `backups` volume, mounted only by `backup`, each
   named by its UTC start time (`pulse-20261125T020000Z.dump`), mode 0600 in a
   directory only the service's user can open: a dump holds every organization's
@@ -1596,11 +1601,8 @@ server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
   from the dumps. Without `PULSE_SECRETS_KEY` a restored database's webhook and
   Slack destinations cannot be read (_The secrets key_).
 - **Locally the copy is on the same disk** as the database, so a lost disk takes
-  both. In production, a second copy is kept somewhere else: after each dump,
-  `make backup-export DIR=<folder>` copies the new ones into a folder that the
-  host's own backup sends to another machine or region (an object store, a backup
-  host), kept with the same care as the database. `make backup-import` brings one
-  back.
+  both. `make backup-export DIR=<folder>` copies the dumps into a folder by hand,
+  and `make backup-import` brings one back; the off-site copy below is automatic.
 - **A dump** is written under a temporary name and renamed when complete, so a
   file named `.dump` is always whole. Older dumps are removed only after a newer
   one succeeded, and the newest is never removed. A failed dump, or one still
@@ -1646,6 +1648,103 @@ server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
   and the cache before `make up`. The steps: [docs/RESTORE.md](docs/RESTORE.md).
 - **What is dumped.** Pulse's database (`POSTGRES_DB`): `public`, the template and
   every organization's schema. Not `pulse_loadtest`, and not the test databases.
+
+### The off-site copy
+
+When `PULSE_BACKUP_OFFSITE_REPOSITORY` is set in `.env.backup`, the `backup`
+service copies each dump with [restic](https://restic.net) to storage in another
+place, encrypted before it leaves (AES-256, every byte authenticated when read
+back), and keeps 35 days of copies there
+([ADR 0052](docs/adr/0052-offsite-backups.md)). `.env.backup` is read by `backup`
+alone: `api`, `worker` and `beat` never get the copies' secrets. Its template,
+`.env.backup.example`, names each variable; until the repository is set, nothing
+leaves the server and `backup.py health` says `off-site copy off`.
+
+**The storage: the operator's choice.** Pulse picks no provider and needs none in
+particular: off-site is off until a repository is set, and keeping it off is a
+choice too (the dumps then go with the disk). The address may be any remote kind
+restic supports (`rest:`, `s3:`, `sftp:`, `b2:`, `azure:`, `gs:`, `swift:`); a
+local path or `rclone:` turns `backup` unhealthy at start, naming the variable;
+the local dumps go on. The storage's credentials go in
+`.env.backup` under restic's own names with `PULSE_BACKUP_OFFSITE_` in front
+(`.env.backup.example` lists them per kind). Three common setups:
+
+| Setup | Gives | Costs |
+|---|---|---|
+| **restic's rest-server with `--append-only`**, on a machine you run elsewhere. Address `rest:https://<user>:<password>@<host>/<folder>/` | the server can neither delete nor overwrite a copy, whatever it holds; nothing to buy | a machine to run, patch and watch; pruning runs there, so set `PULSE_BACKUP_OFFSITE_KEEP_DAYS=0` |
+| **S3-compatible object storage** in another account or at another provider than the host's. Address `s3:https://<endpoint>/<bucket>/<folder>` | nothing to run; durability is the provider's | a bill; the protection is the bucket's settings below, which Pulse cannot check; an intruder can hide objects behind delete markers, brought back by hand |
+| **An SSH server you run elsewhere** (`sftp:`). Address `sftp:<user>@<host>:/<folder>` | any machine with SSH; nothing to buy | the server's account can delete and overwrite: an intruder on the Pulse host can erase the copies unless that machine snapshots its disk on its own |
+
+For S3-compatible storage, the bucket needs versioning on, Object Lock on with a
+default retention in compliance mode of at least `PULSE_BACKUP_OFFSITE_KEEP_DAYS`
++ 7 days (42), and a lifecycle rule that expires noncurrent versions after that
+retention. Never a rule that deletes current objects by age: a restic repository
+shares its data between copies, and such a rule corrupts it. The server's key may
+`s3:PutObject`, `s3:GetObject`, `s3:ListBucket` and `s3:DeleteObject` (which only
+adds a delete marker) on that bucket, and nothing else: no
+`s3:DeleteObjectVersion`, no `s3:BypassGovernanceRetention`, no bucket, lifecycle
+or lock configuration. restic must delete its own lock files, so a key that cannot
+delete at all does not work.
+
+For SFTP, `PULSE_BACKUP_OFFSITE_SSH_KEY` holds the private key and
+`PULSE_BACKUP_OFFSITE_SSH_KNOWN_HOSTS` the server's `known_hosts` line, checked
+against the server itself: a server with another host key is refused.
+
+Then, on the host: fill `.env.backup`, keep it with `.env` in the secret store (and
+a sealed copy apart from the server and the backups: without the repository's
+password no copy can ever be read), run `make backup-offsite-init` once, and
+`make up` to restart `backup` with it. A machine that rehearses a restore sets
+`PULSE_BACKUP_OFFSITE_FETCH_ONLY=true`, so it never writes to production's copies,
+and uses a login that cannot change them where the storage has one (an S3 key with
+get and list only): docs/RESTORE.md, H1 and H2.
+
+`.env.backup` holds `PULSE_BACKUP_OFFSITE_*` settings only: one of Pulse's keys
+there (`PULSE_SECRETS_KEY`, `PULSE_SECRETS_KEY_PREVIOUS`, `DJANGO_SECRET_KEY`,
+`PULSE_JWT_SECRET`, `PULSE_WEBHOOK_SECRET`, `PULSE_EMAIL_PASSWORD`) would sit beside
+the dumps it opens, and is refused. A setting in `.env.backup` that cannot work (an
+unknown name, a missing password or key, a kind Pulse refuses, one of Pulse's keys)
+stops only the off-site copy: the dumps and the
+restores go on, `backup` turns unhealthy naming the variable, and the off-site
+commands refuse.
+
+- **What is copied, and when.** After every dump attempt, each local dump not
+  there yet, newest first, under the dump's own time, then `restic check`. The
+  newest dump whose copy passed is recorded in `/backups/.offsite`. Copies older
+  than `PULSE_BACKUP_OFFSITE_KEEP_DAYS` before the newest are forgotten and their
+  space freed, at most once a day. A copy never touches a local dump and never
+  delays the next one: anything still running at the next slot is stopped and goes
+  on after that dump.
+- **When copies fail.** `backup` turns `unhealthy` 3 minutes after a copy fails,
+  until one succeeds, and when no copy was checked for the interval plus 2 hours
+  (26 hours daily, 3 hours hourly) while it ran. A failed copy is tried again every
+  15 minutes, without a new dump. When the storage cannot be reached, restic keeps
+  trying for up to 15 minutes before it fails (restic 0.20 has no option to
+  shorten that), so this shows about 18 minutes after the storage went away. A
+  wrong password, a missing or damaged repository fail at once. `docker compose exec backup python3 backup.py
+  health` names the newest checked copy, or why copies fail. A failed prune is
+  logged and shown there too, but leaves the service healthy: the copies are still
+  fresh; the storage grows. DEBUGGING.md, _Backups unhealthy: the off-site copy_,
+  gives each reason with its fix. Nothing outside Docker is told yet: ticket 39
+  publishes `.offsite`'s fields as a metric with an alert rule.
+- **Seeing and fetching them.** `make backups-offsite` lists the copies;
+  `make backup-offsite-fetch FILE=<dump|latest>` brings one into the `backups`
+  volume, whole or not at all, for `make restore-check` and the restores.
+  `make backup-offsite-check` runs the same `restic check` as each copy (it takes
+  the repository's exclusive lock while it runs, so copies wait for it), and
+  `make backup-offsite-unlock` removes the locks restic counts stale; each copy
+  also removes them before it starts, since restic never steps over a lock,
+  however old. None needs the database running.
+- **What it costs.** A custom-format dump is already compressed, so copies barely
+  share data: the repository holds about one dump per copy kept. Hourly for 35
+  days is about 840 copies, 42 GB at 50 MB a dump, plus the versions the lock
+  keeps. Each copy is also read back once by its upload's `check` (the index and
+  the file list, not the data).
+- **What the server can do to them.** Read them: it holds the password, as it holds
+  the database. Depending on the storage chosen: nothing more on an append-only
+  rest-server; on S3-compatible storage, hide objects behind delete markers or
+  write new versions over the repository's files, which the operator undoes with
+  the provider's version tools (docs/RESTORE.md), but never destroy a locked
+  version; on an SSH server, delete them.
 
 ### Uptime query and its index
 
@@ -2911,9 +3010,15 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_FAIL_THRESHOLD` | Failed checks in a row before an incident opens. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `3`. |
 | `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |
 | `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365 and at least both thresholds, default `7`. |
-| `PULSE_BACKUP_INTERVAL_HOURS` | Hours between dumps, counted from 02:00 UTC (_Backups_). 1–168, default `24`. Up to this much data can be lost. With a number that divides 24 the dumps are at the same hours every day. Read by `backup` only, which refuses to start, naming it, outside the range. |
+| `PULSE_BACKUP_INTERVAL_HOURS` | Hours between dumps, counted from 02:00 UTC (_Backups_). 1–168, default `24`. Up to this much data can be lost. With a number that divides 24 the dumps are at the same hours every day. `1` in `.env.production.example`, the proposed RPO (ADR 0052). Read by `backup` only, which refuses to start, naming it, outside the range. |
 | `PULSE_BACKUP_KEEP_DAYS` | Days of dumps kept. 1–365, default `7`. After each dump, those older than the newest dump at least this many days older than it are removed, so one that old always stays: with daily dumps, 8. Read by `backup` only. |
 | `PULSE_SIGNUP` | `closed` (default): `POST /signup` works only with an invitation, and the operator creates each organization (_Onboarding a customer organization_); without one it answers 403 `signup_closed`. `open`: anyone who reaches `/signup` creates an account and an organization, with no email verification, bounded only by `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` ([SECURITY.md](SECURITY.md), _1_). Which one an installation runs is the operator's choice; any other value stops api, worker and beat at start (pulse.E024). |
+| `PULSE_BACKUP_OFFSITE_REPOSITORY` | In `.env.backup`, read by `backup` only, like every `PULSE_BACKUP_OFFSITE_*` (_The off-site copy_). restic's address of the off-site repository, any remote kind restic supports: `rest:`, `s3:`, `sftp:`, `b2:`, `azure:`, `gs:`, `swift:`. Blank, the default: no off-site copy. A local path, `rclone:` or another kind stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse, never printing the value. |
+| `PULSE_BACKUP_OFFSITE_PASSWORD` | The repository's password; required with a repository. Losing it makes every copy unreadable: keep it in the secret store with a sealed copy apart. |
+| `PULSE_BACKUP_OFFSITE_<restic's name>` | The storage's credentials, under restic's own names: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (both required with `s3:`), `AWS_DEFAULT_REGION`, `AWS_SESSION_TOKEN`, `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`, `B2_*`, `AZURE_*`, `GOOGLE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS` (the JSON key's content, not a path), `OS_*`, `ST_*`; `.env.backup.example` lists each. A name restic does not read stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse. |
+| `PULSE_BACKUP_OFFSITE_FETCH_ONLY` | `true` on a machine that rehearses a restore with production's `.env.backup`: it lists and fetches copies, and never uploads, checks, prunes, unlocks or makes a repository, whatever its login may do. Blank or `false`, the default: copies as above. Any other word stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse. |
+| `PULSE_BACKUP_OFFSITE_SSH_KEY`, `PULSE_BACKUP_OFFSITE_SSH_KNOWN_HOSTS` | Both required with `sftp:`: the private key (in double quotes across its lines, or on one line with `\n`) and the server's `known_hosts` line. Written to files only while restic runs, mode 0600, outside the `backups` volume. |
+| `PULSE_BACKUP_OFFSITE_KEEP_DAYS` | Days of copies kept off-site, counted back from the newest copy, pruned at most once a day. 0–3650, default `35`. `0` never prunes from Pulse (an append-only rest-server prunes on its own machine). |
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
 | `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Required: `http://catcher:8000/webhook` in development (`.env.example`); in production, your receiver. Without it api, worker and beat stop at start: `PULSE_WEBHOOK_URL is not set`. |

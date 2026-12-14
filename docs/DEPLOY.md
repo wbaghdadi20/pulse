@@ -83,10 +83,16 @@ From nothing to a running release, `v0.3.0` standing for it.
    - HTTPS: with the shipped proxy, uncomment `COMPOSE_PROFILES=proxy` and set
      `PULSE_DOMAIN` to the host name and `PULSE_PROXY_TLS` to `acme` (or
      `internal` without public DNS); with your own, leave the three as they are;
-   - `PULSE_HSTS_SECONDS=3600` for the first hour (README, _Behind a TLS proxy_).
-   Undo: edit the file again.
-4. `make deploy-check`: first refuses a `.env` other accounts can read
-   (`.env has mode 644, so other accounts can read or change it: chmod 600 .env`),
+   - `PULSE_HSTS_SECONDS=3600` for the first hour (README, _Behind a TLS proxy_);
+   - off-site copies of the backups, off until you set them up: `cp
+     .env.backup.example .env.backup`, then `chmod 600 .env.backup`, fill in the
+     storage you chose (README, _The off-site copy_; its password and login in your
+     password manager too), and `make backup-offsite-init` once. Without
+     `.env.backup` no copy leaves the host.
+   Undo: edit the file again; `rm .env.backup` turns the copies off.
+4. `make deploy-check`: first refuses a `.env` or `.env.backup` other accounts can
+   read (`.env has mode 644, so other accounts can read or change it: chmod 600
+   .env`),
    then pulls the image and runs Django's deployment checklist in a one-off
    container. It prints `System check identified no issues (2 silenced).`.
    Nothing to undo.

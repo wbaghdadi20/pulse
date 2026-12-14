@@ -6,9 +6,13 @@ newest dump at least `PULSE_BACKUP_KEEP_DAYS` (7) days older than the latest one
 and every dump after it. A dump is one file, `pulse-<UTC start time>.dump`, made
 by `pg_dump --format=custom` while Pulse runs ([ADR 0029](adr/0029-backups.md)).
 
+When `.env.backup` names an off-site repository, each dump is also copied there,
+encrypted ([ADR 0052](adr/0052-offsite-backups.md)).
+
 There are two ways back, each one list of steps to follow in order: **A** puts the
 whole database back, **B** brings back one organization alone while every other
-one keeps its data. Every command is a make target, but B7's log search and API
+one keeps its data. **After a lost host**, the steps before A start on a new
+machine from the off-site copy. Every command is a make target, but B7's log search and API
 call, run in the repository's root folder on the machine Pulse runs on. Each step says how to undo it.
 
 ## Before you start
@@ -25,7 +29,8 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
   image (docs/DEPLOY.md, _Running one_). A host on v0.2.0 keeps the v0.2.0 checkout, since
   no `pulse-backup:v0.2.0` was published.
 - **What a restore loses.** Everything written after the dump was made: up to one
-  interval (a day).
+  interval (a day; an hour in production), more if the newest dumps went with the
+  disk and their off-site copies had not been made.
 - **A dump older than a deletion brings the deleted data back.** Restoring
   Tuesday's 02:00 dump brings back a monitor deleted at 10:00 that day, and an
   account or a membership removed since.
@@ -57,9 +62,30 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
   `PULSE_SECRETS_KEY_PREVIOUS` once B is done. Without the right key Pulse
   starts, and those destinations cannot be read or sent to; if every copy of the
   key is lost, they are entered again (README, _The secrets key_).
+- **The keys to the off-site copy are not in it either.** `.env` and `.env.backup`,
+  every variable in both (today `PULSE_JWT_SECRET`, `DJANGO_SECRET_KEY`,
+  `PULSE_SECRETS_KEY`, `PULSE_WEBHOOK_SECRET`, `POSTGRES_PASSWORD`, the mail
+  relay's login, the
+  repository's address and password, and the storage's credentials), are kept in
+  acksession's secret store, with a sealed copy apart from both the server and the
+  backups. **Losing `PULSE_BACKUP_OFFSITE_PASSWORD` makes every off-site copy
+  unreadable**: no one, the operator or the storage's, can read them again.
 - **Where the dumps are.** In the `backups` volume, on the same disk as the
-  database; `make backup-export DIR=<folder>` copies them to a folder that is
-  backed up elsewhere (README, _Backups_). If the disk is gone, A2 brings one back.
+  database, and, when `.env.backup` names one, in the off-site repository:
+  `make backups-offsite` lists the copies there. `make backup-export DIR=<folder>`
+  copies the local ones to a folder by hand (README, _Backups_). If the disk is
+  gone, A2 brings one back.
+- **A drill never writes to production's copies.** On a machine that rehearses
+  these steps, H1 sets `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true` and H2 checks it:
+  that machine lists and fetches, and never uploads its own dumps, checks, prunes
+  or unlocks, whatever its login may do. Where the storage offers one, its login
+  also cannot change the copies (an S3 key that may only get and list); listing
+  and fetching take no lock.
+- **Copies hidden behind delete markers (S3-compatible storage).** If someone with
+  the server's storage key "deleted" copies, the bucket still holds their versions until the lock ends:
+  `make backups-offsite` shows fewer copies than expected, or none. Removing the
+  delete markers with the provider's console or CLI brings them back; that is done
+  by hand, by whoever administers the bucket.
 - **Room on the disk.** A4, A5 and B2 restore a second copy of the database next
   to the first, B2 while Pulse runs: the disk needs free space at least the size of
   the database, or Postgres, and Pulse with it, stops when the disk fills.
@@ -87,6 +113,91 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
   `make restore-check` prints every organization in the dump with its slug and
   public id.
 
+## After a lost host
+
+The server, its disk or its account is gone, with the dumps in its volume. On a
+new machine with Docker, the commands typed in the repository's folder:
+
+1. **H1. The checkout and the secrets.** Clone the repository and check out the tag
+   `PULSE_VERSION` names (the release production ran). Put `.env` and
+   `.env.backup` from the secret store in the repository's folder, as they were.
+   **On a machine that only rehearses this** (production still runs), add the
+   line `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true` to its `.env.backup`, and use there
+   a login that cannot change the copies where the storage has one (an S3 key
+   that may only get and list). Such a machine goes no further than A6 (step 4).
+   Undo: delete the folder.
+2. **H2. `make backups-offsite`.** Lists the copies off-site, oldest first, with
+   their time and size, through a new `backup` container (no database needed).
+   On a rehearsal machine, the first line `backup.py` prints (after the
+   `docker compose ... run` command `make` echoes and Compose's lines about
+   volumes, networks and containers, each starting with a space) must be
+   `off-site fetch only: PULSE_BACKUP_OFFSITE_FETCH_ONLY is true, ...`: if it is not, stop and fix H1
+   before anything else, or this machine's dumps go to production's repository.
+   `Refused: wrong repository password` or `no repository at the configured
+   address`: `.env.backup` is not the one production used, or, on S3-compatible
+   storage, the repository's own files were overwritten: bring their previous
+   versions back with the provider's version tools, as for delete markers below.
+   Undo: nothing changed.
+3. **H3. `make backup-offsite-fetch FILE=<dump|latest>`.** Brings that dump, or the
+   newest one, into this machine's `backups` volume, whole or not at all, mode
+   0600; restic authenticates every byte. `make backups` now lists it. Refused for
+   a name that is not a dump of this database, one already in the volume, or one
+   not off-site. Undo: nothing to undo; the volume holds one more dump.
+4. Then A3 onward: `make restore-check`, `make restore` (on this machine's new,
+   empty database), and the rest of A. B works the same way for one organization.
+
+   **On a rehearsal machine, A3 to A6 only.** A4 is the proof: the dump restores,
+   every table is there, and production's key opens its secrets. Stop after A6:
+   A7's `make up` would start `worker` and `beat` with production's `.env`, and
+   send every alert to production's receiver, signed with production's secret,
+   mail through production's relay, and check every customer's monitor from this
+   machine. To see Pulse run on the restored data too (A7 to A10, B), first take
+   from this machine's `.env` every means of reaching anyone, on the host, in the
+   repository's folder:
+
+   ```bash
+   sed -i \
+     -e "s|^PULSE_SECRETS_KEY=.*|PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')|" \
+     -e "s|^PULSE_SECRETS_KEY_PREVIOUS=.*|PULSE_SECRETS_KEY_PREVIOUS=|" \
+     -e "s|^PULSE_WEBHOOK_SECRET=.*|PULSE_WEBHOOK_SECRET=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')|" \
+     -e "s|^PULSE_WEBHOOK_URL=.*|PULSE_WEBHOOK_URL=http://127.0.0.1:9/rehearsal|" \
+     -e "s|^PULSE_EMAIL_HOST=.*|PULSE_EMAIL_HOST=|" \
+     -e "s|^PULSE_EMAIL_USER=.*|PULSE_EMAIL_USER=|" \
+     -e "s|^PULSE_EMAIL_PASSWORD=.*|PULSE_EMAIL_PASSWORD=|" \
+     -e "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=|" \
+     .env
+   ```
+
+   `sed -i` rewrites `.env` in place, and each `-e` replaces one line. Every way
+   Pulse reaches outside, and what stops it here:
+
+   | Way out | Stopped by |
+   | --- | --- |
+   | Alerts, every one, to `PULSE_WEBHOOK_URL` | the address becomes port 9 of the worker's own container, where nothing listens: each alert fails, is tried `PULSE_ALERT_MAX_ATTEMPTS` times and ends `failed`. Pulse refuses to start with it blank. A new `PULSE_WEBHOOK_SECRET` too, so nothing this machine signs passes for production's |
+   | Mail: invitations, owner invitations, password resets | `PULSE_EMAIL_HOST` blank turns mail off; the relay's login goes too |
+   | The organizations' own destinations (Slack, webhooks) | a new `PULSE_SECRETS_KEY` (README, _The secrets key_) and no previous one: their URLs and secrets, sealed with production's key, cannot be opened, so nothing can be sent to them once Pulse delivers to them (it does not yet) |
+   | Monitor checks, one request to each monitor's address | nothing: they run from this machine as production's do, which is expected, and the incidents they open stay here |
+   | The shipped proxy (`COMPOSE_PROFILES=proxy`): asks the certificate authority for production's host name and answers on ports 80 and 443 | `COMPOSE_PROFILES` emptied: `make up` starts no `proxy` |
+   | The off-site copy: uploads, checks and prunes in production's repository | H1's `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true`, checked in H2 |
+
+   Then:
+
+   ```bash
+   make check-secrets
+   ```
+
+   It must print `total: ok 0, failing <n>`, every secret of the dump failing,
+   and then fail with `CommandError: <n> secrets open with no configured key`, as
+   it should here (a dump with no destination gives `total: ok 0, failing 0` and
+   passes); anything above `ok 0` means a key that opens them is still there:
+   stop. B2's secrets step fails the same way, after its restore and
+   comparison passed. In A7, skip
+   `make resend-owner-invite` and every step that tells someone something: the
+   people are production's. In A9, an alert shows as `alert <id> attempt <n>
+   failed (ConnectError(...))`, then `alert <id> failed after <n> attempts`; a line
+   `alert <id> sent` means an alert left this machine: stop and check `.env`.
+   Undo: copy `.env` from the secret store again (H1).
+
 ## A. The whole database
 
 After a lost disk, a mistaken change across organizations, or a bad migration.
@@ -100,9 +211,11 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
 2. **A1. `make down`.** Stops Pulse and its `backup` service (and `shop` on the
    development stack), so nothing writes to the database and no new dump removes
    an old one. The data is kept. Undo: `make up`.
-3. **A2. `make backup-import FILE=<path of the .dump>`.** Only if the disk was lost
-   with the dumps: copies a dump from the copy kept elsewhere into the `backups`
-   volume. Refused for a dump of another database, or one already there.
+3. **A2. `make backup-offsite-fetch FILE=<dump|latest>`.** Only if the disk was
+   lost with the dumps: brings that dump, or the newest one, back from the
+   off-site copy into the `backups` volume (H3). From a copy made by hand with
+   `make backup-export`, `make backup-import FILE=<path of the .dump>` instead.
+   Each is refused for a dump of another database, or one already there.
    Undo: nothing to undo; the volume holds one more dump.
 4. **A3. `make backups`.** Lists the dumps, oldest first, with their time and size.
    Choose the newest one made before the problem. Undo: nothing changed.
@@ -196,8 +309,9 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    its status page answers with its monitors, from the restored data.
    Undo: nothing changed.
 10. **A9. `make logs SERVICE=worker`.** Shows checks running again
-    (`monitor <id> ok=...`) and alerts sent (`alert <id> sent`). Ctrl+C stops
-    following. Undo: nothing changed.
+    (`monitor <id> outcome=...`) and alerts sent (`alert <id> sent`); on a
+    rehearsal machine, alerts failing instead (step 4 of _After a lost host_).
+    Ctrl+C stops following. Undo: nothing changed.
 11. **A10. `make restore-done CONFIRM=yes`.** Drops `pulse_before_restore`
     (without `CONFIRM=yes` it only says so). Only once the restored database is the
     one to keep: after this there is no going back.
@@ -211,15 +325,19 @@ deleted by mistake inside a schema that still exists are not brought back this
 way: B refuses a schema that exists, and A takes every organization back to the
 dump.
 
-1. **B1. `make backups`.** Lists the dumps. Choose the newest one made before the
+1. **B0. `make backup-offsite-fetch FILE=<dump>`.** Only if the dump to restore
+   from is off-site only (`make backups-offsite` lists it, `make backups` does
+   not): brings it into the `backups` volume, as H3. Undo: nothing to undo; the
+   volume holds one more dump.
+2. **B1. `make backups`.** Lists the dumps. Choose the newest one made before the
    problem. Undo: nothing changed.
-2. **B2. `make restore-check FILE=<dump>`.** As A4. Its first lines give the
+3. **B2. `make restore-check FILE=<dump>`.** As A4. Its first lines give the
    organization's schema, slug and public id in the dump
    (`org_17  acme (0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00)`); its tables are
    `org_17.<table>`, with `-` on Pulse's side while its schema is gone. An
    organization only in Pulse's database is marked `only in pulse`.
    Undo: nothing changed.
-3. **B3. `make restore-tenant FILE=<dump> ORG_ID=<public id>`.** Prints the plan and
+4. **B3. `make restore-tenant FILE=<dump> ORG_ID=<public id>`.** Prints the plan and
    changes nothing: the dump and the time it was taken, the organization as the
    dump has it (slug, name, public id, id), the destination database, the schema to
    restore (`org_<id>`), what the shared tables get, and every conflict. When the
@@ -240,7 +358,7 @@ dump.
    A refused plan has no way through here: find out with the people concerned
    whether the other organization or account is the one to keep; otherwise A brings
    every organization back to the dump. Undo: nothing changed.
-4. **B4. `make restore-tenant FILE=<dump> ORG_ID=<public id> CONFIRM=yes OPERATOR=<your name>`.**
+5. **B4. `make restore-tenant FILE=<dump> ORG_ID=<public id> CONFIRM=yes OPERATOR=<your name>`.**
    Prints the plan again and applies it, in one transaction, while Pulse runs:
    checks the conflicts again, creates the schema, restores it from the dump with
    `pg_restore --schema=org_<id>`, moves its sequences `ID_GAP` ahead, and marks
@@ -266,13 +384,13 @@ dump.
    no longer the one B4 restored, or if someone joined the organization since B4.
    A B4 stopped before its end leaves nothing to undo, and the undo says so; if a
    schema of that name has come back since by another way (A), the undo refuses it.
-5. **B5. `make migrate`.** Applies the migrations the code has and the dump lacks,
+6. **B5. `make migrate`.** Applies the migrations the code has and the dump lacks,
    in that schema too. If it stops with `a lock was not granted`, a dump is being
    written: run it again once `make logs SERVICE=backup` shows `dump ... written`.
    Undo: B4's undo.
-6. **B6. `make status ORG=<slug>`.** Its status page answers with its monitors.
+7. **B6. `make status ORG=<slug>`.** Its status page answers with its monitors.
    Undo: nothing changed.
-7. **B7. Revoke again the API keys revoked since the dump.** The schema came back
+8. **B7. Revoke again the API keys revoked since the dump.** The schema came back
    with its keys as the dump had them: a key revoked since works again. Each
    revocation wrote one `api_key_revoked` line in `api`'s log, with the key's id in
    `api_key_id`. List those of this organization since the dump, with the dump's

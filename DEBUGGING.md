@@ -521,3 +521,83 @@ and `total: ok <n>, failing <n>`. Reads only.
 `make reencrypt-secrets` names each row no key opens in an ERROR line of its output
 (`no configured key opens notifications.Destination <id> in organization <public
 id>`) and fails; the other rows are moved all the same.
+
+## Backups unhealthy: the off-site copy
+
+`docker compose ps` shows `backup` as `unhealthy` and the dumps are fine. The
+health check names the dumps on its first line and the off-site copy on its second
+(README, _The off-site copy_; [ADR 0052](docs/adr/0052-offsite-backups.md)). On
+the host, in the repository's folder:
+
+```bash
+docker compose exec backup python3 backup.py health
+```
+
+`docker compose exec` reaches the running `backup` container; on a host running a
+release, add `-f compose.yaml -f compose.release.yaml` after `docker compose`.
+
+| Its second line | What happened | What to do |
+| --- | --- | --- |
+| `off-site settings refused: <variable> ...` (unhealthy) | a setting in `.env.backup` cannot work: an unknown name, a missing password or key, a kind Pulse refuses, a number out of range, or one of Pulse's keys (`.env.backup` made from `.env`: make it again from `.env.backup.example`). Only the off-site copy stops; dumps and restores go on | the variable it names, in `.env.backup` (`.env.backup.example`, README _Configuration_), then `make up` |
+| `off-site fetch only: PULSE_BACKUP_OFFSITE_FETCH_ONLY is true, ...` (healthy) | a machine set up to rehearse a restore: nothing is copied | on a production host, remove `PULSE_BACKUP_OFFSITE_FETCH_ONLY` from `.env.backup`, then `make up` |
+| `off-site copy off: PULSE_BACKUP_OFFSITE_REPOSITORY is not set` | no `.env.backup`, or its address is blank: nothing leaves the server (healthy) | README, _The off-site copy_, to set it up |
+| `off-site copies failing since <time>: no repository at the configured address: make backup-offsite-init` | the address names no repository | the address in `.env.backup`; `make backup-offsite-init` only for a new, empty one |
+| `off-site copies failing since <time>: wrong repository password` | `PULSE_BACKUP_OFFSITE_PASSWORD` is not this repository's | the password from the secret store. Never make a new repository to get past it: the old copies stay readable only with their password |
+| `off-site copies failing since <time>: the repository is locked by another restic` | a check or prune held the repository longer than 5 minutes, or a killed restic left a lock | restic never steps over a lock, however old: each copy first removes the locks restic counts stale (older than 30 minutes, or of a restic that is gone from the same container), so a killed restic's lock goes within 30 minutes and the next try after that passes. `make backup-offsite-unlock` below does the same at once. A lock that is not stale belongs to a restic still running somewhere: find it before anything else |
+| `off-site copies failing since <time>:` then `Access Denied`, `403`, `401`, `SignatureDoesNotMatch` or `Permission denied (publickey)` | the storage refused the login | the storage's `PULSE_BACKUP_OFFSITE_*` credentials in `.env.backup` and their rights there (README, _The off-site copy_) |
+| `off-site copies failing since <time>:` then `unable to start the sftp session` and, at the end, ssh's reason: `(Host key verification failed.)` | the server's host key is not the one in `PULSE_BACKUP_OFFSITE_SSH_KNOWN_HOSTS` (ssh refuses a server it does not know) | compare that line with the server's own key (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on that server); a changed key may be another machine answering in its place |
+| `off-site copies failing since <time>:` then `no such host`, `connection refused`, `i/o timeout` or `x509:` | the storage cannot be reached, or its certificate is wrong; restic tried for 15 minutes first (restic 0.20 cannot be told to stop sooner), so health turned unhealthy about 18 minutes after the storage went away | the address's host name, the host's way out (firewall, DNS), the provider's status page |
+| `off-site copies failing since <time>: repository contains errors` | `restic check` found damage: the newest copy is not counted | `make backup-offsite-check` below says which files; restic's `repair index` and `repair snapshots` are its tools, run the same way after reading restic's docs on them |
+| `off-site copies failing since <time>: restic exited -9` | the kernel killed restic: on a release host, most likely at `backup`'s memory limit (`PULSE_BACKUP_MEMORY`, 128 MiB), which a large repository's index can pass | raise `PULSE_BACKUP_MEMORY` in `.env`, then `make up`; the lock it left goes once stale (30 minutes) |
+| `off-site copies failing since <time>: timed out after 1800 s` | one restic call ran 30 minutes | a slow link, or a dump too big for it: `duration_s` on the `offsite ... uploaded` lines |
+| `off-site copies failing since <time>: an error in backup.py: make logs SERVICE=backup` | a bug in `backup.py` | the `offsite copy failed:` line in the log has the exception |
+| `off-site: no checked copy for more than <h> h; the newest is <name>` | no copy failed, but none finished: uploads are stopped at each dump's slot because they take longer than the interval | a longer `PULSE_BACKUP_INTERVAL_HOURS`, a faster link, or ADR 0052's _When to revisit_ |
+| `off-site pruning failing since <time>: <reason>` (healthy) | the daily prune failed: copies are fresh, the storage grows | the reason as above; under a rest-server with `--append-only`, set `PULSE_BACKUP_OFFSITE_KEEP_DAYS=0` |
+
+An address with a login, `rest:https://user:password@…`, is printed as
+`rest:https://***@…`: Pulse never shows the password, the storage's keys or the
+address's login.
+
+**What the copies did**, in the `backup` log:
+
+```bash
+docker compose logs --no-log-prefix backup | jq -R -c 'fromjson? | select(.message | startswith("offsite"))'
+```
+
+`offsite <name> uploaded` has `bytes` and `duration_s`; `offsite copy failed:`
+has the reason, the dump (`file`) and the newest checked copy (`last_good`);
+`offsite copy stopped at <time>: it goes on after the next dump` is a copy cut
+short so that the dump comes first; `offsite pruned:` has the count forgotten.
+`.offsite` in the volume holds the same state: `docker compose exec backup cat
+/backups/.offsite`.
+
+**restic by hand.** Two make targets run restic in a new `backup` container, with
+the same settings from `.env.backup` as the service, without the database. On the
+host, in the repository's folder (they use the release's files when
+`PULSE_VERSION` is set, as every target does).
+
+Remove the locks restic counts stale (older than 30 minutes, or of a restic gone
+from the same container: each `make` target runs in a new one, so a lock one of
+them left counts stale only after 30 minutes); nothing else changes:
+
+```bash
+make backup-offsite-unlock
+```
+
+Read the repository's structure and name what is damaged. It changes no copy,
+but it takes the repository's exclusive lock while it runs: it needs a login that
+may write lock files (not a read-only key, and refused on a fetch-only machine),
+and the service's copies wait for it, failing after 5 minutes:
+
+```bash
+make backup-offsite-check
+```
+
+Anything else restic can do (its `repair` commands, `forget` by hand) is run
+after reading restic's documentation on it, from a shell in a new `backup`
+container (`docker compose run --rm --no-deps backup sh`), with restic's own
+variables set from the `PULSE_BACKUP_OFFSITE_*` ones by hand.
+
+**A failure clears itself** once a copy and its check pass: the service tries every
+15 minutes, and at once when it starts (healthy while it tries). `make backup`
+makes a dump and copies it now, and says which of the two failed.
