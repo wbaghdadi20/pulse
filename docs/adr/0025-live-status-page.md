@@ -123,3 +123,24 @@ one included, before this was merged.
 **When to revisit.** A fifth state (the planned `unknown`): it is counted and
 drawn uncoloured until its colour is added here. Someone reads the colours only:
 each monitor's state is also printed as a word; a legend if asked.
+
+## Amended 2026-12-14: `unknown` and `stale` ([ADR 0047](0047-truthful-status.md))
+
+The fifth state this ADR planned for is built. The live page draws `unknown`
+grey (`#6e7781`, the page's muted text colour), and counts it after `degraded`
+and before `maintenance` in the first line: not knowing is worse than a planned
+window. "All systems up" still needs every monitor `up`. Under its name, an
+`unknown` monitor says "not checked recently, last check <time>", or "not checked
+yet"; a `stale` one (an open incident nobody is checking) says "not checked since
+<time>".
+
+The status API's `not_checked_since` carries the last result's time only while a
+monitor is `unknown` or `stale`, when it no longer moves. The last check's time on
+every monitor would change the ETag with every check and turn the 304s this ADR
+relies on into 200s. The ETag changes when a monitor turns `unknown` and when an
+incident turns `stale`, as tests hold.
+
+As before, the first line's logic has no automated test (no JavaScript runner);
+it was run under Node against pages mixing every state, `unknown` included.
+
+When to revisit: as above, and ADR 0047's signals.

@@ -296,3 +296,17 @@ kinds, and `ck_incident_kind` refuses any other.
 `monitors/incident_rules.py` (`_results`, `_cause`) become a table. A check slower than
 before: its queries are tested (`tests/monitors/test_latency_incidents.py`), so a
 third query to judge incidents fails a test first.
+
+## Amended 2026-12-14: the newest observation, and nothing resolves unobserved ([ADR 0047](0047-truthful-status.md))
+
+A check is now dated when its probe starts, on the database clock, so the last N
+checks by `(checked_at, id)` are the newest observations: a result that finishes
+late (a timeout at 30 s) sorts before one that started after it and finished
+first. Before, it was dated after its probe and could open an incident against a
+newer passing result. `decide()` and the rules do not change.
+
+`unknown` (no result newer than the freshness limit) is a state, not an event:
+only a saved check runs the rules, so an incident left unchecked stays open and
+shows `stale`; nothing opens, resolves or alerts while nobody checks.
+
+When to revisit: ADR 0047's signals.
