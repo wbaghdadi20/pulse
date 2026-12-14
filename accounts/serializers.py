@@ -1,7 +1,5 @@
 from typing import Any
 
-from django.contrib.auth.password_validation import validate_password
-from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from orgs.models import NAME_MAX_LENGTH as MAX_ORGANIZATION_NAME_LENGTH
@@ -11,7 +9,8 @@ from orgs.slugs import MAX_LENGTH as MAX_SLUG_LENGTH
 from orgs.slugs import MIN_LENGTH as MIN_SLUG_LENGTH
 from orgs.slugs import validate_slug
 
-from .models import AccountEvent, Session, User
+from . import passwords
+from .models import AccountEvent, Session
 
 # Hashing cost grows with the input, so a password has a ceiling as well as a floor.
 MAX_PASSWORD_LENGTH = 128
@@ -77,11 +76,8 @@ class SignupSerializer(CredentialsSerializer):
 
 
 def with_a_strong_password(attrs: dict[str, Any]) -> dict[str, Any]:
-    try:
-        # AUTH_PASSWORD_VALIDATORS; the user lets it reject "password = my email".
-        validate_password(attrs["password"], user=User(email=attrs["email"]))
-    except DjangoValidationError as exc:
-        raise serializers.ValidationError({"password": exc.messages}) from exc
+    if refused := passwords.refusals(attrs["password"], attrs["email"]):
+        raise serializers.ValidationError({"password": refused})
     return attrs
 
 
