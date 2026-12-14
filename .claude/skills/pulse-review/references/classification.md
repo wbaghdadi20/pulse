@@ -44,4 +44,7 @@ Without a class's evidence, the finding drops a class or is not written.
   finding the evidence disproves is withdrawn in the new review, by number.
 - Every round is a new file that names the one before (`--supersedes`) and lists each earlier finding as fixed (with
   the evidence), withdrawn (why) or still open.
-- Two rounds in a row with confirmed defects: stop and reassess the plan instead of a third round (`pulse-workflow`).
+- Two rounds in a row with confirmed defects: stop, reassess the plan and escalate. A third round happens only if the
+  escalation lets the change go on; from then on, a round whose confirmed findings are all of low severity, with no
+  security vulnerability and no architectural concern, is fixed and merged as `pulse-workflow` step 6 says
+  (the owner's decision, 2026-12-14). Anything else still stops and escalates.

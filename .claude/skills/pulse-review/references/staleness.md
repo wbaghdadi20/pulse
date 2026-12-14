@@ -15,8 +15,8 @@ be stale.
 |---|---|---|---|
 | `VALID (a)` | 0 | The PR's patch is the same (whole-diff `git patch-id --verbatim`, or file by file) | The review stands; record it against the new head |
 | `VALID-NOTED (b)` | 0 | Only Markdown, `docs/` or tests changed, none of them a sensitive path | The review stands; read the small delta it prints, and ask for a delta review if it weakens a test |
-| `DELTA (c)` | 3 | Code changed, in a file the review covered or not | A `code-delta` review of exactly the listed files at the new head, `--supersedes <old review>` |
-| `DELTA+SECURITY (d)` | 4 | As (c), and a changed file matches `sensitive-paths.txt` | A `code-delta` and a `security-delta` review |
+| `DELTA (c)` | 3 | Code changed, in a file the review covered or not | A `code-delta` review of exactly the listed files at the new head, `--supersedes <old review>`. From the third round on, for fixes of low-severity findings only, the coordinator's reading of the changed lines, recorded as a `code-delta` review file at the head SHA, replaces it (`pulse-workflow` step 6); the fix of a finding from a security review still gets a `security-delta` review |
+| `DELTA+SECURITY (d)` | 4 | As (c), and a changed file matches `sensitive-paths.txt` | A `code-delta` and a `security-delta` review. From the third round on, for fixes of low-severity findings only, the coordinator's recorded reading replaces only the `code-delta`; the `security-delta` review is still due, and the merge waits for it |
 | `UNKNOWN` | 2 | The reviewed commit or base is missing, the header holds more than one `Reviewed SHA` or `Base` line, a changed path starts with `-` (no command is printed; review it by hand), or git failed | A full review of the head |
 
 ## How a file is judged

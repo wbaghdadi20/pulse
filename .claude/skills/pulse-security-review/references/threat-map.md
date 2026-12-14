@@ -4,6 +4,10 @@ Each area: the property and where the code keeps it, **held by** (the tests that
 (what a diff can break). When the code and this map disagree, the code and its ADR win, and the drift is a finding.
 Most diffs touch 2 to 4 areas; every area still gets its line.
 
+Which paths need a security review is decided by `../../pulse-review/scripts/sensitive-paths.txt`, the one list; this
+table only says which areas a path concerns. A path on that list that no row names is still reviewed, under area 11 if
+nothing else fits.
+
 | The diff touches | Areas |
 |---|---|
 | `orgs/middleware.py`, `orgs/tenancy.py`, `orgs/lookup.py`, `orgs/template.py`, `orgs/schemas.py`, `orgs/tenant_urls.py`, `config/urls*.py`, a schema switch | 1, 3 |
@@ -18,7 +22,7 @@ Most diffs touch 2 to 4 areas; every area still gets its line.
 | Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
 | `core/middleware.py`, `core/deprecation.py` (headers added to answers: `Deprecation`, `Sunset`, `Link`; a log line per use of a deprecated operation or parameter, with the membership id or the API key's id and prefix, never the key) | 3 (a non-member's 404 stays an unknown slug's, headers included); logs (ids only, never a parameter's value) |
 | `core/docs.py`, CORS headers, the status API, templates | 10 |
-| `requirements*.txt`, Dockerfiles, `compose*.yaml`, `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitleaks.toml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `AGENTS.md`, `CLAUDE.md` | 11 |
+| `requirements*.txt`, Dockerfiles, `compose*.yaml`, `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitleaks.toml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `.claude/skills/pulse-workflow/`, `AGENTS.md`, `CLAUDE.md` | 11 |
 | `backup/`, `docs/RESTORE.md`, the restore targets in `Makefile`, `*/migrations/*`, `migrate_all.py`, preflight | 12 (and 1 for migrations) |
 | A guard test in `sensitive-paths.txt` | Whatever property it holds: did it get weaker? |
 
