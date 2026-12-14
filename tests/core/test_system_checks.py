@@ -588,3 +588,26 @@ def test_either_mode_is_the_operators_choice(settings, mode, debug):
     settings.PULSE_SIGNUP = mode
 
     assert pulse_errors() == []
+
+
+# --- Destinations ---
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://hooks.slack.com/services",
+        "ftp://hooks.slack.com/services/",
+        "hooks.slack.com/services/",
+        "",
+    ],
+    ids=["no final slash", "not http", "no scheme", "blank"],
+)
+def test_a_slack_base_that_is_not_an_http_url_ending_with_a_slash_is_refused(
+    settings, value
+):
+    settings.PULSE_SLACK_WEBHOOK_BASE = value
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E035"

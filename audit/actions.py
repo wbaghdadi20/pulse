@@ -30,6 +30,10 @@ class Action(StrEnum):
     INCIDENT_OPENED = "incident.opened"
     API_KEY_CREATED = "api_key.created"
     API_KEY_REVOKED = "api_key.revoked"
+    DESTINATION_CREATED = "destination.created"
+    DESTINATION_UPDATED = "destination.updated"
+    DESTINATION_DELETED = "destination.deleted"
+    DESTINATION_RESTORED = "destination.restored"
 
 
 ONLY_WHEN_CHANGED = frozenset(
@@ -43,5 +47,6 @@ ONLY_WHEN_CHANGED = frozenset(
         Action.MONITOR_MOVED,
         Action.MONITOR_CONTACT_SET,
         Action.MONITOR_CONTACT_CLEARED,
+        Action.DESTINATION_UPDATED,
     }
 )

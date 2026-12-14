@@ -179,12 +179,30 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     ok(owner.delete(f"/teams/{team}/"))
     ok(owner.delete(f"/api-keys/{made['id']}/"))
 
+    # A webhook destination: made, its URL changed, deleted and restored.
+    first, second = (
+        "https://hooks.example.com/T0/made123",
+        "https://hooks.example.com/T0/new456",
+    )
+    hook = ok(
+        owner.post(
+            "/destinations/",
+            {"name": "On-call", "type": "webhook", "url": first},
+            format="json",
+        )
+    )
+    run.seen |= {first, second, hook["secret"]}
+    place = f"/destinations/{hook['id']}/"
+    ok(owner.patch(place, {"url": second}, format="json"))
+    ok(owner.delete(place))
+    ok(owner.post(f"{place}restore/"))
+
     # The operator's acts.
     issued = recovery.issue(SIGNUP["email"], "Ops Carol", "carol")
     run.seen.add(issued.proof)
     recovery.end(SIGNUP["email"], "Ops Carol", "carol")
     call_command("end_sessions", "--ran-by", "carol", stdout=StringIO())
-    settings.PULSE_SECRETS_KEY = old_key = Fernet.generate_key().decode()
+    old_key = settings.PULSE_SECRETS_KEY
     hook = {"url": "https://hooks.example.com/T0/abc123", "secret": generate()}
     run.seen |= {hook["url"], hook["secret"]}
     with acme:

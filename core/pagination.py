@@ -17,7 +17,8 @@ class DefaultPagination(LimitOffsetPagination):
 
 
 class AfterIdPagination:
-    """?after=<last id seen>&limit=20 -> {"next": url, "results": [...]}
+    """?after=<last id seen>&limit=20 -> {"next": url, "results": [...]}; without
+    `after`, the first page.
 
     Keyset pagination, ordered by id: the next page starts after the last row of
     this one. Why it exists next to limit/offset: docs/adr/0011-keyset-pagination.md
@@ -50,7 +51,7 @@ class AfterIdPagination:
     @staticmethod
     def _after(request: Request) -> int:
         try:
-            after = int(request.query_params["after"])
+            after = int(request.query_params.get("after", "0"))
         except ValueError:
             after = -1
         if after < 0:

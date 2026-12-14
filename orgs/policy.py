@@ -46,6 +46,7 @@ class Action(StrEnum):
     SET_ADMIN = "set_admin"
     TRANSFER_OWNERSHIP = "transfer_ownership"
     MANAGE_API_KEYS = "manage_api_keys"
+    MANAGE_DESTINATIONS = "manage_destinations"
 
 
 # A team member's maintenance window ends at most this long after it began; a
@@ -77,6 +78,7 @@ SCOPE: dict[Action, Scope] = {
     Action.SET_ADMIN: Scope.ORGANIZATION,
     Action.TRANSFER_OWNERSHIP: Scope.ORGANIZATION,
     Action.MANAGE_API_KEYS: Scope.ORGANIZATION,
+    Action.MANAGE_DESTINATIONS: Scope.ORGANIZATION,
 }
 
 _TEAM_MEMBER = frozenset(
@@ -133,12 +135,16 @@ _KEYS_NEVER_ON_KEYS = frozenset({Action.MANAGE_API_KEYS})
 _KEYS_NEVER_ON_OWNERSHIP = frozenset(
     {Action.TRANSFER_OWNERSHIP, Action.NAME_CONTACT_BY_ID}
 )
+# Until routes, a destination receives every alert of the organization: a key that
+# leaked could copy every incident to its holder's URL (docs/adr/0046).
+_KEYS_NEVER_ON_DESTINATIONS = frozenset({Action.MANAGE_DESTINATIONS})
 # A key has no password to confirm.
 _KEYS_NEVER_NEED_A_RECENT_PASSWORD = frozenset({Action.INVITE_ADMIN, Action.SET_ADMIN})
 KEY_NEVER = (
     _KEYS_NEVER_ON_PEOPLE
     | _KEYS_NEVER_ON_KEYS
     | _KEYS_NEVER_ON_OWNERSHIP
+    | _KEYS_NEVER_ON_DESTINATIONS
     | _KEYS_NEVER_NEED_A_RECENT_PASSWORD
 )
 

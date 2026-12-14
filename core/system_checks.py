@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 from django.apps import AppConfig
 from django.conf import settings
 from django.core.checks import CheckMessage, Error, Warning, register
@@ -65,6 +66,32 @@ MAX_RESETS_PER_EMAIL_PER_HOUR = 20
 # The development and demo mail catcher's service name in compose.yaml.
 DEVELOPMENT_CATCHER = "mailpit"
 SIGNUP_MODES = ("closed", "open")
+
+
+@register(SETTINGS_TAG)
+def check_destination_settings(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[Error]:
+    errors: list[Error] = []
+    base = settings.PULSE_SLACK_WEBHOOK_BASE
+    try:
+        url = httpx.URL(base)
+    except httpx.InvalidURL:
+        url = None
+    if (
+        url is None
+        or url.scheme not in ("http", "https")
+        or not url.host
+        or not base.endswith("/")
+    ):
+        errors.append(
+            Error(
+                "PULSE_SLACK_WEBHOOK_BASE must be an http or https URL ending with /.",
+                hint="Set it in .env; by default https://hooks.slack.com/services/.",
+                id="pulse.E035",
+            )
+        )
+    return errors
 
 
 @register(SETTINGS_TAG)

@@ -38,8 +38,8 @@ info:
     `403` comes first, before the body or the id is read. Putting someone in a team
     names them by email, and whether an email is a member's is theirs and the team's
     lead's to learn: the `400` of an email no active member has comes after the
-    `403`. The organization's API keys are the owner's and admins' too, with the same
-    `403` first.
+    `403`. The organization's API keys and its alert destinations are the owner's and
+    admins' too, with the same `403` first: a member may not even list them.
 
     ## Logging in
 
@@ -85,7 +85,7 @@ info:
 
     A key may do what a person with its role may, except act on people (the member
     list, invites, roles, the people of teams, naming a monitor's contact by id), on
-    keys or on ownership, or anything that needs a recent password: those answer `403` `{"detail": "An API key cannot do this.",
+    keys, on alert destinations or on ownership, or anything that needs a recent password: those answer `403` `{"detail": "An API key cannot do this.",
     "code": "key_not_allowed"}`. Where an answer names people, a team's leads and
     roster or a monitor's contact, a key gets each by membership id with `email`
     null, in membership id order; a key still names a contact by email. A key works until it is revoked
@@ -7308,6 +7308,1295 @@ paths:
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
             `limit` for any key.
+  /t/{slug}/destinations/:
+    get:
+      operationId: destinations_list
+      description: 'Where the organization''s alerts go, oldest first, deleted ones
+        left out. Never a sealed URL or a secret: a webhook''s and a Slack destination''s
+        URL show only their scheme and host. Pages: `?after=<last id>&limit=`; follow
+        `next` until it is null. For the owner and admins; the role is checked before
+        any lookup or body. An API key gets 403 `key_not_allowed`.'
+      summary: List the destinations
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: after
+        schema:
+          type: integer
+          minimum: 0
+        description: 'The page after this destination id: `0`, or none, for the first.'
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Destinations per page, 20 unless given. Above 100 counts as 100;
+          0, a negative number or not a number counts as 20.
+      tags:
+      - destinations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps addresses or the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationPage'
+              examples:
+                OneOfEachType:
+                  value:
+                    next: null
+                    results:
+                    - id: 6
+                      layer: organization
+                      name: On-call
+                      type: webhook
+                      url: https://hooks.example.com/…
+                      to: null
+                      url_fingerprint: befde498
+                      status: active
+                      status_reason: ''
+                      secret_created_at: '2026-12-14T09:00:00Z'
+                      created_at: '2026-12-14T09:00:00Z'
+                    - id: 7
+                      layer: organization
+                      name: '#ops'
+                      type: slack
+                      url: https://hooks.slack.example/services/T0123/B0456/…
+                      to: null
+                      url_fingerprint: 3f9a01c2
+                      status: active
+                      status_reason: ''
+                      secret_created_at: null
+                      created_at: '2026-12-14T09:00:00Z'
+                    - id: 8
+                      layer: organization
+                      name: Ops mailbox
+                      type: email
+                      url: null
+                      to: ops@acme.example
+                      url_fingerprint: null
+                      status: active
+                      status_reason: ''
+                      secret_created_at: null
+                      created_at: '2026-12-14T09:00:00Z'
+                  summary: One of each type
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadAfter:
+                  value:
+                    after:
+                    - Must be the id of the last row seen, or 0 to start.
+                  summary: bad after
+          description: '`after` is not a number of 0 or more.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    post:
+      operationId: destinations_create
+      description: A `webhook` (`url`), a `slack` incoming webhook (`url`) or an `email`
+        address (`to`). A URL must be http or https on a public address, judged as
+        monitors' are, and is kept sealed; a Slack URL must start with this Pulse's
+        Slack base and have three parts. A webhook's signing secret is in `secret`,
+        in this answer only. Email needs mail set up on this Pulse. For the owner
+        and admins; the role is checked before any lookup or body. An API key gets
+        403 `key_not_allowed`.
+      summary: Add a destination
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - destinations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationCreateRequest'
+            examples:
+              AWebhook:
+                value:
+                  name: On-call
+                  type: webhook
+                  url: https://hooks.example.com/T0/abc123
+                summary: A webhook
+              ASlackChannel:
+                value:
+                  name: '#ops'
+                  type: slack
+                  url: https://hooks.slack.example/services/T0123/B0456/abc
+                summary: A Slack channel
+              AMailbox:
+                value:
+                  name: Ops mailbox
+                  type: email
+                  to: ops@acme.example
+                summary: A mailbox
+        required: true
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '201':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps addresses or the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewDestination'
+              examples:
+                AWebhook:
+                  value:
+                    id: 6
+                    layer: organization
+                    name: On-call
+                    type: webhook
+                    url: https://hooks.example.com/…
+                    to: null
+                    url_fingerprint: befde498
+                    status: active
+                    status_reason: ''
+                    secret_created_at: '2026-12-14T09:00:00Z'
+                    created_at: '2026-12-14T09:00:00Z'
+                    secret: whsec_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+                  summary: A webhook
+                ASlackChannel:
+                  value:
+                    id: 7
+                    layer: organization
+                    name: '#ops'
+                    type: slack
+                    url: https://hooks.slack.example/services/T0123/B0456/…
+                    to: null
+                    url_fingerprint: 3f9a01c2
+                    status: active
+                    status_reason: ''
+                    secret_created_at: null
+                    created_at: '2026-12-14T09:00:00Z'
+                    secret: null
+                  summary: A Slack channel
+                AMailbox:
+                  value:
+                    id: 8
+                    layer: organization
+                    name: Ops mailbox
+                    type: email
+                    url: null
+                    to: ops@acme.example
+                    url_fingerprint: null
+                    status: active
+                    status_reason: ''
+                    secret_created_at: null
+                    created_at: '2026-12-14T09:00:00Z'
+                    secret: null
+                  summary: A mailbox
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Blocked:
+                  value:
+                    url:
+                    - This address cannot receive alerts.
+                  summary: blocked
+                DoesNotResolve:
+                  value:
+                    url:
+                    - This host does not resolve.
+                  summary: does not resolve
+                Malformed:
+                  value:
+                    url:
+                    - Enter a valid URL.
+                  summary: malformed
+                NotSlack:
+                  value:
+                    url:
+                    - This is not a Slack incoming webhook URL.
+                  summary: not slack
+                BadAddress:
+                  value:
+                    to:
+                    - Enter a valid email address.
+                  summary: bad address
+                ForeignField:
+                  value:
+                    to:
+                    - This field does not apply to a webhook destination.
+                  summary: foreign field
+                MailOff:
+                  value:
+                    type:
+                    - Email is not set up on this Pulse.
+                  summary: mail off
+          description: A field is missing, refused, or does not apply to the type;
+            the URL or address is refused; or email is not set up.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A destination named "On-call" exists.
+                  summary: name taken
+          description: A live destination of the organization has this name.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/destinations/deleted/:
+    get:
+      operationId: destinations_deleted_list
+      description: 'Those that can still be restored: until `purge_after`. Same pages
+        as the list. For the owner and admins; the role is checked before any lookup
+        or body. An API key gets 403 `key_not_allowed`.'
+      summary: List the deleted destinations
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: after
+        schema:
+          type: integer
+          minimum: 0
+        description: 'The page after this destination id: `0`, or none, for the first.'
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Destinations per page, 20 unless given. Above 100 counts as 100;
+          0, a negative number or not a number counts as 20.
+      tags:
+      - destinations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps addresses or the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedDestinationPage'
+              examples:
+                OneDeleted:
+                  value:
+                    next: null
+                    results:
+                    - id: 6
+                      layer: organization
+                      name: On-call
+                      type: webhook
+                      url: https://hooks.example.com/…
+                      to: null
+                      url_fingerprint: befde498
+                      status: active
+                      status_reason: ''
+                      secret_created_at: '2026-12-14T09:00:00Z'
+                      created_at: '2026-12-14T09:00:00Z'
+                      deleted_at: '2026-12-14T10:00:00Z'
+                      purge_after: '2026-12-21T10:00:00Z'
+                  summary: One deleted
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadAfter:
+                  value:
+                    after:
+                    - Must be the id of the last row seen, or 0 to start.
+                  summary: bad after
+          description: '`after` is not a number of 0 or more.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/destinations/{id}/:
+    get:
+      operationId: destinations_retrieve
+      description: A live destination. For the owner and admins; the role is checked
+        before any lookup or body. An API key gets 403 `key_not_allowed`.
+      summary: Read a destination
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The destination's `id`, from `GET /t/<slug>/destinations/`.
+        required: true
+        examples:
+          '6':
+            value: 6
+      tags:
+      - destinations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps addresses or the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destination'
+              examples:
+                AWebhook:
+                  value:
+                    id: 6
+                    layer: organization
+                    name: On-call
+                    type: webhook
+                    url: https://hooks.example.com/…
+                    to: null
+                    url_fingerprint: befde498
+                    status: active
+                    status_reason: ''
+                    secret_created_at: '2026-12-14T09:00:00Z'
+                    created_at: '2026-12-14T09:00:00Z'
+                  summary: A webhook
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoDestination:
+                  value:
+                    detail: Destination 6 not found.
+                  summary: no destination
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no destination of this
+            organization has this id.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    patch:
+      operationId: destinations_partial_update
+      description: 'Any of `name`, `status` and the type''s `url` or `to`. A new URL
+        or address is judged as on create, then needs a recent password: it redirects
+        every alert. A webhook keeps its secret. `status` `inactive` stops everything
+        going to it, as after a leaked URL. The type cannot change. Order of answers:
+        404, then 409 for a URL no key opens, then 400, then 403 `reauth_required`.
+        For the owner and admins; the role is checked before any lookup or body. An
+        API key gets 403 `key_not_allowed`.'
+      summary: Change a destination
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The destination's `id`, from `GET /t/<slug>/destinations/`.
+        required: true
+        examples:
+          '6':
+            value: 6
+      tags:
+      - destinations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedDestinationChangeRequest'
+            examples:
+              TurnItOff:
+                value:
+                  status: inactive
+                summary: Turn it off
+              ANewURL:
+                value:
+                  url: https://hooks.example.com/T0/def456
+                summary: A new URL
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps addresses or the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destination'
+              examples:
+                TurnedOff:
+                  value:
+                    id: 6
+                    layer: organization
+                    name: On-call
+                    type: webhook
+                    url: https://hooks.example.com/…
+                    to: null
+                    url_fingerprint: befde498
+                    status: inactive
+                    status_reason: ''
+                    secret_created_at: '2026-12-14T09:00:00Z'
+                    created_at: '2026-12-14T09:00:00Z'
+                  summary: Turned off
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Blocked:
+                  value:
+                    url:
+                    - This address cannot receive alerts.
+                  summary: blocked
+                DoesNotResolve:
+                  value:
+                    url:
+                    - This host does not resolve.
+                  summary: does not resolve
+                Malformed:
+                  value:
+                    url:
+                    - Enter a valid URL.
+                  summary: malformed
+                NotSlack:
+                  value:
+                    url:
+                    - This is not a Slack incoming webhook URL.
+                  summary: not slack
+                BadAddress:
+                  value:
+                    to:
+                    - Enter a valid email address.
+                  summary: bad address
+                TypeCannotChange:
+                  value:
+                    type:
+                    - The type of a destination cannot change. Create another one.
+                  summary: type cannot change
+          description: A field is refused or does not apply to the type, the URL or
+            address is refused, or `type` was sent.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
+            This action needs your password typed in the last 5 minutes: at a login,
+            or with `POST /reauth`, which answers a token that does. A token from
+            `POST /token/refresh` never does. Confirm, then send the action again
+            with the new token. `key_not_allowed`: an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoDestination:
+                  value:
+                    detail: Destination 6 not found.
+                  summary: no destination
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no destination of this
+            organization has this id.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A destination named "On-call" exists.
+                  summary: name taken
+                CredentialsUnreadable:
+                  value:
+                    detail: Destination 6 was sealed with a key Pulse no longer has,
+                      so its URL cannot be changed. Delete it and create it again.
+                  summary: credentials unreadable
+          description: 'A live destination of the organization has this name, or a
+            new URL was sent for a webhook whose sealed URL no configured key opens:
+            delete it and create it again.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    delete:
+      operationId: destinations_destroy
+      description: It stops receiving anything and can be restored until `purge_after`,
+        `PULSE_GRACE_DAYS` later. Needs a recent password, asked before the lookup.
+        No body. For the owner and admins; the role is checked before any lookup or
+        body. An API key gets 403 `key_not_allowed`.
+      summary: Delete a destination
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The destination's `id`, from `GET /t/<slug>/destinations/`.
+        required: true
+        examples:
+          '6':
+            value: 6
+      tags:
+      - destinations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: Deleted. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
+            This action needs your password typed in the last 5 minutes: at a login,
+            or with `POST /reauth`, which answers a token that does. A token from
+            `POST /token/refresh` never does. Confirm, then send the action again
+            with the new token. `key_not_allowed`: an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoDestination:
+                  value:
+                    detail: Destination 6 not found.
+                  summary: no destination
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no destination of this
+            organization has this id.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/destinations/{id}/restore/:
+    post:
+      operationId: destinations_restore
+      description: Back as it was when deleted, an inactive one inactive. Until its
+        `purge_after`; after that, 404. No body. For the owner and admins; the role
+        is checked before any lookup or body. An API key gets 403 `key_not_allowed`.
+      summary: Restore a deleted destination
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The destination's `id`, from `GET /t/<slug>/destinations/`.
+        required: true
+        examples:
+          '6':
+            value: 6
+      tags:
+      - destinations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps addresses or the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destination'
+              examples:
+                Restored:
+                  value:
+                    id: 6
+                    layer: organization
+                    name: On-call
+                    type: webhook
+                    url: https://hooks.example.com/…
+                    to: null
+                    url_fingerprint: befde498
+                    status: active
+                    status_reason: ''
+                    secret_created_at: '2026-12-14T09:00:00Z'
+                    created_at: '2026-12-14T09:00:00Z'
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoDestination:
+                  value:
+                    detail: Destination 6 not found.
+                  summary: no destination
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no destination of this
+            organization has this id.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A destination named "On-call" exists.
+                  summary: name taken
+          description: A live destination of the organization has this name.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
 components:
   schemas:
     AccessToken:
@@ -7753,6 +9042,100 @@ components:
       - 30
       - 90
       type: integer
+    DeletedDestination:
+      type: object
+      description: A destination, never its sealed URL or secret.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: '`/t/<slug>/destinations/<id>/`.'
+        layer:
+          type: string
+          readOnly: true
+          description: '`organization`: it receives the organization''s alerts.'
+        name:
+          type: string
+          readOnly: true
+        type:
+          allOf:
+          - $ref: '#/components/schemas/DestinationTypeEnum'
+          readOnly: true
+        url:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 'Webhook and Slack: the scheme and host, and for Slack its
+            first two parts, then `…`. The rest is never shown again. null for email.'
+        to:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 'Email: the address. null for the other types.'
+        url_fingerprint:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 8 hex characters that tell two URLs apart without showing them.
+            null for email.
+        status:
+          allOf:
+          - $ref: '#/components/schemas/DestinationStatusEnum'
+          readOnly: true
+        status_reason:
+          type: string
+          readOnly: true
+          description: Why Pulse made it inactive, when it did; blank otherwise.
+        secret_created_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: When its signing secret was made; null unless a webhook.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        deleted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        purge_after:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: 'Restorable until then: `POST .../restore/`.'
+      required:
+      - created_at
+      - deleted_at
+      - id
+      - layer
+      - name
+      - purge_after
+      - secret_created_at
+      - status
+      - status_reason
+      - to
+      - type
+      - url
+      - url_fingerprint
+    DeletedDestinationPage:
+      type: object
+      properties:
+        next:
+          type: string
+          format: uri
+          nullable: true
+          description: null on the last page. Follow it until then.
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeletedDestination'
+      required:
+      - next
+      - results
     DeletedMonitor:
       type: object
       description: A deleted monitor that can still be restored.
@@ -7975,6 +9358,127 @@ components:
       - next
       - previous
       - results
+    Destination:
+      type: object
+      description: A destination, never its sealed URL or secret.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: '`/t/<slug>/destinations/<id>/`.'
+        layer:
+          type: string
+          readOnly: true
+          description: '`organization`: it receives the organization''s alerts.'
+        name:
+          type: string
+          readOnly: true
+        type:
+          allOf:
+          - $ref: '#/components/schemas/DestinationTypeEnum'
+          readOnly: true
+        url:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 'Webhook and Slack: the scheme and host, and for Slack its
+            first two parts, then `…`. The rest is never shown again. null for email.'
+        to:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 'Email: the address. null for the other types.'
+        url_fingerprint:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 8 hex characters that tell two URLs apart without showing them.
+            null for email.
+        status:
+          allOf:
+          - $ref: '#/components/schemas/DestinationStatusEnum'
+          readOnly: true
+        status_reason:
+          type: string
+          readOnly: true
+          description: Why Pulse made it inactive, when it did; blank otherwise.
+        secret_created_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: When its signing secret was made; null unless a webhook.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - layer
+      - name
+      - secret_created_at
+      - status
+      - status_reason
+      - to
+      - type
+      - url
+      - url_fingerprint
+    DestinationCreateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Unique among the organization's destinations.
+          maxLength: 100
+        type:
+          allOf:
+          - $ref: '#/components/schemas/DestinationTypeEnum'
+          description: '`webhook`: Pulse POSTs JSON to `url`, signed with the secret
+            shown once when it is made. `slack`: a Slack incoming webhook URL. `email`:
+            one address, `to`.'
+        url:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: 'For `webhook` and `slack`: http or https, on a public address.
+            Kept sealed; answers show only its scheme and host.'
+          maxLength: 2048
+        to:
+          type: string
+          minLength: 1
+          description: 'For `email`: the address alone, without a display name.'
+          maxLength: 254
+      required:
+      - name
+      - type
+    DestinationPage:
+      type: object
+      properties:
+        next:
+          type: string
+          format: uri
+          nullable: true
+          description: null on the last page. Follow it until then.
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Destination'
+      required:
+      - next
+      - results
+    DestinationStatusEnum:
+      enum:
+      - active
+      - inactive
+      type: string
+    DestinationTypeEnum:
+      enum:
+      - webhook
+      - slack
+      - email
+      type: string
     Error:
       type: object
       description: Every error but a 400.
@@ -8852,6 +10356,81 @@ components:
       - prefix
       - role
       - team
+    NewDestination:
+      type: object
+      description: |-
+        The destination just made and, for a webhook, its signing secret: shown in
+        this answer only.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: '`/t/<slug>/destinations/<id>/`.'
+        layer:
+          type: string
+          readOnly: true
+          description: '`organization`: it receives the organization''s alerts.'
+        name:
+          type: string
+          readOnly: true
+        type:
+          allOf:
+          - $ref: '#/components/schemas/DestinationTypeEnum'
+          readOnly: true
+        url:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 'Webhook and Slack: the scheme and host, and for Slack its
+            first two parts, then `…`. The rest is never shown again. null for email.'
+        to:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 'Email: the address. null for the other types.'
+        url_fingerprint:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 8 hex characters that tell two URLs apart without showing them.
+            null for email.
+        status:
+          allOf:
+          - $ref: '#/components/schemas/DestinationStatusEnum'
+          readOnly: true
+        status_reason:
+          type: string
+          readOnly: true
+          description: Why Pulse made it inactive, when it did; blank otherwise.
+        secret_created_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: When its signing secret was made; null unless a webhook.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        secret:
+          type: string
+          nullable: true
+          readOnly: true
+          description: 'Webhook only, null otherwise: the key of the `X-Pulse-Signature`
+            HMAC. Pulse keeps it sealed and never shows it again: store it now.'
+      required:
+      - created_at
+      - id
+      - layer
+      - name
+      - secret
+      - secret_created_at
+      - status
+      - status_reason
+      - to
+      - type
+      - url
+      - url_fingerprint
     NewInvite:
       type: object
       description: 'The invite just made, and its token: shown in this answer only.'
@@ -9082,6 +10661,36 @@ components:
           maxLength: 254
       required:
       - email
+    PatchedDestinationChangeRequest:
+      type: object
+      description: Any of these; the destination's `type` is in the context.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        status:
+          allOf:
+          - $ref: '#/components/schemas/DestinationStatusEnum'
+          description: '`inactive` stops everything going to it, as after a leaked
+            URL, until it is `active` again.'
+        url:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: A new URL, judged as on create; needs a recent password. A
+            webhook keeps its secret.
+          maxLength: 2048
+        to:
+          type: string
+          minLength: 1
+          description: A new address; needs a recent password.
+          maxLength: 254
+        type:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: 'Cannot change: create another destination.'
     PatchedMonitorRequest:
       type: object
       description: A URL Pulse checks every `interval_s` seconds.
@@ -9847,6 +11456,8 @@ tags:
   description: The teams of an organization, and who is in them.
 - name: api keys
   description: Keys that scripts use instead of a person's token.
+- name: destinations
+  description: 'Where an organization''s alerts go: webhooks, Slack and email.'
 - name: status
   description: The public status API.
 - name: health

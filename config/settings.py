@@ -284,6 +284,11 @@ SPECTACULAR_SETTINGS = {
             "name": "api keys",
             "description": "Keys that scripts use instead of a person's token.",
         },
+        {
+            "name": "destinations",
+            "description": "Where an organization's alerts go: webhooks, Slack and "
+            "email.",
+        },
         {"name": "status", "description": "The public status API."},
         {"name": "health", "description": "Whether Pulse itself is up."},
     ],
@@ -327,6 +332,8 @@ SPECTACULAR_SETTINGS = {
         "AdminOrMemberEnum": "orgs.models.INVITE_ROLES",
         "TeamRoleEnum": "teams.models.TeamRole",
         "KeyRoleEnum": "apikeys.models.KeyRole",
+        "DestinationStatusEnum": "notifications.models.DestinationStatus",
+        "DestinationTypeEnum": "notifications.models.DestinationType",
     },
     # A reload forgets the token pasted into Authorize.
     "SWAGGER_UI_SETTINGS": {"deepLinking": True, "persistAuthorization": False},
@@ -359,6 +366,15 @@ PULSE_RAW_CHECK_DAYS = env_int("PULSE_RAW_CHECK_DAYS", default=7)
 # targets are on such addresses, so they are named here. Exact hostnames, and only
 # here: nothing in the API can add one.
 PULSE_ALLOWED_PRIVATE_HOSTS = env_list("PULSE_ALLOWED_PRIVATE_HOSTS", default=[])
+# The same for destinations, a list of its own: monitors' holds `api`, which no
+# alert should reach (docs/adr/0046).
+PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS = env_list(
+    "PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS", default=[]
+)
+# Every Slack destination's URL starts with this, then three parts.
+PULSE_SLACK_WEBHOOK_BASE = env_str(
+    "PULSE_SLACK_WEBHOOK_BASE", default="https://hooks.slack.com/services/"
+)
 
 
 # Celery
@@ -373,7 +389,8 @@ CELERY_TASK_TENANT_CACHE_SECONDS = 60
 PULSE_WEBHOOK_URL = env_str("PULSE_WEBHOOK_URL")
 PULSE_WEBHOOK_SECRET = env_str("PULSE_WEBHOOK_SECRET")
 PULSE_ALERT_MAX_ATTEMPTS = env_int("PULSE_ALERT_MAX_ATTEMPTS", default=5)
-# Days a deleted monitor can be restored, stored on it when it is deleted.
+# Days a deleted monitor or destination can be restored, stored on it when it is
+# deleted.
 PULSE_GRACE_DAYS = env_int("PULSE_GRACE_DAYS", default=7)
 PULSE_WEBHOOK_TIMEOUT_S = env_int("PULSE_WEBHOOK_TIMEOUT_S", default=5)
 

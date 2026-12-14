@@ -21,7 +21,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -58,6 +58,9 @@ from core.ratelimit import fixed_window
 from monitors import clients
 from monitors.models import Monitor
 from monitors.verdict import Observation
+from notifications.models import Destination, DestinationType, Scope
+from notifications.secrets import seal_credentials
+from notifications.strategies import fingerprint
 from orgs import lookup, middleware, releases, schemas, template
 from orgs import services as orgs
 from orgs.models import Membership, Organization
@@ -652,6 +655,33 @@ def create_api_key(
         **fields,
     )
     return key, secret
+
+
+def create_destination(
+    name: str = "On-call",
+    url: str = "https://hooks.example.com/T0/abc123",
+    *,
+    deleted: bool = False,
+) -> Destination:
+    """A saved webhook destination of the organization the connection is in,
+    skipping the services' checks, as create_monitor does. `deleted`: restorable,
+    for PULSE_GRACE_DAYS."""
+    destination = Destination(
+        scope=Scope.ORGANIZATION,
+        name=name,
+        type=DestinationType.WEBHOOK,
+        config={
+            "url": "https://hooks.example.com/…",
+            "url_fingerprint": fingerprint(url),
+        },
+        secret_created_at=timezone.now(),
+    )
+    seal_credentials(destination, {"url": url, "secret": "whsec_test"})
+    if deleted:
+        destination.deleted_at = timezone.now()
+        destination.purge_after = destination.deleted_at + timedelta(days=7)
+    destination.save()
+    return destination
 
 
 def client_with_key(secret: str, slug: str = "acme") -> APIClient:
