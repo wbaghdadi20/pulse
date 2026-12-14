@@ -37,7 +37,8 @@ applied migration, and never add to that list to make a new migration pass.
 2. **Name every constraint and index.** The code maps violations by name, and clones of the template keep its names
    (django-tenants 4.1+; `restore_constraint_names` is the guard that gives back any a clone did not keep).
 3. **The lock order** (ADRs 0034, 0040): the organization row (`orgs.members.lock_organization`, or
-   `lock_this_organization()` for an `Actor` that may be an API key), then invites, then memberships by ascending id,
+   `lock_this_organization()` for an `Actor` that may be an API key; `lock_organization_if_any` where the row may have
+   been dropped meanwhile, as `invites.claim` and `orgs.onboarding` do), then invites, then memberships by ascending id,
    then, in the organization's schema, the team row, then team member rows (`select_for_update(of=("self",))`). After
    the first lock, re-read the caller (`members.read_again` / `require_again`, or `members.again(actor)` then
    `policy.require` for an `Actor`): a role changed since the request's own check is caught. A new service that locks more than
