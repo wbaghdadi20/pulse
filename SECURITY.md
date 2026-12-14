@@ -39,6 +39,10 @@ credentials at all.
   the `api` container, so only a host administrator can run them; no route reaches
   them. Plain `POST /signup` still creates an organization until the next pull
   request closes it by default (_What is still open_).
+- `POST /password-reset` and `POST /password-reset/confirm`, only while mail is
+  on (404 otherwise): the first mails a link to an account's own address and
+  answers the same 202 for every email; the second sets a password with that
+  link's token (section 8).
 - Login opens a session of 30 days and returns an access token, a JWT (HS256,
   signed with `PULSE_JWT_SECRET`, valid for `PULSE_JWT_TTL_SECONDS`, 15 minutes by
   default), and a refresh token. `accounts.authentication.JWTAuthentication` reads
@@ -579,6 +583,14 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   holds only on Docker Engine 28.3.3 or later, and nothing but the proxy may join
   Pulse's networks (README, _Behind a TLS proxy_).
 - `/health`, `/ready` and `/t/<slug>/status` are not limited.
+- `/password-reset` (only while mail is on) counts the address against
+  `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` in a scope of its own, then the email, 3 an
+  hour, known or not (an HMAC of the email names the counter, as for wrong
+  passwords). Over either, the answer is still 202 and no mail goes: a different
+  answer would tell whether the email was asked about. `/password-reset/confirm`
+  has its own per-address limit of the same number, since each valid link costs a
+  password hash. With Redis down both answer 503 with `Retry-After: 5` instead of
+  the 500 the other routes give ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)).
 
 After:
 
@@ -1031,6 +1043,25 @@ leaked as little as possible and ended at once:
 - A key need not expire (`expires_in_days: null`); one chosen expires after at
   most 365 days. Ended keys are deleted 90 days after they end.
 
+**A password reset by email** ends every session of the account in the
+transaction that sets the new password, so every access token fails at its next
+request and every refresh token at its claim. A login that checked the old
+password just before reads the stored hash again under the person's lock and
+answers 401 instead of opening a session. The link's token is made by the mail
+task, never queued, stored as its sha256 and sent in the fragment of a link on
+`PULSE_PUBLIC_URL` (`https://` outside development, `pulse.E031`), which browsers
+never send to a server. It works once, for 30 minutes by default
+(`PULSE_PASSWORD_RESET_LINK_MINUTES`, 5 to 120); only the newest link of an
+account works. The request makes the same indexed read and queues one message for
+every address, so its answer, headers and time are the same for each; the message
+carries the account's id (or nothing), never the email, which a worker would log on
+receiving it. A link's expiry is on the database's clock. A login re-hashing a
+password made with older settings writes only over the hash it checked, so a reset
+committing meanwhile keeps its password. It does not revoke API keys the person made, nor a live
+recovery proof, which works only with the new password ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md);
+`tests/accounts/test_password_reset.py`, `test_password_reset_request.py`,
+`test_password_reset_race.py`).
+
 **The test.** `tests/accounts/test_refresh.py` and `test_refresh_race.py`: a reuse
 after one and several rotations ends the session and writes one `refresh_reused`;
 two refreshes with one token on two real connections give one 200 and one 401;
@@ -1215,20 +1246,20 @@ Undo before step 4: the old value in `.env`, then `make up`.
 
 ### Rotating DJANGO_SECRET_KEY
 
-`DJANGO_SECRET_KEY` keys one thing: the HMAC that names an email's
-wrong-password count in Redis (section 4). Nothing handed out or stored is signed
+`DJANGO_SECRET_KEY` keys one thing: the HMACs that name an email's
+wrong-password count and its password-reset count in Redis (section 4). Nothing handed out or stored is signed
 with it: no sessions, messages or admin are installed, access tokens use
 `PULSE_JWT_SECRET`, refresh tokens and invite tokens are stored as hashes, alerts
 use `PULSE_WEBHOOK_SECRET`. So rotating it logs no one out and breaks no token,
-refresh token, invite or alert; the per-email counts start again, and each lives a
-minute. `tests/accounts/test_secret_key_rotation.py` holds both, and fails the day
+refresh token, invite, reset link or alert; the per-email counts start again, the
+wrong-password ones live a minute and the reset ones an hour. `tests/accounts/test_secret_key_rotation.py` holds both, and fails the day
 something new uses the key (then this section changes, with
 `SECRET_KEY_FALLBACKS`).
 
 | Key in `.env` | Protects | Changing it | Steps |
 | --- | --- | --- | --- |
 | `PULSE_JWT_SECRET` | access tokens' signature | every access token fails; refresh tokens keep working | section 8, _After a leaked `PULSE_JWT_SECRET`_ |
-| `DJANGO_SECRET_KEY` | the per-email wrong-password count's Redis key | the counts start again; nothing else | below |
+| `DJANGO_SECRET_KEY` | the Redis keys of the per-email wrong-password and password-reset counts | the counts start again; nothing else | below |
 | `PULSE_WEBHOOK_SECRET` | alerts' `X-Pulse-Signature` | one secret, no overlap: the receiver at `PULSE_WEBHOOK_URL` rejects alerts signed with the new value until it has it, so change both together. In development the catcher (profile `demo`) gets the same `.env` value through compose, so `make up` changes both sides | change it in `.env`, then `make up` |
 
 When: after `.env` or the host leaks (then rotate all three, the JWT secret
@@ -1336,7 +1367,7 @@ A restore must not hand an organization's data or access to someone else
 | ----- | ------ |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
-| Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). There is no self-service recovery and no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
+| Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). A password reset by email does not help: the new password meets the same count. There is no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
 | Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Issuing and ending a proof also write an operator event, with the same two names and the proof's id, which outlives the row ([ADR 0044](docs/adr/0044-audit-log.md)) |
 | Any valid token can read its owner's activity | someone holding a stolen session, refreshed or not, sees the addresses the owner logged in from until that session ends |
 | Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause on a known email, up to 10 a minute (14,400 a day), and `reauth_failed`, up to 10 a minute per session a thief holds, pile up in the owner's activity until the daily deletion takes them at 90 days |
@@ -1395,6 +1426,12 @@ A restore must not hand an organization's data or access to someone else
 | One organization can fill the installation's mail minute | its 100 messages an hour are above the installation's 60 a minute, so a burst from one organization holds back every organization's mail for up to a minute; nothing sends mail yet, and email destinations (ticket 33) decide how the minute is shared ([ADR 0045](docs/adr/0045-outgoing-email.md)) |
 | Mailpit's page has no login | whoever reaches 127.0.0.1:8025 on a development machine reads its mail; it is in the `demo` profile only, so a production host never runs it, and `mailpit` as the relay outside development is a warning at start (`pulse.W001`) |
 | A relay's refusal may echo the address | Pulse replaces the recipient's full address and the password in what it logs, and the login where it stands alone as a word, not a part of any of them the relay rewrote |
+| A password reset by email leaves API keys and a live recovery proof | keys the person made keep working (they belong to the organization); the proof works only with the new password ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)) |
+| A whole-database restore brings back passwords a reset replaced | a stolen password the owner reset works again; [docs/RESTORE.md](docs/RESTORE.md) A7 says to have those people reset again |
+| Anyone can spend an email's reset requests | each mails the account a link (at most `PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR` an hour, 3 by default), and the owner's own request later that hour mails nothing; their newest link still arrives |
+| Reset mail shares the installation's mail minute with alerts | only accounts get mail, 3 an hour each by default: requests for 20 accounts from 12 client addresses fill the default 60 a minute, and alerts wait for the next minute ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)) |
+| Whoever reads the account's mailbox can reset its password | for 30 minutes after each request, as with any mailed link; the notice mail tells the owner, and every session ends so they notice too |
+| Reset requests are counted in fixed windows | up to twice `PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR` (6 by default) for an email across an hour's edge, and twice the address limit across a minute's |
 | GitHub enforces no check on `main` | a pull request with a red or unfinished `ci`, or with no review, can be merged; only the rule in [AGENTS.md](AGENTS.md), _Git and pull requests_, stops it. Branch protection needs a paid plan or a public repository ([ADR 0020](docs/adr/0020-ci-and-releases.md), amended 2026-12-07) |
 
 ## Account lockout

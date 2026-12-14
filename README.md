@@ -425,7 +425,8 @@ request ids. This section is only how to make a first call.
 monitor, reads the status page and logs out.
 
 **Authentication.** `/health`, `/ready`, `/signup`, `/login`, `/token/refresh`,
-the status API and the docs need no token. Everything else needs
+`/password-reset`, `/password-reset/confirm`, the status API and the docs need no
+token. Everything else needs
 `Authorization: Bearer <token>`, with the `access_token` that `POST /login`
 answers, valid for 15 minutes; without it, or with an expired one, or one whose
 session has ended, the answer is 401. A script uses an API key in its place,
@@ -479,7 +480,8 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   `refresh_reused` (a refresh token sent twice, which ended its session),
   `reauth` and `reauth_failed` (a wrong password on `/reauth`, from one of your
   sessions), `recovery_issued` (the operator issued a recovery proof for your
-  email) and `recovery_login` (a login with it, right after its `login`), each with
+  email), `recovery_login` (a login with it, right after its `login`) and
+  `password_reset` (a new password set with a mailed link), each with
   the address and the request id, whichever organization
   you were in. An email without an account records nothing. Events are kept 90
   days. Any token of yours can read it, so someone holding a stolen session sees
@@ -501,6 +503,19 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
 - **After a leaked `PULSE_JWT_SECRET`, or a suspected theft of tokens**: the steps
   are in [SECURITY.md](SECURITY.md), _8. Using a stolen token_ (`make end-sessions`).
 
+**Resetting a forgotten password** (only while Pulse sends mail, _Sending mail_;
+otherwise both routes answer 404 and the operator's recovery proof is the way back,
+_Letting someone in during a password flood_). `POST /password-reset` with
+`{"email": ...}` answers 202 `{"detail": "If an account exists, a mail was sent."}`
+whatever the email, and mails a link to the account's address, if it has one that
+can log in: `<PULSE_PUBLIC_URL>/password-reset#token=<token>`. There is no web page
+behind it yet: send the part after `token=` with the new password to
+`POST /password-reset/confirm` (`{"token": ..., "password": ...}`), which answers
+204. The link works once, for 30 minutes (`PULSE_PASSWORD_RESET_LINK_MINUTES`), and only the newest one works; the
+password follows the rules of sign-up. Every session of the account then ends, on
+every device, and a mail says the password changed. At most 3 requests an hour for
+one email (`PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR`); over that the answer is still 202 and no mail goes
+([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)).
 **A minimal request**, with `$TOKEN` from _Quick start_ and the organization
 `my-team`:
 
@@ -2214,6 +2229,15 @@ docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delet
 
 Run twice, the second deletes nothing.
 
+A password-reset link that was never used is deleted a day after it expired (a
+used one is deleted when used), at 03:25 UTC
+(`accounts.tasks.delete_expired_password_resets`), in `public`, with the line
+`deleted 2 expired password resets`. To run it now:
+
+```bash
+docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_expired_password_resets
+```
+
 ### Ended API keys
 
 An API key revoked or expired more than 90 days ago is deleted. Beat queues the
@@ -2751,6 +2775,8 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_EMAIL_FROM`     | The sender of every message: `alerts@example.com` or `Pulse <alerts@example.com>`, on a domain whose SPF, DKIM and DMARC name the relay. Required when `PULSE_EMAIL_HOST` is set. Quote it in `.env` when it has a space. |
 | `PULSE_EMAIL_MAX_PER_MINUTE` | Messages a minute from the whole installation, every organization together; set it to the relay's own limit. 1–10,000, default `60`. Each organization also has `emails_per_hour`, 100 (`orgs/limits.py`). Over either, a message is held back and its caller told how long to wait. |
 | `PULSE_PUBLIC_URL`     | Where people open Pulse, such as `https://pulse.example.com`: the links Pulse mails (a password reset, an invite) start with it, the token after a `#`. Scheme and host, an optional port, nothing after. Required when `PULSE_EMAIL_HOST` is set, and `https://` unless `DJANGO_DEBUG` is true (`pulse.E031`). `http://localhost:8100` in development. |
+| `PULSE_PASSWORD_RESET_LINK_MINUTES` | Minutes a mailed password reset link works. 5–120, default `30` (`pulse.E032`). |
+| `PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR` | Password reset requests an hour for one email, whether or not it has an account; over it the answer is still 202 and no mail goes. 1–20, default `3` (`pulse.E032`). |
 | `COMPOSE_PROFILES`     | Read by Docker Compose, not Pulse. `demo` (in `.env.example`) also starts `catcher`, `flaky` and `mailpit`. Never on a production host. |
 
 A production host starts from `.env.production.example` instead
