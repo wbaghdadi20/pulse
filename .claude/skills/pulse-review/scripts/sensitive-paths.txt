@@ -20,6 +20,12 @@ orgs/policy.py
 orgs/permissions.py
 orgs/members.py
 orgs/invites.py
+# The operator creates organizations, issues owner invitations, drops schemas
+orgs/onboarding.py
+orgs/management/commands/_onboarding.py
+orgs/management/commands/create_organization.py
+orgs/management/commands/resend_owner_invite.py
+orgs/management/commands/drop_unclaimed_organization.py
 # Not the services that call orgs.policy: the guard tests listed below hold the checks they make
 
 # Authentication, sessions, tokens, wrong-password limits
@@ -110,6 +116,10 @@ tests/core/test_rate_limit.py
 tests/core/test_error_answers.py
 tests/orgs/test_alerts_per_organization.py
 tests/orgs/test_invites.py
+tests/orgs/test_invite_rows.py
+tests/orgs/test_onboarding.py
+tests/orgs/test_onboarding_race.py
+tests/orgs/test_onboarding_commands.py
 tests/orgs/test_joining.py
 tests/orgs/test_backup_shared_tables.py
 tests/orgs/test_backup_clone_lock.py
