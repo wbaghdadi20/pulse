@@ -60,7 +60,9 @@ inputs `image` and `backup_image`, full `name@sha256:` references), and `promote
 (`docker buildx imagetools create` per image, the tags from the same `metadata-action` semver rule as before, so a
 pre-release never moves `latest`; each tag read back and compared with the tested digest; the digests written to
 the run's summary). Only `build` and `promote` hold `packages: write`; `ci`, which runs the tests and third-party
-scanners, reads only. `concurrency: release` with no cancelling: two tags promote one after the other.
+scanners, reads only. `concurrency: release` with no cancelling: two tags promote one after the other. The called
+`ci.yml` takes its group from the caller's `github.ref`, so a release's run gets the suffix `-candidates`: a rehearsal
+dispatched on `main` would otherwise wait in `main`'s CI group, where a newer waiting run cancels the older one.
 
 In `ci.yml`, each job that built an image (`ci`, `backup`, `compat`, `compose`) pulls the input instead when it is
 set, by digest only (a tag fails the step), and tags it under the local name it used before. Every later step,
