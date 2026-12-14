@@ -20,6 +20,7 @@ from core.mail import (
     MailUnavailable,
     link,
     mail_on,
+    one_line,
     retry_delay,
     send,
 )
@@ -135,13 +136,15 @@ def _record(invite_id: int, round: int, status: InviteMailStatus) -> None:
 
 def _body(minted: Minted) -> str:
     url = settings.PULSE_PUBLIC_URL.rstrip("/")
+    # A name set at sign-up may hold line breaks: one line, so it adds none.
+    name = " ".join(one_line(minted.organization.name).split())
     who = minted.inviter or (
         "Whoever runs Pulse"
         if minted.role == Membership.Role.OWNER
         else "An owner or admin"
     )
     return (
-        f"{who} invited you to {minted.organization.name} on Pulse, as "
+        f"{who} invited you to {name} on Pulse, as "
         f"{minted.role}.\n\n"
         f"Accept: {link('/invites/accept', minted.token)}\n\n"
         "It works once, for this address only, until "
