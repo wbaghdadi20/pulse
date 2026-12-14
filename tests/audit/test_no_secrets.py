@@ -134,10 +134,10 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
         )
     )
     with Organization.objects.get(slug=SLUG):
-        for round in (1, 2):
-            invite_mail.attempt(ivans["id"], round)
+        for mail_round in (1, 2):
+            invite_mail.attempt(ivans["id"], mail_round)
             run.seen.add(django_mail.outbox[-1].body.split("#token=")[1].split()[0])
-            if round == 1:
+            if mail_round == 1:
                 ok(owner.post(f"/invites/{ivans['id']}/resend/"))
     settings.PULSE_EMAIL_HOST = ""
 

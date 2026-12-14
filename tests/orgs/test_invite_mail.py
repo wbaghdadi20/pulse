@@ -32,9 +32,9 @@ def made(by: Membership, email: str = "dan@example.com", role=MEMBER) -> Invite:
     return invites.create_invite(by, email, role, recent_password=True).invite
 
 
-def mailed(invite: Invite, round: int = 1) -> str:
+def mailed(invite: Invite, mail_round: int = 1) -> str:
     """One attempt at the invite's mail; the token in its link."""
-    assert invite_mail.attempt(invite.pk, round) is None
+    assert invite_mail.attempt(invite.pk, mail_round) is None
     message = django_mail.outbox[-1]
     found = LINK.search(str(message.body))
     assert found, message.body
@@ -357,9 +357,9 @@ def test_the_task_retries_through_celery_to_the_end_and_ends_not_sent(
     tried: list[int] = []
     attempt = invite_mail.attempt
 
-    def counted(invite_id: int, round: int, tries: int = 0) -> float | None:
+    def counted(invite_id: int, mail_round: int, tries: int = 0) -> float | None:
         tried.append(tries)
-        return attempt(invite_id, round, tries)
+        return attempt(invite_id, mail_round, tries)
 
     monkeypatch.setattr(invite_mail, "attempt", counted)
     caplog.set_level(logging.INFO)
@@ -371,6 +371,25 @@ def test_the_task_retries_through_celery_to_the_end_and_ends_not_sent(
     assert state(invite) == ("not_sent", 1, None)
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert [r.getMessage() for r in errors] == ["invite mail not sent"]
+
+
+def test_a_resend_while_the_first_mail_is_being_sent_keeps_the_new_round(
+    alice, mail_on, monkeypatch
+):
+    """Round 1's outcome is written only where the round is still 1: a resend that
+    lands while its mail is with the relay keeps round 2 queued, with no hash."""
+    invite = made(alice)
+    deliver = mail.deliver
+
+    def resent_meanwhile(message: Any, **kwargs: Any) -> Any:
+        invites.resend_invite(alice, invite.pk, recent_password=True)
+        return deliver(message, **kwargs)
+
+    monkeypatch.setattr(mail, "deliver", resent_meanwhile)
+
+    assert invite_mail.attempt(invite.pk, 1) is None
+
+    assert state(invite) == ("queued", 2, None)
 
 
 def test_an_organization_name_with_line_breaks_is_one_line_in_the_mail(

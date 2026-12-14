@@ -158,13 +158,13 @@ def queue_mail(invite: Invite) -> int:
         mail_status=InviteMailStatus.QUEUED,
     )
     invite.refresh_from_db(fields=["token_hash", "mail_round", "mail_status"])
-    round = invite.mail_round
+    mail_round = invite.mail_round
     # Not at the top: orgs.tasks imports invite_mail, which imports this module.
     from .tasks import send_invite_mail
 
     with in_schema(invite.organization.schema_name):
-        on_commit(lambda: send_invite_mail.delay(invite.pk, round))
-    return round
+        on_commit(lambda: send_invite_mail.delay(invite.pk, mail_round))
+    return mail_round
 
 
 HOUR_S = 3600

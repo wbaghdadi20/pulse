@@ -31,7 +31,6 @@ from .invites import new_token, token_hash
 from .models import Invite, InviteMailStatus, Membership, Organization
 from .tenancy import current_schema
 
-# About 30 minutes in all: nobody is waiting on the mail as on a reset link.
 INVITE_MAIL_DELAYS_S: Sequence[float] = (30, 60, 120, 240, 480, 900)
 
 log = logging.getLogger(__name__)
@@ -47,13 +46,13 @@ class Minted:
     token: str = field(repr=False)
 
 
-def attempt(invite_id: int, round: int, attempt: int = 0) -> float | None:
-    """One attempt at the invite's mail for `round`. Seconds until the next attempt,
+def attempt(invite_id: int, mail_round: int, tries: int = 0) -> float | None:
+    """One attempt at the invite's mail for round `mail_round`. Seconds until the next attempt,
     or None when there is none to make."""
-    minted = _mint(invite_id, round)
+    minted = _mint(invite_id, mail_round)
     if minted is None:
         return None
-    lines = {"invite_id": invite_id, "round": round}
+    lines = {"invite_id": invite_id, "mail_round": mail_round}
     try:
         send(
             minted.email,
@@ -64,32 +63,32 @@ def attempt(invite_id: int, round: int, attempt: int = 0) -> float | None:
             timeout=MAIL_TIMEOUT_S,
         )
     except MailOff:
-        _record(invite_id, round, InviteMailStatus.NOT_SENT)
+        _record(invite_id, mail_round, InviteMailStatus.NOT_SENT)
         log.info("invite mail not sent: mail is off", extra=lines)
         return None
     except MailRefused as exc:
         if exc.permanent:
-            _record(invite_id, round, InviteMailStatus.REFUSED)
+            _record(invite_id, mail_round, InviteMailStatus.REFUSED)
             log.warning("invite mail refused", extra=lines)
             return None
-        wait = retry_delay(attempt, INVITE_MAIL_DELAYS_S)
+        wait = retry_delay(tries, INVITE_MAIL_DELAYS_S)
     except MailRateLimited as exc:
-        wait = retry_delay(attempt, INVITE_MAIL_DELAYS_S, exc.retry_after)
+        wait = retry_delay(tries, INVITE_MAIL_DELAYS_S, exc.retry_after)
     except MailUnavailable, SoftTimeLimitExceeded:
-        wait = retry_delay(attempt, INVITE_MAIL_DELAYS_S)
+        wait = retry_delay(tries, INVITE_MAIL_DELAYS_S)
     else:
-        _record(invite_id, round, InviteMailStatus.SENT)
+        _record(invite_id, mail_round, InviteMailStatus.SENT)
         log.info("invite mailed", extra=lines)
         return None
     if wait is None:
-        _record(invite_id, round, InviteMailStatus.NOT_SENT)
+        _record(invite_id, mail_round, InviteMailStatus.NOT_SENT)
         log.error("invite mail not sent", extra=lines)
     return wait
 
 
-def _mint(invite_id: int, round: int) -> Minted | None:
+def _mint(invite_id: int, mail_round: int) -> Minted | None:
     """A new token for a pending invite of this schema's organization whose round is
-    still `round`, its hash stored; None, and nothing written, otherwise. Mail off
+    still `mail_round`, its hash stored; None, and nothing written, otherwise. Mail off
     now: the invite is marked not_sent."""
     now = timezone.now()
     with transaction.atomic():
@@ -105,13 +104,13 @@ def _mint(invite_id: int, round: int) -> Minted | None:
             Invite.objects.pending(now)
             .select_for_update(of=("self",))
             .select_related("created_by")
-            .filter(pk=invite_id, organization=org, mail_round=round)
+            .filter(pk=invite_id, organization=org, mail_round=mail_round)
             .first()
         )
         if invite is None or org.schema_name != current_schema():
             log.info(
                 "invite mail not sent: the invite changed",
-                extra={"invite_id": invite_id, "round": round},
+                extra={"invite_id": invite_id, "mail_round": mail_round},
             )
             return None
         if not mail_on():
@@ -125,13 +124,13 @@ def _mint(invite_id: int, round: int) -> Minted | None:
     return Minted(org, invite.email, invite.role, inviter, invite.expires_at, token)
 
 
-def _record(invite_id: int, round: int, status: InviteMailStatus) -> None:
+def _record(invite_id: int, mail_round: int, status: InviteMailStatus) -> None:
     """The round's outcome; when no mail went, no token of it works. A newer round
     is left as it is."""
     changes: dict[str, object] = {"mail_status": status}
     if status != InviteMailStatus.SENT:
         changes["token_hash"] = None
-    Invite.objects.filter(pk=invite_id, mail_round=round).update(**changes)
+    Invite.objects.filter(pk=invite_id, mail_round=mail_round).update(**changes)
 
 
 def _body(minted: Minted) -> str:
