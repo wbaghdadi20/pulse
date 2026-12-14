@@ -6,6 +6,7 @@ is recorded by `published` instead of sent; the check lock is real, on the test
 Redis database (see `redis_db`).
 """
 
+import logging
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -15,7 +16,7 @@ from django.utils import timezone
 
 from config.celery import app
 from monitors import tasks
-from monitors.models import MAX_TIMEOUT_S, Check, Monitor
+from monitors.models import MAX_TIMEOUT_S, NEVER_DUE, Check, Incident, Monitor
 from orgs.tenancy import in_schema
 from tests.conftest import Published, create_monitor, schema_of
 
@@ -93,6 +94,48 @@ def test_run_check_for_a_deleted_monitor_does_nothing(fake_check):
     tasks.run_check(999_999)  # the row is gone, the message is stale: not an error
 
     assert not Check.objects.exists()
+
+
+def soft_delete(monitor: Monitor) -> None:
+    """As the deletion leaves it, without its service."""
+    now = timezone.now()
+    Monitor.objects.filter(pk=monitor.pk).update(
+        deleted_at=now, purge_after=now + timedelta(days=7), next_check_at=NEVER_DUE
+    )
+
+
+def test_run_check_of_a_soft_deleted_monitor_logs_and_saves_nothing(
+    monitor, fake_check, caplog
+):
+    soft_delete(monitor)
+    caplog.set_level(logging.INFO, logger="monitors.tasks")
+
+    tasks.run_check(monitor.pk)
+
+    assert not Check.objects.exists()
+    assert fake_check.calls == []
+    assert f"monitor {monitor.pk} was deleted before its check ran" in caplog.text
+
+
+def test_a_check_in_flight_when_its_monitor_is_deleted_saves_and_opens_nothing(
+    monitor, fake_check, caplog, monkeypatch
+):
+    caplog.set_level(logging.INFO, logger="monitors.tasks")
+    fake_check(ok=False)
+    for _ in range(settings.PULSE_FAIL_THRESHOLD - 1):
+        tasks.run_check(monitor.pk)
+
+    def deleted_while_probing(monitor: Monitor, client: Any = None) -> Any:
+        soft_delete(monitor)
+        return fake_check.probe(monitor, client)
+
+    monkeypatch.setattr("monitors.services.probe", deleted_while_probing)
+
+    tasks.run_check(monitor.pk)
+
+    assert Check.objects.count() == settings.PULSE_FAIL_THRESHOLD - 1
+    assert not Incident.objects.exists()
+    assert f"monitor {monitor.pk} was deleted before its check ran" in caplog.text
 
 
 def test_run_check_skips_a_monitor_another_worker_is_checking(

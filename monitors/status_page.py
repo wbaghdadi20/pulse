@@ -83,10 +83,12 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
     read, let alone shown."""
     now = now or timezone.now()
 
-    stats = uptime.totals(Q(monitor__is_public=True), WINDOW_DAYS, now)
+    # Joins through monitor__ are not filtered by its manager: said here.
+    public = Q(monitor__is_public=True, monitor__deleted_at__isnull=True)
+    stats = uptime.totals(public, WINDOW_DAYS, now)
     open_kinds: defaultdict[int, set[str]] = defaultdict(set)
     for monitor_id, kind in Incident.objects.filter(
-        monitor__is_public=True, resolved_at__isnull=True
+        public, resolved_at__isnull=True
     ).values_list("monitor_id", "kind"):
         open_kinds[monitor_id].add(kind)
     incidents: defaultdict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -151,7 +153,9 @@ def _recent_incidents() -> QuerySet[Incident]:
     )
     return (
         Incident.objects.filter(
-            monitor__is_public=True, opened_at__gte=F("monitor__public_since")
+            monitor__is_public=True,
+            monitor__deleted_at__isnull=True,
+            opened_at__gte=F("monitor__public_since"),
         )
         .annotate(position=newest_first)
         .filter(position__lte=RECENT_INCIDENTS)

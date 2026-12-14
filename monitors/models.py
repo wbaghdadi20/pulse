@@ -1,10 +1,10 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import F, Func, Q
+from django.db.models import F, Func, Manager, Q
 from django.db.models.lookups import Exact
 from django.utils import timezone
 
@@ -19,6 +19,9 @@ MAX_DEGRADED_LATENCY_MS = MAX_TIMEOUT_S * 1000 - 1
 TEAM_FOREIGN_KEY = "monitors_team_id_ae0fe8c0_fk_teams_id"
 EXPECTABLE_CODES = range(200, 600)
 MAX_EXPECTED_CODES = 20
+# The next check of a deleted monitor: never due, so no release claims it, the
+# previous one included (docs/adr/0048).
+NEVER_DUE = datetime(9999, 12, 31, tzinfo=UTC)
 
 
 class StatusClass(models.TextChoices):
@@ -40,6 +43,11 @@ def _one_dimension(field: str) -> Q:
     API cannot read."""
     ndims = Func(F(field), function="array_ndims", output_field=models.IntegerField())
     return Q(Exact(ndims, 1))
+
+
+class LiveMonitors(models.Manager["Monitor"]):
+    def get_queryset(self) -> models.QuerySet[Monitor]:
+        return super().get_queryset().filter(deleted_at__isnull=True)
 
 
 class Monitor(models.Model):
@@ -110,13 +118,31 @@ class Monitor(models.Model):
     # When the current window, or the last one, began: set by the write that opens
     # it, kept by those that move its end.
     maintenance_started_at = models.DateTimeField(null=True, blank=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    purge_after = models.DateTimeField(null=True, blank=True)
+
+    # The first manager is the default one, and the reverse managers (team.monitors)
+    # leave deleted monitors out too. Not the base manager: an incident still
+    # reaches its deleted monitor (docs/adr/0048).
+    objects = LiveMonitors()
+    all_objects: Manager[Monitor] = Manager()
 
     class Meta:
         db_table = "monitors"
         constraints = [
             # Named, so the service can tell this violation apart from others.
-            # Unique in the schema, so in the organization, whatever its team.
-            models.UniqueConstraint(fields=["name"], name="uq_monitor_name"),
+            # Unique in the schema, so in the organization, whatever its team;
+            # among live monitors only: a deleted one's name is free.
+            models.UniqueConstraint(
+                fields=["name"],
+                condition=Q(deleted_at__isnull=True),
+                name="uq_monitor_name",
+            ),
+            models.CheckConstraint(
+                condition=Q(deleted_at__isnull=True, purge_after__isnull=True)
+                | Q(deleted_at__isnull=False, purge_after__isnull=False),
+                name="ck_monitor_deleted",
+            ),
             # Here and not in the serializer: of two PATCHes at once, each can send
             # one field.
             models.CheckConstraint(
@@ -374,11 +400,13 @@ class Alert(models.Model):
     class Kind(models.TextChoices):
         OPENED = "opened"
         RESOLVED = "resolved"
+        CLOSED = "closed"  # its monitor was deleted while it was open
 
     class Status(models.TextChoices):
         PENDING = "pending"
         SENT = "sent"
         FAILED = "failed"
+        SKIPPED = "skipped"  # its monitor was deleted before any attempt
 
     incident = models.ForeignKey(
         Incident, on_delete=models.CASCADE, related_name="alerts"

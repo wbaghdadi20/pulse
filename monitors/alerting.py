@@ -7,6 +7,7 @@ Retrying is the task's job, so the policy lives next to the thing that applies i
 import hashlib
 import hmac
 import json
+import logging
 import random
 from typing import Any
 
@@ -17,11 +18,13 @@ from django.utils import timezone
 
 from core.db import violated_constraint
 from orgs import tenancy
+from orgs.policy import Actor
 
 from . import clients
-from .models import Alert, Incident
+from .models import Alert, Incident, IncidentClosedReason, Monitor
 
 SIGNATURE_HEADER = "X-Pulse-Signature"
+log = logging.getLogger(__name__)
 _rng = random.Random()
 
 
@@ -43,10 +46,46 @@ def queue_alert(incident: Incident, kind: str) -> Alert | None:
     return alert
 
 
-def deliver(alert: Alert) -> None:
-    """POST the alert once. Raises httpx.HTTPError if the receiver is down or answers non-2xx."""
+def close_alerts_of_deleted(
+    monitor: Monitor, closed: list[Incident], actor: Actor
+) -> list[Alert]:
+    """Skips untried "opened" alerts; queues a "closed" per incident whose "opened"
+    was tried (docs/adr/0048)."""
+    opened = list(
+        Alert.objects.select_for_update(of=("self",))
+        .filter(incident__monitor=monitor, kind=Alert.Kind.OPENED)
+        .order_by("pk")
+    )
+    skipped = [a.pk for a in opened if a.status == Alert.Status.PENDING]
+    if skipped:
+        Alert.objects.filter(pk__in=skipped).update(status=Alert.Status.SKIPPED)
+        tenancy.on_commit(
+            lambda: log.info(
+                "alerts %s skipped: monitor_deleted",
+                skipped,
+                extra={"monitor_id": monitor.pk},
+            )
+        )
+    tried = {a.incident_id for a in opened if a.attempts >= 1}
+    return [
+        alert
+        for incident in closed
+        if incident.pk in tried
+        and (alert := queue_alert(incident, Alert.Kind.CLOSED)) is not None
+    ]
+
+
+def deliver(alert: Alert) -> bool:
+    """POST the alert once, unless it is no longer pending: False then. Raises
+    httpx.HTTPError if the receiver is down or answers non-2xx."""
     # Count the attempt before trying, so a crash mid-request still counts as one.
-    Alert.objects.filter(pk=alert.pk).update(attempts=F("attempts") + 1)
+    # Only while pending: one skipped meanwhile is never sent, and one counted
+    # before a deletion is closed by it.
+    counted = Alert.objects.filter(pk=alert.pk, status=Alert.Status.PENDING).update(
+        attempts=F("attempts") + 1
+    )
+    if not counted:
+        return False
     alert.refresh_from_db(fields=["attempts"])
 
     body = json.dumps(
@@ -61,6 +100,7 @@ def deliver(alert: Alert) -> None:
     Alert.objects.filter(pk=alert.pk).update(
         status=Alert.Status.SENT, sent_at=timezone.now()
     )
+    return True
 
 
 def retry_delay(attempt: int, rng: random.Random = _rng) -> float:
@@ -75,7 +115,9 @@ def retry_delay(attempt: int, rng: random.Random = _rng) -> float:
 
 
 def mark_failed(alert: Alert) -> None:
-    Alert.objects.filter(pk=alert.pk).update(status=Alert.Status.FAILED)
+    Alert.objects.filter(pk=alert.pk, status=Alert.Status.PENDING).update(
+        status=Alert.Status.FAILED
+    )
 
 
 def payload_for(alert: Alert) -> dict[str, Any]:
@@ -86,7 +128,7 @@ def payload_for(alert: Alert) -> dict[str, Any]:
     resolved_at = incident.resolved_at
     downtime = (
         None
-        if resolved_at is None
+        if resolved_at is None or incident.ending != IncidentClosedReason.RECOVERED
         else int((resolved_at - incident.opened_at).total_seconds())
     )
     return {

@@ -8,9 +8,11 @@ from datetime import timedelta
 
 import pytest
 from django.db.models.functions import Now
+from django.utils import timezone
 
 from accounts.models import User
 from apikeys.models import ApiKey
+from audit.models import AuditEvent
 from monitors.models import Monitor
 from orgs import services as orgs
 from orgs.errors import RoleNotAllowed
@@ -299,6 +301,46 @@ def test_once_its_monitors_are_moved_out_it_is_deleted(erp, admin):
     assert Monitor.objects.get(pk=monitor.pk).team is None
 
 
+def deleted_in(team, name: str) -> Monitor:
+    monitor = create_monitor(name=name, team=team)
+    now = timezone.now()
+    Monitor.objects.filter(pk=monitor.pk).update(
+        deleted_at=now, purge_after=now + timedelta(days=7)
+    )
+    return monitor
+
+
+def test_a_team_whose_monitors_are_all_deleted_is_deleted_and_they_move_out(erp, admin):
+    first, second = deleted_in(erp, "erp-login"), deleted_in(erp, "erp-api")
+
+    response = admin.delete(f"/teams/{erp.pk}/")
+
+    assert response.status_code == 204
+    assert not Team.objects.filter(pk=erp.pk).exists()
+    kept = Monitor.all_objects.filter(pk__in=[first.pk, second.pk])
+    assert [(m.team_id, m.deleted_at is not None) for m in kept] == [(None, True)] * 2
+    moves = AuditEvent.objects.filter(action="monitor.moved").order_by("target_id")
+    assert [(e.target_id, e.changes) for e in moves] == [
+        (m.pk, {"team_id": {"before": erp.pk, "after": None}})
+        for m in sorted([first, second], key=lambda m: m.pk)
+    ]
+
+
+def test_a_team_with_live_and_deleted_monitors_is_a_409_counting_the_live(erp, admin):
+    deleted = deleted_in(erp, "erp-old")
+    create_monitor(name="erp-login", team=erp)
+
+    response = admin.delete(f"/teams/{erp.pk}/")
+
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "This team has 1 monitor. Move it to another team or to organization "
+        "level first.",
+    )
+    assert Monitor.all_objects.get(pk=deleted.pk).team_id == erp.pk
+    assert not AuditEvent.objects.filter(action="monitor.moved").exists()
+
+
 def test_only_the_owner_and_admins_delete_teams(erp, reader):
     for client in (as_("erin@example.com"), as_("dan@example.com"), reader):
         response = client.delete(f"/teams/{erp.pk}/")
@@ -441,14 +483,15 @@ def test_deleting_takes_the_same_queries_however_many_people(
     """SET search_path, the token's user with their membership, the team, a
     savepoint, SET CONSTRAINTS for monitors and for API keys, the organization's row
     locked, the caller's membership again, the team's row locked, its usable keys
-    counted, its ended keys deleted, the audit entry (the admin's team roles and
-    account, its INSERT), the DELETE in a savepoint of its own (Postgres deletes the
-    team's people with it), and the two releases."""
+    counted, its ended keys deleted, its deleted monitors locked (none to move), the
+    audit entry (the admin's team roles and account, its INSERT), the DELETE in a
+    savepoint of its own (Postgres deletes the team's people with it), and the two
+    releases."""
     erp = create_team(
         "ERP", {person(f"p{n}@example.com"): TeamRole.MEMBER for n in range(people)}
     )
 
-    with django_assert_num_queries(18):
+    with django_assert_num_queries(19):
         assert admin.delete(f"/teams/{erp.pk}/").status_code == 204
 
     assert not TeamMember.objects.exists()

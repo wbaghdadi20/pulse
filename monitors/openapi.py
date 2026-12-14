@@ -449,7 +449,11 @@ monitors_destroy = extend_schema(
     operation_id="monitors_destroy",
     summary="Delete a monitor",
     description=(
-        "The monitor, its checks, incidents and alerts. It cannot be undone. "
+        "Hidden from every answer and no longer checked from the commit on; kept "
+        "with its checks, incidents and alerts for `PULSE_GRACE_DAYS` days. Its "
+        "name is free at once. An incident open "
+        "now ends with `closed_reason: monitor_deleted`, and a receiver told it "
+        "opened gets `incident.closed`. A second call answers 404. "
         f"Who may: {LEAD_OR_ABOVE}"
     ),
     tags=["monitors"],

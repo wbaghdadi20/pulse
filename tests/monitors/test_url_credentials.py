@@ -219,7 +219,7 @@ def test_once_they_are_changed_every_schema_is_migrated(behind):
         call_command("migrate_all", "--no-input", verbosity=0)
 
     with globex:
-        Monitor.objects.filter(pk=refused).update(url="https://erp.example.com/")
+        Monitor.all_objects.filter(pk=refused).update(url="https://erp.example.com/")
     call_command("migrate_all", "--no-input", verbosity=0)
 
     (newest,) = MigrationLoader(None, ignore_no_migrations=True).graph.leaf_nodes(

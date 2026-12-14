@@ -63,6 +63,7 @@ def test_a_team_lead_key_deletes_its_teams_monitor(erp):
 
     assert key("lead", erp).delete(f"/monitors/{monitor.pk}/").status_code == 204
     assert not Monitor.objects.filter(pk=monitor.pk).exists()
+    assert Monitor.all_objects.get(pk=monitor.pk).deleted_at is not None
 
 
 def test_an_organization_member_key_reads_everything_and_changes_nothing(erp):

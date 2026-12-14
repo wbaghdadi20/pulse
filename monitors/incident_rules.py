@@ -15,7 +15,7 @@ from django.utils import timezone
 from core.db import violated_constraint
 
 from . import alerting, incidents, status_page, thresholds, verdict
-from .errors import IncidentAlreadyOpen
+from .errors import IncidentAlreadyOpen, MonitorNotFound
 from .models import Alert, Check, Incident, Monitor
 from .thresholds import Threshold
 
@@ -27,17 +27,18 @@ def evaluate_incidents(monitor: Monitor) -> dict[str, incidents.Action]:
     This is the I/O half: load the recent results and the open incidents, ask
     incidents.decide() (pure) once per kind, then open or resolve in the database.
     """
+    open_now = reread_window(monitor)
+    if open_now is None:
+        return dict.fromkeys(Incident.Kind, incidents.Action.NOTHING)
     return evaluate(
-        monitor,
-        reread_window(monitor),
-        timezone.now(),
-        thresholds.degraded_latency(monitor),
+        monitor, open_now, timezone.now(), thresholds.degraded_latency(monitor)
     )
 
 
-def reread_window(monitor: Monitor) -> dict[str, Incident]:
+def reread_window(monitor: Monitor) -> dict[str, Incident] | None:
     """Reads the monitor's window again, which a PATCH may have moved while the
-    probe ran, and returns its open incidents by kind: one query."""
+    probe ran, and returns its open incidents by kind: one query. None once the
+    monitor is deleted."""
     found: dict[str, Subquery] = {}
     for kind in Incident.Kind:
         # At most one: the partial unique index uq_one_open_incident_per_kind.
@@ -52,8 +53,8 @@ def reread_window(monitor: Monitor) -> dict[str, Incident]:
         .annotate(**found)
         .first()
     )
-    if row is None:  # deleted meanwhile: saving its check fails as before
-        return {}
+    if row is None:
+        return None
     monitor.maintenance_until = row["maintenance_until"]
     monitor.maintenance_started_at = row["maintenance_started_at"]
     return {
@@ -142,6 +143,9 @@ def _apply_rule(
         except IncidentAlreadyOpen:
             # Another check of this monitor opened it between our read and our insert.
             return incidents.Action.NOTHING
+        except MonitorNotFound:
+            # Deleted since the check was saved.
+            return incidents.Action.NOTHING
     elif action is incidents.Action.RESOLVE:
         assert current is not None, "decide() only resolves when incident_open=True"
         resolve_incident(current)
@@ -182,9 +186,14 @@ def open_incident_for(
 
     Like the name check, there is no "is one open?" query first: the partial unique
     index uq_one_open_incident_per_kind decides, so two concurrent calls can't both succeed.
+    The monitor's row is locked first: a deletion either closes this incident or
+    has committed, and then nothing opens.
     """
     try:
         with transaction.atomic():
+            live = Monitor.objects.select_for_update(no_key=True).filter(pk=monitor.pk)
+            if not live.exists():
+                raise MonitorNotFound(monitor.pk)
             incident = Incident.objects.create(
                 monitor=monitor,
                 kind=kind,
