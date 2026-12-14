@@ -54,10 +54,11 @@ what to raise: DEBUGGING.md, _A container was killed for its memory_.
   the host's firewall is the operator's to set.
 - IPv4 for clients: an A record for the host name and no AAAA record. The shipped
   proxy listens on IPv4 only (README, _The shipped proxy_ says why).
-- Rootful Docker with its iptables rules on (the default). Rootless Docker, or a
-  daemon with `"iptables": false`, hands every connection to a published port
-  through a userland proxy, so the proxy sees one address for every client, over
-  IPv4 too, and every client shares one login limit. Neither is supported.
+- Rootful Docker with its iptables rules on (the default). Rootless Docker with
+  its default port driver, or a daemon with `"iptables": false`, hands every
+  connection to a published port through a userland proxy, so the proxy sees one
+  address for every client, over IPv4 too, and every client shares one login
+  limit. Neither is supported.
 - TLS in front of Pulse, always: Pulse never ends TLS itself, and clients must
   never reach it over plain HTTP from outside the host. Either the shipped proxy (Caddy, the `proxy` profile:
   a name in public DNS pointing at the host and ports 80 and 443 open, or
