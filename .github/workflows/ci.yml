@@ -562,7 +562,9 @@ jobs:
       packages: read
 
     # The backup service's tests run in its own image, with its pg_dump and
-    # pg_restore, against this Postgres; each test makes and drops a database.
+    # pg_restore, against this Postgres; each test makes and drops a database. The
+    # off-site tests copy to restic's rest-server in append-only mode and to an SSH
+    # server (docs/adr/0052-offsite-backups.md), each in a repository of its own.
     services:
       postgres:
         image: postgres:16
@@ -574,6 +576,12 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      rest-server:
+        image: restic/rest-server:0.15.0@sha256:5922067eb6f1ed8a632bc56101677ab4968a3b88a28806423e95ebb5eeecdebb
+        env:
+          DISABLE_AUTHENTICATION: "1"
+          OPTIONS: --append-only
+        ports: ["8000:8000"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -595,11 +603,34 @@ jobs:
             *) echo "not a reference by digest: $IMAGE"; exit 1 ;;
           esac
 
+      # An SSH server for the sftp: tests: its login key made here, its host key
+      # read once it runs, as an operator records it.
+      - name: SSH server
+        run: |
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/sftp"
+          chmod 644 "$RUNNER_TEMP/sftp.pub"
+          docker run --detach --name sftp --publish 2222:22 \
+            --volume "$RUNNER_TEMP/sftp.pub:/home/pulse/.ssh/keys/id.pub:ro" \
+            atmoz/sftp:alpine@sha256:a4d5c4c5d7e43148f42ff049af68258f6b0a9dadacccd279bc6ef66de5ab680d \
+            pulse::1001::copies
+          for _ in $(seq 30); do
+            ssh-keyscan -t ed25519 -p 2222 localhost > "$RUNNER_TEMP/known_hosts" 2>/dev/null && test -s "$RUNNER_TEMP/known_hosts" && break
+            sleep 1
+          done
+          test -s "$RUNNER_TEMP/known_hosts"
+
       - name: Tests (pytest)
-        run: >-
-          docker run --rm --network host
-          --env PGHOST=localhost --env PGUSER=postgres --env PGPASSWORD=postgres
-          backup:ci python3 -m pytest -q
+        run: |
+          BACKUP_TEST_SFTP_KEY="$(cat "$RUNNER_TEMP/sftp")" \
+          BACKUP_TEST_SFTP_KNOWN_HOSTS="$(cat "$RUNNER_TEMP/known_hosts")" \
+          docker run --rm --network host \
+            --env PGHOST=localhost --env PGUSER=postgres --env PGPASSWORD=postgres \
+            --env BACKUP_TEST_REST_URL=rest:http://localhost:8000/ \
+            --env BACKUP_TEST_REST_REQUIRED=1 \
+            --env BACKUP_TEST_SFTP_URL=sftp://pulse@localhost:2222//copies \
+            --env BACKUP_TEST_SFTP_KEY --env BACKUP_TEST_SFTP_KNOWN_HOSTS \
+            --env BACKUP_TEST_SFTP_REQUIRED=1 \
+            backup:ci python3 -m pytest -q
 
       - name: Image has no fixable high or critical vulnerability (grype)
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3

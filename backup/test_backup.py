@@ -6,14 +6,17 @@ organizations, memberships and the operator log in public, and two organizations
 schemas, named after their ids.
 """
 
+import fcntl
 import json
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -930,7 +933,7 @@ def test_the_check_says_which_organizations_are_only_in_pulse(db, directory):
 
 def test_the_service_drops_what_a_killed_check_left(db, directory, monkeypatch):
     monkeypatch.setattr(backup, "DIRECTORY", directory)
-    monkeypatch.setattr(backup, "serve", lambda *args: None)
+    monkeypatch.setattr(backup, "serve", lambda *args, **kwargs: None)
     backup.create(f"{db}_restore_check")
     backup.create(f"{db}_restore_tenant")
 
@@ -1794,3 +1797,1278 @@ def test_the_operator_is_the_name_given_else_the_login(environ, operator):
 def test_an_operator_name_on_two_lines_or_too_long_is_refused(name):
     with pytest.raises(backup.Refused, match="PULSE_OPERATOR"):
         backup.Operator.of({"PULSE_RAN_BY": "carol", "PULSE_OPERATOR": name})
+
+
+# Off-site copies
+
+PASSWORD = "correct horse battery staple"
+DAY = datetime(2026, 12, 1, 2, tzinfo=UTC)
+
+
+def offsite_at(location: str, **changes: Any) -> backup.Offsite:
+    return backup.Offsite(repository=location, password=PASSWORD, **changes)
+
+
+@pytest.fixture
+def repository(directory: Path, tmp_path: Path) -> backup.Offsite:
+    """restic's local backend, in this test's folder."""
+    offsite = offsite_at(str(tmp_path / "repository"))
+    backup.offsite_init(directory, offsite)
+    return offsite
+
+
+@pytest.fixture
+def rest_repository(directory: Path) -> backup.Offsite:
+    """A new repository on restic's rest-server, run with --append-only."""
+    url = os.environ.get("BACKUP_TEST_REST_URL", "")
+    if not url:
+        if os.environ.get("BACKUP_TEST_REST_REQUIRED") == "1":
+            pytest.fail("BACKUP_TEST_REST_URL is not set")
+        pytest.skip("no rest-server: set BACKUP_TEST_REST_URL")
+    offsite = offsite_at(f"{url.rstrip('/')}/{uuid.uuid4().hex}/")
+    backup.offsite_init(directory, offsite)
+    return offsite
+
+
+@pytest.fixture
+def sftp_repository(directory: Path) -> backup.Offsite:
+    """A new repository on an SSH server, reached with its key and known hosts."""
+    url = os.environ.get("BACKUP_TEST_SFTP_URL", "")
+    if not url:
+        if os.environ.get("BACKUP_TEST_SFTP_REQUIRED") == "1":
+            pytest.fail("BACKUP_TEST_SFTP_URL is not set")
+        pytest.skip("no SSH server: set BACKUP_TEST_SFTP_URL")
+    offsite = backup.Offsite.of(
+        {
+            "PULSE_BACKUP_OFFSITE_REPOSITORY": f"{url.rstrip('/')}/{uuid.uuid4().hex}",
+            "PULSE_BACKUP_OFFSITE_PASSWORD": PASSWORD,
+            "PULSE_BACKUP_OFFSITE_SSH_KEY": os.environ["BACKUP_TEST_SFTP_KEY"],
+            "PULSE_BACKUP_OFFSITE_SSH_KNOWN_HOSTS": os.environ[
+                "BACKUP_TEST_SFTP_KNOWN_HOSTS"
+            ],
+        }
+    )
+    assert offsite is not None
+    backup.offsite_init(directory, offsite)
+    return offsite
+
+
+def offsite_record(directory: Path) -> dict[str, Any]:
+    record: dict[str, Any] = json.loads((directory / ".offsite").read_text())
+    return record
+
+
+def at(moment: datetime) -> Callable[[], datetime]:
+    return lambda: moment
+
+
+def recording(calls: list[list[str]]) -> Callable[..., Any]:
+    def run(args: list[str], **kwargs: Any) -> Any:
+        calls.append(args)
+        return subprocess.run(args, **kwargs)
+
+    return run
+
+
+def restic_commands(calls: list[list[str]]) -> list[str]:
+    return [args[1] for args in calls]
+
+
+def raw_snapshots(directory: Path, offsite: backup.Offsite) -> list[dict[str, Any]]:
+    listed: list[dict[str, Any]] = json.loads(
+        backup.restic(directory, offsite, "snapshots", "--json", "--no-lock")
+    )
+    return listed
+
+
+@pytest.mark.parametrize("kind", ["local", "rest", "sftp"])
+def test_a_good_dump_is_copied_off_site_under_the_database_with_its_time(
+    kind, db, directory, tmp_path, request
+):
+    offsite = request.getfixturevalue(
+        {"local": "repository", "rest": "rest_repository", "sftp": "sftp_repository"}[
+            kind
+        ]
+    )
+    dump = backup.dump(directory, 7)
+    assert dump is not None
+
+    assert backup.offsite_sync(directory, offsite)
+
+    (snapshot,) = raw_snapshots(directory, offsite)
+    assert snapshot["hostname"] == db
+    assert snapshot["tags"] == ["pulse-dump"]
+    assert datetime.fromisoformat(snapshot["time"]) == backup.started_at(dump.path.name)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir(mode=0o700)
+    backup.offsite_fetch(fresh, offsite, dump.path.name)
+    assert (fresh / dump.path.name).read_bytes() == dump.path.read_bytes()
+
+
+def test_the_copy_is_encrypted_before_it_leaves(directory, repository, monkeypatch):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    # Incompressible: neither pg_dump's nor restic's compression could hide it.
+    secret = os.urandom(1_000_000)
+    fake_dump(directory, DAY).write_bytes(secret)
+
+    assert backup.offsite_sync(directory, repository)
+
+    windows = {secret[i : i + 64] for i in range(0, len(secret) - 63, 64)}
+    for path in Path(repository.repository).rglob("*"):
+        if path.is_file():
+            stored = path.read_bytes()
+            assert not any(
+                stored[i : i + 64] in windows for i in range(len(stored) - 63)
+            ), path
+    wrong = replace(repository, password="not the password")
+    for command in (
+        lambda: backup.offsite_listing(directory, wrong),
+        lambda: backup.offsite_fetch(directory, wrong, "latest"),
+    ):
+        with pytest.raises(backup.Refused, match="^wrong repository password$"):
+            command()
+
+
+def test_a_failed_copy_marks_off_site_failing_and_leaves_the_local_dump(
+    directory, repository, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    dump = fake_dump(directory, DAY)
+    nowhere = offsite_at(str(tmp_path / "nowhere"))
+    failed_at = DAY + timedelta(minutes=1)
+
+    assert not backup.offsite_sync(directory, nowhere, now=at(failed_at))
+
+    record = offsite_record(directory)
+    assert record["failing_since"] == failed_at.isoformat()
+    assert record["reason"] == (
+        "no repository at the configured address: make backup-offsite-init"
+    )
+    assert record["last_good"] is None
+    assert dump.read_bytes() == b"old"
+    assert not (directory / ".failing").exists()
+    assert backup.health(directory, 24, at(failed_at))[0], "the dumps are fine"
+    healthy, said = backup.offsite_health(directory, 24, at(failed_at))
+    assert not healthy
+    assert said == (
+        f"off-site copies failing since {failed_at.isoformat()}: no repository at"
+        " the configured address: make backup-offsite-init"
+    )
+    (line,) = [line for line in logged(capsys) if line["level"] == "ERROR"]
+    assert line["message"].startswith("offsite copy failed: no repository")
+    assert (line["file"], line["last_good"]) == (dump.name, None)
+
+    later = failed_at + timedelta(minutes=15)
+    assert backup.offsite_sync(directory, repository, now=at(later))
+
+    assert offsite_record(directory)["failing_since"] is None
+    assert backup.offsite_health(directory, 24, at(later)) == (
+        True,
+        f"off-site: the newest checked copy is {dump.name} ({DAY.isoformat()})",
+    )
+
+
+def test_a_second_failure_keeps_the_first_failures_time(
+    directory, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY)
+    nowhere = offsite_at(str(tmp_path / "nowhere"))
+
+    backup.offsite_sync(directory, nowhere, now=at(DAY))
+    backup.offsite_sync(directory, nowhere, now=at(DAY + timedelta(minutes=15)))
+
+    assert offsite_record(directory)["failing_since"] == DAY.isoformat()
+
+
+def test_a_copy_older_than_the_interval_and_two_hours_is_late(directory, monkeypatch):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    now = DAY + timedelta(days=3)
+    backup.write_record(
+        directory / ".offsite",
+        {
+            "last_good": "pulse-20261203T230000Z.dump",
+            "last_good_at": (now - timedelta(hours=26, minutes=1)).isoformat(),
+            "failing_since": None,
+        },
+    )
+    backup.write_record(directory / ".serving", {"since": DAY.isoformat()})
+
+    assert backup.offsite_health(directory, 24, at(now)) == (
+        False,
+        "off-site: no checked copy for more than 26 h; the newest is"
+        " pulse-20261203T230000Z.dump",
+    )
+    assert backup.offsite_health(directory, 24, at(now - timedelta(minutes=2)))[0]
+
+    backup.write_record(directory / ".serving", {"since": now.isoformat()})
+    assert backup.offsite_health(directory, 24, at(now))[0], "just started"
+
+
+def test_the_service_retries_a_recorded_off_site_failure_at_start_while_healthy(
+    directory, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    clock = Clock(DAY + timedelta(hours=1))
+    fake_dump(directory, DAY)
+    backup.write_record(
+        directory / ".offsite",
+        {"last_good": None, "failing_since": DAY.isoformat(), "reason": "old"},
+    )
+    synced: list[tuple[datetime, bool]] = []
+
+    def sync(d: Path, until: datetime) -> bool:
+        synced.append((clock.time, backup.offsite_health(d, 24, clock.now)[0]))
+        raise Stop
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, clock.now, clock.sleep, sync=sync)
+
+    assert synced == [(DAY + timedelta(hours=1), True)]
+
+
+def test_with_no_repository_nothing_goes_off_site_and_health_is_as_before(
+    db, directory, monkeypatch, capsys
+):
+    calls: list[Any] = []
+    monkeypatch.setattr(backup, "restic", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(backup, "DIRECTORY", directory)
+
+    assert backup.main(["dump"], environ={}) == 0
+    assert backup.main(["health"], environ={}) == 0
+
+    assert calls == []
+    out = capsys.readouterr().out
+    assert out.endswith(
+        "no dump has failed since the last good one\n"
+        "off-site copy off: PULSE_BACKUP_OFFSITE_REPOSITORY is not set\n"
+    )
+    clock = Clock(datetime.now(UTC))
+
+    def sleep(seconds: float) -> None:
+        raise Stop
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, clock.now, sleep, lambda d, keep: MADE)
+
+    warnings = [line for line in logged(capsys) if line["level"] == "WARNING"]
+    assert [line["message"] for line in warnings] == [
+        "off-site copy off: PULSE_BACKUP_OFFSITE_REPOSITORY is not set"
+    ]
+    assert calls == []
+
+
+REPOSITORY = "PULSE_BACKUP_OFFSITE_REPOSITORY"
+OFFSITE_PASSWORD = "PULSE_BACKUP_OFFSITE_PASSWORD"
+
+
+@pytest.mark.parametrize(
+    ("environ", "named"),
+    [
+        ({REPOSITORY: "/srv/offsite-secret-path", OFFSITE_PASSWORD: "p"}, REPOSITORY),
+        ({REPOSITORY: "local:/srv/offsite-path", OFFSITE_PASSWORD: "p"}, REPOSITORY),
+        ({REPOSITORY: "rclone:srv:offsite", OFFSITE_PASSWORD: "p"}, REPOSITORY),
+        ({REPOSITORY: "rest:https://storage.example/pulse/"}, OFFSITE_PASSWORD),
+        (
+            {REPOSITORY: "s3:https://storage.example/pulse", OFFSITE_PASSWORD: "p"},
+            "PULSE_BACKUP_OFFSITE_AWS_ACCESS_KEY_ID",
+        ),
+        (
+            {
+                REPOSITORY: "sftp:carol@srv.example:/srv/x",
+                OFFSITE_PASSWORD: "p",
+                "PULSE_BACKUP_OFFSITE_SSH_KEY": "key",
+            },
+            "PULSE_BACKUP_OFFSITE_SSH_KNOWN_HOSTS",
+        ),
+        (
+            {
+                REPOSITORY: "rest:https://storage.example/pulse/",
+                OFFSITE_PASSWORD: "p",
+                "PULSE_BACKUP_OFFSITE_AWS_SECRET_KEY": "srv",
+            },
+            "PULSE_BACKUP_OFFSITE_AWS_SECRET_KEY",
+        ),
+        ({"PULSE_BACKUP_OFFSITE_KEEP_DAYS": "-1"}, "PULSE_BACKUP_OFFSITE_KEEP_DAYS"),
+        ({"PULSE_BACKUP_OFFSITE_KEEP_DAYS": "3651"}, "PULSE_BACKUP_OFFSITE_KEEP_DAYS"),
+        ({"PULSE_SECRETS_KEY": "srv"}, "PULSE_SECRETS_KEY"),
+        (
+            {
+                REPOSITORY: "rest:https://storage.example/pulse/",
+                OFFSITE_PASSWORD: "p",
+                "DJANGO_SECRET_KEY": "srv",
+            },
+            "DJANGO_SECRET_KEY",
+        ),
+    ],
+)
+def test_an_off_site_setting_that_cannot_work_stops_only_the_off_site_copy(
+    environ, named, db, directory, monkeypatch, capsys
+):
+    """Local dumps and restores go on; health fails naming the variable, never its
+    value; the off-site commands refuse."""
+    monkeypatch.setattr(backup, "DIRECTORY", directory)
+    served: list[Any] = []
+    monkeypatch.setattr(backup, "serve", lambda *args, **kwargs: served.append(kwargs))
+
+    assert backup.main(["serve"], environ=environ) == 0
+    assert backup.main(["dump"], environ=environ) == 1
+    assert backup.main(["health"], environ=environ) == 1
+    assert backup.main(["list"], environ=environ) == 0
+    assert backup.main(["offsite-list"], environ=environ) == 1
+
+    (kwargs,) = served
+    assert kwargs["sync"] is None
+    assert kwargs["off"][0] == "ERROR"
+    assert kwargs["off"][1].startswith(f"off-site settings refused: {named}")
+    assert len(backup.dumps(directory)) == 1, "the local dump was made"
+    captured = capsys.readouterr()
+    assert f"off-site settings refused: {named}" in captured.out
+    assert f"Refused: off-site settings refused: {named}" in captured.err
+    assert "srv" not in captured.out + captured.err, "the address is not printed"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PULSE_SECRETS_KEY",
+        "PULSE_SECRETS_KEY_PREVIOUS",
+        "DJANGO_SECRET_KEY",
+        "PULSE_JWT_SECRET",
+        "PULSE_WEBHOOK_SECRET",
+        "PULSE_EMAIL_PASSWORD",
+    ],
+)
+def test_pulse_s_own_keys_never_sit_beside_the_dumps(name):
+    """A .env copied into .env.backup would put the key to the dumps' secrets next to
+    them (docs/adr/0046-destinations.md): refused, by name only, even unused."""
+    with pytest.raises(backup.Refused) as refused:
+        backup.Offsite.of({name: "the-value"})
+
+    assert name in str(refused.value)
+    assert "PULSE_BACKUP_OFFSITE_" in str(refused.value)
+    assert "the-value" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "s3:https://storage.example/pulse",
+        "rest:https://storage.example/pulse/",
+        "sftp:carol@storage.example:/srv/pulse",
+        "b2:bucket:pulse",
+        "azure:container:/pulse",
+        "gs:bucket:/pulse",
+        "swift:container:/pulse",
+    ],
+)
+def test_every_remote_kind_restic_supports_is_accepted(address):
+    """Which storage is the operator's choice (docs/adr/0052-offsite-backups.md)."""
+    environ = {
+        REPOSITORY: address,
+        OFFSITE_PASSWORD: "p",
+        "PULSE_BACKUP_OFFSITE_AWS_ACCESS_KEY_ID": "id",
+        "PULSE_BACKUP_OFFSITE_AWS_SECRET_ACCESS_KEY": "secret",
+        "PULSE_BACKUP_OFFSITE_SSH_KEY": "key",
+        "PULSE_BACKUP_OFFSITE_SSH_KNOWN_HOSTS": "storage.example ssh-ed25519 AAAA",
+    }
+
+    offsite = backup.Offsite.of(environ)
+
+    assert offsite is not None
+    assert offsite.repository == address
+
+
+def test_the_storages_own_variables_reach_restic_under_restics_names(
+    directory, monkeypatch
+):
+    """Named PULSE_BACKUP_OFFSITE_<restic's name> in .env.backup; restic's own
+    variables in the container are never read."""
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "from-the-container")
+    monkeypatch.setenv("RESTIC_PASSWORD", "from-the-container")
+    offsite = backup.Offsite.of(
+        {
+            REPOSITORY: "s3:https://storage.example/pulse",
+            OFFSITE_PASSWORD: "p",
+            "PULSE_BACKUP_OFFSITE_AWS_ACCESS_KEY_ID": "id",
+            "PULSE_BACKUP_OFFSITE_AWS_SECRET_ACCESS_KEY": "secret",
+            "PULSE_BACKUP_OFFSITE_AWS_DEFAULT_REGION": "eu-central-1",
+            "PULSE_BACKUP_OFFSITE_B2_ACCOUNT_ID": "",
+        }
+    )
+    assert offsite is not None
+
+    with offsite.prepared(directory) as (env, options):
+        assert options == []
+        assert {k: v for k, v in env.items() if k.startswith(("AWS_", "B2_"))} == {
+            "AWS_ACCESS_KEY_ID": "id",
+            "AWS_SECRET_ACCESS_KEY": "secret",
+            "AWS_DEFAULT_REGION": "eu-central-1",
+        }
+        assert env["RESTIC_PASSWORD"] == "p"
+
+
+def test_ssh_and_google_keys_are_files_only_while_restic_runs(directory):
+    """ssh and Google's client read keys from files: written for each call, mode
+    0600, removed after it; the host must be in the known hosts given."""
+    offsite = backup.Offsite.of(
+        {
+            REPOSITORY: "sftp:carol@storage.example:/srv/pulse",
+            OFFSITE_PASSWORD: "p",
+            "PULSE_BACKUP_OFFSITE_SSH_KEY": "-----BEGIN KEY-----\\nbody\\n",
+            "PULSE_BACKUP_OFFSITE_SSH_KNOWN_HOSTS": "storage.example ssh-ed25519 AAAA",
+            "PULSE_BACKUP_OFFSITE_GOOGLE_APPLICATION_CREDENTIALS": '{"key": "a\\nb"}',
+        }
+    )
+    assert offsite is not None
+
+    with offsite.prepared(directory) as (env, options):
+        (option,) = options[1::2]
+        assert options[0] == "--option"
+        assert option.startswith("sftp.args=")
+        words = option.removeprefix("sftp.args=").split()
+        key = Path(words[words.index("-i") + 1])
+        known = Path(words[words.index("-o") + 1].removeprefix("UserKnownHostsFile="))
+        assert {"StrictHostKeyChecking=yes", "BatchMode=yes"} <= set(words)
+        credentials = Path(env["GOOGLE_APPLICATION_CREDENTIALS"])
+        for file, content in [
+            (key, "-----BEGIN KEY-----\nbody\n"),
+            (known, "storage.example ssh-ed25519 AAAA\n"),
+            (credentials, '{"key": "a\\nb"}'),
+        ]:
+            assert file.read_text() == content
+            assert file.stat().st_mode & 0o777 == 0o600
+            assert directory not in file.parents, "never in the dumps' volume"
+
+    assert not key.exists()
+    assert not known.exists()
+    assert not credentials.exists()
+
+
+def test_an_ssh_server_whose_host_key_is_not_the_known_one_is_refused(
+    directory, sftp_repository, tmp_path, monkeypatch
+):
+    """No trust on first use: a server pretending to be the storage gets nothing."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / "other")],
+        check=True,
+    )
+    host = sftp_repository.ssh_known_hosts.split()[0]
+    other = (tmp_path / "other.pub").read_text().split()[:2]
+    stranger = replace(sftp_repository, ssh_known_hosts=" ".join([host, *other]))
+    fake_dump(directory, DAY)
+
+    assert not backup.offsite_sync(directory, stranger)
+
+    record = offsite_record(directory)
+    assert record["failing_since"] is not None
+    assert record["reason"].endswith("(Host key verification failed.)")
+    assert record["last_good"] is None
+    assert backup.offsite_sync(directory, sftp_repository)
+
+
+def test_the_off_site_copies_are_kept_35_days_unless_set():
+    assert backup.OFFSITE_KEEP_DAYS.read({}) == 35
+    assert backup.OFFSITE_KEEP_DAYS.read({"PULSE_BACKUP_OFFSITE_KEEP_DAYS": "0"}) == 0
+
+
+def test_no_secret_reaches_a_log_line_the_health_text_the_record_or_a_refusal(
+    directory, monkeypatch, capsys
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY)
+    offsite = backup.Offsite(
+        repository="rest:https://pulse:hunter%402-userinfo@storage.example:8000/p/",
+        password="the-repository-password",
+        backend={
+            "AWS_ACCESS_KEY_ID": "AKIDEXAMPLE",
+            "AWS_SECRET_ACCESS_KEY": "the-secret-access-key",
+            "B2_ACCOUNT_KEY": "the-b2-account-key",
+        },
+    )
+    secrets = (
+        "the-repository-password",
+        "the-secret-access-key",
+        "the-b2-account-key",
+        "hunter%402-userinfo",
+        "hunter@2-userinfo",
+    )
+    arguments: list[str] = []
+
+    def echoing(args: list[str], **kwargs: Any) -> Any:
+        arguments.extend(args)
+        env = kwargs["env"]
+        said = " ".join(
+            [
+                env["RESTIC_REPOSITORY"],
+                env["RESTIC_PASSWORD"],
+                env["AWS_SECRET_ACCESS_KEY"],
+                env["B2_ACCOUNT_KEY"],
+                "rest:https://pulse:hunter@2-userinfo@storage.example:8000/p/",
+            ]
+        )
+        return subprocess.CompletedProcess(args, 1, "", f"Fatal: {said}\n")
+
+    assert not backup.offsite_sync(directory, offsite, run=echoing)
+    with pytest.raises(backup.Refused) as refused:
+        backup.offsite_listing(directory, offsite, run=echoing)
+
+    record = (directory / ".offsite").read_text()
+    shown = [
+        capsys.readouterr().out,
+        record,
+        backup.offsite_health(directory, 24)[1],
+        str(refused.value),
+        " ".join(arguments),
+    ]
+    for text in shown:
+        for secret in secrets:
+            assert secret not in text
+    assert "rest:https://***@storage.example:8000/p/" in record
+
+
+def test_under_append_only_pruning_fails_and_the_copies_stay_healthy(
+    directory, rest_repository, monkeypatch, capsys
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY - timedelta(days=40))
+    fake_dump(directory, DAY)
+    never = replace(rest_repository, keep_days=0)
+    calls: list[list[str]] = []
+    assert backup.offsite_sync(directory, never, now=at(DAY), run=recording(calls))
+    assert "forget" not in restic_commands(calls)
+
+    assert backup.offsite_sync(directory, rest_repository, now=at(DAY))
+
+    record = offsite_record(directory)
+    assert record["failing_since"] is None
+    assert record["prune_failing_since"] == DAY.isoformat()
+    assert record["pruned_at"] is None
+    assert len(raw_snapshots(directory, rest_repository)) == 2, "nothing deleted"
+    healthy, said = backup.offsite_health(directory, 24, at(DAY))
+    assert healthy
+    assert f"off-site pruning failing since {DAY.isoformat()}:" in said
+    assert [line["level"] for line in logged(capsys)].count("ERROR") == 1
+    assert (
+        "off-site pruning off"
+        in backup.offsite_health(directory, 24, at(DAY), keep_days=0)[1]
+    )
+
+
+def test_copies_are_kept_35_days_from_the_newest_and_pruned_once_a_day(
+    directory, repository, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    for days in (40, 36, 30, 1, 0):
+        fake_dump(directory, DAY - timedelta(days=days))
+
+    assert backup.offsite_sync(directory, repository, now=at(DAY))
+
+    def kept() -> list[str]:
+        return [s.name for s in backup.offsite_snapshots(directory, repository)]
+
+    expected = [dump_named_days(days) for days in (30, 1, 0)]
+    assert kept() == expected
+    assert offsite_record(directory)["pruned_at"] == DAY.isoformat()
+
+    nowhere = offsite_at(str(tmp_path / "nowhere"))
+    for hours in range(1, 30):
+        backup.offsite_sync(directory, nowhere, now=at(DAY + timedelta(hours=hours)))
+    assert kept() == expected, "failures forget nothing"
+
+    calls: list[list[str]] = []
+    fake_dump(directory, DAY + timedelta(hours=1))
+    assert backup.offsite_sync(
+        directory, repository, now=at(DAY + timedelta(hours=23)), run=recording(calls)
+    )
+    assert "forget" not in restic_commands(calls)
+    assert kept() == expected + [dump_named_days(0, hours=1)], (
+        "the dumps forgotten off-site are not sent again"
+    )
+    assert backup.offsite_sync(
+        directory, repository, now=at(DAY + timedelta(hours=24)), run=recording(calls)
+    )
+    assert "forget" in restic_commands(calls)
+
+
+def dump_named_days(days: int, hours: int = 0) -> str:
+    started = DAY - timedelta(days=days) + timedelta(hours=hours)
+    return f"pulse-{started.strftime(backup.STAMP)}.dump"
+
+
+def test_a_dump_is_fetched_whole_for_its_owner_and_its_check_passes(
+    db, directory, repository, tmp_path
+):
+    name = made(directory)
+    assert backup.offsite_sync(directory, repository)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir(mode=0o700)
+    written_to: list[str] = []
+
+    def run(args: list[str], **kwargs: Any) -> Any:
+        if args[1] == "dump":
+            written_to.append(kwargs["stdout"].name)
+        return subprocess.run(args, **kwargs)
+
+    said = backup.offsite_fetch(fresh, repository, "latest", run=run)
+
+    assert said == f"{name} fetched: make backups lists it"
+    assert written_to == [str(fresh / f".{name}.partial")]
+    assert (fresh / name).read_bytes() == (directory / name).read_bytes()
+    assert (fresh / name).stat().st_mode & 0o777 == 0o600
+    assert sorted(p.name for p in fresh.iterdir() if not p.is_dir()) == [".lock", name]
+    assert "acme" in backup.check(fresh, name)
+
+    by_name = tmp_path / "by-name"
+    by_name.mkdir(mode=0o700)
+    backup.offsite_fetch(by_name, repository, name)
+    assert (by_name / name).read_bytes() == (directory / name).read_bytes()
+
+
+def test_a_fetch_is_refused_for_what_it_cannot_bring(
+    db, directory, repository, tmp_path
+):
+    fresh = tmp_path / "fresh"
+    fresh.mkdir(mode=0o700)
+    with pytest.raises(backup.Refused, match="^no dump off-site yet$"):
+        backup.offsite_fetch(fresh, repository, "latest")
+    name = made(directory)
+    assert backup.offsite_sync(directory, repository)
+
+    refusals = {
+        f"globex-{name.split('-', 1)[1]}": f"not a dump of {db}",
+        "../" + name: f"not a dump of {db}",
+        name: f"{name} is already in {directory}",
+        f"{db}-20261124T020000Z.dump": "not in the off-site repository: make"
+        " backups-offsite lists them",
+    }
+    for asked, refused in refusals.items():
+        with pytest.raises(backup.Refused) as raised:
+            backup.offsite_fetch(directory, repository, asked)
+        assert refused in str(raised.value)
+
+
+def test_a_fetch_that_fails_leaves_no_partial_file(
+    directory, repository, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    name = fake_dump(directory, DAY).name
+    assert backup.offsite_sync(directory, repository)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir(mode=0o700)
+
+    def full(args: list[str], **kwargs: Any) -> Any:
+        if args[1] == "dump":
+            kwargs["stdout"].write(b"half")
+            return subprocess.CompletedProcess(args, 1, None, "write: no space left")
+        return subprocess.run(args, **kwargs)
+
+    with pytest.raises(backup.Refused, match="no space left"):
+        backup.offsite_fetch(fresh, repository, name, run=full)
+
+    assert sorted(p.name for p in fresh.iterdir() if not p.is_dir()) == [".lock"]
+
+
+def test_the_off_site_list_shows_each_dump_once_oldest_first(
+    directory, repository, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    assert backup.offsite_listing(directory, repository) == (
+        "No dump off-site yet: make backup makes one and copies it."
+    )
+    fake_dump(directory, datetime(2026, 11, 25, 2, tzinfo=UTC))
+    fake_dump(directory, datetime(2026, 11, 24, 2, tzinfo=UTC)).write_bytes(
+        b"x" * 2_500_000
+    )
+    assert backup.offsite_sync(directory, repository)
+    twice = backup.dumps(directory)[0]
+    backup.offsite_upload(directory, repository, twice)  # as a second sync at once
+
+    assert backup.offsite_listing(directory, repository).splitlines() == [
+        "2026-11-24 02:00:00 UTC      2.5 MB  pulse-20261124T020000Z.dump",
+        "2026-11-25 02:00:00 UTC        0 kB  pulse-20261125T020000Z.dump",
+        "2 dumps off-site",
+    ]
+
+
+def test_a_sync_never_changes_a_local_dump_and_skips_one_removed_meanwhile(
+    directory, repository, monkeypatch, capsys
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    older = fake_dump(directory, DAY - timedelta(days=1))
+    newer = fake_dump(directory, DAY)
+    before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in (older, newer)}
+
+    def pruned_meanwhile(args: list[str], **kwargs: Any) -> Any:
+        if args[1] == "backup" and args[-1] == str(older):
+            older.unlink()
+        return subprocess.run(args, **kwargs)
+
+    assert backup.offsite_sync(directory, repository, run=pruned_meanwhile)
+
+    assert [s.name for s in backup.offsite_snapshots(directory, repository)] == [
+        newer.name
+    ]
+    assert (newer.read_bytes(), newer.stat().st_mtime_ns) == before[newer.name]
+    assert offsite_record(directory)["last_good"] == newer.name
+    messages = [line["message"] for line in logged(capsys)]
+    assert f"offsite {older.name} skipped: removed from {directory}" in messages
+
+
+def test_a_damaged_repository_fails_its_check_and_is_not_counted(
+    directory, repository, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    first = fake_dump(directory, DAY - timedelta(days=1))
+    first.write_bytes(os.urandom(10_000))
+    assert backup.offsite_sync(directory, repository)
+    for pack in (Path(repository.repository) / "data").rglob("*"):
+        if pack.is_file():
+            pack.unlink()
+    fake_dump(directory, DAY).write_bytes(os.urandom(10_000))
+
+    assert not backup.offsite_sync(directory, repository, now=at(DAY))
+
+    record = offsite_record(directory)
+    assert record["failing_since"] == DAY.isoformat()
+    assert record["reason"] == "repository contains errors"
+    assert record["last_good"] == first.name
+
+
+def test_a_restic_call_that_hangs_is_stopped_and_counted_as_a_failure(
+    directory, repository, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY)
+
+    def hangs(args: list[str], **kwargs: Any) -> Any:
+        assert kwargs["timeout"] == backup.OFFSITE_TIMEOUT_S
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    assert not backup.offsite_sync(directory, repository, now=at(DAY), run=hangs)
+
+    assert offsite_record(directory)["reason"] == "timed out after 1800 s"
+
+
+def test_missing_copies_go_newest_first_after_an_outage(
+    directory, repository, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    for hours in (2, 1, 0):
+        fake_dump(directory, DAY - timedelta(hours=hours))
+    calls: list[list[str]] = []
+
+    assert backup.offsite_sync(directory, repository, run=recording(calls))
+
+    uploaded = [Path(args[-1]).name for args in calls if args[1] == "backup"]
+    assert uploaded == [dump_named_days(0, hours=-h) for h in (0, 1, 2)]
+
+
+def test_a_failed_copy_is_tried_again_every_15_minutes_without_a_new_dump(
+    directory, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    clock = Clock(datetime(2026, 11, 25, 0, 0, tzinfo=UTC))
+    dumped: list[datetime] = []
+    synced: list[datetime] = []
+    copies = iter([False, False, True, True])
+
+    def make_dump(d: Path, keep: int) -> backup.Dump:
+        dumped.append(clock.time)
+        return MADE
+
+    def sync(d: Path, until: datetime) -> bool:
+        synced.append(clock.time)
+        if len(synced) == 5:
+            raise Stop
+        return next(copies)
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, clock.now, clock.sleep, make_dump, sync)
+
+    day = datetime(2026, 11, 25, tzinfo=UTC)
+    assert dumped == [day, day + timedelta(hours=2), day + timedelta(days=1, hours=2)]
+    assert synced == [
+        day,
+        day + timedelta(minutes=15),
+        day + timedelta(minutes=30),
+        day + timedelta(hours=2),
+        day + timedelta(days=1, hours=2),
+    ]
+
+
+def test_a_failed_dump_still_copies_the_older_ones_and_a_broken_sync_is_survived(
+    directory, monkeypatch, capsys
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    clock = Clock(datetime(2026, 11, 25, 1, 40, tzinfo=UTC))
+    events: list[str] = []
+
+    def failing(d: Path, keep: int) -> None:
+        events.append(f"dump {clock.time:%H:%M}")
+
+    def sync(d: Path, until: datetime) -> bool:
+        events.append(f"sync {clock.time:%H:%M}")
+        if len(events) == 6:
+            raise Stop
+        raise RuntimeError("a bug")
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, clock.now, clock.sleep, failing, sync)
+
+    assert events == [
+        "dump 01:40",
+        "sync 01:40",
+        "dump 01:55",
+        "sync 01:55",
+        "dump 02:00",
+        "sync 02:00",
+    ]
+    errors = [line["message"] for line in logged(capsys) if line["level"] == "ERROR"]
+    assert "offsite copy failed: RuntimeError in backup.py" in errors
+    assert not backup.offsite_health(directory, 24, clock.now)[0]
+
+
+def test_the_dump_command_fails_when_its_off_site_copy_fails(
+    db, directory, monkeypatch, capsys
+):
+    monkeypatch.setattr(backup, "DIRECTORY", directory)
+    monkeypatch.setattr(backup, "offsite_sync", lambda d, offsite: False)
+    environ = {REPOSITORY: "rest:https://storage.example/p/", OFFSITE_PASSWORD: "p"}
+
+    assert backup.main(["dump"], environ=environ) == 1
+
+    assert len(backup.dumps(directory)) == 1
+    assert capsys.readouterr().err == (
+        "The dump was made; its off-site copy failed: make logs SERVICE=backup says why\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["offsite-init"],
+        ["offsite-list"],
+        ["offsite-fetch", "latest"],
+        ["offsite-check"],
+        ["offsite-unlock"],
+    ],
+)
+def test_the_off_site_commands_are_refused_while_it_is_off(
+    argv, directory, monkeypatch, capsys
+):
+    monkeypatch.setattr(backup, "DIRECTORY", directory)
+
+    assert backup.main(argv, environ={}) == 1
+
+    assert capsys.readouterr().err == (
+        "Refused: off-site copy off: PULSE_BACKUP_OFFSITE_REPOSITORY is not set"
+        " in .env.backup\n"
+    )
+
+
+def test_the_copy_takes_the_dumps_time_in_utc_whatever_the_zone(
+    directory, repository, monkeypatch
+):
+    """restic reads --time in the local zone: its environment fixes UTC."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY)
+
+    def elsewhere(args: list[str], **kwargs: Any) -> Any:
+        return subprocess.run(args, **kwargs | {"env": kwargs["env"] | zone})
+
+    zone = {"TZ": "Pacific/Auckland"}
+    assert backup.offsite_sync(directory, repository, run=elsewhere)
+    (shifted,) = raw_snapshots(directory, repository)
+    assert datetime.fromisoformat(shifted["time"]) != DAY, "the zone matters"
+
+    backup.restic(directory, repository, "forget", shifted["id"])
+    zone = {}
+    assert backup.offsite_sync(directory, repository)
+    (snapshot,) = raw_snapshots(directory, repository)
+    assert datetime.fromisoformat(snapshot["time"]) == DAY
+    assert repository.environment(directory)["TZ"] == "UTC"
+
+
+def test_the_service_never_lets_a_copy_run_past_the_next_slot(directory, monkeypatch):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    clock = Clock(datetime(2026, 11, 25, 0, 0, tzinfo=UTC))
+    given: list[datetime] = []
+
+    def sync(d: Path, until: datetime) -> bool:
+        given.append(until)
+        if len(given) == 2:
+            raise Stop
+        return True
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 1, 7, clock.now, clock.sleep, lambda d, k: MADE, sync)
+
+    assert given == [
+        datetime(2026, 11, 25, 1, 0, tzinfo=UTC),
+        datetime(2026, 11, 25, 2, 0, tzinfo=UTC),
+    ]
+
+
+def test_a_copy_stopped_at_the_next_slot_is_not_a_failure(
+    directory, repository, monkeypatch, capsys
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY)
+    slot = DAY + timedelta(minutes=1)
+    timeouts: list[float] = []
+
+    def slow(args: list[str], **kwargs: Any) -> Any:
+        timeouts.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    assert not backup.offsite_sync(directory, repository, at(DAY), slow, until=slot)
+    assert not backup.offsite_sync(directory, repository, at(slot), until=slot)
+
+    assert timeouts == [60]
+    assert not (directory / ".offsite").exists()
+    assert backup.offsite_health(directory, 24, at(slot))[0]
+    warnings = [
+        line["message"] for line in logged(capsys) if line["level"] == "WARNING"
+    ]
+    assert (
+        warnings
+        == [
+            f"offsite copy stopped at {slot.isoformat()}: it goes on after the next dump"
+        ]
+        * 2
+    )
+
+
+def test_a_restic_stopped_removes_its_lock_so_the_next_check_is_not_held(
+    directory, repository
+):
+    """A killed restic leaves a lock that holds every check and prune 30 minutes."""
+    holding = [
+        "restic",
+        "backup",
+        "--stdin-from-command",
+        "--stdin-filename",
+        "held",
+        "--",
+        "sleep",
+        "60",
+    ]
+    pipes = {
+        "env": repository.environment(directory),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+    }
+
+    def locks() -> list[str]:
+        listed = backup.restic(directory, repository, "list", "locks", "--no-lock")
+        return listed.split()
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        backup.run_restic(holding, timeout=3, **pipes)
+    assert locks() == []
+
+    held = threading.Thread(
+        target=backup.run_restic, args=[holding], kwargs={"timeout": 60, **pipes}
+    )
+    held.start()
+    deadline = time.monotonic() + 20
+    while not locks() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert locks(), "restic holds a lock while it runs"
+    backup.stop_restic()
+    held.join(20)
+
+    assert not held.is_alive()
+    assert locks() == []
+    backup.restic(directory, repository, "check")
+
+
+def test_the_check_command_reads_the_repository_as_the_service_does(
+    directory, repository, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY)
+    assert backup.offsite_sync(directory, repository)
+
+    said = backup.offsite_check(directory, repository)
+
+    assert "no errors were found" in said
+    (directory / ".offsite").unlink()
+    for pack in (Path(repository.repository) / "data").rglob("*"):
+        if pack.is_file():
+            pack.unlink()
+    with pytest.raises(backup.OffsiteFailed, match="repository contains errors"):
+        backup.offsite_check(directory, repository)
+    assert not (directory / ".offsite").exists(), "a command records nothing"
+
+
+def test_the_unlock_command_removes_a_lock_left_by_a_killed_restic(
+    directory, repository
+):
+    held = subprocess.Popen(
+        [
+            "restic",
+            "backup",
+            "--stdin-from-command",
+            "--stdin-filename",
+            "held",
+            "--",
+            "sleep",
+            "60",
+        ],
+        env=repository.environment(directory),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    def locks() -> list[str]:
+        return backup.restic(
+            directory, repository, "list", "locks", "--no-lock"
+        ).split()
+
+    deadline = time.monotonic() + 20
+    while not locks() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    held.kill()
+    held.wait()
+    assert locks(), "a killed restic leaves its lock"
+
+    said = backup.offsite_unlock(directory, repository)
+
+    assert locks() == []
+    assert said == "Stale locks removed from the off-site repository."
+
+
+def test_a_fetch_only_machine_never_writes_to_the_repository(
+    db, directory, monkeypatch, capsys
+):
+    """A drill machine with production's address: it lists and fetches, nothing
+    else, whatever its login may do."""
+    monkeypatch.setattr(backup, "DIRECTORY", directory)
+    calls: list[Any] = []
+    monkeypatch.setattr(backup, "restic", lambda *args, **kwargs: calls.append(args))
+    environ = {
+        REPOSITORY: "rest:https://storage.example/pulse/",
+        OFFSITE_PASSWORD: "p",
+        "PULSE_BACKUP_OFFSITE_FETCH_ONLY": "true",
+    }
+    served: list[Any] = []
+    monkeypatch.setattr(backup, "serve", lambda *args, **kwargs: served.append(kwargs))
+
+    assert backup.main(["serve"], environ=environ) == 0
+    assert backup.main(["dump"], environ=environ) == 0
+    assert backup.main(["health"], environ=environ) == 0
+    for command in ("offsite-init", "offsite-check", "offsite-unlock"):
+        assert backup.main([command], environ=environ) == 1
+
+    assert calls == []
+    (kwargs,) = served
+    assert kwargs["sync"] is None
+    assert kwargs["off"] == ("WARNING", backup.OFFSITE_FETCH_ONLY)
+    captured = capsys.readouterr()
+    assert backup.OFFSITE_FETCH_ONLY in captured.out
+    assert captured.err.count("Refused: PULSE_BACKUP_OFFSITE_FETCH_ONLY") == 3
+
+
+def test_a_fetch_only_listing_says_so_first(directory, repository, monkeypatch):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY)
+    assert backup.offsite_sync(directory, repository)
+
+    said = backup.offsite_listing(directory, replace(repository, fetch_only=True))
+
+    assert said.splitlines()[0] == backup.OFFSITE_FETCH_ONLY
+    assert said.splitlines()[-1] == "1 dump off-site"
+
+
+@pytest.mark.parametrize("word", ["true", "1", "yes", "on", "TRUE"])
+def test_fetch_only_takes_the_usual_true_words(word):
+    offsite = backup.Offsite.of(
+        {
+            REPOSITORY: "rest:https://storage.example/pulse/",
+            OFFSITE_PASSWORD: "p",
+            "PULSE_BACKUP_OFFSITE_FETCH_ONLY": word,
+        }
+    )
+    assert offsite is not None and offsite.fetch_only
+
+
+def test_fetch_only_refuses_a_word_it_does_not_know():
+    with pytest.raises(backup.Refused, match="^PULSE_BACKUP_OFFSITE_FETCH_ONLY"):
+        backup.Offsite.of(
+            {
+                REPOSITORY: "rest:https://storage.example/pulse/",
+                OFFSITE_PASSWORD: "p",
+                "PULSE_BACKUP_OFFSITE_FETCH_ONLY": "maybe",
+            }
+        )
+
+
+def test_a_command_stopped_by_sigterm_lets_restic_remove_its_lock(
+    directory, rest_repository, tmp_path
+):
+    """The real path: backup.py's own SIGTERM handler while restic holds a lock."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    holding = bin_dir / "restic"
+    holding.write_text(
+        "#!/bin/sh\nexec /usr/local/bin/restic backup --stdin-from-command"
+        " --stdin-filename held -- sleep 60\n"
+    )
+    holding.chmod(0o755)
+    env = os.environ | {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "PULSE_BACKUP_OFFSITE_REPOSITORY": rest_repository.repository,
+        "PULSE_BACKUP_OFFSITE_PASSWORD": rest_repository.password,
+    }
+
+    def locks() -> list[str]:
+        return backup.restic(
+            directory, rest_repository, "list", "locks", "--no-lock"
+        ).split()
+
+    command = subprocess.Popen(
+        ["python3", backup.__file__, "offsite-check"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 30
+    while not locks() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert locks(), "restic holds a lock while it runs"
+    command.send_signal(signal.SIGTERM)
+
+    assert command.wait(20) == 128 + signal.SIGTERM
+    assert locks() == []
+
+
+def test_a_timeout_inside_a_copy_is_a_failure_not_a_wait(
+    directory, repository, monkeypatch, capsys
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY)
+
+    def times_out(*args: Any, **kwargs: Any) -> bool:
+        raise TimeoutError("connect")
+
+    monkeypatch.setattr(backup, "offsite_copy", times_out)
+
+    with pytest.raises(TimeoutError):
+        backup.offsite_sync(
+            directory, repository, at(DAY), until=DAY + timedelta(hours=1)
+        )
+    assert not any("stopped at" in line["message"] for line in logged(capsys))
+
+
+def test_waiting_for_another_copy_stops_at_the_next_slot(
+    directory, repository, monkeypatch, capsys
+):
+    """A long make backup holds the copies' lock: the service's dump comes first."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    fake_dump(directory, DAY)
+    with (directory / ".offsite.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        started = time.monotonic()
+        copied = backup.offsite_sync(
+            directory,
+            repository,
+            until=datetime.now(UTC) + timedelta(seconds=2),
+        )
+
+    assert not copied
+    assert time.monotonic() - started < 10
+    messages = [line["message"] for line in logged(capsys)]
+    assert any(m.startswith("offsite copy stopped at") for m in messages)
+    assert not (directory / ".offsite").exists(), "stopped is not failed"
+
+
+def test_a_lock_left_by_a_killed_restic_does_not_hold_the_next_copy(
+    directory, repository, monkeypatch
+):
+    """restic never ignores a stale lock: each copy removes stale ones first."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    held = subprocess.Popen(
+        [
+            "restic",
+            "backup",
+            "--stdin-from-command",
+            "--stdin-filename",
+            "held",
+            "--",
+            "sleep",
+            "60",
+        ],
+        env=repository.environment(directory),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    def listed() -> list[str]:
+        return backup.restic(
+            directory, repository, "list", "locks", "--no-lock"
+        ).split()
+
+    deadline = time.monotonic() + 20
+    while not listed() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    held.kill()
+    held.wait()
+    assert listed(), "a killed restic leaves its lock"
+    fake_dump(directory, DAY)
+
+    started = time.monotonic()
+    assert backup.offsite_sync(directory, repository)
+
+    assert time.monotonic() - started < 60, "no wait on the stale lock"
+    assert offsite_record(directory)["last_good"] is not None
+
+
+def test_output_that_is_not_text_is_redacted_like_any_other(
+    directory, tmp_path, monkeypatch, capsys
+):
+    """restic's stderr carries what the storage or ssh said, in any encoding."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    noisy = bin_dir / "restic"
+    noisy.write_bytes(
+        b"#!/bin/sh\nprintf 'Fatal: \\377 %s\\n' \"$RESTIC_PASSWORD\" >&2\nexit 1\n"
+    )
+    noisy.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    offsite = backup.Offsite(
+        repository="rest:https://storage.example/pulse/",
+        password="the-repository-password",
+    )
+    fake_dump(directory, DAY)
+
+    assert not backup.offsite_sync(directory, offsite)
+
+    record = offsite_record(directory)
+    assert record["reason"] == "\ufffd ***"
+    lines = logged(capsys)
+    assert "the-repository-password" not in json.dumps(lines)
+    assert "offsite copy failed: \ufffd ***" in [line["message"] for line in lines]
+
+
+def test_an_off_site_settings_repr_shows_no_secret():
+    offsite = backup.Offsite(
+        repository="rest:https://pulse:userinfo-secret@storage.example/p/",
+        password="the-repository-password",
+        backend={"AWS_SECRET_ACCESS_KEY": "the-secret-access-key"},
+        ssh_key="the-private-key",
+    )
+
+    shown = repr(offsite)
+
+    for secret in (
+        "userinfo-secret",
+        "the-repository-password",
+        "the-secret-access-key",
+        "the-private-key",
+    ):
+        assert secret not in shown
