@@ -43,9 +43,10 @@ rollback, the previous release's api, worker and beat use the new schema:
   "A planned stop" is the runbook.
 - **Tasks too**: a Celery task's name and arguments stay accepted for one release (`pulse-celery`).
 
-- Tenant apps (`monitors`, `teams`) migrate the template and every `org_<id>`; shared apps (`accounts`, `orgs`) public
-  only. A `RunPython` in a tenant app runs once per schema; `schema_editor.connection.schema_name` names it in
-  messages. Data it writes must also be right in the template, which every new organization is cloned from.
+- Tenant apps (`monitors`, `teams`, `apikeys`, `audit`) migrate the template and every `org_<id>`; shared apps (`core`,
+  `accounts`, `orgs`) public only. A `RunPython` in a tenant app runs once per schema;
+  `schema_editor.connection.schema_name` names it in messages. Data it writes must also be right in the template,
+  which every new organization is cloned from.
 - ruff and mypy skip `*/migrations/*`: everything else in a migration is review-only. `check-migrations.py` covers
   the mechanical part, and `check-migrations.py --all` runs in CI. A schema switch made by a Python call in a
   migration fails `check-tenant-boundaries.py` (CI too). One made in SQL (`migrations.RunSQL` with `SET search_path`,

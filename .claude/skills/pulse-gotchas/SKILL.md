@@ -2,8 +2,8 @@
 name: pulse-gotchas
 description: The traps Pulse changes most often get wrong - migrations, tenancy, locks, roles, the order of answers, OpenAPI, tests, Celery, Redis and Python 3.14 typing - one line each with the rule, what catches it and where the how lives. Use first on every Pulse task, before planning, implementing or reviewing, and as the checklist a diff must pass ("what could go wrong", "what am I missing"). Not the how - each line points to the domain skill that holds it.
 metadata:
-  sources: [compose.yaml, pyproject.toml, .pre-commit-config.yaml, core/db.py, core/system_checks.py, orgs/tenancy.py, orgs/policy.py, orgs/models.py, orgs/template.py, monitors/ssrf.py, tests/conftest.py, tests/orgs/test_every_route.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0036-visibility-inside-an-organization.md]
-  verified-at: 3f6a33d89fe217766e270ac758487b9c9763b78f
+  sources: [compose.yaml, pyproject.toml, .pre-commit-config.yaml, core/db.py, core/mail.py, core/system_checks.py, orgs/tenancy.py, orgs/policy.py, orgs/models.py, orgs/template.py, monitors/ssrf.py, tests/conftest.py, tests/orgs/test_every_route.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0036-visibility-inside-an-organization.md]
+  verified-at: e6688dba1d18df7c679e26d1399b1f085819e949
 ---
 
 # Pulse gotchas

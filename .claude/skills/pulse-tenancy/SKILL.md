@@ -3,7 +3,7 @@ name: pulse-tenancy
 description: Pulse's schema-per-organization model (ADRs 0026, 0033) - where a new model goes, entering a schema only through orgs.tenancy, membership ids stored across schemas without a foreign key, ids and keys outside the schema, identity and the template, and the tests each kind of change must add to prove one organization cannot see or change another's data, with a script that lists boundary problems. Use when a change adds a model or app, stores a membership or organization id, switches schema, runs raw SQL, or touches signup, routing or lookups ("shared or tenant app", "which schema", "isolation test", "another organization's data"). Not for writing a task, cache entry or Redis key (pulse-celery), nor a migration (pulse-data).
 metadata:
   sources: [config/settings.py, orgs/tenancy.py, orgs/lookup.py, orgs/members.py, orgs/template.py, backup/backup.py, tests/conftest.py, tests/orgs/test_every_route.py, tests/orgs/test_route_actions.py, docs/adr/0026-schema-per-tenant.md, docs/adr/0033-organization-identity-and-slug-lifecycle.md, apikeys/models.py]
-  verified-at: 3f6a33d89fe217766e270ac758487b9c9763b78f
+  verified-at: e6688dba1d18df7c679e26d1399b1f085819e949
 ---
 
 # Tenancy in Pulse
