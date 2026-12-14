@@ -3459,7 +3459,7 @@ pre-release: it is published under its own name, `latest` does not move, and the
 
 A release migrates first and changes the code after: the version that runs keeps
 serving and checking while the new version's `migrate_all` moves every schema, and
-only then are `api`, `worker` and `beat` replaced. Every release's migrations work
+only then are `api`, `worker`, `beat` and `backup` replaced. Every release's migrations work
 with the version before it ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md));
 CI's `compat` job runs the previous release on the new schema to prove it. A
 release whose migration cannot work that way says so in its preflight, and runs as
@@ -3477,12 +3477,18 @@ again, not by going on to v0.4.0.
 A release withdrawn after a rollback (_Rolling back_) is not one to install: the
 release after it is proven against the one that runs.
 
-`compose.release.yaml` replaces the `build:` of `api`, `worker` and `beat` with the
-published image. `backup` is still built locally, from `backup/` in the same
-checkout: `--build` builds it again from there, and never `api`, `worker` or `beat`.
-`catcher` and `flaky` are test tools in the `demo` profile, which a production `.env`
-does not have: they are neither built nor started.
-So the checkout is the tag `PULSE_VERSION` names (`git checkout v0.2.0`), or newer.
+`compose.release.yaml` replaces the `build:` of `api`, `worker`, `beat` and `backup`
+with the published images, `ghcr.io/wbaghdadi20/pulse:<tag>` and
+`ghcr.io/wbaghdadi20/pulse-backup:<tag>`: nothing of Pulse's is built on the host,
+and `--build` builds nothing. `PULSE_REGISTRY` in `.env` names another registry
+for both (`registry.example.com/pulse-team`, without a trailing `/`), once the
+images move there. `catcher`, `flaky` and `mailpit` are test tools in the `demo`
+profile, which a production `.env` does not have: they are neither built nor
+started.
+The checkout gives the Compose files and the `Makefile`, so it is the tag
+`PULSE_VERSION` names (`git checkout v0.3.0`), or newer. A host on v0.2.0 keeps
+the v0.2.0 checkout: from a newer one, `backup` pulls `pulse-backup:v0.2.0`, which
+was never published, and the pull fails.
 `PULSE_VERSION` can be in `.env` instead of exported; there the make targets that
 run Pulse and restore it see it too, from any shell, and use these same files
 (_Shortcuts_). Type each step in the checkout's directory, on the host.
@@ -3511,8 +3517,8 @@ development build under `runserver`.
    there: _A planned stop_). Nothing to undo.
 4. `make up`: `migrate_all` in a one-off container of the new image migrates
    `public`, the template and every organization while the running version serves
-   them, then `up -d --build --wait` replaces `api`, `worker` and `beat` with the
-   new image, one by one, and waits for each to be healthy. Undo: _Rolling back_.
+   them, then `up -d --build --wait` replaces `api`, `worker`, `beat` and `backup`
+   with the new images, one by one, and waits for each to be healthy. Undo: _Rolling back_.
 5. `docker compose -f compose.yaml -f compose.release.yaml images api`: which image
    `api` runs (`-f` names both files, as `make` does). Nothing to undo.
 6. `make releases`: every schema should be `ready` at the new version; it ends
@@ -3567,10 +3573,16 @@ roll back.
 A database's first version with organizations, a new one included, takes other
 steps: _First install, or upgrading from v0.1.0_, below.
 
+The first release with `pulse-backup` (v0.3.0) on a host that built `backup` from
+the checkout: `make up` pulls `pulse-backup` and recreates `backup` from it. The
+volume `backups`, with every dump, is kept.
+
 A new package on ghcr.io is private, even when the repository is public. Until
-its visibility is changed (the package's page on GitHub, _Package settings_,
-_Change visibility_), pulling needs `docker login ghcr.io` with a token that has
-the `read:packages` scope.
+its visibility is changed (each package's page on GitHub, `pulse` and
+`pulse-backup`, _Package settings_, _Change visibility_), pulling needs
+`docker login ghcr.io` with a token that has the `read:packages` scope and no
+other: never the token that publishes. Docker keeps the login in the deploy
+account's `~/.docker/config.json`.
 
 ### A planned stop
 
@@ -3604,8 +3616,12 @@ The version before runs on the newer schema, so going back is running it again.
 
 1. `export PULSE_VERSION=<the previous release>`: its `migrate_all` finds nothing
    to apply (Django ignores the newer migrations it does not know). Undo:
-   `export PULSE_VERSION=<the newer release>`.
-2. `make up`: replaces `api`, `worker` and `beat` with the previous image. Data
+   `export PULSE_VERSION=<the newer release>`. Back to v0.2.0, which published no
+   `pulse-backup`, also `export PULSE_BACKUP_VERSION=<the newer release>`: the
+   backup image to run is the one of the release that migrated the database, and
+   the newer release's migrations stay. Undo: `unset PULSE_BACKUP_VERSION`.
+2. `make up`: replaces `api`, `worker`, `beat` and `backup` with the previous
+   images. Data
    the newer version wrote stays, and the previous version reads what it knows of
    it. Signups keep working: a template a newer release migrated is cloned with
    its records ([ADR 0026](docs/adr/0026-schema-per-tenant.md), amended
@@ -3660,13 +3676,19 @@ _Running one_:
 
 ```bash
 export PULSE_VERSION=v0.2.0
-docker compose -f compose.yaml -f compose.release.yaml pull api worker beat
+docker compose -f compose.yaml -f compose.release.yaml pull api worker beat backup
 docker compose -f compose.yaml -f compose.release.yaml down
 docker compose -f compose.yaml -f compose.release.yaml run --rm api python manage.py migrate_all
 docker compose -f compose.yaml -f compose.release.yaml up -d --build --wait
 ```
 
-`v0.2.0` stands for the version being installed. On a v0.1.0 database, recreate it
+`v0.2.0` stands for the version being installed. The backup image must be the
+one of the release that migrated the database: v0.2.0 published none, so a first
+install of v0.2.0 is typed in a checkout of the tag v0.2.0 (`git checkout v0.2.0`),
+whose `compose.release.yaml` builds `backup` from that checkout. A newer
+`pulse-backup` on a database only v0.2.0 migrated fails the restore of one
+organization (it records the restore in `public.operator_events`, a table v0.2.0
+does not have). On a v0.1.0 database, recreate it
 by running `down -v` instead of `down` in the third line; that deletes its data.
 `down` alone keeps the data: undo it, before `migrate_all` has run, with
 `PULSE_VERSION` set back to the version that ran and the `up -d --build --wait` line. A

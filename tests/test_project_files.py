@@ -174,6 +174,49 @@ def test_redis_keeps_its_queue_in_a_named_volume_with_an_append_only_file():
     assert "redisdata" in load("compose.yaml")["volumes"]
 
 
+RELEASED = {
+    "api": "pulse",
+    "worker": "pulse",
+    "beat": "pulse",
+    "backup": "pulse-backup",
+}
+REGISTRY = "${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/"
+RELEASE_TAG = "${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}"
+
+
+def overlay() -> dict[str, Any]:
+    from tests.test_supply_chain import ComposeLoader
+
+    services: dict[str, Any] = yaml.load(
+        (ROOT / "compose.release.yaml").read_text(), ComposeLoader
+    )["services"]
+    return services
+
+
+def test_a_release_pulls_every_image_pulse_builds_and_builds_none():
+    """What runs is what CI tested: nothing of Pulse's is built on the host (docs/adr/0053)."""
+    services = overlay()
+    built = {
+        name
+        for name, service in load("compose.yaml")["services"].items()
+        if "build" in service and "profiles" not in service
+    }
+
+    assert built == set(RELEASED)
+    for name, image in RELEASED.items():
+        assert services[name]["build"] == "null", f"{name}: `build: !reset null`"
+        assert services[name]["image"].startswith(f"{REGISTRY}{image}:"), name
+    for name in ("api", "worker", "beat"):
+        assert services[name]["image"] == f"{REGISTRY}pulse:{RELEASE_TAG}"
+
+
+def test_the_backup_image_follows_the_release_unless_named():
+    """PULSE_BACKUP_VERSION only for a rollback to a release without pulse-backup."""
+    assert overlay()["backup"]["image"] == (
+        f"{REGISTRY}pulse-backup:${{PULSE_BACKUP_VERSION:-{RELEASE_TAG}}}"
+    )
+
+
 def env_file(name: str) -> dict[str, str]:
     """The KEY=value lines of an env file; comments and blank lines left out."""
     values: dict[str, str] = {}
