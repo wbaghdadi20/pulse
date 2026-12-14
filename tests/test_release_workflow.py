@@ -148,6 +148,24 @@ def test_a_rehearsal_builds_only_from_main():
     )
 
 
+def test_a_tag_on_a_commit_outside_main_builds_nothing():
+    """A tag publishes the commit it names: only a commit main has may be published."""
+    version = release()["jobs"]["version"]
+    (checkout,) = steps_using(version, "actions/checkout")
+    (check,) = [
+        step
+        for step in version["steps"]
+        if "merge-base --is-ancestor" in step.get("run", "")
+    ]
+
+    assert checkout["with"]["fetch-depth"] == 0
+    assert check["if"] == "github.event_name == 'push'"
+    assert "git fetch --no-tags origin main" in check["run"]
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD' in check["run"]
+    assert "continue-on-error" not in check
+    assert needs(release()["jobs"]["build"]) == {"version"}
+
+
 def test_two_releases_never_promote_at_once():
     assert release()["concurrency"] == {
         "group": "release",
