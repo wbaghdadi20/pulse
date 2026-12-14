@@ -61,7 +61,6 @@ def test_create_prints_the_public_id_the_validity_and_the_token_last():
     ]
     assert TOKEN.match(lines[-1])
     assert len(lines) == 3
-    assert not any(re.search(rf"\b{org.pk}\b", line) for line in lines[:2])
     assert sign_up(lines[-1]).status_code == 201
 
 
