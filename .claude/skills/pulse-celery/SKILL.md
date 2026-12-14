@@ -53,11 +53,15 @@ that schema. Called directly (in a test or a service), a task runs in place. No 
 
 The daily ones, in UTC: `accounts.tasks.delete_ended_sessions` (03:00), `delete_old_account_events` (03:05) and
 `delete_old_recovery_proofs` (03:10) in public, then `apikeys.tasks.delete_ended_keys` (03:15) in each organization,
-then `core.tasks.delete_old_outgoing_mail` (03:20) in public.
+then `core.tasks.delete_old_outgoing_mail` (03:20) and
+`accounts.tasks.delete_expired_password_resets` (03:25) in public.
 
 A task that sends mail calls `core.mail.send` outside any transaction of its own (the reservation is `durable`), from
 the organization's schema with that organization, and treats `MailRateLimited` (wait `retry_after`) and
-`MailUnavailable` or a temporary `MailRefused` as reasons to retry; a permanent `MailRefused` is final. Its hard time
+`MailUnavailable` or a temporary `MailRefused` as reasons to retry; a permanent `MailRefused` is final.
+`core.mail.retry_delay(attempt, schedule, retry_after)` gives the wait (a fixed schedule with a tenth of jitter, at
+least the limit's `retry_after`, `None` once spent); `accounts.password_reset._attempt` is the shape to copy. A token a
+mail carries is made in the attempt, never passed in the message (ADR 0050). Its hard time
 limit is the only bound on a whole attempt: smtplib's timeout is per read, and a relay can trickle reply lines without
 end (ADR 0045, D8).
 

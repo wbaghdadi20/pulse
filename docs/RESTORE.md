@@ -164,7 +164,9 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    (`GET /t/<slug>/api-keys/`) and revoke again any they had revoked
    (`DELETE /t/<slug>/api-keys/<id>/`, as in B7). The `api_key_revoked` lines that
    would name them went with `api`'s container at A1, unless the host keeps its
-   logs elsewhere.
+   logs elsewhere. Passwords come back as the dump had them: one changed since by a
+   password reset, often because it was stolen, works again. Tell everyone who reset
+   a password since the dump to reset it again (`POST /password-reset`).
    Undo: `make down`, then A5's undo. Ending the sessions has none: people log in
    again.
 9. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:

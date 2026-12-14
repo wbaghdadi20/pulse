@@ -1194,6 +1194,54 @@ no query beyond the token check of every request. `/logout/all` lists it in
 `get_permissions` for a DELETE of another id, so it runs before the session named
 in the URL is looked up.
 
+### Resetting a forgotten password (ADR 0050)
+
+Only while mail is on; otherwise both routes answer 404 to `POST`.
+
+```mermaid
+sequenceDiagram
+    actor Person
+    participant V as accounts.views
+    participant P as accounts.password_reset
+    participant C as Redis db 1, counters
+    participant Q as Celery, default queue
+    participant W as worker, in public
+    participant DB as Postgres
+    participant R as SMTP relay
+
+    Person->>V: POST /password-reset, email
+    V->>P: ask(email, address)
+    P->>C: INCR rl:reset-address:<address>:<minute>, then rl:reset-email:<hmac>:<hour>
+    alt Redis fails
+        P-->>Person: 503, Retry-After 5
+    else over either count
+        P-->>Person: 202, nothing queued
+    else counted
+        P->>DB: the account's id by its email (the same read for every address)
+        P->>Q: send_password_reset(id, or None: then the task does nothing)
+        P-->>Person: 202, the same bytes for every address
+    end
+    Q->>W: send_password_reset(id)
+    W->>DB: one transaction: the user's row FOR NO KEY UPDATE; gone, or no usable password: stop, INFO with no address
+    W->>DB: upsert password_resets: sha256 of a new token, expires in 30 minutes
+    W->>R: core.mail.send(the account's address, the link #token=..., password_reset)
+    alt unavailable, limited or a temporary refusal
+        Note over W: retried after 30, 60, 120 s, each attempt a new token; then the row is deleted, WARNING with the user id
+    end
+    Person->>V: POST /password-reset/confirm, token, password (per-address throttle, fail closed)
+    V->>P: confirm(token, password)
+    P->>DB: a live row by hash (expiry on the database's clock), else 400 on token
+    P->>P: sign-up's password rules with that account's email, else 400 on password
+    P->>DB: one transaction: the user's row FOR NO KEY UPDATE, DELETE password_resets WHERE hash, user, unexpired RETURNING (none: 400), the new hash, UPDATE sessions SET revoked_at, INSERT password_reset event
+    P->>Q: after commit: send_password_notice(user id)
+    P-->>Person: 204
+```
+
+Every access token of the account fails at its next request (the session check)
+and every refresh token at its claim. A login that checked the old password just
+before the reset committed reads the stored hash again under the person's lock and
+answers 401 instead of opening a session.
+
 ### Confirming the password: `POST /reauth`
 
 The token is checked as on every request. The session's counter,
@@ -2056,6 +2104,7 @@ table after them lists every record.
 | [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result |
 | [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, part 1 built: how an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted; built in part: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`. Sign-up closed by default (`PULSE_SIGNUP`) comes in the next pull request |
+| [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset: a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2148,6 +2197,13 @@ request.
 | An organization the operator created has no owner until its invitation is accepted | the operator carries the token to the owner (not by email until ticket 56); an expired one is reissued with `make resend-owner-invite` | ADR 0049; ticket 56 sends it |
 | Accepting an owner invitation does not check the person's owned-organizations limit | someone can be made the owner of more organizations than the limit allows | ticket 59 adds the check in `orgs.invites.join` |
 | After an unclaimed organization is dropped, API processes may route its slug for up to 5 minutes | its status page answers 500, a logged-in person 404, until each process's slug cache expires | accepted: the command says to wait 5 minutes before reusing the slug (ADR 0049) |
+| No web page behind a reset link | opening it in a browser shows an API error; the mail names the API call | when a web interface exists (ADR 0050) |
+| A password reset ends sessions, not API keys or a live recovery proof | keys the person made keep working; the proof works only with the new password | accepted (ADR 0050) |
+| A reset link is retried about 3.5 minutes | a longer relay outage means asking again | accepted; revisit on `password reset not mailed` lines (ADR 0050) |
+| A whole-database restore brings back passwords a reset replaced | a stolen password works again | the operator tells those people to reset again (docs/RESTORE.md A7, ADR 0050) |
+| Anyone can spend an email's reset requests | the account gets unwanted links, at most 3 an hour by default; its owner's own request that hour mails nothing | accepted: their newest link still arrives (ADR 0050) |
+| Reset mail shares the installation's mail minute with alerts | requests for 20 accounts fill one default minute; alerts wait for the next | email destinations (ticket 33) decide how the minute is shared (ADR 0045, 0050) |
+| Reset mails wait on the default queue | behind a backlog of checks | email destinations' `deliveries` queue (ticket 33) |
 
 ### Planned: limits the planned design keeps (ADRs 0034 to 0039)
 
