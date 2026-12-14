@@ -1108,6 +1108,10 @@ lists too, and so does every API key (`key_not_allowed`). Alerts are not sent to
 them yet: until delivery per destination is built, they still go to
 `PULSE_WEBHOOK_URL` (_Alerts_).
 
+- **A recent password** is needed to make, restore or delete one, to give one a
+  new `url` or `to`, and to switch an inactive one back on: your password typed in the last 5 minutes, or `403`
+  `reauth_required`; then `POST /reauth` and send it again. A new or restored
+  destination receives every alert, as a new URL does.
 - **A webhook.** `POST /t/<slug>/destinations/` with
   `{"name": "On-call", "type": "webhook", "url": "https://hooks.example.com/T0/abc"}`.
   The answer (201) holds `secret`, `whsec_` and 43 characters, this once: the
@@ -1128,11 +1132,9 @@ them yet: until delivery per destination is built, they still go to
   development). A Slack URL must start with `PULSE_SLACK_WEBHOOK_BASE`.
 - **Changing one.** `PATCH /t/<slug>/destinations/<id>/` with any of `name`,
   `status` (`active` or `inactive`) and the type's `url` or `to`. A new `url` or
-  `to` needs your password typed in the last 5 minutes (`403` `reauth_required`
-  otherwise, then `POST /reauth`); a webhook keeps its secret. `type` never
+  `to` needs a recent password; a webhook keeps its secret. `type` never
   changes: delete it and make another.
-- **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/` needs a recent
-  password too. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
+- **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
   with its `purge_after`, 7 days later (`PULSE_GRACE_DAYS`), and
   `POST /t/<slug>/destinations/<id>/restore/` brings it back as it was until then;
   `409` when a live one took its name meanwhile.

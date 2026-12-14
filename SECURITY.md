@@ -1404,8 +1404,13 @@ or error holds it or the full URL (`tests/notifications/test_destinations.py`,
 `tests/audit/test_no_secrets.py`). Destinations are the owner's and admins' to
 list and change; a member gets `403` first, and no API key may touch them
 (`key_not_allowed`): a leaked key could otherwise move an organization's alerts
-to a URL of its choosing. A new URL or address, and a delete, need a password
-typed in the last 5 minutes.
+to a URL of its choosing. Making or restoring a destination, giving one a new
+URL or address, switching an inactive one back on, and deleting one need a
+password typed in the last 5 minutes, so a stolen session alone cannot add a
+receiver of every alert, nor revive one an admin switched off after a leak (the
+owner's decision, 2026-12-14, ADR 0046). The switch-on is checked again under the
+row's lock, so one switched off meanwhile is not revived without it
+(`tests/notifications/test_destination_races.py`).
 
 ### In a restore
 
@@ -1454,6 +1459,7 @@ A restore must not hand an organization's data or access to someone else
 | The shipped proxy sees each client's address over IPv4 only | Docker hands an IPv6 connection to a published port through its userland proxy, so Caddy would see Docker's gateway and every IPv6 client would share one rate limit. The proxy publishes on IPv4 only and the host name gets no AAAA record. That a remote IPv4 client keeps its address is Docker's documented NAT behaviour, not tried on a real host; docs/DEPLOY.md, _The proxy check_, step 4 checks it ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | A release's digests are compared with its notes by hand | a tag overwritten in the registry by someone with package write is caught only when the host runs `make deployed` and compares with the notes' _Images_ (docs/DEPLOY.md, _Running one_, step 6); nothing on the host refuses it. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
+| A stolen access token less than 5 minutes after its owner's password can add a receiver of alerts | an admin's token from a password login counts as a recent password until then: it can make, restore or switch back on a destination, or give one a new URL. After that, or from a refresh, each of those answers `reauth_required` ([ADR 0046](docs/adr/0046-destinations.md)) |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). A password reset by email does not help: the new password meets the same count. There is no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
 | Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Issuing and ending a proof also write an operator event, with the same two names and the proof's id, which outlives the row ([ADR 0044](docs/adr/0044-audit-log.md)) |
