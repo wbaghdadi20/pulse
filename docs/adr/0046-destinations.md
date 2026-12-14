@@ -209,7 +209,14 @@ rows are listed or found.
 - **A recent password** for a new `url` or `to`, after the `404` and after the new
   value is judged, so a bad URL is a `400` whatever the password's age; and for
   `DELETE`, before anything (it is the route's own check, as on other deletes).
-  Renaming or switching `status` needs none. A webhook keeps its secret when its
+  Creating and restoring need one too, before the body or the id is read, and so
+  does a `PATCH` that switches an inactive destination back on: each adds a live
+  receiver of every alert, as a new URL does, where the ticket asked it only for
+  the URL. The owner's decision, 2026-12-14: anything that adds a live receiver
+  needs the password. Without it, someone at an admin's unlocked laptop could add
+  their own webhook, or switch back on one an admin turned off after a leak. The
+  other option, the ticket's text alone, kept fewer prompts for admins. Renaming,
+  or switching `status` off, needs none. A webhook keeps its secret when its
   URL changes; `type` never changes (`400`). A new URL for a webhook whose
   sealed credentials no configured key opens is a `409` saying to delete it and
   create it again: its secret cannot be kept, and minting a new one in a `PATCH`
@@ -240,9 +247,6 @@ rows are listed or found.
   `PULSE_WEBHOOK_URL`, and nothing reads `destinations`.
 - Purging rows past `purge_after`; rotating a webhook's secret; the personal and
   monitor layers; caps per organization. Each has its ticket.
-- Asking for the password again when creating a destination or restoring one:
-  proposed, not decided by the owner; the ticket's text (a new URL or address, and
-  a delete) is what is built.
 
 ## Consequences
 
