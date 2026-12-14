@@ -11,6 +11,15 @@ def test_invalid_input_is_a_400_on_its_field():
     assert (response.status_code, response.data) == (400, {"slug": ["Too short."]})
 
 
+def test_invalid_input_with_several_messages_answers_each():
+    error = InvalidInputError("Too weak.", field="password", messages=["A.", "B."])
+
+    response = exception_handler(error, {})
+
+    assert response is not None
+    assert (response.status_code, response.data) == (400, {"password": ["A.", "B."]})
+
+
 def test_unavailable_is_a_503_that_says_when_to_try_again():
     response = exception_handler(UnavailableError("Try again shortly.", 30), {})
 

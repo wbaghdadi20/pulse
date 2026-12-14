@@ -12,8 +12,6 @@ from datetime import datetime, timedelta
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
-from django.contrib.auth.password_validation import validate_password
-from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.utils.crypto import salted_hmac
 
@@ -33,6 +31,7 @@ from core.mail import (
 from core.models import MailKind
 from orgs import tenancy
 
+from . import passwords
 from .errors import InvalidResetToken, PasswordResetOff, WeakPassword
 from .models import AccountEvent, PasswordReset, User
 from .services import _lock_person, record_event
@@ -106,13 +105,17 @@ def send_link(user_id: int | None, attempt: int = 0) -> float | None:
     """One attempt at the reset mail: a new token replaces the account's live one,
     then the mail goes. Seconds until the next attempt, or None when there is none
     to make."""
-    if user_id is None or not mail_on():
-        if user_id is None:
-            log.info("password reset asked for no account")
+    if user_id is None:
+        log.info("password reset asked for no account")
+        return None
+    if not mail_on():
         return None
     minted = _mint(user_id)
     if minted is None:
-        log.info("password reset asked for no account", extra={"user_id": user_id})
+        log.info(
+            "password reset not sent: the account is gone or cannot log in",
+            extra={"user_id": user_id},
+        )
         return None
     body = (
         "Someone asked to reset the password of your Pulse account.\n\n"
@@ -183,11 +186,8 @@ def confirm(token: str, password: str, address: str | None = None) -> None:
     one, WeakPassword when sign-up's rules refuse it (the link still works), then
     the reset."""
     holder = _holder_of(token)
-    try:
-        # AUTH_PASSWORD_VALIDATORS; the user lets it reject "password = my email".
-        validate_password(password, user=User(email=holder.email))
-    except ValidationError as exc:
-        raise WeakPassword(exc.messages) from exc
+    if refused := passwords.refusals(password, holder.email):
+        raise WeakPassword(refused)
     reset_password(token, password, address)
 
 

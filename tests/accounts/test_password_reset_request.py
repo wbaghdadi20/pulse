@@ -319,3 +319,18 @@ def test_the_task_retries_through_celery_and_ends(mail_on, bob, monkeypatch):
 
     assert tried == [0, 1, 2, 3]
     assert not PasswordReset.objects.exists()
+
+
+def test_an_account_that_cannot_log_in_gets_nothing_and_its_line_says_so(
+    mail_on, bob, caplog
+):
+    User.objects.filter(pk=bob.pk).update(password="!")
+    caplog.set_level(logging.INFO)
+
+    tasks.send_password_reset(bob.pk)
+
+    assert django_mail.outbox == []
+    lines = [r for r in caplog.records if r.name == "accounts.password_reset"]
+    assert [(r.getMessage(), r.user_id) for r in lines] == [
+        ("password reset not sent: the account is gone or cannot log in", bob.pk)
+    ]

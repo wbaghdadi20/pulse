@@ -153,6 +153,28 @@ def test_every_session_of_the_account_ends(mail_on, bob, notices):
         assert me.get("/me/sessions").status_code == 401
 
 
+def test_a_password_breaking_several_rules_gets_each_as_sign_up_does(
+    mail_on, bob, open_signup
+):
+    token = mailed_token()
+    signup = TenantClient().post(
+        "/signup",
+        {
+            "email": "erin@example.com",
+            "password": "1234567",
+            "organization_name": "Erins",
+            "slug": "erins",
+        },
+        format="json",
+    )
+
+    refused = confirm(token, "1234567")
+
+    assert refused.status_code == signup.status_code == 400
+    assert len(refused.json()["password"]) >= 2
+    assert refused.json()["password"] == signup.json()["password"]
+
+
 def test_the_reset_is_in_the_accounts_activity(mail_on, bob, notices):
     confirm(mailed_token(), n=7)
 
