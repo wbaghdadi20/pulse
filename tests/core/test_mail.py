@@ -1,5 +1,7 @@
 """core.mail: what a message is made of, and what no value passed in can add to it."""
 
+from datetime import timedelta
+
 import pytest
 from django.core import mail as django_mail
 from django.core.mail import mailers
@@ -293,3 +295,32 @@ def test_a_link_carries_its_token_in_the_fragment_on_the_public_url(
     assert mail.link("/password-reset", "t0ken") == (
         "https://pulse.example.com/password-reset#token=t0ken"
     )
+
+
+SCHEDULE = (30, 60, 120)
+
+
+@pytest.mark.parametrize("attempt", [0, 1, 2])
+def test_a_retry_waits_its_scheduled_delay_plus_at_most_a_tenth(attempt):
+    delays = {mail.retry_delay(attempt, SCHEDULE) for _ in range(50)}
+
+    assert all(
+        SCHEDULE[attempt] <= d <= SCHEDULE[attempt] * 1.1 for d in delays if d
+    ), delays
+    assert len(delays) > 1
+
+
+def test_past_its_schedule_there_is_no_retry():
+    assert mail.retry_delay(3, SCHEDULE) is None
+
+
+def test_a_retry_waits_at_least_as_long_as_the_mail_limit_asked():
+    delay = mail.retry_delay(0, SCHEDULE, retry_after=timedelta(minutes=5))
+
+    assert delay == 300
+
+
+def test_a_mail_limit_shorter_than_the_schedule_keeps_the_schedule():
+    delay = mail.retry_delay(1, SCHEDULE, retry_after=timedelta(seconds=1))
+
+    assert delay is not None and 60 <= delay <= 66

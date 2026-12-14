@@ -1,17 +1,21 @@
 """Rate limiting: the counting on its own, then through the API as 429 + Retry-After."""
 
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
 import redis
+from django.core.cache import caches
 from django.core.cache.backends.redis import RedisCache
 
 from core import throttling
-from core.ratelimit import Decision, fixed_window, give_back, peek
+from core.errors import UnavailableError
+from core.ratelimit import Decision, fail_closed, fixed_window, give_back, peek
 from tests.conftest import client_for, membership_of
 
 MINUTE = 1_800_000_000 // 60 * 60  # a timestamp exactly on a minute boundary
+HOUR = 1_800_000_000 // 3600 * 3600
 
 # --- the fixed window, with the clock passed in ------------------------------------
 
@@ -278,3 +282,50 @@ def test_the_algorithm_can_be_swapped_without_touching_the_throttle(api, monkeyp
 
     assert response.status_code == 429
     assert response.headers["Retry-After"] == "7"
+
+
+# --- hourly windows, and counts that cannot be made ----------------------------------
+
+
+def test_an_hourly_window_counts_in_clock_hours():
+    answers = [
+        fixed_window("reset", 3, now=HOUR + 60 * i, window_s=3600).allowed
+        for i in range(4)
+    ]
+
+    assert answers == [True, True, True, False]
+    assert fixed_window("reset", 3, now=HOUR + 1800, window_s=3600).retry_after == 1800
+    assert fixed_window("reset", 3, now=HOUR + 3600, window_s=3600).allowed
+
+
+def test_an_hourly_counter_is_kept_for_its_hour():
+    fixed_window("reset", 3, now=HOUR, window_s=3600)
+    store = caches["ratelimit"]
+    key = store.make_key(f"rl:reset:{HOUR // 3600}")
+
+    # LocMem's own expiry table: the only place it keeps a timeout.
+    assert store._expire_info[key] > time.time() + 3500  # type: ignore[attr-defined]
+    assert store.get(f"rl:reset:{HOUR // 3600}") == 1
+
+
+def test_counts_that_cannot_be_made_fail_closed(settings):
+    settings.CACHES = {
+        **settings.CACHES,
+        "ratelimit": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": "redis://127.0.0.1:1/0",
+        },
+    }
+    with pytest.raises(UnavailableError) as raised, fail_closed():
+        fixed_window("reset", 3)
+
+    assert raised.value.retry_after == 5
+    assert (
+        str(raised.value)
+        == "Rate limits cannot be counted right now; try again shortly."
+    )
+
+
+def test_fail_closed_lets_other_errors_through():
+    with pytest.raises(KeyError), fail_closed():
+        raise KeyError("not Redis")

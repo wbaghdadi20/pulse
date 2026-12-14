@@ -11,6 +11,7 @@ conversation, not the whole of it.
 
 import email.policy
 import logging
+import random
 import re
 import smtplib
 import ssl
@@ -73,6 +74,10 @@ LOCK_WAIT_MS = 2000
 OUTGOING_MAIL_KEPT = timedelta(days=30)
 MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
+# smtplib's timeout, per read, for a task's message (ADR 0045, D8).
+MAIL_TIMEOUT_S = 10
+RETRY_JITTER = 0.1
+_rng = random.Random()
 
 
 class MailError(Exception):
@@ -354,6 +359,24 @@ def transport(
 def refuse_in_a_request() -> None:
     if serving_request.get():
         raise RuntimeError("mail is never sent while serving a request: queue a task")
+
+
+def retry_delay(
+    attempt: int,
+    delays: Sequence[float],
+    retry_after: timedelta | None = None,
+    rng: random.Random = _rng,
+) -> float | None:
+    """Seconds to wait after failed attempt `attempt` (0 for the first): its delay in
+    the schedule plus up to a tenth of it, so messages that failed together do not
+    retry together; at least `retry_after`, the wait a mail limit asked for. None
+    once the schedule is spent."""
+    if attempt >= len(delays):
+        return None
+    delay = delays[attempt] * (1 + rng.uniform(0, RETRY_JITTER))
+    if retry_after is not None:
+        delay = max(delay, retry_after.total_seconds())
+    return delay
 
 
 def mail_on() -> bool:
