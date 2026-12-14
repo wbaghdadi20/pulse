@@ -135,7 +135,8 @@ destinations_create = extend_schema(
         "as monitors' are, and is kept sealed; a Slack URL must start with this "
         "Pulse's Slack base and have three parts. A webhook's signing secret is in "
         "`secret`, in this answer only. Email needs mail set up on this Pulse. "
-        f"{FOR_OWNER_AND_ADMINS}"
+        "Needs a recent password, asked before the body is read: a new "
+        f"destination receives every alert. {FOR_OWNER_AND_ADMINS}"
     ),
     tags=TAGS,
     parameters=[NO_STORE, *TENANT_PARAMETERS],
@@ -151,7 +152,7 @@ destinations_create = extend_schema(
             },
             mail_off={"type": ["Email is not set up on this Pulse."]},
         ),
-        403: ROLE_OR_KEY,
+        403: ROLE_KEY_OR_REAUTH,
         409: NAME_TAKEN,
         **TENANT_ERRORS,
     },
@@ -257,7 +258,8 @@ destinations_update = extend_schema(
         "Any of `name`, `status` and the type's `url` or `to`. A new URL or address "
         "is judged as on create, then needs a recent password: it redirects every "
         "alert. A webhook keeps its secret. `status` `inactive` stops everything "
-        "going to it, as after a leaked URL. The type cannot change. Order of "
+        "going to it, as after a leaked URL; switching it back to `active` needs a "
+        "recent password too. The type cannot change. Order of "
         "answers: 404, then 409 for a URL no key opens, then 400, then 403 "
         "`reauth_required`. "
         f"{FOR_OWNER_AND_ADMINS}"
@@ -328,15 +330,15 @@ destinations_restore = extend_schema(
     summary="Restore a deleted destination",
     description=(
         "Back as it was when deleted, an inactive one inactive. Until its "
-        "`purge_after`; after that, 404. No body. "
-        f"{FOR_OWNER_AND_ADMINS}"
+        "`purge_after`; after that, 404. Needs a recent password, asked before "
+        f"the lookup. No body. {FOR_OWNER_AND_ADMINS}"
     ),
     tags=TAGS,
     parameters=[NO_STORE, *TENANT_PARAMETERS, ID],
     request=None,
     responses={
         200: DestinationSerializer,
-        403: ROLE_OR_KEY,
+        403: ROLE_KEY_OR_REAUTH,
         409: NAME_TAKEN,
         **openapi.TENANT_TOKEN_ERRORS,
         404: NOT_FOUND,

@@ -31,7 +31,7 @@ from .errors import (
     DestinationNotFound,
     TypeCannotChange,
 )
-from .models import Destination, DestinationType, Scope
+from .models import Destination, DestinationStatus, DestinationType, Scope
 from .strategies import STRATEGIES
 
 log = logging.getLogger(__name__)
@@ -104,8 +104,8 @@ def change_destination(
     actor: Actor, pk: int, data: Mapping[str, Any], *, recent_password: bool
 ) -> None:
     """`data` holds any of `name`, `status` and the type's field. A new URL or
-    address asks for a recent password, after it is judged; a webhook keeps its
-    secret."""
+    address, after it is judged, and switching an inactive one back on ask for a
+    recent password: each adds a live receiver. A webhook keeps its secret."""
     policy.require(actor, Action.MANAGE_DESTINATIONS)
     current = destination_by_id(pk)
     if "type" in data:
@@ -121,10 +121,20 @@ def change_destination(
             except CannotDecrypt as exc:
                 raise CredentialsUnreadable(pk) from exc
         checked = strategy.validate(target_changes, previous)
-        if not recent_password:
-            raise ReauthRequired()
+    switched_on = (
+        data.get("status") == DestinationStatus.ACTIVE
+        and current.status == DestinationStatus.INACTIVE
+    )
+    if (target_changes or switched_on) and not recent_password:
+        raise ReauthRequired()
     with transaction.atomic():
         row = _locked(_alive(), pk)
+        if (
+            data.get("status") == DestinationStatus.ACTIVE
+            and row.status == DestinationStatus.INACTIVE
+            and not recent_password
+        ):
+            raise ReauthRequired()
         before = _audited(row)
         for field in ("name", "status"):
             if field in data:
