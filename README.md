@@ -1348,6 +1348,28 @@ alerted.
   keep the address or shown URL they recorded.
 - Names are unique among an organization's live destinations (`409`). Every
   change is in the audit log, without the URL or the secret.
+- **Testing one.** `POST /t/<slug>/destinations/<id>/ping/` answers `202` with no
+  body; the `deliveries` container then sends it one test, the way it sends alerts
+  (_Sending to a destination_): a webhook a signed body with `"event": "ping"`, its
+  `delivery_id` also the `webhook-id` and new for each test; Slack the line
+  `Pulse test for destination <name>`; a mailbox a mail with the subject
+  `[Pulse] test for destination <name>`, which counts against the mail limits.
+  A new destination is tested once by itself. At most one test of a destination a
+  clock minute and ten a clock hour (`destination_pings_per_minute`,
+  `destination_pings_per_hour` in `orgs/limits.py`): past either, `429` with
+  `Retry-After` and the `limit`. `409` `destination_inactive` for an inactive
+  one. A test makes no delivery and is not in the delivery log; its result is the
+  destination's `last_ping`: `at`, `status_code`, `duration_ms`, `error` (a code
+  or a status; a mail refused for good its reply code only) and `confirmed_by`
+  (`receiver`, `relay`, or null when not taken).
+- **Health.** Every destination answer has `health`: `state` is `working` when
+  the last delivery attempt or test to it was taken, `failing` when it was not,
+  `untested` before the first; `since` is when it went into that state,
+  `observed_at` when it was last used, and `reason`, while failing, the code of
+  that failure (a delivery's `reason` or an attempt's error: `timeout`, `503`,
+  `relay_unavailable`, ...). A failure on Pulse's side, such as the mail relay
+  down, also shows `failing`, and its reason says so. An attempt cut short by a
+  worker's end changes nothing.
 
 #### Sending to a destination
 
@@ -3867,6 +3889,15 @@ Parsing is done by the typed readers in `config/env.py` (`env_str`, `env_bool`,
 variable's name. `tests/config/` covers them with Hypothesis. A value that parses
 but is outside the range in the table stops `api`, `worker`, `deliveries`, `scheduler` and `beat` as they
 start, with its `pulse.E0xx` line (_Troubleshooting_).
+
+An organization's own limits are not variables: every organization has the defaults
+in `orgs/limits.py` ([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)),
+changed there until limits are stored per organization: 50 API keys, 120 requests a
+minute with one key and 600 with all of them, 100 mails an hour, 3 resends of one
+invite an hour, 2 deliveries sent at once and 600 attempts an hour, and one test of a
+destination a clock minute and ten a clock hour (`destination_pings_per_minute`,
+`destination_pings_per_hour`; the test at its creation is not counted, _Alert
+destinations_).
 
 ### The secrets key
 

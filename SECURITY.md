@@ -664,6 +664,23 @@ start with `PULSE_SLACK_WEBHOOK_BASE`. `tests/notifications/test_destinations.py
 another scheme, a user and password and a name that does not resolve are refused
 on create and on change; `catcher` passes only through the destination list.
 
+**Testing a destination** ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
+is the one outbound request an owner or admin can ask for at will. It is sent by the
+`deliveries` worker, never in the request, through the same strategy as a delivery,
+so everything below holds for it. A test asked for is bounded per destination: one a
+clock minute and ten a clock hour, counted in Redis under keys that carry the schema
+(one organization's tests never count against another's destination with the same
+id), with Redis down a `503`. The test at a destination's creation is not counted,
+and an organization may make any number of destinations, so an owner or admin can
+have Pulse post the fixed test body to any public host, or mail any address a
+subject and body holding a destination name of theirs (100 characters), once per
+destination made. That is bounded by the API's throttle per address
+(`PULSE_RATE_LIMIT_PER_MINUTE`) and, for mail, the organization's `emails_per_hour`;
+it reaches no further than an alert to that destination would, and no other
+organization or member gains anything. What a test writes on the destination is a
+code or a status, never the receiver's body or a relay's words
+(`tests/notifications/test_ping.py`).
+
 **Sending to a destination** ([ADR 0054](docs/adr/0054-delivery-per-destination.md))
 goes through `core.outbound` only: `judged_request` with `outbound.client()` (no
 redirects, proxies or cookies) and the destination allow list, so the address is
@@ -1805,7 +1822,7 @@ A restore must not hand an organization's data or access to someone else
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve; the body is judged before the role, so a member whose role refuses the change learns it too, from a `POST` or a `PATCH` |
 | An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go. The same holds for `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, and nothing stops an operator listing `api` there; the README warns against it until private hosts are granted per organization |
-| An admin can make Pulse mail any address | an email destination takes any one address, unconfirmed; once alerts are sent to destinations, Pulse mails it within the mail limits. Confirming addresses is in ADR 0046's "When to revisit" |
+| An admin can make Pulse mail any address | an email destination takes any one address, unconfirmed; Pulse mails it a test as soon as the destination is made, and its alerts after, within the mail limits (`emails_per_hour`; the creation test is not counted against the test limits, so making destinations is bounded only by the API's throttle, [ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md)). Confirming addresses is in ADR 0046's "When to revisit" |
 | Making or changing a destination waits for DNS | without a timeout of its own, as a monitor's URL does ([ADR 0015](docs/adr/0015-ssrf-guard.md)) |
 | The allow-list is shared by every organization | a host on it can be probed by any organization's members; per-organization grants are not built. Production leaves it empty (`.env.production.example`) |
 | `api` is allow-listed in development, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. In production the self-watch needs it too; the production template leaves it out until per-organization grants exist. See [ADR 0015](docs/adr/0015-ssrf-guard.md) and [ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md) |

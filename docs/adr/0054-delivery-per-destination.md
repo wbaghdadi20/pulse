@@ -160,7 +160,8 @@ a running attempt, holds.
 
 ### Recording
 
-`record` takes the destination `FOR SHARE`, then the delivery, only while it is
+`record` takes the destination `FOR NO KEY UPDATE` (it writes the destination's
+health, ADR 0063), then the delivery, only while it is
 still `sending` under this attempt's token, and writes the attempt's result only
 while it is unfinished. A result that comes after a takeover changes nothing
 (`delivery_late_result_ignored`). Then:
@@ -237,12 +238,15 @@ only: nothing it sends goes to a monitored target.
 After the organization-level locks of ADRs 0034 and 0040 (no service here takes
 the organization row): **the organization's claim lock, then the destination row,
 then delivery rows, then attempt rows**. The claim and the record take the
-destination before the delivery; `change_destination` and `delete_destination`
-take the destination (`FOR NO KEY UPDATE`), then update its deliveries. `FOR SHARE`
-conflicts with `FOR NO KEY UPDATE`, so a claim and a destination change wait for
-each other: no attempt starts after a switch-off or a deletion commits. One claimed
-first reads its row once more right before the request (amended 2026-12-16, with
-ADR 0059): still `sending` with its lease token, the lease not passed on the
+destination before the delivery; the claim `FOR SHARE`, the record `FOR NO KEY
+UPDATE`, since it writes the destination's health (amended 2026-12-15, ADR 0063:
+two records of one destination queue instead of deadlocking). A destination's test
+takes only the destination, `FOR NO KEY UPDATE`. `change_destination` and
+`delete_destination` take the destination (`FOR NO KEY UPDATE`), then update its
+deliveries. `FOR SHARE` conflicts with `FOR NO KEY UPDATE`, so a claim and a
+destination change wait for each other: no attempt starts after a switch-off or a
+deletion commits. One claimed first reads its row once more right before the
+request (amended 2026-12-16, with ADR 0059): still `sending` with its lease token, the lease not passed on the
 database's clock, its notification not stripped by a monitor's purge and its
 destination not deleted. If not, it sends nothing and records nothing, as a lost
 lease: the lease runs out and the next claim ends it (`destination_deleted`,
