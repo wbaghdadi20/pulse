@@ -84,7 +84,8 @@ def judged_request(
 BODY_LIMIT = 1024 * 1024
 
 # What read_within decompresses, by Content-Encoding, as zlib's window bits.
-# A deflate body without its zlib header is read as raw DEFLATE, as httpx reads it.
+# A deflate body whose first chunk is not zlib's is read as raw DEFLATE, as httpx
+# reads it.
 CODINGS = {
     "gzip": zlib.MAX_WBITS | 16,
     "x-gzip": zlib.MAX_WBITS | 16,
@@ -162,11 +163,11 @@ class _Inflater:
         self.request = request
 
     def __call__(self, data: bytes, max_length: int) -> bytes:
+        may_fall_back, self.raw_fallback = self.raw_fallback, False
         try:
             return self.decompressor.decompress(data, max_length)
         except zlib.error as exc:
-            if self.raw_fallback:
-                self.raw_fallback = False
+            if may_fall_back:
                 self.decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
                 return self(data, max_length)
             raise httpx.DecodingError(str(exc), request=self.request) from exc

@@ -328,6 +328,17 @@ def test_a_corrupt_compressed_body_is_a_decoding_error(coding):
         answered(b"not compressed at all", coding=coding)
 
 
+def test_deflate_falls_back_to_raw_deflate_on_its_first_chunk_only():
+    """As httpx does. The first chunk opens a zlib stream and a stored block; the
+    second is no stored block's length, but it is a whole raw DEFLATE stream."""
+    with pytest.raises(httpx.DecodingError):
+        answered(
+            b"\x78\x01\x00",
+            deflated(b"smuggled", -zlib.MAX_WBITS),
+            coding="deflate",
+        )
+
+
 def test_it_asks_only_for_the_codings_it_reads(dns):
     target = Target()
 
