@@ -3,6 +3,8 @@ trimmed, one role per person per team, the people of a team deleted with it, and
 team that still has monitors never deleted. And what only the services keep: each
 person of a team is an active member of its organization (team_member_problems)."""
 
+from decimal import Decimal
+
 import pytest
 from django.db import IntegrityError, connection, transaction
 from django.db.models import ProtectedError
@@ -57,6 +59,32 @@ def test_a_new_organization_refuses_a_taken_name_by_the_same_constraint():
 @pytest.mark.parametrize("name", ["", " ERP", "ERP ", " ", "ERP\t", "\nERP"])
 def test_a_name_is_trimmed_and_not_empty(name):
     assert refused(lambda: Team.objects.create(name=name)) == "ck_team_name_trimmed"
+
+
+@pytest.mark.parametrize("target", [Decimal("89.999"), Decimal("100")])
+def test_a_target_is_between_90_and_99_999(team, target):
+    def write() -> None:
+        Team.objects.filter(pk=team.pk).update(availability_target=target)
+
+    assert refused(write) == "ck_team_availability_target_range"
+
+
+def test_a_new_organization_has_both_target_constraints():
+    org = orgs.create_organization("Later", "later", by="test")
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT con.conname FROM pg_constraint con"
+            " JOIN pg_namespace ns ON ns.oid = con.connamespace"
+            " WHERE ns.nspname = %s AND con.conname LIKE %s ORDER BY 1",
+            [org.schema_name, "ck_%_availability_target_range"],
+        )
+        names = [name for (name,) in cursor.fetchall()]
+
+    assert names == [
+        "ck_monitor_availability_target_range",
+        "ck_team_availability_target_range",
+    ]
 
 
 def test_a_person_has_one_role_per_team(alice):

@@ -4,7 +4,11 @@ from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 
 from core.serializers import WholeOnPatch
-from monitors.models import MAX_DEGRADED_LATENCY_MS
+from monitors.models import (
+    MAX_AVAILABILITY_TARGET,
+    MAX_DEGRADED_LATENCY_MS,
+    MIN_AVAILABILITY_TARGET,
+)
 from orgs.serializers import MemberSerializer, for_a_person, shown_email
 
 from .models import NAME_MAX_LENGTH, Team, TeamMember, TeamRole
@@ -15,6 +19,13 @@ DEGRADED_LATENCY_HELP = (
     "opens a `latency` incident, alerted where availability incidents are. A "
     "monitor whose `timeout_s` × 1000 is not above it is never `degraded` by it. "
     "null: no default."
+)
+AVAILABILITY_TARGET_HELP = (
+    "The team's availability target in percent, from 90 to 99.999 with at most 3 "
+    "decimals: the reliability report says whether the mean availability of its "
+    "monitors met it and how much of the error budget was used. Information, not a "
+    "contractual SLA. Its monitors do not take it: each sets its own. null: none, "
+    "the default."
 )
 
 
@@ -68,11 +79,20 @@ class TeamSerializer(serializers.ModelSerializer[Team]):
 
     class Meta:
         model = Team
-        fields = ["id", "name", "degraded_latency_ms", "members", "leads", "created_at"]
+        fields = [
+            "id",
+            "name",
+            "degraded_latency_ms",
+            "availability_target",
+            "members",
+            "leads",
+            "created_at",
+        ]
         read_only_fields: list[Any] = fields
         extra_kwargs = {
             "name": {"help_text": "Unique in the organization, ignoring case."},
             "degraded_latency_ms": {"help_text": DEGRADED_LATENCY_HELP},
+            "availability_target": {"help_text": AVAILABILITY_TARGET_HELP},
         }
 
     @extend_schema_field(MemberSerializer(many=True))
@@ -121,8 +141,9 @@ class TeamWriteSerializer(serializers.Serializer[Any]):
 
 TEAM_ROLE_HELP = (
     "`member`: creates and changes the team's monitors. `lead`: also publishes and "
-    "deletes them, renames the team, sets its slow-response default, and adds "
-    "and removes its members. Only an admin or the owner makes or unmakes a lead."
+    "deletes them, renames the team, sets its slow-response default and its "
+    "availability target, and adds and removes its members. Only an admin or the "
+    "owner makes or unmakes a lead."
 )
 
 
@@ -154,6 +175,14 @@ class TeamChangeSerializer(TeamWriteSerializer):
         max_value=MAX_DEGRADED_LATENCY_MS,
         allow_null=True,
         help_text=DEGRADED_LATENCY_HELP,
+    )
+    availability_target = serializers.DecimalField(
+        max_digits=6,
+        decimal_places=3,
+        min_value=MIN_AVAILABILITY_TARGET,
+        max_value=MAX_AVAILABILITY_TARGET,
+        allow_null=True,
+        help_text=AVAILABILITY_TARGET_HELP,
     )
 
 

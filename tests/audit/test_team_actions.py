@@ -1,6 +1,8 @@
 """Every change to a team and its people writes one entry, through the API; a refused
 one none."""
 
+from decimal import Decimal
+
 import pytest
 
 from orgs.models import Membership
@@ -25,6 +27,7 @@ def test_creating_a_team(api, user):
     assert entry["changes"] == {
         "name": {"after": "Billing"},
         "degraded_latency_ms": {"after": None},
+        "availability_target": {"after": None},
     }
     assert entry["request_id"] == REQUEST_ID
 
@@ -47,6 +50,47 @@ def test_a_lead_renaming_their_team(db):
     }
 
 
+def test_a_lead_setting_their_teams_availability_target(db):
+    lead = person("lead@example.com")
+    team = create_team("ERP", people={lead: TeamRole.LEAD})
+
+    response = as_(lead).patch(
+        f"/teams/{team.pk}/", {"availability_target": "99.9"}, format="json"
+    )
+
+    assert response.status_code == 200
+    entry = only_entry()
+    assert entry["action"] == "team.updated"
+    assert actor_of(entry) == (lead.user_id, "lead@example.com", "member", "lead")
+    assert entry["changes"] == {
+        "availability_target": {"before": None, "after": "99.900"}
+    }
+
+
+def test_sending_the_teams_stored_target_again_writes_nothing(api):
+    team = create_team(availability_target=Decimal("99.9"))
+
+    response = api.patch(
+        f"/teams/{team.pk}/", {"availability_target": 99.9}, format="json"
+    )
+
+    assert response.status_code == 200
+    assert entries() == []
+
+
+@pytest.mark.parametrize(("target", "status"), [(100, 400), ("99.9", 403)])
+def test_a_team_member_refused_a_target_writes_nothing(db, target, status):
+    carol = person("carol@example.com")
+    team = create_team("ERP", people={carol: TeamRole.MEMBER})
+
+    response = as_(carol).patch(
+        f"/teams/{team.pk}/", {"availability_target": target}, format="json"
+    )
+
+    assert response.status_code == status
+    assert entries() == []
+
+
 def test_a_rename_that_changes_nothing_writes_nothing(api, team):
     response = api.patch(f"/teams/{team.pk}/", {"name": team.name})
 
@@ -55,7 +99,9 @@ def test_a_rename_that_changes_nothing_writes_nothing(api, team):
 
 
 def test_deleting_a_team(api, user):
-    team = create_team("ERP", degraded_latency_ms=500)
+    team = create_team(
+        "ERP", degraded_latency_ms=500, availability_target=Decimal("99.9")
+    )
 
     response = api.delete(f"/teams/{team.pk}/")
 
@@ -66,6 +112,7 @@ def test_deleting_a_team(api, user):
     assert entry["changes"] == {
         "name": {"before": "ERP"},
         "degraded_latency_ms": {"before": 500},
+        "availability_target": {"before": "99.900"},
     }
 
 

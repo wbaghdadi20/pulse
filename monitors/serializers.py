@@ -58,6 +58,12 @@ STALE_HELP = (
     "enough, by the rule `state` gives for `unknown`: the incident is still open, "
     "and nobody is watching it now."
 )
+AVAILABILITY_TARGET_HELP = (
+    "Its availability target in percent, from 90 to 99.999 with at most 3 "
+    "decimals: the reliability report says whether it was met and how much of its "
+    "error budget was used. Information, not a contractual SLA. Its team's target "
+    "does not apply to it. null: none, the default."
+)
 
 
 # The JSON object services._monitors() builds in SQL.
@@ -232,6 +238,7 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "expected_status",
             "degraded_latency_ms",
             "latency_threshold",
+            "availability_target",
             "timeout_s",
             "interval_s",
             "time_to_detect_s",
@@ -278,6 +285,7 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
                 "are. Below `timeout_s` × 1000. null: its team's default, if any."
             },
             "interval_s": {"help_text": "Seconds between checks, up to a day."},
+            "availability_target": {"help_text": AVAILABILITY_TARGET_HELP},
             "is_public": {
                 "help_text": "Shown on the organization's public status page, with "
                 "the incidents opened since it was last made public. Changing it, "

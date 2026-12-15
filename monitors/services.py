@@ -530,6 +530,7 @@ AUDITED_FIELDS = (
     "timeout_s",
     "interval_s",
     "degraded_latency_ms",
+    "availability_target",
     "assertions",
     "maintenance_until",
     "maintenance_started_at",

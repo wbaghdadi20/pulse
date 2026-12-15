@@ -66,6 +66,7 @@ SHOP = {
     "expected_status": {"classes": ["2xx"], "codes": []},
     "degraded_latency_ms": None,
     "latency_threshold": None,
+    "availability_target": None,
     "timeout_s": 5,
     "interval_s": 60,
     # With the default thresholds, 3 and 2.
@@ -103,6 +104,7 @@ ERP_LOGIN = {
     "team_id": 3,
     "expected_status": {"classes": ["2xx"], "codes": [301]},
     "degraded_latency_ms": None,
+    "availability_target": "99.5",
     "timeout_s": 10,
     "interval_s": 60,
 }
@@ -124,6 +126,9 @@ FIELD_ERROR_EXAMPLES: dict[str, dict[str, Any]] = {
     },
     "threshold_not_below_timeout": {
         "degraded_latency_ms": ["Must be below timeout_s × 1000 (5000)."]
+    },
+    "target_out_of_range": {
+        "availability_target": ["Ensure this value is less than or equal to 99.999."]
     },
     "private_address": {
         "url": [
@@ -348,6 +353,7 @@ monitors_create = extend_schema(
                 "id": 41,
                 "team": {"id": 3, "name": "ERP"},
                 "latency_threshold": {"ms": 800, "source": "team"},
+                "availability_target": "99.500",
                 "is_public": False,
                 "time_to_detect_s": 180,
                 "time_to_resolve_s": 120,
@@ -452,6 +458,9 @@ monitors_partial_update = extend_schema(
         "checks in a row open a `latency` incident as failed ones open an "
         "availability incident, and fast ones resolve it the same way. Checks "
         "already made are not judged again.\n\n"
+        "Availability target: `availability_target`, a percent from 90 to 99.999, "
+        "is what the reliability report judges this monitor by; `null` removes it. "
+        "Its team's target does not apply to it.\n\n"
         "Around a deploy: before it, send `maintenance_until`, a time in the "
         "future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks "
         "go on and are recorded as run during maintenance, which uptime leaves "
@@ -498,6 +507,9 @@ monitors_partial_update = extend_schema(
         ),
         OpenApiExample(
             "slow above 1.5 s", request_only=True, value={"degraded_latency_ms": 1500}
+        ),
+        OpenApiExample(
+            "a 99.9% target", request_only=True, value={"availability_target": "99.9"}
         ),
         OpenApiExample(
             "shop",

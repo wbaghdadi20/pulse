@@ -2946,6 +2946,7 @@ paths:
                         codes: []
                       degraded_latency_ms: null
                       latency_threshold: null
+                      availability_target: null
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -2985,6 +2986,7 @@ paths:
                         codes: []
                       degraded_latency_ms: null
                       latency_threshold: null
+                      availability_target: null
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -3167,6 +3169,7 @@ paths:
                     codes:
                     - 301
                   degraded_latency_ms: null
+                  availability_target: '99.5'
                   timeout_s: 10
                   interval_s: 60
                 summary: erp-login, in a team
@@ -3197,6 +3200,7 @@ paths:
                       codes: []
                     degraded_latency_ms: null
                     latency_threshold: null
+                    availability_target: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -3233,6 +3237,7 @@ paths:
                     latency_threshold:
                       ms: 800
                       source: team
+                    availability_target: '99.500'
                     timeout_s: 10
                     interval_s: 60
                     time_to_detect_s: 180
@@ -3295,6 +3300,11 @@ paths:
                     degraded_latency_ms:
                     - Must be below timeout_s × 1000 (5000).
                   summary: threshold not below timeout
+                TargetOutOfRange:
+                  value:
+                    availability_target:
+                    - Ensure this value is less than or equal to 99.999.
+                  summary: target out of range
                 PrivateAddress:
                   value:
                     url:
@@ -3499,6 +3509,7 @@ paths:
                         codes: []
                       degraded_latency_ms: null
                       latency_threshold: null
+                      availability_target: null
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -3647,6 +3658,7 @@ paths:
                       codes: []
                     degraded_latency_ms: null
                     latency_threshold: null
+                    availability_target: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -3747,6 +3759,8 @@ paths:
 
         Slow answers: `degraded_latency_ms` sets its own slow-response threshold, below `timeout_s` × 1000; `null` goes back to its team's default. From the next check on, a correct answer slower than it is `degraded`: `degraded` checks in a row open a `latency` incident as failed ones open an availability incident, and fast ones resolve it the same way. Checks already made are not judged again.
 
+        Availability target: `availability_target`, a percent from 90 to 99.999, is what the reliability report judges this monitor by; `null` removes it. Its team's target does not apply to it.
+
         Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded as run during maintenance, which uptime leaves out, and no incident opens until then. An incident open since before the window still resolves when checks pass, and its checks still count in uptime: an outage that began before the window is still an outage. One opened by hand during the window stays open until it ends. After the window, an incident opens once checks made after it fail, as many in a row as always. After the deploy, send `null` to end it sooner.
 
         A member of the monitor's team may set an end at most 24 hours after the window's start, `maintenance_started_at`, which moving the end keeps: renewing a window does not go past it. A later end needs the lead of the team, an admin or the owner. Anyone who may change the monitor may shorten or end any window. Nobody sets an end more than 92 days from now.
@@ -3805,6 +3819,10 @@ paths:
                 value:
                   degraded_latency_ms: 1500
                 summary: slow above 1.5 s
+              A99.9%Target:
+                value:
+                  availability_target: '99.9'
+                summary: a 99.9% target
       security:
       - bearerAuth: []
       - apiKeyAuth: []
@@ -3831,6 +3849,7 @@ paths:
                       codes: []
                     degraded_latency_ms: null
                     latency_threshold: null
+                    availability_target: null
                     timeout_s: 5
                     interval_s: 300
                     time_to_detect_s: 900
@@ -3884,6 +3903,11 @@ paths:
                     degraded_latency_ms:
                     - Must be below timeout_s × 1000 (5000).
                   summary: threshold not below timeout
+                TargetOutOfRange:
+                  value:
+                    availability_target:
+                    - Ensure this value is less than or equal to 99.999.
+                  summary: target out of range
                 PrivateAddress:
                   value:
                     url:
@@ -4199,6 +4223,7 @@ paths:
                       codes: []
                     degraded_latency_ms: null
                     latency_threshold: null
+                    availability_target: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -4394,6 +4419,7 @@ paths:
                       codes: []
                     degraded_latency_ms: null
                     latency_threshold: null
+                    availability_target: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -4601,6 +4627,7 @@ paths:
                       codes: []
                     degraded_latency_ms: null
                     latency_threshold: null
+                    availability_target: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -6169,6 +6196,7 @@ paths:
                     - id: 3
                       name: ERP
                       degraded_latency_ms: 800
+                      availability_target: '99.900'
                       members: 2
                       leads:
                       - id: 13
@@ -6242,9 +6270,9 @@ paths:
     post:
       operationId: teams_create
       description: 'A team of this organization, with nobody in it, no monitor and
-        no default threshold. Its name is unique in the organization, ignoring case,
-        and spaces before and after it are dropped. Who may: an admin or the owner.
-        Then move monitors into it with `PUT /t/<slug>/monitors/<id>/team/`.'
+        no default threshold or availability target. Its name is unique in the organization,
+        ignoring case, and spaces before and after it are dropped. Who may: an admin
+        or the owner. Then move monitors into it with `PUT /t/<slug>/monitors/<id>/team/`.'
       summary: Create a team
       parameters:
       - in: path
@@ -6290,6 +6318,7 @@ paths:
                     id: 4
                     name: Payroll
                     degraded_latency_ms: null
+                    availability_target: null
                     members: 0
                     leads: []
                     created_at: '2026-12-03T09:00:00Z'
@@ -6454,6 +6483,7 @@ paths:
                     id: 3
                     name: ERP
                     degraded_latency_ms: 800
+                    availability_target: '99.900'
                     members: 2
                     leads:
                     - id: 13
@@ -6543,8 +6573,10 @@ paths:
         the organization, ignoring case, and its `degraded_latency_ms`, the slow-response
         threshold of its monitors that set none of their own (`null`: none). A new
         default applies from each monitor''s next check on, and turns latency incidents
-        on for those monitors. Who may: the team''s lead, an admin or the owner. Its
-        monitors and people stay as they are.'
+        on for those monitors. And its `availability_target`, a percent from 90 to
+        99.999 that the reliability report judges the team''s mean availability by
+        (`null`: none); its monitors do not take it. Who may: the team''s lead, an
+        admin or the owner. Its monitors and people stay as they are.'
       summary: Change a team
       parameters:
       - in: path
@@ -6588,6 +6620,10 @@ paths:
                 value:
                   degraded_latency_ms: 800
                 summary: slow above 800 ms
+              A99.9%Target:
+                value:
+                  availability_target: '99.9'
+                summary: a 99.9% target
       security:
       - bearerAuth: []
       - apiKeyAuth: []
@@ -6603,6 +6639,7 @@ paths:
                     id: 3
                     name: ERP systems
                     degraded_latency_ms: 800
+                    availability_target: '99.900'
                     members: 2
                     leads:
                     - id: 13
@@ -6640,8 +6677,14 @@ paths:
                     degraded_latency_ms:
                     - Ensure this value is less than or equal to 29999.
                   summary: threshold too high
-          description: '`name` is blank or too long, or `degraded_latency_ms` is not
-            a number from 1 to 29999.'
+                TargetOutOfRange:
+                  value:
+                    availability_target:
+                    - Ensure this value is greater than or equal to 90.
+                  summary: target out of range
+          description: '`name` is blank or too long, `degraded_latency_ms` is not
+            a number from 1 to 29999, or `availability_target` is not a number from
+            90 to 99.999 with at most 3 decimals.'
         '401':
           headers:
             WWW-Authenticate:
@@ -9867,6 +9910,15 @@ components:
             set, and no check is `degraded`. A team default at or above `timeout_s`
             × 1000 is shown, and no answer is ever slower than it without being a
             timeout.'
+        availability_target:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          nullable: true
+          description: 'Its availability target in percent, from 90 to 99.999 with
+            at most 3 decimals: the reliability report says whether it was met and
+            how much of its error budget was used. Information, not a contractual
+            SLA. Its team''s target does not apply to it. null: none, the default.'
         timeout_s:
           type: integer
           maximum: 30
@@ -9979,6 +10031,7 @@ components:
             days, as they were then.'
       required:
       - assertions
+      - availability_target
       - contact
       - created_at
       - degraded_latency_ms
@@ -10761,6 +10814,15 @@ components:
             set, and no check is `degraded`. A team default at or above `timeout_s`
             × 1000 is shown, and no answer is ever slower than it without being a
             timeout.'
+        availability_target:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          nullable: true
+          description: 'Its availability target in percent, from 90 to 99.999 with
+            at most 3 decimals: the reliability report says whether it was met and
+            how much of its error budget was used. Information, not a contractual
+            SLA. Its team''s target does not apply to it. null: none, the default.'
         timeout_s:
           type: integer
           maximum: 30
@@ -10859,6 +10921,7 @@ components:
             incident is still open, and nobody is watching it now.'
       required:
       - assertions
+      - availability_target
       - contact
       - created_at
       - degraded_latency_ms
@@ -10978,6 +11041,15 @@ components:
             this many milliseconds is `degraded`, and a run of them opens a `latency`
             incident, alerted where its availability incidents are. Below `timeout_s`
             × 1000. null: its team''s default, if any.'
+        availability_target:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          nullable: true
+          description: 'Its availability target in percent, from 90 to 99.999 with
+            at most 3 decimals: the reliability report says whether it was met and
+            how much of its error budget was used. Information, not a contractual
+            SLA. Its team''s target does not apply to it. null: none, the default.'
         timeout_s:
           type: integer
           maximum: 30
@@ -11232,8 +11304,8 @@ components:
           - $ref: '#/components/schemas/TeamRoleEnum'
           description: '`member`: creates and changes the team''s monitors. `lead`:
             also publishes and deletes them, renames the team, sets its slow-response
-            default, and adds and removes its members. Only an admin or the owner
-            makes or unmakes a lead.'
+            default and its availability target, and adds and removes its members.
+            Only an admin or the owner makes or unmakes a lead.'
       required:
       - email
       - role
@@ -11507,6 +11579,15 @@ components:
             this many milliseconds is `degraded`, and a run of them opens a `latency`
             incident, alerted where its availability incidents are. Below `timeout_s`
             × 1000. null: its team''s default, if any.'
+        availability_target:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          nullable: true
+          description: 'Its availability target in percent, from 90 to 99.999 with
+            at most 3 decimals: the reliability report says whether it was met and
+            how much of its error budget was used. Information, not a contractual
+            SLA. Its team''s target does not apply to it. null: none, the default.'
         timeout_s:
           type: integer
           maximum: 30
@@ -11566,6 +11647,16 @@ components:
             and a run of them opens a `latency` incident, alerted where availability
             incidents are. A monitor whose `timeout_s` × 1000 is not above it is never
             `degraded` by it. null: no default.'
+        availability_target:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          nullable: true
+          description: 'The team''s availability target in percent, from 90 to 99.999
+            with at most 3 decimals: the reliability report says whether the mean
+            availability of its monitors met it and how much of the error budget was
+            used. Information, not a contractual SLA. Its monitors do not take it:
+            each sets its own. null: none, the default.'
     Ready:
       type: object
       description: Whether the process and what it needs answer.
@@ -12244,6 +12335,17 @@ components:
             and a run of them opens a `latency` incident, alerted where availability
             incidents are. A monitor whose `timeout_s` × 1000 is not above it is never
             `degraded` by it. null: no default.'
+        availability_target:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          readOnly: true
+          nullable: true
+          description: 'The team''s availability target in percent, from 90 to 99.999
+            with at most 3 decimals: the reliability report says whether the mean
+            availability of its monitors met it and how much of the error budget was
+            used. Information, not a contractual SLA. Its monitors do not take it:
+            each sets its own. null: none, the default.'
         members:
           type: integer
           readOnly: true
@@ -12261,6 +12363,7 @@ components:
           format: date-time
           readOnly: true
       required:
+      - availability_target
       - created_at
       - degraded_latency_ms
       - id
@@ -12287,6 +12390,17 @@ components:
             and a run of them opens a `latency` incident, alerted where availability
             incidents are. A monitor whose `timeout_s` × 1000 is not above it is never
             `degraded` by it. null: no default.'
+        availability_target:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          readOnly: true
+          nullable: true
+          description: 'The team''s availability target in percent, from 90 to 99.999
+            with at most 3 decimals: the reliability report says whether the mean
+            availability of its monitors met it and how much of the error budget was
+            used. Information, not a contractual SLA. Its monitors do not take it:
+            each sets its own. null: none, the default.'
         members:
           type: integer
           readOnly: true
@@ -12312,6 +12426,7 @@ components:
             to a person. In email order to a person, in membership id order to an
             API key.'
       required:
+      - availability_target
       - created_at
       - degraded_latency_ms
       - id
@@ -12364,8 +12479,8 @@ components:
           - $ref: '#/components/schemas/TeamRoleEnum'
           description: '`member`: creates and changes the team''s monitors. `lead`:
             also publishes and deletes them, renames the team, sets its slow-response
-            default, and adds and removes its members. Only an admin or the owner
-            makes or unmakes a lead.'
+            default and its availability target, and adds and removes its members.
+            Only an admin or the owner makes or unmakes a lead.'
       required:
       - role
     TeamRoleEnum:

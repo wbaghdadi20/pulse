@@ -5,6 +5,7 @@ it: tests/teams/test_team_delete_race.py."""
 
 import logging
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from django.db.models.functions import Now
@@ -68,6 +69,7 @@ def test_an_admin_creates_a_team_that_every_member_then_reads(admin, reader):
         "id": team.pk,
         "name": "ERP",
         "degraded_latency_ms": None,
+        "availability_target": None,
         "members": 0,
         "leads": [],
         "created_at": team.created_at.isoformat().replace("+00:00", "Z"),
@@ -239,6 +241,76 @@ def test_what_is_not_there_and_an_invalid_name_come_before_the_role(erp, reader)
         {"detail": "Team 999999 not found."},
     )
     assert invalid.status_code == 400
+
+
+def stored_target(team: Team) -> Decimal | None:
+    return Team.objects.values_list("availability_target", flat=True).get(pk=team.pk)
+
+
+def test_a_new_team_has_no_target_and_creation_does_not_take_one(admin):
+    response = admin.post(
+        "/teams/", {"name": "ERP", "availability_target": "99.9"}, format="json"
+    )
+
+    assert response.status_code == 201
+    assert response.json()["availability_target"] is None
+    assert Team.objects.get().availability_target is None
+
+
+@pytest.mark.parametrize("client", ["lead", "admin", "api"])
+def test_the_lead_an_admin_and_the_owner_set_the_teams_target(erp, request, client):
+    setter = (
+        as_("erin@example.com") if client == "lead" else request.getfixturevalue(client)
+    )
+
+    response = setter.patch(
+        f"/teams/{erp.pk}/", {"availability_target": 99.5}, format="json"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["availability_target"] == "99.500"
+    assert stored_target(erp) == Decimal("99.5")
+
+
+def test_null_clears_the_teams_target(erp, api):
+    Team.objects.filter(pk=erp.pk).update(availability_target=Decimal("99.9"))
+
+    response = api.patch(
+        f"/teams/{erp.pk}/", {"availability_target": None}, format="json"
+    )
+
+    assert (response.status_code, response.json()["availability_target"]) == (200, None)
+    assert stored_target(erp) is None
+
+
+def test_a_member_of_the_team_may_not_set_its_target(erp):
+    response = as_("dan@example.com").patch(
+        f"/teams/{erp.pk}/", {"availability_target": "99.5"}, format="json"
+    )
+
+    assert (response.status_code, response.json()) == (403, REFUSED)
+    assert stored_target(erp) is None
+
+
+@pytest.mark.parametrize(
+    ("sent", "error"),
+    [
+        ("89.999", "Ensure this value is greater than or equal to 90."),
+        (100, "Ensure this value is less than or equal to 99.999."),
+        (99.9999, "Ensure that there are no more than 3 decimal places."),
+        ("abc", "A valid number is required."),
+    ],
+)
+def test_a_target_out_of_range_is_a_400_before_the_role(erp, sent, error):
+    response = as_("dan@example.com").patch(
+        f"/teams/{erp.pk}/", {"availability_target": sent}, format="json"
+    )
+
+    assert (response.status_code, response.json()) == (
+        400,
+        {"availability_target": [error]},
+    )
+    assert stored_target(erp) is None
 
 
 def test_a_team_deleted_after_it_was_read_is_a_404(erp, membership, monkeypatch):

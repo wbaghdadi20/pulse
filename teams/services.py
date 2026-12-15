@@ -45,7 +45,7 @@ REMOVE_ACTION: dict[str, Action] = {
 }
 
 
-AUDITED_FIELDS = ("name", "degraded_latency_ms")
+AUDITED_FIELDS = ("name", "degraded_latency_ms", "availability_target")
 
 
 def _audited(team: Team) -> dict[str, Any]:

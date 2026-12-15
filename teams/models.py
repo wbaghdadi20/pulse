@@ -5,7 +5,11 @@ from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
 
-from monitors.models import MAX_DEGRADED_LATENCY_MS
+from monitors.models import (
+    MAX_AVAILABILITY_TARGET,
+    MAX_DEGRADED_LATENCY_MS,
+    MIN_AVAILABILITY_TARGET,
+)
 
 NAME_MAX_LENGTH = 100
 
@@ -22,6 +26,17 @@ class Team(models.Model):
         null=True,
         blank=True,
         validators=[MinValueValidator(1), MaxValueValidator(MAX_DEGRADED_LATENCY_MS)],
+    )
+    # A percent the reliability report judges its mean availability by. null: none.
+    availability_target = models.DecimalField(
+        max_digits=6,
+        decimal_places=3,
+        null=True,
+        blank=True,
+        validators=[
+            MinValueValidator(MIN_AVAILABILITY_TARGET),
+            MaxValueValidator(MAX_AVAILABILITY_TARGET),
+        ],
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -40,6 +55,16 @@ class Team(models.Model):
                 condition=Q(degraded_latency_ms__isnull=True)
                 | Q(degraded_latency_ms__range=(1, MAX_DEGRADED_LATENCY_MS)),
                 name="ck_team_degraded_latency_range",
+            ),
+            models.CheckConstraint(
+                condition=Q(availability_target__isnull=True)
+                | Q(
+                    availability_target__range=(
+                        MIN_AVAILABILITY_TARGET,
+                        MAX_AVAILABILITY_TARGET,
+                    )
+                ),
+                name="ck_team_availability_target_range",
             ),
         ]
 
