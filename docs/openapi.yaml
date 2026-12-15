@@ -5175,6 +5175,8 @@ paths:
 
         Over 7 days the checks themselves are counted, exactly. Over 30 and 90, once the hourly sums reach into the window, they are read with the checks not summed up yet: the window starts at the top of an hour (`from`), the counts are still exact, and the p95s are within 5%. Hours summed up before codes and causes were kept (only in development and load-test databases) have no codes, causes or `passing` latencies: they count in `checks`, `outcomes`, the percentages and `p95_latency_ms.all` only.
 
+        `invalid` checks judged nothing: Pulse's own network failed at the same time. They are counted in `outcomes.invalid` and nowhere else, not in `checks`, the percentages, codes, causes or latencies.
+
         A code from 600 to 999 is counted under `other`. A code's name is Python's, never the text the server sent with it.
 
         Pulse's own requests, one every `interval_s`, from Pulse's host: not the error rate or latency of the service's users.
@@ -5245,6 +5247,7 @@ paths:
                       up: 41990
                       degraded: 820
                       down: 402
+                      invalid: 6
                     uptime_percent: 99.07
                     maintenance_percent: 0.0
                     coverage_percent: 99.86
@@ -5298,6 +5301,7 @@ paths:
                       up: 9901
                       degraded: 96
                       down: 83
+                      invalid: 0
                     uptime_percent: 99.18
                     maintenance_percent: 0.0
                     coverage_percent: 100.0
@@ -5337,6 +5341,7 @@ paths:
                         up: 820
                         degraded: 0
                         down: 0
+                        invalid: 0
                       status_classes:
                         1xx: 0
                         2xx: 820
@@ -5354,6 +5359,7 @@ paths:
                         up: 1438
                         degraded: 2
                         down: 0
+                        invalid: 0
                       status_classes:
                         1xx: 0
                         2xx: 1440
@@ -5371,6 +5377,7 @@ paths:
                         up: 1433
                         degraded: 4
                         down: 3
+                        invalid: 0
                       status_classes:
                         1xx: 0
                         2xx: 1437
@@ -5388,6 +5395,7 @@ paths:
                         up: 1424
                         degraded: 9
                         down: 7
+                        invalid: 0
                       status_classes:
                         1xx: 0
                         2xx: 1433
@@ -5405,6 +5413,7 @@ paths:
                         up: 1413
                         degraded: 15
                         down: 12
+                        invalid: 0
                       status_classes:
                         1xx: 0
                         2xx: 1428
@@ -5422,6 +5431,7 @@ paths:
                         up: 1398
                         degraded: 22
                         down: 20
+                        invalid: 0
                       status_classes:
                         1xx: 0
                         2xx: 1420
@@ -5439,6 +5449,7 @@ paths:
                         up: 1381
                         degraded: 30
                         down: 29
+                        invalid: 0
                       status_classes:
                         1xx: 0
                         2xx: 1411
@@ -5456,6 +5467,7 @@ paths:
                         up: 594
                         degraded: 14
                         down: 12
+                        invalid: 0
                       status_classes:
                         1xx: 0
                         2xx: 608
@@ -9064,7 +9076,8 @@ components:
           description: When the answer was built.
         checks:
           type: integer
-          description: Every check, maintenance included.
+          description: Every judged check, maintenance included; `invalid` ones are
+            not.
         outcomes:
           $ref: '#/components/schemas/OutcomeCounts'
         uptime_percent:
@@ -9210,6 +9223,7 @@ components:
       - up
       - degraded
       - down
+      - invalid
       type: string
     CheckResult:
       type: object
@@ -9220,8 +9234,10 @@ components:
           - $ref: '#/components/schemas/CheckOutcomeEnum'
           description: '`up`: answered as expected; `degraded`: answered as expected,
             but slower than the monitor''s slow-response threshold (`latency_threshold`);
-            `down`: anything else, the reason in `error_type`. What Pulse''s own request
-            got, not the traffic of the service''s users.'
+            `down`: anything else, the reason in `error_type`; `invalid`: judged nothing,
+            because the connection failed while Pulse''s own path to that network
+            failed too (what was seen in `error_type`). What Pulse''s own request
+            got, not the traffic of the service''s users. Values may be added.'
         ok:
           type: boolean
           description: 'Whether the check passed: `outcome` is `up` or `degraded`.'
@@ -10070,8 +10086,10 @@ components:
           - $ref: '#/components/schemas/CheckOutcomeEnum'
           description: '`up`: answered as expected; `degraded`: answered as expected,
             but slower than the monitor''s slow-response threshold (`latency_threshold`);
-            `down`: anything else, the reason in `error_type`. What Pulse''s own request
-            got, not the traffic of the service''s users.'
+            `down`: anything else, the reason in `error_type`; `invalid`: judged nothing,
+            because the connection failed while Pulse''s own path to that network
+            failed too (what was seen in `error_type`). What Pulse''s own request
+            got, not the traffic of the service''s users. Values may be added.'
         ok:
           type: boolean
           description: 'Whether the check passed: `outcome` is `up` or `degraded`.'
@@ -10855,7 +10873,9 @@ components:
       - results
     OutcomeCounts:
       type: object
-      description: Checks per outcome.
+      description: |-
+        Checks per outcome. `up`, `degraded` and `down` add up to `checks`; `invalid`
+        checks judged nothing and are counted here only. Values may be added.
       properties:
         up:
           type: integer
@@ -10863,9 +10883,12 @@ components:
           type: integer
         down:
           type: integer
+        invalid:
+          type: integer
       required:
       - degraded
       - down
+      - invalid
       - up
     OwnershipTransferRequest:
       type: object
@@ -11658,7 +11681,8 @@ components:
           description: null when there was no check.
         checks:
           type: integer
-          description: Every check, maintenance included.
+          description: Every judged check, maintenance included; `invalid` ones are
+            not.
         coverage_percent:
           type: number
           format: double

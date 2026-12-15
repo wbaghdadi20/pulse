@@ -16,7 +16,7 @@ from core.db import violated_constraint
 
 from . import alerting, incidents, status_page, thresholds, verdict
 from .errors import IncidentAlreadyOpen, MonitorNotFound
-from .models import Alert, Check, Incident, Monitor
+from .models import Alert, Check, CheckOutcome, Incident, Monitor
 from .thresholds import Threshold
 
 
@@ -86,7 +86,7 @@ def evaluate(
     )
     if not judged:
         return actions
-    checks = Check.objects.filter(monitor=monitor)
+    checks = Check.objects.filter(monitor=monitor).exclude(outcome=CheckOutcome.INVALID)
     if monitor.restored_at is not None:
         checks = checks.filter(checked_at__gte=monitor.restored_at)
     newest_first = checks.order_by("-checked_at", "-id").values_list(

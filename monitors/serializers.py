@@ -32,8 +32,10 @@ from .verdict import passed
 OUTCOME_HELP = (
     "`up`: answered as expected; `degraded`: answered as expected, but slower than "
     "the monitor's slow-response threshold (`latency_threshold`); `down`: anything "
-    "else, the reason in `error_type`. What Pulse's own request got, not the "
-    "traffic of the service's users."
+    "else, the reason in `error_type`; `invalid`: judged nothing, because the "
+    "connection failed while Pulse's own path to that network failed too (what was "
+    "seen in `error_type`). What Pulse's own request got, not the traffic of the "
+    "service's users. Values may be added."
 )
 OK_HELP = "Whether the check passed: `outcome` is `up` or `degraded`."
 STATE_HELP = (
@@ -589,7 +591,9 @@ class UptimeSerializer(serializers.Serializer[Any]):
     p95_latency_ms = serializers.IntegerField(
         allow_null=True, help_text="null when there was no check."
     )
-    checks = serializers.IntegerField(help_text="Every check, maintenance included.")
+    checks = serializers.IntegerField(
+        help_text="Every judged check, maintenance included; `invalid` ones are not."
+    )
     coverage_percent = serializers.FloatField(allow_null=True, help_text=COVERAGE_HELP)
     hours_without_checks = serializers.IntegerField(help_text=HOURS_WITHOUT_CHECKS_HELP)
 
@@ -600,7 +604,8 @@ Fields = dict[str, serializers.Field[Any, Any, Any, Any]]
 
 
 class OutcomeCountsSerializer(serializers.Serializer[Any]):
-    """Checks per outcome."""
+    """Checks per outcome. `up`, `degraded` and `down` add up to `checks`; `invalid`
+    checks judged nothing and are counted here only. Values may be added."""
 
     def get_fields(self) -> Fields:
         return {outcome: serializers.IntegerField() for outcome in CheckOutcome.values}
@@ -687,7 +692,8 @@ class BreakdownSerializer(serializers.Serializer[Any]):
             ),
             "to": serializers.DateTimeField(help_text="When the answer was built."),
             "checks": serializers.IntegerField(
-                help_text="Every check, maintenance included."
+                help_text="Every judged check, maintenance included; `invalid` ones "
+                "are not."
             ),
             "outcomes": OutcomeCountsSerializer(),
             "uptime_percent": serializers.FloatField(

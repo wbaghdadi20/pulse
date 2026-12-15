@@ -31,7 +31,7 @@ NO_CLASS = {"1xx": 0, "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, "other": 0}
 NOT_CREATED_YET = {"coverage_percent": None, "hours_without_checks": 0}
 NO_CHECK = {
     "checks": 0,
-    "outcomes": {"up": 0, "degraded": 0, "down": 0},
+    "outcomes": {"up": 0, "degraded": 0, "down": 0, "invalid": 0},
     "status_classes": NO_CLASS,
     "p95_latency_ms": {"passing": None},
     **NOT_CREATED_YET,
@@ -143,7 +143,7 @@ def test_seven_days_are_the_raw_checks_counted_exactly(month_of_checks):
         "from": NOW - timedelta(days=7),
         "to": NOW,
         "checks": 9,
-        "outcomes": {"up": 5, "degraded": 1, "down": 3},
+        "outcomes": {"up": 5, "degraded": 1, "down": 3, "invalid": 0},
         # 8 outside maintenance, 3 of them down
         "uptime_percent": 62.5,
         "maintenance_percent": 11.11,  # 1 of 9
@@ -171,7 +171,7 @@ def test_thirty_days_add_the_hours_and_the_checks_not_summed_up(month_of_checks)
         "from": at(3, 11, 12, 0),  # the top of the window's first hour
         "to": NOW,
         "checks": 13,
-        "outcomes": {"up": 6, "degraded": 1, "down": 6},
+        "outcomes": {"up": 6, "degraded": 1, "down": 6, "invalid": 0},
         # 11 outside maintenance, 5 of them down
         "uptime_percent": 54.55,
         "maintenance_percent": 15.38,  # 2 of 13
@@ -204,7 +204,7 @@ def test_ninety_days_reach_the_oldest_hour_and_its_code_from_600_on(month_of_che
         "from": at(4, 9, 12, 0),
         "to": NOW,
         "checks": 15,
-        "outcomes": {"up": 7, "degraded": 1, "down": 7},
+        "outcomes": {"up": 7, "degraded": 1, "down": 7, "invalid": 0},
         "uptime_percent": 53.85,  # 7 of the 13 outside maintenance
         "maintenance_percent": 13.33,  # 2 of 15
         **NOT_CREATED_YET,
@@ -236,7 +236,7 @@ def test_per_day_over_seven_days_is_exact_and_lists_every_day(month_of_checks):
     assert by_date.pop(date(2026, 12, 1)) == {
         "date": date(2026, 12, 1),
         "checks": 7,
-        "outcomes": {"up": 4, "degraded": 1, "down": 2},
+        "outcomes": {"up": 4, "degraded": 1, "down": 2, "invalid": 0},
         "status_classes": classes(**{"2xx": 4, "3xx": 1, "5xx": 1}),
         # 100 + 0.8 * (900 - 100) of 80, 100, 100, 100, 900
         "p95_latency_ms": {"passing": 740},
@@ -245,7 +245,7 @@ def test_per_day_over_seven_days_is_exact_and_lists_every_day(month_of_checks):
     assert by_date.pop(date(2026, 12, 3)) == {
         "date": date(2026, 12, 3),
         "checks": 2,
-        "outcomes": {"up": 1, "degraded": 0, "down": 1},
+        "outcomes": {"up": 1, "degraded": 0, "down": 1, "invalid": 0},
         "status_classes": classes(**{"2xx": 1}),
         "p95_latency_ms": {"passing": 160},
         **NOT_CREATED_YET,
@@ -260,7 +260,7 @@ def pop_the_days_of_23_november_and_1_and_3_december(
     assert by_date.pop(date(2026, 11, 23)) == {
         "date": date(2026, 11, 23),
         "checks": 4,
-        "outcomes": {"up": 1, "degraded": 0, "down": 3},
+        "outcomes": {"up": 1, "degraded": 0, "down": 3, "invalid": 0},
         "status_classes": classes(**{"2xx": 1, "5xx": 2}),
         "p95_latency_ms": {"passing": middle_of_bucket(120)},
         **NOT_CREATED_YET,
@@ -268,7 +268,7 @@ def pop_the_days_of_23_november_and_1_and_3_december(
     assert by_date.pop(date(2026, 12, 1)) == {
         "date": date(2026, 12, 1),
         "checks": 7,
-        "outcomes": {"up": 4, "degraded": 1, "down": 2},
+        "outcomes": {"up": 4, "degraded": 1, "down": 2, "invalid": 0},
         "status_classes": classes(**{"2xx": 4, "3xx": 1, "5xx": 1}),
         "p95_latency_ms": {"passing": middle_of_bucket(900)},
         **NOT_CREATED_YET,
@@ -276,7 +276,7 @@ def pop_the_days_of_23_november_and_1_and_3_december(
     assert by_date.pop(date(2026, 12, 3)) == {
         "date": date(2026, 12, 3),
         "checks": 2,
-        "outcomes": {"up": 1, "degraded": 0, "down": 1},
+        "outcomes": {"up": 1, "degraded": 0, "down": 1, "invalid": 0},
         "status_classes": classes(**{"2xx": 1}),
         "p95_latency_ms": {"passing": middle_of_bucket(160)},
         **NOT_CREATED_YET,
@@ -301,7 +301,7 @@ def test_per_day_over_90_days_reaches_the_oldest_hour(month_of_checks):
     assert by_date.pop(date(2026, 10, 24)) == {
         "date": date(2026, 10, 24),
         "checks": 2,
-        "outcomes": {"up": 1, "degraded": 0, "down": 1},
+        "outcomes": {"up": 1, "degraded": 0, "down": 1, "invalid": 0},
         "status_classes": classes(**{"2xx": 1, "other": 1}),
         "p95_latency_ms": {"passing": middle_of_bucket(100)},
         **NOT_CREATED_YET,
@@ -408,7 +408,7 @@ def test_a_check_where_the_summed_hours_end_is_counted_once(monitor):
 
     assert (answer["checks"], answer["outcomes"]) == (
         2,
-        {"up": 1, "degraded": 0, "down": 1},
+        {"up": 1, "degraded": 0, "down": 1, "invalid": 0},
     )
     assert [code["code"] for code in answer["status_codes"]] == [200, 503]
     assert days_of(answer)[date(2026, 12, 3)]["checks"] == 2
@@ -559,7 +559,7 @@ def test_a_window_with_no_check_answers_zeros_and_nulls(monitor, days):
         "days": days,
         "to": NOW,
         "checks": 0,
-        "outcomes": {"up": 0, "degraded": 0, "down": 0},
+        "outcomes": {"up": 0, "degraded": 0, "down": 0, "invalid": 0},
         "uptime_percent": None,
         "maintenance_percent": None,
         **NOT_CREATED_YET,
@@ -595,7 +595,7 @@ def test_hours_summed_up_before_codes_were_kept_count_checks_but_no_response(
 
     assert (answer["checks"], answer["outcomes"]) == (
         6,
-        {"up": 4, "degraded": 0, "down": 2},
+        {"up": 4, "degraded": 0, "down": 2, "invalid": 0},
     )
     assert (answer["status_codes"], answer["no_response"]) == ([], 1)
     assert answer["errors"] == errors(dns=1)
