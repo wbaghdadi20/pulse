@@ -59,20 +59,48 @@ def test_ten_wrong_codes_in_an_hour_refuse_even_the_right_one(carol, clock, sett
     assert reauth(carol, totp()).status_code == 200
 
 
-def test_the_count_is_the_accounts_across_routes(carol, clock, settings):
+def test_wrong_codes_at_confirm_and_at_reauth_add_up(clock, settings):
+    settings.PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR = 3
+    settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 60
+    bob = User.objects.create_user("bob@example.com", PASSWORD)
+    client = client_with(token_for(bob))
+    secret = client.post("/me/mfa").json()["secret"]
+    wrong = {"code": totp(secret, steps=5)}
+    assert client.post("/me/mfa/confirm", wrong, format="json").status_code == 400
+    right = {"code": totp(secret)}
+    assert client.post("/me/mfa/confirm", right, format="json").status_code == 200
+    assert reauth(bob, totp(secret, steps=5)).status_code == 403
+    assert reauth(bob, totp(secret, steps=6)).status_code == 403
+
+    assert reauth(bob, totp(secret, steps=1)).status_code == 429
+
+
+def test_one_accounts_wrong_codes_leave_anothers_count_alone(carol, clock, settings):
     settings.PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR = 2
     assert reauth(carol, totp(steps=5)).status_code == 403
     bob = User.objects.create_user("bob@example.com", PASSWORD)
     pending = client_with(token_for(bob))
     pending.post("/me/mfa")
-    # Bob's count is his own.
     assert (
         pending.post("/me/mfa/confirm", {"code": "000000"}, format="json").status_code
         == 400
     )
-    assert reauth(carol, totp(steps=5)).status_code == 403
 
-    assert reauth(carol, totp()).status_code == 429
+    assert reauth(carol, totp()).status_code == 200
+
+
+def test_confirms_with_no_factor_waiting_cost_the_account_nothing(
+    carol, clock, settings
+):
+    """Someone holding only a token of an enrolled account cannot spend its count
+    through /me/mfa/confirm, which answers 404 with no factor waiting."""
+    settings.PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR = 10
+    holder = client_with(token_for(carol, factor="enrolled"))
+    for _ in range(10):
+        answer = holder.post("/me/mfa/confirm", {"code": "000000"}, format="json")
+        assert answer.status_code == 404
+
+    assert reauth(carol, totp()).status_code == 200
 
 
 def test_a_right_code_gives_its_count_back(carol, clock, settings):

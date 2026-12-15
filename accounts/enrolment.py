@@ -46,17 +46,25 @@ def confirm(
     place of any old ones, and this session proven. A wrong code is counted and
     recorded, and confirms nothing."""
     now = now or timezone.now()
+    # Counted only where there is a code to check: a token alone must not spend
+    # the account's count.
+    if not mfa.pending_factor(user.pk).exists():
+        raise NoSecondFactor
     attempt = mfa.count_attempt(user.pk)
     codes: list[str] | None = None
-    with transaction.atomic():
-        _lock_person(user.pk)
-        pending = mfa.pending_factor(user.pk).first()
-        if pending is None:
-            raise NoSecondFactor
-        if mfa.confirm_pending(pending, code):
-            codes = mfa.new_recovery_codes(user.pk, now)
-            _prove(user.pk, session_id, now)
-            record_event(user.pk, AccountEvent.Action.MFA_ENROLLED, address, now)
+    try:
+        with transaction.atomic():
+            _lock_person(user.pk)
+            pending = mfa.pending_factor(user.pk).first()
+            if pending is None:
+                raise NoSecondFactor
+            if mfa.confirm_pending(pending, code):
+                codes = mfa.new_recovery_codes(user.pk, now)
+                _prove(user.pk, session_id, now)
+                record_event(user.pk, AccountEvent.Action.MFA_ENROLLED, address, now)
+    except NoSecondFactor:
+        mfa.not_a_failure(attempt)
+        raise
     if codes is None:
         record_event(user.pk, AccountEvent.Action.MFA_CODE_FAILED, address, now)
         raise WrongConfirmationCode

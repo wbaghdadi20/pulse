@@ -89,7 +89,7 @@ class ReauthSerializer(PasswordSerializer):
         required=False,
         help_text="Required once a second factor is set up: the 6 digits your "
         "authenticator app shows, or one of your recovery codes, which then stops "
-        "working.",
+        "working. Checked for its shape whenever it is sent.",
     )
 
 
