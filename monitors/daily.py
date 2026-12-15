@@ -247,6 +247,15 @@ def rolled_until() -> date | None:
     return newest
 
 
+def first_day_alive(first: date) -> date | None:
+    """The first day from `first` a monitor was alive on: the days before hold no
+    figures. None when no monitor is alive from `first`."""
+    oldest = Monitor.all_objects.filter(
+        Q(deleted_at__isnull=True) | Q(deleted_at__gte=start_of(first))
+    ).aggregate(oldest=Min("created_at"))["oldest"]
+    return None if oldest is None else max(first, oldest.astimezone(UTC).date())
+
+
 def roll_up_days(now: datetime | None = None) -> int:
     """Store the complete days not stored yet, oldest first and DAYS_PER_RUN at
     most; days nobody was monitored in are skipped. Returns the rows written. Run
@@ -255,13 +264,9 @@ def roll_up_days(now: datetime | None = None) -> int:
     now = now or timezone.now()
     last = retention.start_of_hour(now - retention.SETTLE).date() - DAY
     newest = rolled_until()
-    first = max(horizon(now), newest + DAY if newest else horizon(now))
-    oldest_alive = Monitor.all_objects.filter(
-        Q(deleted_at__isnull=True) | Q(deleted_at__gte=start_of(first))
-    ).aggregate(oldest=Min("created_at"))["oldest"]
-    if oldest_alive is None:
+    first = first_day_alive(max(horizon(now), newest + DAY if newest else horizon(now)))
+    if first is None:
         return 0
-    first = max(first, oldest_alive.astimezone(UTC).date())
     last = min(last, first + (DAYS_PER_RUN - 1) * DAY)
     if first > last:
         return 0

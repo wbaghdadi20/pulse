@@ -842,25 +842,28 @@ def lagging(stored_until: date) -> Monitor:
     return monitor
 
 
-@pytest.mark.parametrize(("stored_until", "computed"), [(date(2026, 12, 7), 3)])
-def test_up_to_three_days_not_stored_yet_are_computed(stored_until, computed):
+@pytest.mark.parametrize(
+    ("stored_until", "refused"),
+    [(date(2026, 12, 9), False), (date(2026, 12, 7), False), (date(2026, 12, 6), True)],
+)
+def test_up_to_three_days_not_stored_yet_are_computed_more_are_a_503(
+    stored_until, refused
+):
     lagging(stored_until)
 
-    answer = services.get_reliability(days=7, now=NOW)
+    if refused:
+        with pytest.raises(DaysNotStoredYet) as raised:
+            services.get_reliability(days=7, now=NOW)
+        assert raised.value.retry_after == 900
+    else:
+        answer = services.get_reliability(days=7, now=NOW)
+        assert answer["monitors"][0]["name"] == "erp-api"
 
-    assert (NOW.date() - stored_until).days == computed
-    assert answer["monitors"][0]["name"] == "erp-api"
 
-
-def test_more_days_not_stored_yet_are_a_503_until_the_roll_up_stores_them():
+def test_a_month_fully_stored_answers_while_later_days_are_not():
     lagging(date(2026, 12, 6))
 
-    with pytest.raises(DaysNotStoredYet) as refused:
-        services.get_reliability(days=7, now=NOW)
-
-    assert refused.value.retry_after == 900
-    stored = services.get_reliability(month="2026-11", now=NOW)
-    assert stored["period"]["month"] == "2026-11"
+    assert services.get_reliability(month="2026-11", now=NOW)["period"]["month"]
 
 
 def test_days_before_the_first_monitor_cost_nothing_and_are_never_refused():

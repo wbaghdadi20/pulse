@@ -9,14 +9,14 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from fractions import Fraction
 from typing import Any, Literal
 
 from django.conf import settings
 from django.contrib.postgres.expressions import ArraySubquery
 from django.db import connection
-from django.db.models import Min, OuterRef, Q, Sum, Value
+from django.db.models import OuterRef, Q, Sum, Value
 from django.db.models.functions import Coalesce, Least
 
 from core.errors import InvalidInputError
@@ -243,15 +243,6 @@ def _rolled_filter(team: TeamFilter) -> Q:
     return Q(team_id=team)
 
 
-def _first_live_day(first: date) -> date | None:
-    """The first day from `first` any monitor was alive on, as daily.roll_up_days
-    counts it: the days before are empty. None when there is none."""
-    oldest = Monitor.all_objects.filter(
-        Q(deleted_at__isnull=True) | Q(deleted_at__gte=daily.start_of(first))
-    ).aggregate(oldest=Min("created_at"))["oldest"]
-    return None if oldest is None else max(first, oldest.astimezone(UTC).date())
-
-
 def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figures]:
     """Per monitor and team, the period's days summed: those rolled up from
     check_days, the others computed."""
@@ -282,7 +273,7 @@ def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figur
                 figures.latency_buckets[int(key)] += count
             else:
                 figures.error_counts[key] += count
-    first_live = _first_live_day(max(period.first, last_rolled + daily.DAY))
+    first_live = daily.first_day_alive(max(period.first, last_rolled + daily.DAY))
     if first_live is not None and first_live <= period.last:
         if (period.last - first_live).days >= LIVE_DAYS:
             raise DaysNotStoredYet
