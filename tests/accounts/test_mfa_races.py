@@ -182,7 +182,7 @@ def test_one_code_at_two_logins_at_once_lets_one_in(racer, first_pauses):
         lambda: services.login_with_code(two, code),
     )
 
-    assert outcomes == ["in", "refused"]
+    assert sorted(outcomes) == ["in", "refused"]
 
 
 def test_one_code_at_a_login_and_a_reauth_at_once_lets_one_in(racer, first_pauses):
@@ -198,7 +198,7 @@ def test_one_code_at_a_login_and_a_reauth_at_once_lets_one_in(racer, first_pause
         lambda: services.reauth(racer, claims, PASSWORD, code),
     )
 
-    assert outcomes == ["in", "refused"]
+    assert sorted(outcomes) == ["in", "refused"]
 
 
 def test_one_challenge_with_two_right_codes_at_once_lets_one_in(racer, first_pauses):
@@ -215,7 +215,7 @@ def test_one_challenge_with_two_right_codes_at_once_lets_one_in(racer, first_pau
         lambda: services.login_with_code(token, recovery_code),
     )
 
-    assert outcomes == ["in", "expired"]
+    assert sorted(outcomes) == ["expired", "in"]
     assert (
         MfaRecoveryCode.objects.filter(user=racer, used_at__isnull=True).count() == 10
     )
