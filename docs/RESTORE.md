@@ -157,21 +157,22 @@ new machine with Docker, the commands typed in the repository's folder:
 
    ```bash
    sed -E -i \
-     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_SECRETS_KEY[[:space:]]*=.*|PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')|" \
-     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_SECRETS_KEY_PREVIOUS[[:space:]]*=.*|PULSE_SECRETS_KEY_PREVIOUS=|" \
-     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_WEBHOOK_SECRET[[:space:]]*=.*|PULSE_WEBHOOK_SECRET=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')|" \
-     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_WEBHOOK_URL[[:space:]]*=.*|PULSE_WEBHOOK_URL=http://127.0.0.1:9/rehearsal|" \
-     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_HOST[[:space:]]*=.*|PULSE_EMAIL_HOST=|" \
-     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_USER[[:space:]]*=.*|PULSE_EMAIL_USER=|" \
-     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_PASSWORD[[:space:]]*=.*|PULSE_EMAIL_PASSWORD=|" \
-     -e "s|^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES[[:space:]]*=.*|COMPOSE_PROFILES=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_SECRETS_KEY[[:space:]]*[=:].*|PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_SECRETS_KEY_PREVIOUS[[:space:]]*[=:].*|PULSE_SECRETS_KEY_PREVIOUS=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_WEBHOOK_SECRET[[:space:]]*[=:].*|PULSE_WEBHOOK_SECRET=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_WEBHOOK_URL[[:space:]]*[=:].*|PULSE_WEBHOOK_URL=http://127.0.0.1:9/rehearsal|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_HOST[[:space:]]*[=:].*|PULSE_EMAIL_HOST=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_USER[[:space:]]*[=:].*|PULSE_EMAIL_USER=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_PASSWORD[[:space:]]*[=:].*|PULSE_EMAIL_PASSWORD=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES[[:space:]]*[=:].*|COMPOSE_PROFILES=|" \
      .env
    ```
 
-   `sed -E -i` rewrites `.env` in place, and each `-e` replaces one setting's
-   line, however it is written (`NAME=`, `export NAME=`, with spaces before the
-   name or around `=`), with `NAME=<new value>`. Every way
-   Pulse reaches outside, and what stops it here:
+   `sed -E -i` rewrites `.env` in place. Each `-e` replaces a line that starts
+   with the setting's name, after spaces or `export ` if any, followed by `=` or
+   `:` with spaces around it if any, with `NAME=<new value>`. A form it does not
+   match is caught by the check below. Every way Pulse reaches outside, and what
+   stops it here:
 
    | Way out | Stopped by |
    | --- | --- |
@@ -182,7 +183,26 @@ new machine with Docker, the commands typed in the repository's folder:
    | The shipped proxy (`COMPOSE_PROFILES=proxy`): asks the certificate authority for production's host name and answers on ports 80 and 443 | `COMPOSE_PROFILES` emptied: `make up` starts no `proxy` |
    | The off-site copy: uploads, checks and prunes in production's repository | H1's `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true`, checked in H2 |
 
-   Then:
+   Type the rest of the rehearsal in this same shell, after removing a
+   `COMPOSE_PROFILES` it may export, which would start the proxy whatever `.env`
+   says:
+
+   ```bash
+   unset COMPOSE_PROFILES
+   ```
+
+   Then ask Compose what the release's stack will use:
+
+   ```bash
+   docker compose -f compose.yaml -f compose.release.yaml config --format json | jq '{services: (.services | keys), PULSE_WEBHOOK_URL: .services.worker.environment.PULSE_WEBHOOK_URL, PULSE_EMAIL_HOST: .services.worker.environment.PULSE_EMAIL_HOST, PULSE_EMAIL_USER: .services.worker.environment.PULSE_EMAIL_USER, PULSE_EMAIL_PASSWORD: .services.worker.environment.PULSE_EMAIL_PASSWORD}'
+   ```
+
+   `config --format json` prints the stack as Compose resolves it from `.env` and
+   this shell, whatever form `.env` uses; `jq` keeps the services' names and the
+   four settings `worker` gets. It must show `services` without `proxy`,
+   `PULSE_WEBHOOK_URL` as `http://127.0.0.1:9/rehearsal`, and `PULSE_EMAIL_HOST`,
+   `PULSE_EMAIL_USER` and `PULSE_EMAIL_PASSWORD` as `""`. Anything else: stop,
+   correct `.env` by hand and run it again; this check is the guard. Then:
 
    ```bash
    make check-secrets
@@ -437,7 +457,8 @@ dump.
   production runs, that machine is a rehearsal: H1 sets
   `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true` with a login that cannot change the copies
   where the storage has one, A3 to A6 are the proof, and Pulse starts there only
-  after step 4's `sed` command and `make check-secrets` showing `ok 0`, without
+  after step 4's `sed` command, its `docker compose ... config` check showing the
+  rehearsal's values and no proxy, and `make check-secrets` showing `ok 0`, without
   `make resend-owner-invite` or any message to the people in the dump. Check that
   alerts fail and none is sent: in A9 the worker logs `alert <id> failed after
   <n> attempts` for each, never `alert <id> sent`, and production's alert receiver
@@ -551,6 +572,15 @@ the steps, not the RTO (_To do at handover_).
   `docker compose -f compose.yaml -f compose.release.yaml config --services`
   listed `proxy` among the services; after step 4's `sed` command, copied from this
   file, it did not, and the command had changed its eight lines and nothing else.
+- Step 4's patterns and its `docker compose ... config` check, added after both
+  runs, were tried on copies of `.env.production.example` whose alert webhook,
+  mail host, mail login and `COMPOSE_PROFILES=proxy` were written as `NAME=value`,
+  `NAME: value` and `NAME = value`, the login with `export ` in front. Compose
+  read all three forms: before the `sed` command the check showed `proxy` and
+  production's values; after it, with `unset COMPOSE_PROFILES`, no `proxy`, the
+  rehearsal's webhook address and the three mail settings `""`. With
+  `COMPOSE_PROFILES=proxy` exported in the shell instead, the check showed `proxy`
+  again: the `unset` is needed, and the check sees it.
 - Setting up, from an earlier run the same day: `make up` before `make
   backup-offsite-init` left `backup` unhealthy with `no repository at the
   configured address: make backup-offsite-init`, as README's order (init, then
