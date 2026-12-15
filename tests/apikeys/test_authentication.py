@@ -54,6 +54,12 @@ def statements(made: CaptureQueriesContext) -> list[str]:
     ]
 
 
+def tables_read(made: CaptureQueriesContext) -> list[str]:
+    """Which table each query reads, in order: a 401 or 429 under a slug also reads
+    its organization, to answer 404 if it is deleted (docs/adr/0061)."""
+    return [q.split(" FROM ")[1].split()[0].strip('"') for q in statements(made)]
+
+
 class Spy:
     """Stands in for the rate-limit cache and records every call made to it."""
 
@@ -106,18 +112,17 @@ def test_a_persons_lines_name_no_key(api, caplog):
     assert not any(hasattr(r, "api_key_id") for r in caplog.records)
 
 
-def test_a_broken_key_costs_no_query_and_no_counting(
-    acme, monkeypatch, django_assert_num_queries
-):
+def test_a_broken_key_reads_no_key_and_counts_nothing(acme, monkeypatch):
     _, secret = create_api_key("member")
     client = client_with_key(changed(secret))
     client.get("/monitors/")  # the slug is cached from here on
     monkeypatch.setattr(ratelimit, "counters", Spy())
 
-    with django_assert_num_queries(0):
+    with CaptureQueriesContext(connection) as made:
         response = client.get("/monitors/")
 
     assert_invalid(response)
+    assert tables_read(made) == ["organizations"]
 
 
 @pytest.mark.parametrize("state", ["unknown", "revoked", "expired"])
@@ -138,10 +143,7 @@ def test_a_key_that_is_not_usable_is_refused_and_counted(acme, state):
         response = client.get("/monitors/")
 
     assert_invalid(response)
-    assert [q for q in statements(made) if q.startswith("SELECT")] == [
-        q for q in statements(made) if '"api_keys"' in q
-    ]
-    assert len(statements(made)) == 1
+    assert tables_read(made) == ["organizations", "api_keys", "organizations"]
     assert failures_counted() == 2
 
 
@@ -157,16 +159,16 @@ def test_a_key_answers_as_a_bad_token_does(acme, anon):
     assert by_key.headers["WWW-Authenticate"] == by_token.headers["WWW-Authenticate"]
 
 
-def test_past_ten_failures_an_address_gets_429_before_any_lookup(
-    acme, settings, django_assert_num_queries
-):
+def test_past_ten_failures_an_address_gets_429_before_any_lookup(acme, settings):
     _, secret = create_api_key("member")
     wrong = client_with_key(well_formed_unknown())
     codes = [wrong.get("/monitors/").status_code for _ in range(10)]
 
-    with django_assert_num_queries(0):
+    with CaptureQueriesContext(connection) as made:
         blocked = wrong.get("/monitors/")
         valid_from_here = client_with_key(secret).get("/monitors/")
+
+    assert tables_read(made) == ["organizations", "organizations"]
 
     assert codes == [401] * settings.PULSE_WRONG_KEY_LIMIT_PER_MINUTE
     for response in (blocked, valid_from_here):

@@ -107,4 +107,15 @@ class TenantMiddleware:
         # Entered afresh, as on the new connection of every request in production;
         # afterwards the connection goes back to the schema it was in.
         with schema_context(tenant.schema_name):
-            return self.get_response(request)
+            response = self.get_response(request)
+        if (
+            response.status_code == 404
+            and not request.path.endswith("/")
+            and lookup.no_longer_served(request)
+        ):
+            # The URLs an unknown slug is matched against: with the organization's,
+            # CommonMiddleware would answer 301 to the path with its slash
+            # (docs/adr/0061).
+            request.urlconf = settings.ROOT_URLCONF
+            return not_found(request)
+        return response

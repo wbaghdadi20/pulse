@@ -12,6 +12,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 
+from orgs import lookup
+
 from . import openapi, pipeline, readiness
 
 
@@ -110,7 +112,10 @@ def server_error(request: HttpRequest) -> HttpResponse:
 
 
 def csrf_failure(request: HttpRequest, reason: str = "", **kwargs: Any) -> HttpResponse:
-    """settings.CSRF_FAILURE_VIEW. Only views outside DRF check CSRF tokens."""
+    """settings.CSRF_FAILURE_VIEW. Only views outside DRF check CSRF tokens. Under a
+    deleted organization's slug, the unknown slug's 404 (docs/adr/0061)."""
+    if lookup.no_longer_served(request):
+        return not_found(request)
     return error_answer(status.HTTP_403_FORBIDDEN, "CSRF verification failed.")
 
 

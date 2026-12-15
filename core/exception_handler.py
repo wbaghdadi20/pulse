@@ -14,6 +14,7 @@ from core.errors import (
     TooManyAttemptsError,
     UnavailableError,
 )
+from orgs import lookup
 
 
 class Conflict(exceptions.APIException):
@@ -32,8 +33,35 @@ class Unavailable(exceptions.APIException):
         self.wait = wait  # DRF turns it into Retry-After
 
 
+# Answers a request can get under /t/<slug>/ before its membership or key is judged:
+# a deleted organization answers them as an unknown slug instead (docs/adr/0061).
+BEFORE_THE_ORGANIZATION = {
+    status.HTTP_401_UNAUTHORIZED,
+    status.HTTP_405_METHOD_NOT_ALLOWED,
+    status.HTTP_429_TOO_MANY_REQUESTS,
+}
+
+
 def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | None:
     """Map domain errors to HTTP errors in one place, then let DRF build the response."""
+    response = _mapped(exc, context)
+    if (
+        response is not None
+        and response.status_code in BEFORE_THE_ORGANIZATION
+        and _organization_gone(context)
+    ):
+        response = _mapped(exceptions.NotFound(), context)
+    return response
+
+
+def _organization_gone(context: dict[str, Any]) -> bool:
+    """Never through request.user or request.auth: after an error in an
+    authenticator DRF has not set them, and reading them would authenticate again."""
+    request = context.get("request")
+    return request is not None and lookup.no_longer_served(request._request)
+
+
+def _mapped(exc: Exception, context: dict[str, Any]) -> Response | None:
     # Added to the body DRF builds: a value it would turn into a string.
     extra: dict[str, Any] = {}
     # An answer for this caller only, a login's challenge: never kept by a cache.

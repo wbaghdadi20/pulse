@@ -23,6 +23,7 @@ from core.db import (
 from core.errors import TooManyAttemptsError
 from core.throttling import RateLimitThrottle
 from orgs import lookup, members, policy
+from orgs.errors import OrganizationGone
 from orgs.limits import LimitName, Limits, limits_of, require_below
 from orgs.models import Membership, Organization
 from orgs.policy import KEY_RULES, Action, Actor, SecondFactor
@@ -180,13 +181,19 @@ def _log(action: str, caller: Membership, key: ApiKey, org: Organization) -> Non
 
 def usable_key(value: str, address: str) -> tuple[ApiKey, Organization]:
     """The usable key of this organization `value` is, and the organization, read
-    now. A well-formed value that is none counts as a failure of `address`; past
-    the limit, the address gets 429 before any lookup."""
+    now: a deleted one is not found, whatever the key. A well-formed value that is
+    none counts as a failure of `address`; past the limit, the address gets 429
+    before any lookup."""
     failures = f"badkey:{address}"
     limit = settings.PULSE_WRONG_KEY_LIMIT_PER_MINUTE
     decision = ratelimit.peek(failures, limit)
     if not decision.allowed:
         raise TooManyAttemptsError(decision.retry_after)
+    # Before the key's row: no table of a deleted organization is read for a
+    # request (docs/adr/0061).
+    organization = lookup.serving(current_schema())
+    if organization is None:
+        raise OrganizationGone
     use_is_due = Q(last_used_at__isnull=True) | Q(
         last_used_at__lt=Now() - LAST_USED_EVERY
     )
@@ -199,9 +206,6 @@ def usable_key(value: str, address: str) -> tuple[ApiKey, Organization]:
     )
     if key is None:
         ratelimit.fixed_window(failures, limit)
-        raise InvalidKey
-    organization = lookup.serving(current_schema())
-    if organization is None:
         raise InvalidKey
     if key.use_is_due:
         ApiKey.objects.filter(pk=key.pk).filter(use_is_due).update(last_used_at=Now())
