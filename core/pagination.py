@@ -16,40 +16,48 @@ class DefaultPagination(LimitOffsetPagination):
     max_limit = 100
 
 
-class AfterIdPagination:
-    """?after=<last id seen>&limit=20 -> {"next": url, "results": [...]}; without
-    `after`, the first page.
-
-    Keyset pagination, ordered by id: the next page starts after the last row of
-    this one. Why it exists next to limit/offset: docs/adr/0011-keyset-pagination.md
+class _KeysetPagination:
+    """Keyset pagination by id: the next page starts past the last row of this one.
+    Why it exists next to limit/offset: docs/adr/0011-keyset-pagination.md
 
     Same two methods as a DRF pagination class, but not one: it needs a queryset of
-    model instances to filter in SQL, which is narrower than DRF's contract.
-    """
+    model instances to filter in SQL, which is narrower than DRF's contract."""
+
+    parameter: str
 
     def paginate_queryset[M: Model](
         self, queryset: QuerySet[M], request: Request, view: APIView | None = None
     ) -> list[M]:
         self.request = request
-        after = self._after(request)
+        page = self._page(queryset, request)
         limit = DefaultPagination().get_limit(request)
         assert limit is not None, "DefaultPagination always has a default_limit"
+        self.limit = limit
         # One row more than asked for: if it is there, there is a next page. No COUNT.
-        rows = list(queryset.filter(pk__gt=after).order_by("pk")[: limit + 1])
-        self.next_after = rows[limit - 1].pk if len(rows) > limit else None
+        rows = list(page[: limit + 1])
+        self.next_key = rows[limit - 1].pk if len(rows) > limit else None
         return rows[:limit]
 
     def get_paginated_response(self, data: Any) -> Response:
         return Response({"next": self._next_link(), "results": data})
 
+    def _page[M: Model](self, queryset: QuerySet[M], request: Request) -> QuerySet[M]:
+        raise NotImplementedError
+
     def _next_link(self) -> str | None:
-        if self.next_after is None:
+        if self.next_key is None:
             return None
         url = self.request.build_absolute_uri()
-        return str(replace_query_param(url, "after", self.next_after))
+        return str(replace_query_param(url, self.parameter, self.next_key))
 
-    @staticmethod
-    def _after(request: Request) -> int:
+
+class AfterIdPagination(_KeysetPagination):
+    """?after=<last id seen>&limit=20 -> {"next": url, "results": [...]}, oldest
+    first; without `after`, the first page."""
+
+    parameter = "after"
+
+    def _page[M: Model](self, queryset: QuerySet[M], request: Request) -> QuerySet[M]:
         try:
             after = int(request.query_params.get("after", "0"))
         except ValueError:
@@ -58,4 +66,24 @@ class AfterIdPagination:
             raise ValidationError(
                 {"after": ["Must be the id of the last row seen, or 0 to start."]}
             )
-        return after
+        return queryset.filter(pk__gt=after).order_by("pk")
+
+
+class BeforeIdPagination(_KeysetPagination):
+    """?before=<last id seen>&limit=20 -> {"next": url, "results": [...]}, newest
+    first; without `before`, the first page."""
+
+    parameter = "before"
+
+    def _page[M: Model](self, queryset: QuerySet[M], request: Request) -> QuerySet[M]:
+        if "before" not in request.query_params:
+            return queryset.order_by("-pk")
+        try:
+            before = int(request.query_params["before"])
+        except ValueError:
+            before = 0
+        if before < 1:
+            raise ValidationError(
+                {"before": ["Must be the id of the last row seen, from `next`."]}
+            )
+        return queryset.filter(pk__lt=before).order_by("-pk")
