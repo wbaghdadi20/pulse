@@ -627,10 +627,10 @@ it sent itself to `PULSE_WEBHOOK_URL`.
 
 | What it shows | What happened | What to do |
 | --- | --- | --- |
-| `pending`, `attempts` 0, `next_attempt_at` long past | its queue message was lost (the broker was down at the commit, or Redis was emptied) | not sent until the sweep is built (ADR 0054, _Not done here_) |
+| `pending`, `attempts` 0, `next_attempt_at` long past | its queue message was lost (the broker was down at the commit, or Redis was emptied) | the sweep queues it within a minute of being 2 minutes overdue (ADR 0062). Still there after 3 minutes: `deliveries` or `beat` is stopped, or the queue is more than a minute deep; look for `deliveries_swept`, below |
 | `pending`, `last_error` `rate_limited` | the organization's `deliveries_per_hour` was reached | it is sent when the hour frees a slot, by `next_attempt_at` |
 | `pending`, attempts with `error` `timeout`, `connection_refused`, `name_not_resolved` or a 5xx | the receiver is down or slow; retried within `PULSE_DELIVERY_RETRY_MINUTES` | the receiver; `next_attempt_at` is the next try |
-| `sending`, `lease_expires_at` long past | the worker died during the attempt (killed at the hard limit, out of memory, stopped), or Postgres was unreachable when it recorded the result (an error from `send_delivery` in `docker compose logs deliveries`) | nothing comes back for it until the sweep is built, and the deliveries after it to that destination wait (ADR 0054, _Known limits_). `docker compose logs deliveries` around `lease_expires_at` says why it died |
+| `sending`, `lease_expires_at` long past | the worker died during the attempt (killed at the hard limit, out of memory, stopped), or Postgres was unreachable when it recorded the result (an error from `send_delivery` in `docker compose logs deliveries`) | the sweep queues it within a minute of `lease_expires_at`, and the claim takes it over (an attempt `lease_lost`, then a new one; ADR 0062). Still there after 2 minutes: as the row above. `docker compose logs deliveries` around `lease_expires_at` says why it died |
 | `failed`, `send_failed` | a fault in Pulse while sending: the `delivery_send_failed` line names the exception's type | the line, then a fix in Pulse; the attempt was not made, or not to the end |
 | `failed`, `receiver_refused` or `redirect_refused` | the receiver answered 400, 405, 410, 413, 415 or 422, or a redirect | the receiver's URL or its validation; an attempt's `status_code` says which |
 | `failed`, `slack_rejected` | Slack answered 400, 403, 404 or 410: the webhook was removed, revoked or its channel archived; `last_error` holds Slack's word (`no_service`) | make a new incoming webhook in Slack and give the destination its URL |
@@ -658,8 +658,22 @@ container's JSON lines; `grep -F` keeps those about the delivery whose id replac
 `delivery_paced`, `delivery_waits_for_order`, `delivery_rate_limited`,
 `delivery_claim_busy`, `delivery_not_due` (a message run before its time, queued
 again for it), `delivery_lease_taken_over`, `delivery_late_result_ignored`.
-`delivery_publish_failed` and `notification_created` are in the log of the
-container that made the notification. No line holds a URL, a secret or a body.
+`delivery_publish_failed` (with `not_queued`, how many of its batch were not
+queued) and `notification_created` are in the log of the container that made the
+notification. No line holds a URL, a secret or a body.
+
+**Is the sweep running?** From the host:
+
+```bash
+docker compose logs --since 15m deliveries | grep -F 'deliveries_swept'
+```
+
+`docker compose logs --since 15m deliveries` prints the container's last 15
+minutes; `grep -F` keeps the sweep's lines. Each says, for one organization, how
+many deliveries it queued again (`overdue`, `lease_expired`) and how long it took
+(`duration_ms`). No line means nothing was lost. An overdue delivery with no line
+means the sweep is not running: `beat` or `deliveries` is stopped, or the queue
+`deliveries` is more than a minute deep and its sweeps expire unread (ADR 0062).
 
 ## A secret does not open
 

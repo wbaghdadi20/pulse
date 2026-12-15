@@ -1297,7 +1297,29 @@ holds back another.
   whose destination was deleted or switched off is `skipped`; one whose URL now
   resolves to a private address, or whose secrets no configured key opens, fails
   with nothing sent. DEBUGGING.md, _An alert did not reach a destination_, reads
-  why.
+  why. `failed` means it was tried and refused, or tried until its window ended;
+  `expired` means it was never tried in time.
+- **Unsent deliveries.** Every minute, the `deliveries` container sweeps each
+  organization. It queues again the deliveries whose queue message was lost: one
+  `pending` for 2 minutes past its time, or `sending` with a lease that ran out (its
+  worker died). It takes at most 1000 of each per organization and run, the oldest
+  first. A lost message is attempted about 3 minutes after it was due at most, plus
+  its wait in the queue. Alerts are delayed, not lost, while Redis or the broker is
+  down. Checks missed meanwhile are not recreated. An outage ends nothing by itself.
+  A delivery is tried once the broker is back, and ends `failed` only if that try
+  fails and its retry window (counted from its first attempt) has passed. One older
+  than `PULSE_DELIVERY_MAX_AGE_HOURS` ends `expired` with no attempt. While the
+  `deliveries` queue is more than a minute deep, the sweep waits for it to drain
+  ([ADR 0062](docs/adr/0062-unsent-deliveries.md)).
+
+To sweep now instead of at the next minute, type this on the host. `docker compose
+exec` runs the command in one of the containers listed, all of which work (type one
+of them); `celery -A config call` queues the task by name from `public`, as beat
+does, and it runs in the `deliveries` container, which takes its queue:
+
+```bash
+docker compose exec {api|worker|beat} celery -A config call notifications.tasks.sweep_deliveries
+```
 
 #### The delivery log
 
@@ -3344,8 +3366,8 @@ considers a killed task done and never delivers it again:
 - a `run_check` that was running is lost. The next interval's check replaces it,
   after the dead check's lock has expired (up to 90 s);
 - a `send_delivery` that was running leaves its delivery `sending` until its
-  lease runs out, and nothing takes it over until another message for it arrives
-  (ADR 0054, _Known limits_).
+  lease runs out; within a minute the sweep queues it again and its claim takes
+  it over (ADR 0062).
 
 `task_acks_late` would acknowledge after the task returns instead. A killed
 worker's message then stays unacknowledged, and Redis hands it out again once the
