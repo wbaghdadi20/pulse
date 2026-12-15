@@ -271,3 +271,7 @@ def test_starts_with_the_retired_alert_settings_and_warns(run, process):
         "(pulse.W003) PULSE_ALERT_MAX_ATTEMPTS is no longer read; set "
         "PULSE_DELIVERY_RETRY_MINUTES." in outcome.output
     )
+    assert (
+        "(pulse.W005) PULSE_WEBHOOK_URL is no longer read: alerts go to each "
+        "organization's destinations." in outcome.output
+    )

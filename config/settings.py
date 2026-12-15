@@ -402,7 +402,11 @@ PULSE_GRACE_DAYS = env_int("PULSE_GRACE_DAYS", default=7)
 # Read by nothing since alerts go to destinations; set, they make a start warn.
 PULSE_RETIRED_SETTINGS = [
     name
-    for name in ("PULSE_WEBHOOK_TIMEOUT_S", "PULSE_ALERT_MAX_ATTEMPTS")
+    for name in (
+        "PULSE_WEBHOOK_TIMEOUT_S",
+        "PULSE_ALERT_MAX_ATTEMPTS",
+        "PULSE_WEBHOOK_URL",
+    )
     if env_str(name, default="")
 ]
 
