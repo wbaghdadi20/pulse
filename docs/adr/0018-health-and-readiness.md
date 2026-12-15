@@ -1,6 +1,6 @@
 # 18. `/health` asks nothing of the dependencies, `/ready` asks them
 
-- Status: accepted
+- Status: accepted, amended 2026-12-15 (`/ready/pipeline` for alerting, ADR 0058)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -72,3 +72,22 @@ send it traffic, and whether someone should be told. Pulse had one endpoint,
   second instance elsewhere, or a heartbeat to an outside service that alerts when
   it stops arriving, closes the gap. Not built.
 - Allow-listing `api` for this has its own cost: ADR 0015.
+
+## Amended 2026-12-15 (Readiness and pipeline health)
+
+`/ready` keeps its meaning and its answer: whether this process can serve, for
+whatever sends traffic. Whether Pulse is doing its work (due checks claimed, results
+arriving, Redis answering) is `GET /ready/pipeline`, for whatever alerts
+([ADR 0058](0058-readiness-and-pipeline-health.md)). Kept apart because a failing
+pipeline part, a mail relay down say, must never take the API out of a load balancer,
+and a load balancer must not need to know about queues.
+
+The gap this ADR named stays partly open, by decision: Pulse sends no heartbeat to an
+outside service (the owner's decision of 2026-12-10, no mandatory heartbeat vendor).
+`/ready/pipeline` is meant to be polled from outside Pulse, by whatever acksession
+chooses; a complete outage of Pulse, or of the database it watches from, is a
+documented limit.
+
+When to revisit: acksession picks an outside monitor that needs a push rather than
+polling `/ready/pipeline`; then a heartbeat whose target is the operator's setting
+(ADR 0058, _When to revisit_).
