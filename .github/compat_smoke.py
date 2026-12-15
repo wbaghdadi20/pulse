@@ -1,10 +1,11 @@
 """What the release drill (.github/compat_drill.sh) asks of a running Pulse in each
 phase: the routes clients use, and a scheduled check recorded (docs/adr/0041).
 
-    compat_smoke.py seed --url <url> --checked <url> --state <file> --phase <name> [--container <name>]
-    compat_smoke.py verify --url <url> --checked <url> --state <file> --phase <name> [--no-signup] [--container <name>]
+    compat_smoke.py seed --url <url> --checked <url> --state <file> --phase <name> [--container <name>] [--catcher <url> --catcher-checked <url>]
+    compat_smoke.py verify --url <url> --checked <url> --state <file> --phase <name> [--no-signup] [--container <name>] [--catcher <url> --catcher-checked <url>]
 
 --url is where this script reaches Pulse; --checked, where Pulse's worker does.
+--catcher and --catcher-checked are the same for the drill's catcher.
 --container is the api container (default compat-api): where sign-up is closed
 (docs/adr/0049), the organization is created there with `manage.py
 create_organization`, then signed up with the owner's invitation. A release with
@@ -15,11 +16,15 @@ Pulse's own /health, and waits for a scheduled check of it. `verify` reads what
 earlier phases wrote (in the rolled-back phase, what the newer code wrote: a
 monitor and an organization with its own monitor), writes and deletes some more,
 signs up another organization, and waits for the next scheduled check of the first
-monitor.
+monitor. Where the release has destinations (docs/adr/0054), it then makes sure the
+organization has a webhook destination into the catcher, opens an incident with
+"check now" on a monitor of a page that answers 404, and waits for its "opened" to
+reach the catcher, signed with the destination's secret.
 
 It uses only operations of the floor release (COMPAT_FLOOR in compat_baseline.py),
 because both the release and the one before it must answer it: it grows only when
-the floor moves. The floor release has no smoke of its own to run instead.
+the floor moves. The floor release has no smoke of its own to run instead. The one
+exception asks first: destinations, tried only where the route answers.
 
 Standard library only, so it runs on any runner. Any answer that is not 2xx exits
 1, naming the phase, the call, its status and the start of its body.
@@ -41,7 +46,11 @@ OWNER = "owner@example.com"
 SEED = "compat-seed"
 INTERVAL_S = 10
 SCHEDULED_CHECK_WAIT_S = 90
+ALERT_WAIT_S = 90
 MAX_RETRY_AFTER_S = 60
+INBOX = "drill"
+# "check now" this many times: the default PULSE_FAIL_THRESHOLD.
+FAILED_CHECKS = 3
 
 
 class Failed(Exception):
@@ -173,6 +182,77 @@ class Pulse:
         )
 
 
+def alert_reaches_the_catcher(
+    pulse: Pulse, state: dict[str, Any], catcher: str, catcher_checked: str
+) -> None:
+    """Skipped where the release has no destinations (the route answers 404)."""
+    destination = state.get("destination")
+    try:
+        if destination is None:
+            made = pulse.call(
+                "POST",
+                f"/t/{SEED}/destinations/",
+                {
+                    "name": "drill",
+                    "type": "webhook",
+                    "url": f"{catcher_checked}/hooks/{INBOX}",
+                },
+            )
+            _put(f"{catcher}/inboxes/{INBOX}", {"secrets": [made["secret"]]})
+            destination = state["destination"] = int(made["id"])
+        else:
+            pulse.call("GET", f"/t/{SEED}/destinations/{destination}/")
+    except Refused as refused:
+        if refused.status != 404:
+            raise
+        print(f"{pulse.phase}: no destinations in this release, no alert sent")
+        return
+    monitor = pulse.call(
+        "POST",
+        f"/t/{SEED}/monitors/",
+        {
+            "name": f"{pulse.phase} down",
+            "url": f"{pulse.checked}/no-such-page",
+            "interval_s": 300,
+            "timeout_s": 5,
+            "team_id": state["team"],
+        },
+    )["id"]
+    for _ in range(FAILED_CHECKS):
+        pulse.call("POST", f"/t/{SEED}/monitors/{monitor}/check/")
+    deadline = time.monotonic() + ALERT_WAIT_S
+    while time.monotonic() < deadline:
+        bodies = [item["body"] for item in _get(f"{catcher}/?inbox={INBOX}")]
+        if any(
+            body.get("event") == "incident.opened" and body.get("monitor_id") == monitor
+            for body in bodies
+            if isinstance(body, dict)
+        ):
+            pulse.call("DELETE", f"/t/{SEED}/monitors/{monitor}/")
+            return
+        time.sleep(2)
+    raise Failed(
+        f"{pulse.phase}: the catcher got no incident.opened of monitor {monitor} "
+        f"within {ALERT_WAIT_S} s"
+    )
+
+
+def _put(url: str, body: dict[str, Any]) -> None:
+    request = urllib.request.Request(
+        url,
+        method="PUT",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=10):
+        pass
+
+
+def _get(url: str) -> Any:
+    with urllib.request.urlopen(url, timeout=10) as response:
+        return json.loads(response.read())
+
+
 def _code(content: bytes) -> str | None:
     try:
         body = json.loads(content)
@@ -255,6 +335,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--phase", required=True)
     parser.add_argument("--no-signup", action="store_false", dest="signup")
     parser.add_argument("--container", default="compat-api")
+    parser.add_argument("--catcher")
+    parser.add_argument("--catcher-checked")
     arguments = parser.parse_args(argv)
     pulse = Pulse(
         arguments.url, arguments.checked, arguments.phase, arguments.container
@@ -265,6 +347,10 @@ def main(argv: list[str]) -> int:
             seed(pulse, state)
         else:
             verify(pulse, state, signup=arguments.signup)
+            if arguments.catcher:
+                alert_reaches_the_catcher(
+                    pulse, state, arguments.catcher, arguments.catcher_checked
+                )
     except Failed as failure:
         print(failure, file=sys.stderr)
         return 1

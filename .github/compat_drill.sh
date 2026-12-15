@@ -7,12 +7,15 @@
 # BASE_IMAGE is the previous release (ghcr.io/<repository>:<tag>), HEAD_IMAGE this
 # commit's build. ENV_FILE holds the settings of both, pointing at an empty
 # database, with PULSE_ALLOWED_PRIVATE_HOSTS naming the host a monitor checks this
-# Pulse's own /health on. Port 8000 of the host must be free.
+# Pulse's own /health on, and PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS the host the
+# drill's catcher (catcher/) receives alerts on. Ports 8000 and 8001 of the host must
+# be free.
 #
 # The containers use the host's network (CI: PULSE_ALLOWED_PRIVATE_HOSTS=localhost).
 # Where that does not reach the host's own ports (Docker Desktop), set
 # COMPAT_NETWORK to a Docker network that has the Postgres and Redis: api joins it
-# as `api` and publishes 127.0.0.1:8000 (PULSE_ALLOWED_PRIVATE_HOSTS=api).
+# as `api` and publishes 127.0.0.1:8000 (PULSE_ALLOWED_PRIVATE_HOSTS=api), the
+# catcher as `catcher` on 127.0.0.1:8001 (PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS=catcher).
 #
 # Phases, each ended by .github/compat_smoke.py:
 #   1. seed on <base>: the previous release migrates the empty database and runs
@@ -21,8 +24,9 @@
 #   4. rolled back: the previous release's migrate_all (it applies nothing), then its
 #      api, worker, scheduler and beat again
 #
-# Both images get a scheduler, as compose.yaml runs one: a release that routes the
-# tick to the queue `scheduler` needs it; on one that does not, it waits idle.
+# Both images get a scheduler and a deliveries worker, as compose.yaml runs them: a
+# release that routes the tick to the queue `scheduler`, or alerts to `deliveries`,
+# needs them; on one that does not, they wait idle.
 # A migration registered as a planned stop (migrate_all.PLANNED_STOPS) skips the two
 # old-code phases after the seed: the release then stops everything first.
 set -euo pipefail
@@ -35,32 +39,39 @@ base=$1
 head=$2
 env_file=$3
 url=http://localhost:8000
+catcher_url=http://localhost:8001
 here=$(cd "$(dirname "$0")" && pwd)
 state=$(mktemp)
 network=${COMPAT_NETWORK:-host}
 run="docker run --network $network --env-file $env_file"
 if [ "$network" = host ]; then
   checked=$url
+  catcher_checked=$catcher_url
   serve=()
+  catch=()
 else
   checked=http://api:8000
+  catcher_checked=http://catcher:8001
   serve=(--network-alias api --publish 127.0.0.1:8000:8000)
+  catch=(--network-alias catcher --publish 127.0.0.1:8001:8001)
 fi
 
 stop() {
-  # The worker's grace period is the image's (ADR 0032): docker stop must wait for it.
-  docker stop --time 80 compat-worker compat-scheduler >/dev/null 2>&1 || true
-  docker rm --force compat-api compat-worker compat-scheduler compat-beat >/dev/null 2>&1 || true
+  # The workers' grace periods are compose.yaml's (ADR 0032): docker stop waits for
+  # the longest, an attempt to a mail relay.
+  docker stop --time 145 compat-worker compat-scheduler compat-deliveries >/dev/null 2>&1 || true
+  docker rm --force compat-api compat-worker compat-scheduler compat-deliveries compat-beat >/dev/null 2>&1 || true
 }
 finish() {
   status=$?
   if [ "$status" -ne 0 ]; then
-    for container in compat-api compat-worker compat-scheduler compat-beat; do
+    for container in compat-api compat-worker compat-scheduler compat-deliveries compat-beat compat-catcher; do
       echo "== logs of $container"
       docker logs "$container" 2>&1 | tail -n 100 || true
     done
   fi
   stop
+  docker rm --force compat-catcher >/dev/null 2>&1 || true
   rm -f "$state"
   exit "$status"
 }
@@ -70,13 +81,21 @@ start() {
   $run --detach --name compat-api "${serve[@]}" "$1" >/dev/null
   $run --detach --name compat-worker "$1" celery -A config --quiet worker --concurrency 2 >/dev/null
   $run --detach --name compat-scheduler "$1" celery -A config --quiet worker -Q scheduler --concurrency 1 >/dev/null
+  $run --detach --name compat-deliveries "$1" celery -A config --quiet worker -Q deliveries --concurrency 2 >/dev/null
   $run --detach --name compat-beat "$1" celery -A config --quiet beat --schedule /tmp/celerybeat-schedule >/dev/null
   curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 "$url/ready" >/dev/null
 }
 
 smoke() {
-  python3 "$here/compat_smoke.py" "$@" --url "$url" --checked "$checked" --state "$state" --container compat-api
+  python3 "$here/compat_smoke.py" "$@" --url "$url" --checked "$checked" --state "$state" --container compat-api \
+    --catcher "$catcher_url" --catcher-checked "$catcher_checked"
 }
+
+# One catcher for the whole drill: alerts of every phase land in its inboxes.
+docker build --quiet --tag compat-catcher "$here/../catcher" >/dev/null
+docker run --detach --name compat-catcher --network "$network" "${catch[@]}" --env CATCHER_DATA=/tmp/catcher.json \
+  compat-catcher uvicorn main:app --host 0.0.0.0 --port 8001 >/dev/null
+curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 "$catcher_url/" >/dev/null
 
 echo "== seed on $base (${SECONDS} s)"
 $run --rm "$base" python manage.py migrate_all --no-input --verbosity 0
