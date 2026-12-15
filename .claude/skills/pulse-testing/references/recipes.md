@@ -54,8 +54,9 @@ second connection). The helpers live in those files:
 `tests/orgs/test_task_schemas.py`, `tests/monitors/test_tasks.py`:
 
 - Where it is queued: `assert [(p.task, p.args, p.schema) for p in published] == [...]`.
-- As the worker: `as_the_worker(tasks.send_alert, globex.schema_name, alert.pk)`; assert only globex changed.
-- Outbound HTTP: `monkeypatch.setattr(clients, "webhook_client", lambda: httpx.Client(transport=httpx.MockTransport(answer)))`.
+- As the worker: `as_the_worker(send_delivery, globex.schema_name, delivery.pk)`; assert only globex changed.
+- Outbound HTTP to a destination: the `receiver` fixture of `tests/notifications/conftest.py` answers by host
+  (`receiver.answer("hooks.example.com", httpx.Response(503))`) and keeps every request; it replaces `core.outbound.client`.
 
 ## SSRF and outbound requests
 

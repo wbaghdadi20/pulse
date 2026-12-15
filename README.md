@@ -1158,10 +1158,9 @@ The same monitor list with `$KEY` now answers 401.
 Where an organization's alerts will go: its webhooks, Slack channels and
 mailboxes ([ADR 0046](docs/adr/0046-destinations.md)). The owner and admins list,
 make, change, delete and restore them; a member gets `403` on every route, the
-lists too, and so does every API key (`key_not_allowed`). Pulse can send to a
-webhook destination (_Sending to a destination_, below), but nothing makes a
-notification yet: until alerts go through destinations, they still go to
-`PULSE_WEBHOOK_URL` (_Alerts_).
+lists too, and so does every API key (`key_not_allowed`). Every alert of the
+organization goes to each of them (_Alerts_); an organization with none is not
+alerted.
 
 - **A recent password** is needed to make, restore or delete one, to give one a
   new `url` or `to`, and to switch an inactive one back on: your password typed in the last 5 minutes, or `403`
@@ -1678,8 +1677,8 @@ admin or the owner), answers 204. The monitor is not erased:
 - Its name is free at once: `POST /monitors/` with the same name answers 201.
 - An incident open at that moment ends as `closed_reason: monitor_deleted`, never
   `recovered`: the outage did not end, monitoring did. `resolved_at` is the
-  deletion time. The receiver of the incident's `opened` alert gets one
-  `incident.closed` (_Alerts_); an `opened` alert not yet tried is never sent.
+  deletion time. Each destination told the incident opened gets one
+  `incident.closed` (_Alerts_); an `opened` not yet tried is never sent.
 - A second `DELETE` answers 404.
 
 Deleting a monitor is not a way to remove a secret from its URL: the URL stays in
@@ -1801,7 +1800,7 @@ server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
   named by its UTC start time (`pulse-20261125T020000Z.dump`), mode 0600 in a
   directory only the service's user can open: a dump holds every organization's
   data and every password hash. The keys in `.env` (`PULSE_JWT_SECRET`,
-  `DJANGO_SECRET_KEY`, `PULSE_WEBHOOK_SECRET`, `PULSE_SECRETS_KEY`) are never in a
+  `DJANGO_SECRET_KEY`, `PULSE_SECRETS_KEY`) are never in a
   dump, and the backup container never receives them; keep a copy of them apart
   from the dumps. Without `PULSE_SECRETS_KEY` a restored database's webhook and
   Slack destinations cannot be read (_The secrets key_).
@@ -2129,46 +2128,51 @@ beat ──every 10 s──▶ redis ──▶ scheduler: enqueue_due_checks(), 
 ### Alerts
 
 When an incident opens or resolves, or is closed because its monitor was deleted,
-Pulse POSTs a signed JSON webhook to the catcher. The design is built around one fact: **a task can run twice** (a retry
-after a timeout where the first attempt did get through, or the same event queued
-twice). Three layers make that harmless:
+each of the organization's destinations is told: a signed JSON webhook, a Slack
+line or a mail ([ADR 0054](docs/adr/0054-delivery-per-destination.md)). The design
+is built around one fact: **a task can run twice** (a worker stopped after sending,
+before recording it, or the same event queued twice). Three layers make that
+harmless:
 
 1. **One row per event.** `alerts` has a unique constraint on `(incident_id, kind)`
    with kind `opened`, `resolved` or `closed`. Recording the event twice is a no-op at the
    database, so an incident can never produce two "opened" alerts.
-2. **The task checks before sending.** `send_alert(alert_id)` loads the row and
-   stops if its status is no longer `pending`. Running it twice sends once.
-3. **The receiver stores each alert once.** When an attempt times out, Pulse cannot
-   tell a request that was lost from an answer that was lost, so it sends again:
-   delivery is at-least-once. Every attempt carries the same `organization_id` and
-   `alert_id` inside the signed body, and the catcher answers a pair it already
-   stored with 200 without storing it again. Both, because each organization counts
-   its alerts from 1: Acme's alert 1 and Globex's alert 1 are two alerts.
+2. **One delivery per destination, claimed before each attempt.** The alert's
+   notification is made in the same transaction, with one delivery for each
+   destination; a worker claims a delivery under a lease before it sends, so two
+   workers never send it at once (_Sending to a destination_).
+3. **The receiver drops repeats.** When an attempt times out, Pulse cannot tell a
+   request that was lost from an answer that was lost, so it sends again:
+   delivery is at least once. Every attempt of a delivery carries the same
+   `webhook-id`, and a receiver that keeps the ids it has handled drops a repeat.
+   The catcher does.
 
-The row is inserted in the same transaction as the incident change, and the task is
-queued once that transaction commits (`orgs.tenancy.on_commit`), so a worker can
-never pick up a message for a row that isn't visible yet. The message names the
-organization's schema, and the worker sends the alert from there.
+The alert, its notification and its deliveries are written in the transaction that
+changes the incident, and the deliveries are queued once it commits
+(`orgs.tenancy.on_commit`), so a worker can never pick up a message for a row that
+isn't visible yet. The message names the organization's schema, and the
+`deliveries` container sends from there.
 
-**Retries.** The receiver being unreachable, timing out or answering non-2xx is a
-task failure: `send_alert` retries with exponential backoff and jitter (attempt *n*
-waits between 2ⁿ and 2ⁿ⁺¹ seconds, so alerts that failed together don't retry
-together), `PULSE_ALERT_MAX_ATTEMPTS` attempts in all (default 5), counting each attempt in `alerts.attempts` before the
-request so a crash mid-request still counts. After the last failure the row is
-marked `failed`; nothing stays `pending` forever, except an alert whose task
-message was lost (no sweep yet). A *monitored target* being down is never a task
+**Who is told.** An opening goes to every active destination of the organization.
+Its ending, `resolved` or `closed`, goes to each destination told the opening (at
+least one attempt, or still being tried), even one whose URL changed since, and
+never to one added after: nobody there knew it had opened. A destination deleted
+or switched off since gets nothing (`skipped`).
+
+**Retries** are per delivery: _Sending to a destination_ says which answers stop
+them and how long they last. A *monitored target* being down is never a task
 failure: `run_check` records the result and finishes normally, so it is never
 retried and uptime numbers stay honest.
 
-**Signing.** The payload is serialised once (`json.dumps` with sorted keys and
-compact separators), signed with HMAC-SHA256 over the shared `PULSE_WEBHOOK_SECRET`,
-and those exact bytes are sent with the hex digest in `X-Pulse-Signature`. The
-catcher recomputes the digest over the raw body it received and compares with
-`hmac.compare_digest`, which takes the same time whichever byte differs, so the
-signature can't be guessed one character at a time. A wrong or missing signature
-is a 401 and nothing is stored.
+**What each receiver gets.** A webhook, the JSON body below, signed with its
+destination's secret (_Sending to a destination_). Slack, one line:
+`[acme] flaky is down: 3 failed checks in a row. Incident 37, since 03:18 UTC.`
+A mailbox, a mail with the subject `[Pulse] acme: flaky is down`, that line and
+the incident's facts; the ending answers the opening, so mail clients thread
+them. Each attempt words them from the incident as it is
+then: an opening retried after the incident ended says how it ended.
 
-Payload, for example:
+Webhook body, for example:
 
 ```json
 {"organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "acme",
@@ -2176,28 +2180,27 @@ Payload, for example:
  "monitor_id": 15, "incident_id": 37, "incident_kind": "availability",
  "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
  "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39,
- "closed_reason": "recovered"}
+ "closed_reason": "recovered", "incident_state": "resolved"}
 ```
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
 is what Pulse wrote when it opened the incident. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
 latency incident, how long the monitor was slow. Its name stays until the
-payload gets a version. `closed_reason` says how the incident ended: `null` while it is
-open when the alert is sent, `recovered` once it recovered. Each attempt reads the
-incident as it is then, as `resolved_at` and `downtime_seconds` do: an `opened`
-alert retried after the incident ended carries how it ended. Values may be added:
-a receiver treats one it does not know as an ending.
+payload gets a version. `closed_reason` says how the incident ended: `null` while it was
+open when the alert was made, `recovered` once it recovered. `incident_state` is
+the incident as it is at this attempt (`open`, `resolved` or `closed`). Values may
+be added: a receiver treats one it does not know as an ending.
 
 **When a monitor is deleted.** Its open incidents close (_Deleting a monitor_).
-An `opened` alert still `pending` with no attempt yet becomes `skipped` and is
-never sent: nobody was told. Each closed incident whose `opened` alert had at
-least one attempt, whatever came of it, gets one alert with `"event":
+An `opened` delivery with no attempt yet is `skipped` (`monitor_deleted`) and is
+never sent: nobody was told. Each closed incident gets one alert with `"event":
 "incident.closed"`, `"closed_reason": "monitor_deleted"`, `resolved_at` the
 deletion time and `downtime_seconds` `null` (the outage did not end; monitoring
-did). An ending already owed, a `resolved` of an earlier incident still retrying,
-is still sent. A receiver closes its alert on `incident.closed` as on
-`incident.resolved`.
+did), sent to each destination told its opening; Slack and mail say who deleted
+the monitor (an email, or an API key's prefix). An ending already owed, a
+`resolved` of an earlier incident still retrying, is still sent. A receiver closes
+its alert on `incident.closed` as on `incident.resolved`.
 
 `organization_id` is the organization the alert is from: its public id, which is
 never given to another organization. `organization` is its slug, for people reading
@@ -2205,12 +2208,12 @@ the alert; once purging is built, the slug of an organization that is gone can b
 given to a new one, so a receiver never tells organizations apart by it.
 `alert_id`, `monitor_id` and `incident_id` are counted per organization.
 
-**Receiving alerts: dropping repeats.** For now a receiver drops a repeat by the
-pair `(organization_id, alert_id)`. Alert ids never repeat within an organization,
-so keeping the pairs does no harm; with the defaults Pulse's retries end within
-about a minute. That rule is temporary: "Delivery per destination" and "Signed time and
-payload version" give every delivery its own `delivery_id`, sent as the
-`webhook-id` header, and receivers will drop repeats by that instead.
+**Receiving alerts: dropping repeats.** Drop a repeat by its `webhook-id`, the
+delivery's id: a random UUID, the same on every attempt of one delivery and never
+given to another. Keep the ids at least 7 days (`PULSE_DELIVERY_MAX_AGE_HOURS`'s
+upper bound is 168). The `(organization_id, alert_id)` pair of earlier releases
+still names one alert, but one alert sent to two of your destinations is two
+deliveries.
 
 ### Maintenance windows
 
@@ -2294,27 +2297,29 @@ with `{"status": 404}` makes it answer `no_service` (429: `rate_limited` with
 `Retry-After: 30`). Mail to an email destination is in Mailpit
 (http://127.0.0.1:8025).
 
-Until alerts go through destinations, `POST /webhook` verifies the signature with
-`PULSE_WEBHOOK_SECRET` and stores the alert; `GET /` (http://localhost:8400/)
-lists everything received, newest first, and `GET /?inbox=<name>` one inbox's. An `organization_id` and `alert_id` pair it has
-already stored is answered 200 and not stored again: the temporary rule above. A
-payload whose `organization_id` is not a string that reads as a UUID (not `17`,
-`"acme"` or `true`), or whose `alert_id` is not an integer (`1`; not `1.0`, `"1"` or
-`true`), is stored every time.
+`GET /` (http://localhost:8400/) lists everything received, newest first, and
+`GET /?inbox=<name>` one inbox's. `make seed` gives `acme` and `globex` each a
+webhook into the inbox `<slug>-general`, a Slack channel into
+`slack-<slug>chat`, and the mailbox `oncall@<slug>.test` in Mailpit.
 
 ### Watch it work
 
+After `make seed`, with acme's monitor of `flaky`:
+
 ```bash
-docker compose logs -f worker                                   # one terminal
+docker compose logs -f deliveries                               # one terminal
 curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode": "500"}'
-# ~1 min later: three failed checks, an incident opens, "alert N sent: opened" in the log
-curl -s localhost:8400/ | python -m json.tool | head -30       # the signed alert
+# ~1 min later: three failed checks, an incident opens, "delivery_sent: N" once per destination
+curl -s 'localhost:8400/?inbox=acme-general' | python3 -m json.tool | head -30   # the signed alert
+curl -s 'localhost:8400/?inbox=slack-acmechat' | python3 -m json.tool          # the Slack line
 curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode": "ok"}'
 # ~40 s later: two passing checks, the incident resolves, a second alert with downtime_seconds
-docker compose stop catcher                                     # now break the receiver
+curl -X POST localhost:8400/inboxes/acme-general/answer -H 'Content-Type: application/json' -d '{"status": 503}'
 curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode": "500"}'
-# the worker log shows five attempts with growing, jittered delays, then "failed after 5 attempts"
-docker compose start catcher
+# the webhook's attempts are refused: "delivery_retry: N next at ..." with growing, jittered waits;
+# Slack and mail are sent meanwhile
+curl -X POST localhost:8400/inboxes/acme-general/answer -H 'Content-Type: application/json' -d '{"status": 200}'
+# its next attempt is sent; undo the demo with {"mode": "ok"} to flaky
 ```
 
 Useful when something doesn't move:
@@ -2919,7 +2924,7 @@ docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.r
 
 ```json
 {"level": "INFO", "logger": "core.middleware", "message": "request finished", "method": "POST", "path": "/t/my-team/monitors/8/check/", "status": 200, "duration_ms": 86, "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "time": "2026-11-13T08:02:47.486868+00:00"}
-{"level": "INFO", "logger": "monitors.tasks", "message": "alert 3 sent: opened", "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "task_id": "7dbfae3c-c642-4c6e-a636-5b15427f683f", "task": "monitors.tasks.send_alert", "time": "2026-11-13T08:02:47.497594+00:00"}
+{"level": "INFO", "logger": "notifications.deliveries", "message": "delivery_sent: 3", "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "task_id": "7dbfae3c-c642-4c6e-a636-5b15427f683f", "task": "notifications.tasks.send_delivery", "time": "2026-11-13T08:02:47.497594+00:00"}
 ```
 
 A scheduled check was queued by beat, not by a request, so its lines have a
@@ -3150,18 +3155,20 @@ considers a killed task done and never delivers it again:
 
 - a `run_check` that was running is lost. The next interval's check replaces it,
   after the dead check's lock has expired (up to 90 s);
-- a `send_alert` that was running leaves its alert `pending`, and nobody is told.
+- a `send_delivery` that was running leaves its delivery `sending` until its
+  lease runs out, and nothing takes it over until another message for it arrives
+  (ADR 0054, _Known limits_).
 
 `task_acks_late` would acknowledge after the task returns instead. A killed
 worker's message then stays unacknowledged, and Redis hands it out again once the
 visibility timeout has passed, one hour by default. For `run_check` that changes
-nothing: its message expires after `interval_s` and is dropped. For `send_alert`
-the alert would go out, an hour late.
+nothing: its message expires after `interval_s` and is dropped. For
+`send_delivery` the delivery would go out, an hour late.
 
 Late acknowledgement means a task can run twice: once before the kill and once
 after redelivery. That is safe only for a task that is idempotent, which is why
-D6 made `send_alert` stop unless its row is still `pending`, and why the receiver
-drops a repeat by its `alert_id`. Pulse keeps the default and relies on the grace
+a delivery is claimed under a lease before each attempt, and why the receiver
+drops a repeat by its `webhook-id`. Pulse keeps the default and relies on the grace
 period; why, and what would repair the lost alert better:
 [ADR 0021](docs/adr/0021-early-ack-and-grace-period.md).
 
@@ -3300,10 +3307,6 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_BACKUP_OFFSITE_KEEP_DAYS` | Days of copies kept off-site, counted back from the newest copy, pruned at most once a day. 0–3650, default `35`. `0` never prunes from Pulse (an append-only rest-server prunes on its own machine). |
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
-| `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Required: `http://catcher:8000/webhook` in development (`.env.example`); in production, your receiver. Without it api, worker, deliveries, scheduler and beat stop at start: `PULSE_WEBHOOK_URL is not set`. |
-| `PULSE_WEBHOOK_SECRET` | Shared with the catcher; alerts are HMAC-signed with it. Required.    |
-| `PULSE_ALERT_MAX_ATTEMPTS` | Delivery attempts per alert before it is marked failed. 1–10, default `5`. |
-| `PULSE_WEBHOOK_TIMEOUT_S` | Seconds one delivery attempt may take. 1–30, default `5`. |
 | `PULSE_DELIVERY_TIMEOUT_S` | Seconds each step of one attempt to a destination may take (connecting, sending, reading the answer; for a mail, each SMTP read, at most 10 s); a stalled attempt is stopped after twice this plus 5 s, a mail after 13 reads plus 5 s. 1–30, default `5` (`pulse.E028`). |
 | `PULSE_DELIVERY_RETRY_MINUTES` | Minutes a delivery that keeps failing is retried, from its first attempt. 5–360, default `30` (`pulse.E029`); at most the age limit below (`pulse.E036`). |
 | `PULSE_DELIVERY_MAX_AGE_HOURS` | Hours after its event that a delivery may still be sent; older ones are `expired`. 1–168, default `48` (`pulse.E030`). |
@@ -3356,7 +3359,7 @@ What each one does on the host: [docs/DEPLOY.md](docs/DEPLOY.md),
 A production host starts from `.env.production.example` instead
 (`cp .env.production.example .env`): the same variables, with `DEBUG` off, an empty
 private-host allow-list, `PULSE_HTTPS=true`, one proxy, mail off until a relay is
-set (`starttls`), and the secrets and `PULSE_WEBHOOK_URL` blank. Until each blank one is set, `api`, `worker`, `deliveries`, `scheduler` and `beat`
+set (`starttls`), and the secrets blank. Until each blank one is set, `api`, `worker`, `deliveries`, `scheduler` and `beat`
 stop at start, naming it. `make deploy-check` then says whether `.env` is fit for
 production.
 
@@ -3637,9 +3640,11 @@ page is http://127.0.0.1:8025 (_Development_).
   in `docker compose logs api`, on every try: a `(pulse.E0nn)` line for a setting out
   of its bounds, or `<NAME> is not set` for a missing one. Fix `.env` and run the same
   `up` again.
-- **`PULSE_WEBHOOK_URL is not set`**: the alert receiver has no default since 0.2.0.
-  In development, copy `PULSE_WEBHOOK_URL=http://catcher:8000/webhook` from
-  `.env.example` into `.env`; in production, set your receiver's URL.
+- **`PULSE_WEBHOOK_TIMEOUT_S is no longer read` (`pulse.W002`) or
+  `PULSE_ALERT_MAX_ATTEMPTS is no longer read` (`pulse.W003`)**: a warning; Pulse
+  runs. Alerts go to destinations now: set `PULSE_DELIVERY_TIMEOUT_S` or
+  `PULSE_DELIVERY_RETRY_MINUTES` if you need other than their defaults, and remove
+  the old line from `.env`.
 - **Behind the proxy, every page redirects to itself until the browser gives up**
   (`ERR_TOO_MANY_REDIRECTS`): `PULSE_HTTPS` is `true` but the proxy does not send
   `X-Forwarded-Proto: https`, so Pulse sees plain HTTP every time. Make the proxy set
@@ -3952,11 +3957,11 @@ and `docker pull` ignores it.
   restored from a production backup ([docs/RESTORE.md](docs/RESTORE.md)), or through
   `.github/compat_drill.sh` (_Continuous integration_), never to production:
   production goes from the previous release straight to the final one. That host
-  has its own `.env`, whose `PULSE_WEBHOOK_URL` is a receiver nobody on call reads,
-  never production's: it holds copies of production's monitors, checks the same
-  URLs, and its alerts would look like production's. Its `PULSE_WEBHOOK_SECRET` is
-  its own too: a signature covers the body only, so an alert signed with
-  production's secret could be replayed to production's receiver.
+  has its own `.env`, with its own `PULSE_SECRETS_KEY` and no mail relay, never
+  production's: it holds copies of production's monitors and destinations, checks
+  the same URLs, and its alerts would look like production's. With its own key
+  the restored destinations cannot be opened, so nothing reaches production's
+  receivers (docs/RESTORE.md, step 4 of H, lists every way out).
 - 1.0.0 when Pulse is released to its users or handed over (_Which number_).
 
 Every release is cut from `main` once `ci` and `compat` are green on it, and has
@@ -4089,6 +4094,20 @@ monitor shares its name with another, and the deleted one is renamed first.
 [docs/DEPLOY.md](docs/DEPLOY.md#first-install-or-upgrading-from-v010), _First install, or upgrading from v0.1.0_.
 
 Upgrading from v0.2.0:
+
+- Alerts go to each organization's destinations, no longer to
+  `PULSE_WEBHOOK_URL` ([ADR 0054](docs/adr/0054-delivery-per-destination.md)). Set
+  nothing new: every delivery setting has a default. Keep `PULSE_WEBHOOK_URL` and
+  `PULSE_WEBHOOK_SECRET` in `.env` until the next release, so the previous version
+  still starts on a rollback; `PULSE_WEBHOOK_TIMEOUT_S` and
+  `PULSE_ALERT_MAX_ATTEMPTS` are no longer read (a warning names each). After the
+  upgrade, the owner or an admin of each organization creates its destinations
+  (_Alert destinations_): until it has one, its alerts go nowhere. An alert the
+  previous version made and had not sent yet goes to the destinations the
+  organization has when the new version picks it up. An incident open across the
+  upgrade gets no ending: its opening went to the old receiver, and no
+  destination was told. Undo: the previous version, whose alerts go to
+  `PULSE_WEBHOOK_URL` again; deliveries still pending wait until the next upgrade.
 
 - Sign-up without an invitation is closed by default (`PULSE_SIGNUP`,
   _Configuration_). A `.env` without that line answers 403 `signup_closed` to every

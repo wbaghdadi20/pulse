@@ -10,7 +10,7 @@ reason in the plan, and an ADR if others must follow it.
 | An endpoint on one thing (read, change, delete) | `teams/views.py` `TeamDetailView` with `teams/services.py` |
 | A list with a query string and keyset pages | `monitors/views.py` `MonitorListView` (ADR 0011) |
 | A route on the organization's people | `orgs/views.py` `ActionsByMethod` and its subclasses |
-| A task with retries | `monitors/tasks.py` `send_alert` (`pulse-celery`) |
+| A task with retries | `accounts/tasks.py` (mail to a person); a delivery to a destination is `notifications/deliveries.py` (`pulse-celery`) |
 | Rules as data | the tables in `orgs/policy.py`; `orgs/preflight.py` `Check` |
 
 ## Avoided on purpose

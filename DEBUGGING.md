@@ -275,7 +275,7 @@ watch: add it to `.github/dependabot.yml`.
 On a release host each container but Postgres has a memory limit
 (`compose.release.yaml`, [ADR 0053](docs/adr/0053-deployment-artefact.md)). Past
 it the kernel kills the process; Docker restarts it (`unless-stopped`). Signs: a
-restart nobody asked for, a worker's check missing, an alert left `pending`.
+restart nobody asked for, a worker's check missing, a delivery left `sending`.
 Typed on the host, in the checkout:
 
 ```bash
@@ -517,6 +517,19 @@ SELECT number, started_at, finished_at, outcome, status_code, duration_ms, error
 The second `SELECT` lists the newest deliveries; the third, every attempt of the
 one whose id replaces `<id>`. `\q` leaves. Nothing here changes anything.
 
+From an incident's alerts, in the same session:
+
+```sql
+SELECT a.id, a.kind, a.incident_id, a.notification_id, count(d.id) AS deliveries FROM alerts a LEFT JOIN deliveries d ON d.notification_id = a.notification_id GROUP BY a.id ORDER BY a.id DESC LIMIT 10;
+```
+
+One line per alert, newest first, with how many deliveries its notification has.
+`deliveries` 0 on an `opened`: the organization had no usable destination then,
+so nobody was told (README, _Alert destinations_). 0 on a `resolved` or `closed`:
+no destination was told its opening, as for an incident open across the upgrade
+to destinations. `notification_id` empty: an alert of the previous release, which
+it sent itself to `PULSE_WEBHOOK_URL`.
+
 | What it shows | What happened | What to do |
 | --- | --- | --- |
 | `pending`, `attempts` 0, `next_attempt_at` long past | its queue message was lost (the broker was down at the commit, or Redis was emptied) | not sent until the sweep is built (ADR 0054, _Not done here_) |
@@ -534,6 +547,7 @@ one whose id replaces `<id>`. `\q` leaves. Nothing here changes anything.
 | `failed`, `retry_window_ended` | every attempt failed for `PULSE_DELIVERY_RETRY_MINUTES` | the attempts' `error` and `status_code` |
 | `expired`, `not_sent_in_time` | it waited past `PULSE_DELIVERY_MAX_AGE_HOURS` | nothing: it is no longer worth sending |
 | `skipped`, `destination_deleted` or `destination_inactive` | the destination was deleted or switched off before it was sent | restoring or switching it on sends nothing that was skipped |
+| `skipped`, `monitor_deleted` | an `opened` not yet tried when its monitor was deleted: nobody was told, so no `closed` follows it | nothing |
 
 **What the `deliveries` container said**, from the host:
 

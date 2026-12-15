@@ -82,7 +82,7 @@ From nothing to a running release, `v0.3.0` standing for it.
      password; keep a copy of all five in your password manager, outside the host;
    - `PULSE_VERSION=v0.3.0`;
    - `DJANGO_ALLOWED_HOSTS`: your host name, next to `localhost`;
-   - `PULSE_WEBHOOK_URL` and the mail relay (`PULSE_EMAIL_*`);
+   - the mail relay (`PULSE_EMAIL_*`);
    - HTTPS: with the shipped proxy, uncomment `COMPOSE_PROFILES=proxy` and set
      `PULSE_DOMAIN` to the host name and `PULSE_PROXY_TLS` to `acme` (or
      `internal` without public DNS); with your own, leave the three as they are;

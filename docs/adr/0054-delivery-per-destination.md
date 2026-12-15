@@ -3,8 +3,8 @@
 - Status: accepted; built in parts. The machine, the webhook's sending, the
   `deliveries` container, the 409 for open incidents and the catcher's inboxes on
   2026-12-14; Slack and email sending the same day (section "Slack and
-  email"). Alerts moving from `PULSE_WEBHOOK_URL` to destinations come next
-  (section "Not done here"). The
+  email"); alerts through destinations, retiring `PULSE_WEBHOOK_URL`, the same
+  day (section "Alerts through destinations"). The
   ticket's choices (at least once, a claim with a lease, a 30-minute retry window,
   pacing, a queue and a container of their own, sanitized reasons, the "resolved"
   rule) were accepted by the owner with the phase 2 plan on 2026-12-10; the
@@ -315,13 +315,59 @@ and account mail (resets, invites) count in it together.
 (a) until the signal in "When to revisit" shows; then (c), which protects the mail
 a person waits for at the lowest cost.
 
+## Alerts through destinations
+
+An incident event is still one `alerts` row (`uq_alert_incident_kind`: a repeat
+records nothing, ADR 0006), made by `monitors.alerting.queue_alert` in the
+transaction that opens, resolves or closes the incident. The same transaction makes
+its notification, `incident.opened`, `incident.resolved` or `incident.closed`,
+and the alert points at it (`alerts.notification_id`):
+
+- `dedup_key` `alert:<id>`, `ordering_key` `incident:<id>`, `group_key`
+  `monitor:<id>`; the opening is sequence 1, the ending sequence 2 and `closes`.
+- The opening goes to the destinations `monitors.routing.destinations_for` names:
+  every usable destination of the organization's scope, until routes choose among
+  them. The ending goes to those the opening was owed to (section "Producing").
+- The payload is the webhook body alerts had (organization, alert, event,
+  monitor, incident, times, `closed_reason`), stored once. Each attempt words the
+  message again from the incident as it is then (`monitors.alerting.render`,
+  registered for the three kinds when `monitors` loads): a webhook gets the stored
+  body plus `incident_state`, Slack one line, a mail a subject and the facts.
+- Deleting a monitor skips its openings not yet sent (`monitor_deleted`), then
+  queues a "closed" for each incident it closed; its text names who deleted it.
+
+`PULSE_WEBHOOK_URL`, `PULSE_WEBHOOK_SECRET`, `PULSE_ALERT_MAX_ATTEMPTS`,
+`PULSE_WEBHOOK_TIMEOUT_S`, `monitors.clients.webhook_client` and the catcher's
+`/webhook` go. Settings no longer read warn at start while `.env` sets them
+(`pulse.W002` names `PULSE_DELIVERY_TIMEOUT_S`, `pulse.W003`
+`PULSE_DELIVERY_RETRY_MINUTES`); the URL and secret warn nothing, since a rollback
+needs them. `make seed` gives each demo organization a webhook, a Slack channel and
+an on-call mailbox, all into the catcher.
+
+**Across the release** (ADR 0041). Migration `monitors.0036` adds
+`alerts.notification_id` (nullable) and gives `status` and `attempts` database
+defaults; the model drops `status`, `attempts` and `sent_at`, the table keeps them,
+so the previous release still reads and writes them. `send_alert` stays one
+release as a stub: an alert the previous release made and had not sent (old
+`status` `pending`, no notification) gets its notification once, under the alert's
+row lock; any other is left. Options for an alert pending at the upgrade:
+
+- (a) The stub hands it over (chosen): one alert at the switch, ten lines, and the
+  queue message that was going to send it does.
+- (b) A data migration makes a notification for every pending alert: runs while
+  the previous release still sends them, so each would go twice.
+- (c) Leave them: an incident that opened during the release is never announced.
+
+Nothing to set at the upgrade: every delivery setting has a default. The README's
+upgrade note says to keep `PULSE_WEBHOOK_URL` and `PULSE_WEBHOOK_SECRET` one more
+release, so the previous image still starts on a rollback, and to create each
+organization's destinations: until it has one, an opening goes nowhere. The next
+release drops the three columns and the stub (the contract half).
+
 ## Not done here
 
-- Alerts through destinations: `monitors` producing notifications, the incident
-  renderers, `alerts` losing its delivery columns, `PULSE_WEBHOOK_URL`,
-  `PULSE_WEBHOOK_SECRET`, `PULSE_ALERT_MAX_ATTEMPTS` and `PULSE_WEBHOOK_TIMEOUT_S`
-  going, `make seed`'s destinations. Until then alerts go to `PULSE_WEBHOOK_URL`,
-  and no notification is made.
+- Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
+  next release.
 - Queuing again what was never queued, and expiring what no message reaches
   ("Unsent deliveries are sent"); timestamped signatures and the body's ids
   ("Signed time and payload version"); ping, the delivery log and manual retry;
@@ -367,6 +413,15 @@ a person waits for at the lowest cost.
   answered with an error still counts as told).
 - A destination's 409 counts open incidents at the request: one opening right
   after a confirmed change uses the new address.
+- Until routes: every usable destination of the organization gets every
+  "opened", and an organization with none is not alerted at all.
+- Incidents open across the upgrade: their ending goes to no destination (their
+  opening has no delivery to be owed by). After a rollback alerts go to
+  `PULSE_WEBHOOK_URL` again, and deliveries still pending wait for the next upgrade.
+- A "closed" names who deleted the monitor by email, or the API key by its prefix,
+  in Slack and mail, which leave Pulse.
+- `alerts.status`, `attempts` and `sent_at` stay in the table, unused, until the
+  next release drops them.
 
 ## When to revisit
 
@@ -382,3 +437,5 @@ a person waits for at the lowest cost.
   mail first (c), or a share of the minute per organization (d).
 - A paging channel is needed (one more strategy), or the sweep, the delivery log,
   routes and the fallback are built: each reads this machine as it is.
+- Organizations that are not alerted because they have no destination (an
+  opening with no delivery): a fallback destination, or a warning at the upgrade.

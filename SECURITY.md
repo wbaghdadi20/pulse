@@ -1396,7 +1396,7 @@ HMAC of the password hash a login's second step is checked against (section 1,
 _A login with a second factor_). Nothing handed out or stored is signed
 with it: no sessions, messages or admin are installed, access tokens use
 `PULSE_JWT_SECRET`, refresh tokens and invite tokens are stored as hashes, alerts
-use `PULSE_WEBHOOK_SECRET`. So rotating it logs no one out and breaks no token,
+are signed with each webhook destination's own secret. So rotating it logs no one out and breaks no token,
 refresh token, invite, reset link or alert; the per-email counts start again, the
 wrong-password ones live a minute and the reset ones an hour, and a login waiting
 for its code (5 minutes at most) answers `mfa_challenge_expired`: log in again. `tests/accounts/test_secret_key_rotation.py` holds both, and fails the day
@@ -1408,9 +1408,8 @@ something new uses the key (then this section changes, with
 | `PULSE_JWT_SECRET` | access tokens' signature | every access token fails; refresh tokens keep working | section 8, _After a leaked `PULSE_JWT_SECRET`_ |
 | `DJANGO_SECRET_KEY` | the Redis keys of the per-email wrong-password and password-reset counts; the password mark of a login waiting for its code | the counts start again; such a login starts again; nothing else | below |
 | `PULSE_SECRETS_KEY` | every webhook URL, webhook secret and Slack URL kept in the database, and in every dump | with the old key in `PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` moves them all, nothing stops working. Dumps taken before still open with the old key, so after a leak the destinations' URLs and secrets are replaced at their source too | README, _The secrets key_ |
-| `PULSE_WEBHOOK_SECRET` | alerts' `X-Pulse-Signature` | one secret, no overlap: the receiver at `PULSE_WEBHOOK_URL` rejects alerts signed with the new value until it has it, so change both together. In development the catcher (profile `demo`) gets the same `.env` value through compose, so `make up` changes both sides | change it in `.env`, then `make up` |
 
-When: after `.env` or the host leaks (then rotate all four, the JWT secret
+When: after `.env` or the host leaks (then rotate all three, the JWT secret
 first), or by policy. On the host, in the checkout the stack runs from:
 
 1. Print a new key. Changes nothing:
@@ -1473,9 +1472,8 @@ hash ([ADR 0029](docs/adr/0029-backups.md)). The `backups` volume is mounted by 
 `backup` service only, whose user alone can open the directory (mode 0700), and
 each dump is mode 0600, written under that user's umask of 077 so no other
 process can read a half-written one. The service gets only the database's login
-from `.env`, not `PULSE_JWT_SECRET`, `DJANGO_SECRET_KEY` or `PULSE_WEBHOOK_SECRET`,
-and those keys are never in the database: a stolen dump cannot sign a token or an
-alert. Nor does it get `PULSE_SECRETS_KEY`: the destinations' secrets in a stolen
+from `.env`, not `PULSE_JWT_SECRET` or `DJANGO_SECRET_KEY`, and those keys are
+never in the database: a stolen dump cannot sign a token. Nor does it get `PULSE_SECRETS_KEY`: the destinations' secrets in a stolen
 dump stay sealed (_Sealed in the database_). Keep the keys apart from the dumps.
 Locally the dumps are on the same disk.
 
@@ -1527,9 +1525,9 @@ stolen storage key read nothing.
   never uploads, checks, prunes or unlocks; where the storage has one, its login
   also cannot change the copies, and list and fetch take no lock. A rehearsal
   machine sending to production's customers: it stops at A6, and starts Pulse only
-  after `PULSE_WEBHOOK_URL` points where nothing listens, a new `PULSE_SECRETS_KEY`
-  and `PULSE_WEBHOOK_SECRET`, no mail relay and no proxy, checked by `make
-  check-secrets`;
+  after a new `PULSE_SECRETS_KEY` (the destinations cannot be opened), no mail
+  relay and no proxy (and, for a release before 0.3.0, `PULSE_WEBHOOK_URL` where
+  nothing listens), checked by `make check-secrets`;
   RESTORE.md, step 4 of _After a lost host_, lists each way out with what stops
   it. Its monitor checks still reach customers' addresses, as production's do.
 - **Pulse's keys stay off the dumps' side.** One of them in `.env.backup` (made
