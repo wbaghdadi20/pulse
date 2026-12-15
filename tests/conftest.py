@@ -57,7 +57,7 @@ from apikeys import keys
 from apikeys.models import ApiKey
 from core import encryption, ssrf, throttling
 from core.ratelimit import fixed_window
-from monitors import clients
+from monitors import clients, progress
 from monitors.models import Monitor
 from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
@@ -834,6 +834,20 @@ def local_cache(settings) -> None:
     caches["ratelimit"].clear()
 
 
+@pytest.fixture(autouse=True)
+def no_worker_record(request, monkeypatch) -> None:
+    """The ticks and checks tests run record nothing in the dev Redis, and
+    /ready/pipeline reads a worker with nothing waiting; a test that takes redis_db
+    has the real keys."""
+    if "redis_db" in request.fixturenames:
+        return
+    monkeypatch.setattr(progress, "queued", lambda: None)
+    monkeypatch.setattr(progress, "finished", lambda: None)
+    monkeypatch.setattr(
+        progress, "read", lambda: progress.Progress(waiting_s=None, finished_s=None)
+    )
+
+
 TESTS_SECRETS_KEY = Fernet.generate_key().decode()
 
 
@@ -932,6 +946,7 @@ def redis_db(monkeypatch: pytest.MonkeyPatch, settings) -> Iterator[redis.Redis]
         fcntl.flock(turn, fcntl.LOCK_EX)
         client.flushdb()
         monkeypatch.setattr(clients, "redis_client", lambda: client)
+        monkeypatch.setattr(clients, "bounded_redis_client", lambda: client)
         yield client
         client.flushdb()
     client.close()

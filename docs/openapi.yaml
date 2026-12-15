@@ -13,7 +13,7 @@ info:
     belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
     you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
     `/reauth`, `/logout`, `/me/sessions`, `/me/activity`, `/me/organizations`,
-    `/invites/accept`, `/health`, `/ready`.
+    `/invites/accept`, `/health`, `/ready`, `/ready/pipeline`.
 
     Every `/t/<slug>/` URL answers in this order:
 
@@ -142,7 +142,8 @@ info:
     once. These are the defaults; a server may set others. Over a limit the answer is
     `429`
     `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
-    `Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
+    `Retry-After` in seconds. `/health`, `/ready`, `/ready/pipeline` and the status API
+    are not limited.
 
     An API key's requests are counted per key, 120 a minute, and all the keys of an
     organization together, 600 a minute, not per address, whatever the answer: a
@@ -238,6 +239,62 @@ paths:
                       redis: ok
                   summary: Postgres down
           description: A dependency did not answer.
+  /ready/pipeline:
+    get:
+      operationId: ready_pipeline
+      description: 'For whatever alerts, not for traffic (`/ready` is that). 200 when
+        due checks are claimed (`scheduler`: none due for more than 60 s), the worker
+        gets through them (`checking`: no check queued more than 120 s ago without
+        one ending since) and Redis answers (`redis`); 503 otherwise. Without the
+        metrics token the answer is the status alone; a wrong or malformed token gets
+        the same answer as none, never a 401. Computed at most every 10 s per server
+        process, each signal given up on after 2 s unless the server is set otherwise.
+        Not rate limited, never cached by a proxy.'
+      summary: 'Pipeline health: Pulse is doing its work'
+      tags:
+      - health
+      security:
+      - metricsToken: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PipelineAnswer'
+              examples:
+                DoingItsWork:
+                  value:
+                    status: ok
+                  summary: doing its work
+                WithTheMetricsToken:
+                  value:
+                    status: ok
+                    signals:
+                      scheduler: ok
+                      checking: ok
+                      redis: ok
+                  summary: with the metrics token
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PipelineAnswer'
+              examples:
+                APartFailed:
+                  value:
+                    status: degraded
+                  summary: a part failed
+                WorkerStopped,WithTheMetricsToken:
+                  value:
+                    status: degraded
+                    signals:
+                      scheduler: ok
+                      checking: failed
+                      redis: ok
+                  summary: worker stopped, with the metrics token
+          description: A signal failed.
   /signup:
     post:
       operationId: signup
@@ -12391,6 +12448,55 @@ components:
             availability of its monitors met it and how much of the error budget was
             used. Information, not a contractual SLA. Its monitors do not take it:
             each sets its own. null: none, the default.'
+    Pipeline:
+      type: object
+      description: Whether Pulse is doing its work.
+      properties:
+        status:
+          allOf:
+          - $ref: '#/components/schemas/PipelineStatusEnum'
+          description: '`ok` with 200 when every signal holds, otherwise `degraded`
+            with 503.'
+      required:
+      - status
+    PipelineAnswer:
+      anyOf:
+      - $ref: '#/components/schemas/Pipeline'
+      - $ref: '#/components/schemas/PipelineSignalsAnswer'
+    PipelineSignals:
+      type: object
+      description: Each signal, and whether it holds. Only with the metrics token.
+      properties:
+        scheduler:
+          $ref: '#/components/schemas/ReadyCheckEnum'
+        checking:
+          $ref: '#/components/schemas/ReadyCheckEnum'
+        redis:
+          $ref: '#/components/schemas/ReadyCheckEnum'
+      required:
+      - checking
+      - redis
+      - scheduler
+    PipelineSignalsAnswer:
+      type: object
+      description: 'The same, and which signal failed: for the metrics token''s holder
+        only.'
+      properties:
+        status:
+          allOf:
+          - $ref: '#/components/schemas/PipelineStatusEnum'
+          description: '`ok` with 200 when every signal holds, otherwise `degraded`
+            with 503.'
+        signals:
+          $ref: '#/components/schemas/PipelineSignals'
+      required:
+      - signals
+      - status
+    PipelineStatusEnum:
+      enum:
+      - ok
+      - degraded
+      type: string
     Ready:
       type: object
       description: Whether the process and what it needs answer.
@@ -13547,6 +13653,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: The `access_token` from `POST /login` or `POST /token/refresh`.
+    metricsToken:
+      type: http
+      scheme: bearer
+      description: '`PULSE_METRICS_TOKEN`: shows `/ready/pipeline`''s signals. Nothing
+        else accepts it.'
 tags:
 - name: accounts
   description: Signing up, logging in and out, tokens and your sessions.

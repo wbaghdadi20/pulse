@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeAlias
 
@@ -126,6 +128,47 @@ def time_out_lock_waits(
         cursor.execute(
             "SELECT set_config('lock_timeout', %s, %s)",
             [f"{timeout_ms}ms", transaction_only],
+        )
+
+
+@contextmanager
+def statements_timed_out(
+    connection: BaseDatabaseWrapper, timeout_ms: int
+) -> Iterator[None]:
+    """Within the block, transactions or not, a statement on this connection that
+    runs longer than timeout_ms is cancelled; then the connection's own value is back."""
+    with connection.cursor() as cursor:
+        cursor.execute("SHOW statement_timeout")
+        before = cursor.fetchone()[0]
+        cursor.execute(
+            "SELECT set_config('statement_timeout', %s, false)", [f"{timeout_ms}ms"]
+        )
+    try:
+        yield
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT set_config('statement_timeout', %s, false)", [before]
+            )
+
+
+def timed_out(exc: BaseException) -> bool:
+    """Whether statement_timeout cancelled it, through Django's wrapping."""
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, errors.QueryCanceled):
+            return True
+        cause = cause.__cause__
+    return False
+
+
+def time_out_statements(connection: BaseDatabaseWrapper, timeout_ms: int) -> None:
+    """Until the transaction ends, a statement on this connection that runs longer
+    than timeout_ms is cancelled."""
+    assert connection.in_atomic_block, "set_config(..., true) lasts one transaction"
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('statement_timeout', %s, true)", [f"{timeout_ms}ms"]
         )
 
 

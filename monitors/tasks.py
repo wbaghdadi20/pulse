@@ -4,14 +4,18 @@ Arguments cross the broker as JSON, so tasks take ids, never model instances, an
 load the row fresh: it may have changed since the message was queued.
 """
 
-from celery import shared_task
+from typing import Any
+
+import redis
+from celery import Task, shared_task
+from celery.signals import task_failure, task_postrun
 from celery.utils.log import get_task_logger
 from django.db import transaction
 from django.db.models.expressions import RawSQL
 
 from orgs.tenancy import current_organization, current_schema, in_each_organization
 
-from . import alerting, locks, retention, rollup, services
+from . import alerting, locks, progress, retention, rollup, services
 from .errors import MonitorNotFound
 from .models import MAX_TIMEOUT_S, Alert, Monitor
 
@@ -38,10 +42,21 @@ def enqueue_due_checks() -> int:
 
 def _enqueue_due_checks() -> int:
     due = services.claim_due_monitors()
+    if due:
+        _record_queued()
     for monitor_id, interval_s in due:
         # Not picked up within its interval: the next slot's message replaces it.
         run_check.apply_async(args=(monitor_id,), expires=interval_s)
     return len(due)
+
+
+def _record_queued() -> None:
+    """Before the messages: a check that ends at once must find it to delete. The
+    slots are claimed already, so a Redis that fails here never stops them."""
+    try:
+        progress.queued()
+    except redis.RedisError:
+        log.warning("could not record queued checks for /ready/pipeline", exc_info=True)
 
 
 @shared_task(time_limit=CHECK_TIME_LIMIT_S)
@@ -59,6 +74,15 @@ def run_check(monitor_id: int) -> None:
             log.warning(
                 "monitor %d: the lock expired before the check finished", monitor_id
             )
+
+
+# Celery 5.7 sends task_failure from the worker's main process when it kills a
+# task at its hard time limit (worker/request.py, on_timeout): no task_postrun then.
+@task_postrun.connect
+@task_failure.connect
+def a_check_ended(sender: Task[Any, Any] | None = None, **kwargs: Any) -> None:
+    if sender is not None and sender.name == run_check.name:
+        progress.finished()
 
 
 def lock_key(monitor_id: int) -> str:

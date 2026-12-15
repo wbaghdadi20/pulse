@@ -138,7 +138,10 @@ WSGI_APPLICATION = "config.wsgi.application"
 # Seconds to wait for Postgres or Redis before calling it unreachable: when
 # connecting to Postgres, anywhere, and for the Redis ping in /ready. Without it a
 # connect to a host that does not answer waits for the system's TCP timeout.
+# Also each signal's budget in /ready/pipeline (core/pipeline.py).
 PULSE_DEPENDENCY_TIMEOUT_S = env_int("PULSE_DEPENDENCY_TIMEOUT_S", default=2)
+# Shows /ready/pipeline's signals to `Authorization: Bearer <it>`. Blank: to nobody.
+PULSE_METRICS_TOKEN = env_str("PULSE_METRICS_TOKEN", default="")
 
 DATABASES = {
     "default": {
@@ -308,6 +311,17 @@ SPECTACULAR_SETTINGS = {
     # Served by Pulse from drf-spectacular-sidecar, not from a CDN.
     "SWAGGER_UI_DIST": "SIDECAR",
     "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
+    # /ready/pipeline's optional token (core/openapi.py, ready_pipeline).
+    "APPEND_COMPONENTS": {
+        "securitySchemes": {
+            "metricsToken": {
+                "type": "http",
+                "scheme": "bearer",
+                "description": "`PULSE_METRICS_TOKEN`: shows `/ready/pipeline`'s "
+                "signals. Nothing else accepts it.",
+            }
+        }
+    },
     "POSTPROCESSING_HOOKS": [
         "drf_spectacular.hooks.postprocess_schema_enums",
         "core.openapi.responses_by_status",
@@ -324,11 +338,13 @@ SPECTACULAR_SETTINGS = {
     # the order given (slug before id).
     "SORT_OPERATIONS": False,
     "SORT_OPERATION_PARAMETERS": False,
-    # One name for a choice set that two fields use (each of /ready's checks), and a
-    # name each for two choice sets of fields with the same name (`role`).
+    # One name for a choice set that several fields use (each of /ready's checks, the
+    # status of /ready/pipeline's two answers), and a name each for two choice sets of
+    # fields with the same name (`role`).
     "ENUM_NAME_OVERRIDES": {
         "CheckOutcomeEnum": "monitors.models.CheckOutcome",
         "ReadyCheckEnum": ["ok", "failed"],
+        "PipelineStatusEnum": ["ok", "degraded"],
         "RoleEnum": "orgs.models.MembershipRole",
         "StatusClassEnum": "monitors.models.StatusClass",
         "StateEnum": "monitors.state.State",
