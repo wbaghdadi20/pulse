@@ -13,7 +13,8 @@ refuses while another client is connected); public (`--shared`); then `MIGRATE_A
 before: `orgs.0006` refuses any other connection), so a second run at the same time stops before the template, and the run checks it still holds it (`RunLock.still_held`) before each `ready` and at its end; the template, under its advisory lock; then every
 organization, deleted ones included, oldest first, one `migrate_schemas --schema` call each (`migrate_organization`): a
 deleted one whose schema is gone (purged) is skipped with a WARNING `schema_missing_not_migrated`, an active one whose
-schema is gone stops the run before anything runs in it (ADR 0061). Each schema's row in `public.schema_releases` (`orgs/releases.py`) is set `migrating`
+schema is gone stops the run before anything runs in it (ADR 0061). The release check uses the same rule
+(`releases.purged_organizations()`): `make releases` names a purged organization and does not fail on it. Each schema's row in `public.schema_releases` (`orgs/releases.py`) is set `migrating`
 before it moves and `ready` at this release after (`newest_release`, a high-water mark, only moves up); it stops at the first schema that fails, naming it, logging
 `schema not migrated` at ERROR and leaving that row `migrating` (so a failed template refuses signups); a rerun
 applies what is left. `make releases` lists the rows and fails on any not `ready` here. `make preflight` runs only the

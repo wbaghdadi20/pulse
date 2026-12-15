@@ -175,6 +175,21 @@ def test_a_deleted_organization_whose_schema_is_gone_is_skipped(acme, caplog):
     ) in out.getvalue().splitlines()
 
 
+def test_the_release_check_names_a_purged_organization_and_passes(acme):
+    """make releases after such a run: the skipped organization is no failure, and
+    no run can record it."""
+    gone = mark_deleted(organization_row("Gone", "gone"))
+    call_command("migrate_all", "--no-input", verbosity=0)
+    out = io.StringIO()
+
+    call_command("schema_releases", stdout=out)
+
+    lines = out.getvalue().splitlines()
+    assert f"{gone.schema_name} (gone): deleted, its schema gone: skipped" in lines
+    assert not any("never recorded" in line for line in lines)
+    assert releases.skipped() is None
+
+
 def test_make_migrate_runs_this_command():
     makefile = (ROOT / "Makefile").read_text()
 

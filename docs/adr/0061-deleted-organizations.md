@@ -101,7 +101,10 @@ migrated.
   not exist is skipped with a WARNING `schema_missing_not_migrated` (public id and
   slug) and a line in the output, and the run goes on. An active one whose schema
   does not exist stops the run naming it, recorded `migrating` as any failure,
-  before anything runs in it. Chosen: Pulse's own list, tested, and one step per
+  before anything runs in it. The release check (`make releases`, and the check
+  of skipped releases at the start of each run) uses the same rule,
+  `orgs.releases.purged_organizations()`: it names such an organization and never
+  counts it as unrecorded, since no run will record it again. Chosen: Pulse's own list, tested, and one step per
   organization that 48 can wrap in its lock.
 - (b) A django-tenants executor that filters the list: the library's internal
   executor API.
@@ -128,6 +131,9 @@ migrated.
   rows is 48's due list (`purge_after <= now()`).
 - `migrate_all`'s `migrate_organization(org)` is the step 48 wraps in its lock,
   and the list is where it leaves out purged rows.
+- `orgs.releases.purged_organizations()` (deleted, schema gone) is the one rule
+  for "purged" until 48 adds its own column; 48 keeps its callers (migrate_all,
+  `make releases`) agreeing when it changes it.
 - `OrganizationTask` stops a task of any row with `deleted_at` set; 48 covers a
   task that started before the schema was dropped.
 

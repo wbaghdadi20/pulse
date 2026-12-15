@@ -449,8 +449,9 @@ Nothing here changes anything.
 **`make migrate` printed `not migrated: deleted, and its schema no longer
 exists`**, with a WARNING `schema_missing_not_migrated` naming the organization:
 its schema was dropped by the purge and its row kept. The run went on with the
-others; nothing is to be done. The same line for an organization that is not
-deleted is a failure instead: `migrate_all` stops there, naming it.
+others; nothing is to be done, and `make releases` names it as `deleted, its
+schema gone: skipped` without failing. An organization that is not deleted and
+has no schema is a failure instead: `migrate_all` stops there, naming it.
 
 ## Mail is not arriving
 
