@@ -791,7 +791,7 @@ built, by "Quotas per organization" and "Rate limits per person"
 ## Data model
 
 `users`, `sessions`, `refresh_tokens`, `account_events`, `recovery_proofs`,
-`organizations`, `memberships`, `invites`, `schema_releases`, `operator_events` and
+`mfa_factors`, `mfa_recovery_codes`, `organizations`, `memberships`, `invites`, `schema_releases`, `operator_events` and
 `outgoing_mail` are in `public`.
 `schema_releases` holds, per schema, the release whose `migrate_all` last finished
 it, the newest release that ever did, the release that newest one was proven
@@ -802,7 +802,8 @@ one, by id and without a foreign key (`monitors.contact_id`,
 `team_members.membership_id`, `api_keys.created_by_id`,
 `destinations.membership_id`); a shared one never points into a tenant.
 A column that holds a sealed secret is declared on its model (`ENCRYPTED`,
-ADR 0046): `destinations.credentials_ciphertext`, with its `key_id`.
+ADR 0046): `destinations.credentials_ciphertext` and
+`mfa_factors.secret_ciphertext`, each with its `key_id`.
 
 ```mermaid
 erDiagram
@@ -811,6 +812,8 @@ erDiagram
     SESSION ||--o{ REFRESH_TOKEN : "rotates"
     USER ||--o{ ACCOUNT_EVENT : "has"
     USER ||--o{ RECOVERY_PROOF : "is issued"
+    USER ||--o{ MFA_FACTOR : "proves with"
+    USER ||--o{ MFA_RECOVERY_CODE : "holds"
     ORGANIZATION ||--o{ MEMBERSHIP : "has"
     ORGANIZATION ||--o{ INVITE : "has"
     USER |o--o{ INVITE : "made"
@@ -846,6 +849,23 @@ erDiagram
         timestamptz last_used_at "login and refresh only"
         timestamptz expires_at "created_at plus 30 days, never moved"
         timestamptz revoked_at "nullable"
+        timestamptz mfa_at "nullable: when a second factor was last proven, database clock"
+    }
+    MFA_FACTOR {
+        bigint id PK
+        bigint user_id FK "cascade"
+        bytea secret_ciphertext "the TOTP secret, sealed"
+        varchar key_id "the key that sealed it"
+        timestamptz confirmed_at "nullable: pending until the first code"
+        bigint last_step "the newest TOTP step accepted, 0 before"
+        timestamptz created_at
+    }
+    MFA_RECOVERY_CODE {
+        bigint id PK
+        bigint user_id FK "cascade"
+        char code_hash "sha256"
+        timestamptz used_at "nullable"
+        timestamptz created_at
     }
     REFRESH_TOKEN {
         bigint id PK
@@ -1095,6 +1115,8 @@ erDiagram
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; index on `(session_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
+| `mfa_factors` | `uq_mfa_factor_confirmed_per_user` unique `(user_id)` where `confirmed_at IS NOT NULL`; `uq_mfa_factor_pending_per_user` unique `(user_id)` where `confirmed_at IS NULL`; `ck_mfa_factor_last_step` check `>= 0` | at most one confirmed and one pending factor per account, which also index it by account; a replacement needs no new constraint (ADR 0056) |
+| `mfa_recovery_codes` | `uq_mfa_recovery_code_user_hash` unique `(user_id, code_hash)` | a code is found by its account and hash, and spent once by a conditional `UPDATE` |
 | `recovery_proofs` | `uq_recovery_proof_hash` unique `(proof_hash)`; `uq_recovery_proof_live_per_user` unique `(user_id)` where `used_at IS NULL AND ended_at IS NULL`; `ck_recovery_proof_attempts` check `attempts` 0 to 3; `ck_recovery_proof_used_or_ended` check not both | a login finds its proof by hash; one live proof per person, also if two operators issue at once; never more than 3 passwords checked with one proof; a proof is used or ended, not both |
 | `monitors`  | `uq_monitor_name` unique `(name)` where `deleted_at IS NULL` (a partial unique index), in each organization's schema | a duplicate name among live monitors is a 409 in that organization, whoever has the other one; a deleted monitor's name is free |
 | `monitors`  | `ck_monitor_deleted`: `deleted_at` and `purge_after` both null or both set | a deletion always has its date to purge after |

@@ -653,6 +653,17 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   has its own per-address limit of the same number, since each valid link costs a
   password hash. With Redis down both answer 503 with `Retry-After: 5` instead of
   the 500 the other routes give ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)).
+- A second factor's codes ([ADR 0056](docs/adr/0056-mfa.md)) are counted per
+  account, by every route that checks one together: `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR`,
+  default 10 an hour, then 429 even for the right code until the hour ends. A right
+  code gives its count back. An hour, not a minute: 10 a minute would be 14,400
+  guesses a day, about a 4 % chance a day of hitting one of the three codes valid
+  at a time; 10 an hour is about 0.07 %. `/me/mfa/confirm` is also limited per
+  address in a scope of its own (`PULSE_AUTH_RATE_LIMIT_PER_MINUTE`). Both counts
+  fail closed: 503 with `Retry-After` when Redis cannot count (`/reauth` keeps its
+  address limit's 500 first). A code is accepted once: a TOTP step only after the
+  last one accepted, a recovery code until it is used, each by a conditional
+  `UPDATE` (`tests/accounts/test_mfa_limits.py`, `test_mfa_reauth.py`).
 
 After:
 
@@ -1541,6 +1552,16 @@ incidents, a new URL or address and a delete also need `?confirm=true` (409
 `open_incidents` otherwise), since its endings would go to the new address or
 nowhere.
 
+A second factor's TOTP secret is sealed the same way (`mfa_factors`,
+`MfaFactor.ENCRYPTED`), so `make reencrypt-secrets` and `make check-secrets` cover
+it; it is unsealed only to check a code. Recovery codes are kept as their SHA-256
+(ten random characters from 31, about 50 bits each, as API keys are kept). The
+secret and the `otpauth://` URI are answered once, in the `201` of
+`POST /me/mfa`, and recovery codes once, in the answer that made them, all with
+`Cache-Control: no-store`; none of them reaches a log line, an account event or an
+error (`tests/accounts/test_mfa_secrets.py`). A secret no configured key opens
+answers 503 and logs `mfa secret unreadable` with the account's id: never let in.
+
 ### In a restore
 
 A restore must not hand an organization's data or access to someone else
@@ -1592,6 +1613,9 @@ A restore must not hand an organization's data or access to someone else
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). A password reset by email does not help: the new password meets the same count. There is no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
 | Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Issuing and ending a proof also write an operator event, with the same two names and the proof's id, which outlives the row ([ADR 0044](docs/adr/0044-audit-log.md)) |
+| A first second factor is as strong as the password | whoever holds the password and logs in can set up their own authenticator app on an account that has none, and is then the one who holds its factor ([ADR 0056](docs/adr/0056-mfa.md)) |
+| Someone holding a password can spend its account's wrong-code count | ten wrong codes an hour through `/reauth` keep the account's owner from proving a factor for the rest of the hour, and they can do it again each hour (ADR 0056, D5) |
+| Wrong codes are counted in a fixed hour | up to twice the count, 20 by default, across an hour's edge |
 | Any valid token can read its owner's activity | someone holding a stolen session, refreshed or not, sees the addresses the owner logged in from until that session ends |
 | Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause on a known email, up to 10 a minute (14,400 a day), and `reauth_failed`, up to 10 a minute per session a thief holds, pile up in the owner's activity until the daily deletion takes them at 90 days |
 | An event's `request_id` is the client's if it sent one | it helps find the request in the logs; it proves nothing about who sent it |
