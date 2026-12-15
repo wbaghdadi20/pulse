@@ -26,7 +26,7 @@ What runs on the host, from `compose.yaml` and `compose.release.yaml`:
 | `backup` | `pulse-backup` | `PULSE_BACKUP_MEMORY`, 128m | `pulse_default` |
 | `redis` | `redis`, by digest | `PULSE_REDIS_MEMORY`, 128m | `pulse_default` |
 | `postgres` | `postgres`, by digest | none | `pulse_default` |
-| `proxy`, optional | `caddy`, by digest | `PULSE_PROXY_MEMORY`, 128m | `pulse_edge` only; ports 80 and 443 on IPv4 |
+| `proxy`, optional | `caddy`, by digest | `PULSE_PROXY_MEMORY`, 128m | `pulse_edge` only; ports 80 and 443 on IPv4 (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`; keep them) |
 
 A container past its limit is killed and restarted; Postgres has none, so the
 host's own out-of-memory killer never picks it first. The defaults are about
