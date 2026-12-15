@@ -16,7 +16,7 @@ INVALID_CODES = range(600, 1000)
 @dataclass(frozen=True)
 class Observation:
     """What the probe saw. `transport_error`: why no answer was read (timeout, dns,
-    connection_refused, blocked or error). `assertions_held`: None when the monitor
+    connection_refused, blocked, tls or error). `assertions_held`: None when the monitor
     has none or no answer was read."""
 
     status_code: int | None

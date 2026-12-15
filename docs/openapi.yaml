@@ -5281,6 +5281,7 @@ paths:
                       wrong_status: 342
                       assertion_failed: 0
                       blocked: 2
+                      tls: 0
                       error: 0
                     p95_latency_ms:
                       all: 640
@@ -5324,6 +5325,7 @@ paths:
                       wrong_status: 83
                       assertion_failed: 0
                       blocked: 0
+                      tls: 0
                       error: 0
                     p95_latency_ms:
                       all: 620
@@ -9238,7 +9240,9 @@ components:
             `timeout_s`, or one that came after it; `wrong_status`: a code `expected_status`
             does not list, or one from 600 to 999; `assertion_failed`: a key of `assertions`
             missing or different; `blocked`: the host is on a private or internal
-            address; `error`: anything else, such as TLS.'
+            address; `tls`: the TLS handshake failed or the certificate was refused
+            (expired, self-signed, another name); `error`: anything else, such as
+            a connection reset. Values may be added.'
       required:
       - error_type
       - latency_ms
@@ -9717,7 +9721,7 @@ components:
       type: object
       description: |-
         Checks per cause of failure, by `error_type`. Every cause is there, 0
-        included.
+        included. Causes may be added.
       properties:
         timeout:
           type: integer
@@ -9731,6 +9735,8 @@ components:
           type: integer
         blocked:
           type: integer
+        tls:
+          type: integer
         error:
           type: integer
       required:
@@ -9740,6 +9746,7 @@ components:
       - dns
       - error
       - timeout
+      - tls
       - wrong_status
     ErrorTypeEnum:
       enum:
@@ -9749,6 +9756,7 @@ components:
       - wrong_status
       - assertion_failed
       - blocked
+      - tls
       - error
       type: string
     ExpectedStatus:

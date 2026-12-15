@@ -5,6 +5,7 @@ httpx.MockTransport calls our handler instead of opening a socket. The handler
 either returns a Response or raises the same exception httpx would raise.
 """
 
+import ssl
 import time
 
 import httpx
@@ -14,6 +15,7 @@ from core import outbound
 from monitors.checks import probe
 from monitors.models import CheckOutcome, Monitor
 from monitors.verdict import Observation, Verdict, judge
+from tests import loopback
 
 
 def make_monitor(**overrides) -> Monitor:
@@ -106,9 +108,53 @@ def test_dns_failure(dns):
 
 
 def test_other_network_error_is_classified_as_error():
-    # e.g. a TLS failure: a ConnectError with no refused/dns cause underneath
-    client = fake_client(raising(lambda req: httpx.ConnectError("tls", request=req)))
+    # a ConnectError with no refused, TLS or DNS cause underneath
+    client = fake_client(raising(lambda req: httpx.ConnectError("reset", request=req)))
     assert probe(make_monitor(), client).transport_error == "error"
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        ssl.SSLCertVerificationError(1, "certificate has expired"),
+        ssl.SSLError(1, "tlsv1 alert protocol version"),
+    ],
+)
+def test_a_tls_failure_is_classified_as_tls(cause):
+    def handler(request):
+        raise httpx.ConnectError("handshake failed", request=request) from cause
+
+    assert probe(make_monitor(), fake_client(handler)).transport_error == "tls"
+
+
+def test_a_tls_failure_deep_in_the_chain_is_tls():
+    def handler(request):
+        wrapped = OSError("read failed")
+        wrapped.__cause__ = ssl.SSLError(1, "bad record mac")
+        raise httpx.ReadError("read failed", request=request) from wrapped
+
+    assert probe(make_monitor(), fake_client(handler)).transport_error == "tls"
+
+
+def test_a_handshake_that_times_out_is_a_timeout():
+    def handler(request):
+        raise httpx.ConnectTimeout(
+            "handshake timed out", request=request
+        ) from ssl.SSLError(1, "handshake timed out")
+
+    assert probe(make_monitor(), fake_client(handler)).transport_error == "timeout"
+
+
+def test_an_expired_certificate_is_down_with_tls(dns, settings):
+    dns["expired.test"] = ["127.0.0.1"]
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["expired.test"]
+
+    with loopback.expired_tls_server() as port:
+        monitor = make_monitor(url=f"https://expired.test:{port}/")
+        observed = probe(monitor)
+
+    assert (observed.status_code, observed.transport_error) == (None, "tls")
+    assert judge(observed, monitor, None) == Verdict(CheckOutcome.DOWN, "tls")
 
 
 def test_without_a_client_it_uses_the_shared_probe_client(monkeypatch):
