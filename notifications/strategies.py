@@ -400,20 +400,26 @@ class Email:
             )
         except mail.MailRefused as exc:
             if not 200 <= exc.code <= 599:  # smtplib's -1: a reply with no code
-                return unanswered("unreadable_reply")
+                return unanswered(
+                    "recipient_unanswered" if exc.at_recipient else "unreadable_reply"
+                )
             if exc.permanent:
                 return refused(
                     exc.code, Reason.EMAIL_REJECTED, f"{exc.code} {exc.text}"[:255]
                 )
             return Outcome(
-                AttemptOutcome.REJECTED, status_code=exc.code, error=str(exc.code)
+                AttemptOutcome.REJECTED,
+                status_code=exc.code,
+                error="recipient_refused" if exc.at_recipient else "relay_refused",
             )
         except mail.MailRateLimited as exc:
             return Outcome(
                 AttemptOutcome.ERROR, error="rate_limited", retry_after=exc.retry_after
             )
-        except mail.MailUnavailable:
-            return unanswered("relay_unavailable")
+        except mail.MailUnavailable as exc:
+            return unanswered(
+                "recipient_unanswered" if exc.at_recipient else "relay_unavailable"
+            )
         except mail.MailOff:
             return unanswered("mail_off")
         return Outcome(AttemptOutcome.SENT, status_code=sent.reply_code)

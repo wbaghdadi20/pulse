@@ -25,10 +25,12 @@ USER = "pulse-relay-user"
 class FakeRelay:
     """One SMTP conversation on a free local port, in a thread. Each command gets
     its answer from `answers` (by verb; "END" is the answer after the message),
-    or a 250."""
+    or a 250. At the verb `holds`, it stops answering."""
 
     answers: dict[str, str] = field(default_factory=dict)
     greets: bool = True
+    greeting: str = "220 relay.test ESMTP"
+    holds: str | None = None
     offers: tuple[str, ...] = ("AUTH PLAIN",)
     commands: list[str] = field(default_factory=list)
     data: bytes = b""
@@ -50,11 +52,14 @@ class FakeRelay:
             if not self.greets:
                 conn.recv(1)  # holds the connection until the client gives up
                 return
-            self.say(conn, "220 relay.test ESMTP")
+            self.say(conn, self.greeting)
             for raw in lines:
                 line = raw.decode().rstrip("\r\n")
                 self.commands.append(line)
                 verb = line.split(" ", 1)[0].upper()
+                if verb == self.holds:
+                    conn.recv(1)
+                    return
                 if verb == "EHLO":
                     features = ["relay.test", *self.offers, "8BITMIME"]
                     for feature in features[:-1]:
@@ -116,10 +121,14 @@ def relay(settings) -> Iterator[Callable[..., FakeRelay]]:
         answers: dict[str, str] | None = None,
         *,
         greets: bool = True,
+        greeting: str = "220 relay.test ESMTP",
+        holds: str | None = None,
         offers: tuple[str, ...] = ("AUTH PLAIN",),
         **options: object,
     ) -> FakeRelay:
-        fake = FakeRelay(answers or {}, greets=greets, offers=offers)
+        fake = FakeRelay(
+            answers or {}, greets=greets, greeting=greeting, holds=holds, offers=offers
+        )
         started.append(fake)
         settings.MAILERS = relay_mailers(fake, **options)
         return fake
@@ -209,6 +218,52 @@ def test_a_refused_login_or_sender_is_the_operators_error(
     assert refused.value.permanent is False, "fixed by the operator, then sent again"
     assert [r.levelname for r in caplog.records if r.name == "core.mail"] == ["ERROR"]
     assert "RCPT" not in fake.verbs()
+
+
+@pytest.mark.parametrize(
+    "answers, options, at_recipient",
+    [
+        ({"RCPT": "454 4.7.1 Relay access denied"}, {}, True),
+        ({"RCPT": "550 5.1.1 Recipient address rejected"}, {}, True),
+        ({"DATA": "451 4.3.0 Not now"}, {}, True),
+        ({"END": "554 5.7.1 Message refused"}, {}, True),
+        ({"MAIL": "454 4.7.1 Sender not allowed"}, {}, False),
+        (
+            {"AUTH": "454 4.7.0 Temporary authentication failure"},
+            {"username": USER, "password": PASSWORD},
+            False,
+        ),
+    ],
+)
+def test_a_refusal_says_whether_it_came_once_the_relay_had_the_recipient(
+    relay, answers, options, at_recipient
+):
+    """From RCPT on, the organization's address may be the cause (ADR 0058)."""
+    relay(answers, **options)
+
+    with pytest.raises(MailRefused) as refused:
+        send_one()
+
+    assert refused.value.at_recipient is at_recipient
+
+
+@pytest.mark.parametrize("holds, at_recipient", [("RCPT", True), ("MAIL", False)])
+def test_no_answer_says_whether_the_relay_had_the_recipient(relay, holds, at_recipient):
+    relay(holds=holds)
+
+    with pytest.raises(MailUnavailable) as unavailable:
+        send_one(timeout=1)
+
+    assert unavailable.value.at_recipient is at_recipient
+
+
+def test_a_relay_that_refuses_at_its_greeting_is_unavailable(relay):
+    relay(greeting="421 4.3.2 Service not available")
+
+    with pytest.raises(MailUnavailable) as unavailable:
+        send_one()
+
+    assert unavailable.value.at_recipient is False
 
 
 def test_a_relay_that_never_answers_ends_within_the_timeout(relay):

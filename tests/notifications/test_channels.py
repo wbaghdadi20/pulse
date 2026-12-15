@@ -321,14 +321,26 @@ def test_a_line_break_in_a_subject_adds_no_header(mailbox, clock, send):
         (
             mail.MailRefused(451, "4.7.1 try again later", permanent=False),
             AttemptOutcome.REJECTED,
-            "451",
+            "relay_refused",
         ),
         (
             mail.MailRefused(535, "auth failed", permanent=False),
             AttemptOutcome.REJECTED,
-            "535",
+            "relay_refused",
+        ),
+        (
+            mail.MailRefused(
+                454, "4.7.1 relay access denied", permanent=False, at_recipient=True
+            ),
+            AttemptOutcome.REJECTED,
+            "recipient_refused",
         ),
         (mail.MailUnavailable("no answer"), AttemptOutcome.ERROR, "relay_unavailable"),
+        (
+            mail.MailUnavailable("no answer", at_recipient=True),
+            AttemptOutcome.ERROR,
+            "recipient_unanswered",
+        ),
         (mail.MailOff("mail is off"), AttemptOutcome.ERROR, "mail_off"),
     ],
 )

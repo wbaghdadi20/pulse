@@ -426,7 +426,7 @@ def test_each_failure_counted_is_one_the_senders_record():
     """The names are notifications.strategies' own: a renamed one would stop counting."""
     source = inspect.getsource(strategies)
     for name in pipeline.NOT_REACHED + pipeline.RELAY_DOWN:
-        assert f'unanswered("{name}")' in source, name
+        assert f'"{name}"' in source, name
 
 
 # --- the endpoint -----------------------------------------------------------------
