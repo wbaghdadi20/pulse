@@ -156,19 +156,21 @@ new machine with Docker, the commands typed in the repository's folder:
    repository's folder:
 
    ```bash
-   sed -i \
-     -e "s|^PULSE_SECRETS_KEY=.*|PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')|" \
-     -e "s|^PULSE_SECRETS_KEY_PREVIOUS=.*|PULSE_SECRETS_KEY_PREVIOUS=|" \
-     -e "s|^PULSE_WEBHOOK_SECRET=.*|PULSE_WEBHOOK_SECRET=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')|" \
-     -e "s|^PULSE_WEBHOOK_URL=.*|PULSE_WEBHOOK_URL=http://127.0.0.1:9/rehearsal|" \
-     -e "s|^PULSE_EMAIL_HOST=.*|PULSE_EMAIL_HOST=|" \
-     -e "s|^PULSE_EMAIL_USER=.*|PULSE_EMAIL_USER=|" \
-     -e "s|^PULSE_EMAIL_PASSWORD=.*|PULSE_EMAIL_PASSWORD=|" \
-     -e "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=|" \
+   sed -E -i \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_SECRETS_KEY[[:space:]]*=.*|PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_SECRETS_KEY_PREVIOUS[[:space:]]*=.*|PULSE_SECRETS_KEY_PREVIOUS=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_WEBHOOK_SECRET[[:space:]]*=.*|PULSE_WEBHOOK_SECRET=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_WEBHOOK_URL[[:space:]]*=.*|PULSE_WEBHOOK_URL=http://127.0.0.1:9/rehearsal|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_HOST[[:space:]]*=.*|PULSE_EMAIL_HOST=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_USER[[:space:]]*=.*|PULSE_EMAIL_USER=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_PASSWORD[[:space:]]*=.*|PULSE_EMAIL_PASSWORD=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES[[:space:]]*=.*|COMPOSE_PROFILES=|" \
      .env
    ```
 
-   `sed -i` rewrites `.env` in place, and each `-e` replaces one line. Every way
+   `sed -E -i` rewrites `.env` in place, and each `-e` replaces one setting's
+   line, however it is written (`NAME=`, `export NAME=`, with spaces before the
+   name or around `=`), with `NAME=<new value>`. Every way
    Pulse reaches outside, and what stops it here:
 
    | Way out | Stopped by |
