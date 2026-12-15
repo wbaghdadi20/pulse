@@ -26,6 +26,8 @@ def test_every_organization_has_the_defaults_today(acme, globex):
         api_key_requests_per_minute=120,
         organization_requests_per_minute=600,
         emails_per_hour=100,
+        concurrent_deliveries=2,
+        deliveries_per_hour=600,
     )
 
 

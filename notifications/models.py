@@ -1,13 +1,15 @@
-"""Where an organization's alerts go, in its own schema (docs/adr/0046-destinations.md).
+"""Where an organization's alerts go (docs/adr/0046-destinations.md), and what is
+sent there (docs/adr/0054-delivery-per-destination.md), in its own schema.
 
 A webhook's and a Slack destination's URL are credentials: they are kept sealed in
 `credentials_ciphertext`, and `config` holds only what may be shown.
 """
 
+import uuid
 from typing import ClassVar
 
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 from django.db.models.functions import Now
 
 from core.encryption import EncryptedColumns
@@ -127,3 +129,230 @@ class Destination(models.Model):
 
     def __str__(self) -> str:
         return f"destination {self.pk} ({self.type})"
+
+
+# --- what is sent, and each try (docs/adr/0054) ----------------------------------
+
+
+class Reason(models.TextChoices):
+    """Why a delivery ended without being sent: a code, never the receiver's words."""
+
+    RECEIVER_REFUSED = "receiver_refused"
+    RECEIVER_AUTH_REFUSED = "receiver_auth_refused"
+    REDIRECT_REFUSED = "redirect_refused"
+    SLACK_REJECTED = "slack_rejected"
+    EMAIL_REJECTED = "email_rejected"
+    BLOCKED_ADDRESS = "blocked_address"
+    CANNOT_DECRYPT = "cannot_decrypt"
+    # A fault in Pulse while sending; its log line names the exception's type.
+    SEND_FAILED = "send_failed"
+    RETRY_WINDOW_ENDED = "retry_window_ended"
+    RATE_LIMITED = "rate_limited"
+    NOT_SENT_IN_TIME = "not_sent_in_time"
+    DESTINATION_DELETED = "destination_deleted"
+    DESTINATION_INACTIVE = "destination_inactive"
+    MONITOR_DELETED = "monitor_deleted"
+    ORGANIZATION_WAS_DELETED = "organization_was_deleted"
+
+
+class Notification(models.Model):
+    """One event to announce, as its producer built it."""
+
+    # The event_id of every delivery of it.
+    public_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    kind = models.CharField(max_length=64)
+    payload = models.JSONField()
+    dedup_key = models.CharField(max_length=128)
+    # The notifications of one ordering key go to a destination in `sequence` order;
+    # the one with `closes` is the last.
+    ordering_key = models.CharField(max_length=128)
+    sequence = models.SmallIntegerField()
+    closes = models.BooleanField()
+    group_key = models.CharField(max_length=128, blank=True)
+    occurred_at = models.DateTimeField()
+    created_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = "notifications"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["public_id"], name="uq_notification_public_id"
+            ),
+            models.UniqueConstraint(
+                fields=["dedup_key"], name="uq_notification_dedup_key"
+            ),
+            models.CheckConstraint(
+                condition=Q(sequence__gte=1), name="ck_notification_sequence_positive"
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["group_key"], name="ix_notification_group_key"),
+            models.Index(fields=["ordering_key"], name="ix_notification_ordering_key"),
+        ]
+
+    def __str__(self) -> str:
+        return f"notification {self.pk} ({self.kind})"
+
+
+class DeliveryStatus(models.TextChoices):
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    FAILED = "failed"
+    EXPIRED = "expired"
+    SKIPPED = "skipped"
+
+
+ENDED = (
+    DeliveryStatus.SENT,
+    DeliveryStatus.FAILED,
+    DeliveryStatus.EXPIRED,
+    DeliveryStatus.SKIPPED,
+)
+NOT_SENT = (DeliveryStatus.FAILED, DeliveryStatus.EXPIRED, DeliveryStatus.SKIPPED)
+WAITING = (DeliveryStatus.PENDING, DeliveryStatus.SENDING)
+
+
+class Delivery(models.Model):
+    """One notification to one destination. A worker sends it while it holds the
+    lease; every try is a DeliveryAttempt."""
+
+    # The delivery_id, sent as `webhook-id` on every attempt.
+    public_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    notification = models.ForeignKey(
+        Notification, on_delete=models.CASCADE, related_name="deliveries"
+    )
+    # Soft deletion keeps the destination's row; the purge removes both.
+    destination = models.ForeignKey(
+        Destination, on_delete=models.PROTECT, related_name="deliveries"
+    )
+    ordering_key = models.CharField(max_length=128)
+    sequence = models.SmallIntegerField()
+    status = models.CharField(
+        max_length=16, choices=DeliveryStatus.choices, db_default=DeliveryStatus.PENDING
+    )
+    reason = models.CharField(
+        max_length=64, choices=Reason.choices, blank=True, db_default=""
+    )
+    attempts = models.SmallIntegerField(db_default=0)
+    cycle_attempts = models.SmallIntegerField(db_default=0)
+    # The retry window counts from the cycle's first attempt.
+    cycle_started_at = models.DateTimeField(null=True, blank=True)
+    next_attempt_at = models.DateTimeField()
+    lease_token = models.UUIDField(null=True, blank=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    # PULSE_DELIVERY_MAX_AGE_HOURS count from here.
+    age_from = models.DateTimeField()
+    last_status_code = models.SmallIntegerField(null=True, blank=True)
+    last_error = models.CharField(max_length=255, blank=True, db_default="")
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = "deliveries"
+        constraints = [
+            models.UniqueConstraint(fields=["public_id"], name="uq_delivery_public_id"),
+            models.UniqueConstraint(
+                fields=["notification", "destination"],
+                name="uq_delivery_notification_destination",
+            ),
+            models.CheckConstraint(
+                condition=Q(status__in=DeliveryStatus.values), name="ck_delivery_status"
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(lease_token__isnull=True, lease_expires_at__isnull=True)
+                    | Q(lease_token__isnull=False, lease_expires_at__isnull=False)
+                )
+                & (~Q(status=DeliveryStatus.SENDING) | Q(lease_token__isnull=False)),
+                name="ck_delivery_lease",
+            ),
+            models.CheckConstraint(
+                condition=Q(status=DeliveryStatus.SENT, sent_at__isnull=False)
+                | (~Q(status=DeliveryStatus.SENT) & Q(sent_at__isnull=True)),
+                name="ck_delivery_sent",
+            ),
+            # Every delivery that ends unsent says why.
+            models.CheckConstraint(
+                condition=~Q(status__in=NOT_SENT) | ~Q(reason=""),
+                name="ck_delivery_reason",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["next_attempt_at"],
+                condition=Q(status__in=WAITING),
+                name="ix_delivery_due",
+            ),
+            models.Index(
+                fields=["age_from"],
+                condition=Q(status=DeliveryStatus.PENDING),
+                name="ix_delivery_age",
+            ),
+            models.Index(
+                fields=["destination", "ordering_key", "sequence"],
+                name="ix_delivery_destination_order",
+            ),
+            models.Index(
+                F("destination"), F("id").desc(), name="ix_delivery_destination_recent"
+            ),
+            models.Index(
+                fields=["destination"],
+                condition=Q(status=DeliveryStatus.SENDING),
+                name="ix_delivery_sending",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"delivery {self.pk} ({self.status})"
+
+
+class AttemptOutcome(models.TextChoices):
+    SENT = "sent"
+    REJECTED = "rejected"  # an answer that refuses
+    ERROR = "error"  # no answer
+    BLOCKED = "blocked"  # the address may not be reached; nothing sent
+    LEASE_LOST = "lease_lost"  # the worker never recorded it
+
+
+class DeliveryAttempt(models.Model):
+    """Inserted when the delivery is claimed, its result written once."""
+
+    delivery = models.ForeignKey(
+        Delivery, on_delete=models.CASCADE, related_name="attempt_rows"
+    )
+    number = models.SmallIntegerField()
+    started_at = models.DateTimeField()
+    finished_at = models.DateTimeField(null=True, blank=True)
+    outcome = models.CharField(  # noqa: DJ001
+        max_length=16, choices=AttemptOutcome.choices, null=True, blank=True
+    )
+    # An HTTP status, or the SMTP reply code.
+    status_code = models.SmallIntegerField(null=True, blank=True)
+    duration_ms = models.IntegerField(null=True, blank=True)
+    error = models.CharField(max_length=255, blank=True, db_default="")
+    target_shown = models.CharField(max_length=2048, blank=True, db_default="")
+
+    class Meta:
+        db_table = "delivery_attempts"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["delivery", "number"], name="uq_attempt_delivery_number"
+            ),
+            models.CheckConstraint(
+                condition=Q(outcome__isnull=True)
+                | Q(outcome__in=AttemptOutcome.values),
+                name="ck_attempt_outcome",
+            ),
+            models.CheckConstraint(
+                condition=Q(finished_at__isnull=True, outcome__isnull=True)
+                | Q(finished_at__isnull=False, outcome__isnull=False),
+                name="ck_attempt_finished",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["started_at"], name="ix_attempt_started_at"),
+        ]
+
+    def __str__(self) -> str:
+        return f"attempt {self.number} of delivery {self.delivery_id}"
