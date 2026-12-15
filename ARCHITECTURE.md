@@ -180,7 +180,7 @@ flowchart TB
     worker -- "the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     worker -- "scheduled checks<br/>[HTTP]" --> targets
     worker -- "core.mail.send from a task<br/>[SMTP, STARTTLS or TLS]" --> relay
-    deliveries -- "takes send_delivery and sweep_deliveries<br/>from the queue deliveries, queues retries,<br/>the next in order and what the sweep finds<br/>[Redis protocol]" --> redis
+    deliveries -- "takes send_delivery, ping_destination and<br/>sweep_deliveries from the queue deliveries, queues<br/>retries, the next in order and what the sweep finds<br/>[Redis protocol]" --> redis
     deliveries -- "claims and records deliveries<br/>in the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     deliveries -- "signed webhook to a destination<br/>[HTTP POST, HMAC-SHA256]" --> catcher
     deliveries -- "email destinations, core.mail.send<br/>[SMTP, STARTTLS or TLS]" --> relay
@@ -289,7 +289,7 @@ flowchart LR
     worker -- "signed alerts" --> catcher
     worker -- "mail, SMTP on 1025" --> mailpit
     deliveries -- "claims, records" --> postgres
-    deliveries -- "takes send_delivery" --> redis
+    deliveries -- "takes send_delivery, ping_destination" --> redis
     deliveries -- "signed webhooks, to an inbox;<br/>Slack messages, to the fake Slack" --> catcher
     deliveries -- "email destinations, SMTP on 1025" --> mailpit
     backup -- "dumps, restores" --> postgres
@@ -472,7 +472,7 @@ flowchart TB
         destviews["<b>notifications/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/destinations/,<br/>GET .../deleted/, GET, PATCH and DELETE<br/>.../{id}/, POST .../{id}/restore/;<br/>RecentPassword on create, restore<br/>and DELETE, in the service for a new URL;<br/>GET /t/{slug}/deliveries/ and .../{id}/,<br/>newest first (ADR 0063)"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
-        tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert (one release:<br/>an earlier release's alert handed over);<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public; notifications/tasks.py send_delivery<br/>and sweep_deliveries (every organization),<br/>on the queue deliveries"]
+        tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert (one release:<br/>an earlier release's alert handed over);<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public; notifications/tasks.py send_delivery,<br/>ping_destination and sweep_deliveries<br/>(every organization), on the queue deliveries"]
         recoverycmd["<b>accounts/management/commands/<br/>issue_recovery_proof.py</b><br/>[Django command]<br/>checks --operator and --ran-by,<br/>prints the proof once; --end"]
         oplogcmd["<b>orgs/management/commands/<br/>operator_log.py</b><br/>[Django command]<br/>prints operator events oldest first,<br/>--org, --since"]
     end
@@ -490,7 +490,8 @@ flowchart TB
         destservices["<b>notifications/services.py</b><br/>list, create, change, delete and restore<br/>an organization's destinations: the URL<br/>judged before the transaction, the row under<br/>FOR NO KEY UPDATE, names by the unique index;<br/>a new URL or address needs a recent password,<br/>and ?confirm=true while incidents are open;<br/>notify and notify_ending: a notification and<br/>its deliveries in the producer's transaction"]
         strategies["<b>notifications/strategies.py</b><br/>[Strategy]<br/>webhook, slack, email: validate a type's<br/>fields, what is shown, what is sealed,<br/>a new webhook's secret; send one message<br/>and classify the answer"]
         deliverylog["<b>notifications/log.py</b><br/>the delivery log: deliveries filtered,<br/>one with its attempts, its cycles; what an<br/>item derives (next attempt, retry window,<br/>expiry, who accepted it); reads only"]
-        delivering["<b>notifications/deliveries.py</b><br/>claim under the organization's lock, the<br/>destination FOR SHARE, the delivery FOR NO KEY<br/>UPDATE; attempt outside any transaction;<br/>record while the lease is this attempt's;<br/>the retry policy, order and pacing"]
+        delivering["<b>notifications/deliveries.py</b><br/>claim under the organization's lock, the<br/>destination FOR SHARE, the delivery FOR NO KEY<br/>UPDATE; attempt outside any transaction;<br/>record while the lease is this attempt's, the<br/>destination FOR NO KEY UPDATE, its health;<br/>the retry policy, order and pacing"]
+        pinging["<b>notifications/ping.py</b><br/>a destination's test: counted per destination,<br/>queued after commit, sent by the worker<br/>through the type's strategy; its result<br/>and the health written on the destination"]
         messages["<b>notifications/messages.py</b><br/>[Registry]<br/>a renderer per kind, registered by the<br/>app that produces it; the payload's own<br/>wording otherwise"]
         orgtemplate["<b>orgs/template.py</b><br/>The template schema: migrate_template,<br/>check_template; lock_for_clone (its lock<br/>shared, then the clone lock), clone_into<br/>(the schema, the template's<br/>migration records, constraint names restored)"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
@@ -619,6 +620,9 @@ flowchart TB
     strategies -- "safe_address(destination allow list)" --> ssrf
     destservices --> destmodels
     tasks -- "send_delivery" --> delivering
+    tasks -- "ping_destination" --> pinging
+    destviews -- "ping" --> pinging
+    pinging -- "opened_credentials, send_with, observed" --> delivering
     delivering --> destmodels
     delivering --> messages
     delivering -- "send(destination, credentials, message)" --> strategies
@@ -981,6 +985,14 @@ erDiagram
         timestamptz deleted_at "nullable"
         timestamptz purge_after "set with deleted_at"
         timestamptz purged_at "nullable: emptied by the purge, kept as a name"
+        timestamptz last_ping_at "the last test; nullable"
+        smallint last_ping_status_code "nullable"
+        int last_ping_ms "nullable"
+        varchar last_ping_error "a code or a status; blank when taken"
+        varchar last_outcome "ok, failed, or blank before any"
+        timestamptz last_outcome_at "null exactly when last_outcome is blank"
+        varchar last_outcome_reason "a code; blank unless failed"
+        timestamptz health_since "when last_outcome last changed"
     }
     NOTIFICATION {
         bigint id PK
@@ -2851,6 +2863,11 @@ request.
 | `fallback` and `fallback_used` are always false | nothing routes to a fallback yet | fallback routes (ADR 0063) |
 | A deleted monitor's alerts are not listed | `/monitors/<id>/alerts/` answers 404 until it is restored; its deliveries stay in the log | accepted: as every read of a deleted monitor (ADR 0048) |
 | Alerts from before destinations show no deliveries | `routed` is null: they went to `PULSE_WEBHOOK_URL`, which kept no row per receiver | accepted (ADR 0063) |
+| A destination's test does not wait for its pacing | a test may reach a receiver beside a delivery | accepted (ADR 0063) |
+| A lost publish of a destination's test is not retried | the `202` stands and nothing records the test | accepted: ask for another (ADR 0063) |
+| Two tests of one destination can come seconds apart | fixed windows reset at the clock minute (ADR 0016) | accepted (ADR 0063) |
+| A failure on Pulse's side shows the destination `failing` | the relay down or the mail hour full, with that reason | accepted: the reason says whose fault (ADR 0063) |
+| A destination is tested at creation only | a new URL is not tested by itself | when an admin asks for it (ADR 0063) |
 | Deliveries are kept with no retention of their own | the log grows with every alert until its organization is purged; a monitor's purge strips its deliveries and keeps them (ADR 0059) | the deliveries' retention (ADR 0063) |
 | A purged monitor's delivery history is stripped, not anonymous | its ids and times stay, joinable to its daily figures and audit entries; a destination's display name stays while deliveries reference it | accepted: ADR 0059, "Delivery history after a purge" |
 | A worker can still send once after its last read | between the check right before the request and the request itself, a paused worker can send a delivery whose lease passed or whose monitor was purged meanwhile; Pulse holds no transaction across a network call | accepted: ADRs 0054, 0059 |

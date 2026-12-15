@@ -1,8 +1,8 @@
 # 63. Ping, delivery log and manual retry: the delivery log is the dead-letter record
 
 - Status: accepted; built in parts. The delivery log and a monitor's alerts on
-  2026-12-15 (this section); a destination's ping and health, and the manual retry,
-  follow in their own sections. That the delivery log is Pulse's dead-letter queue,
+  2026-12-15; a destination's ping and health (D3 to D5) on 2026-12-15; the manual
+  retry follows in its own sections. That the delivery log is Pulse's dead-letter queue,
   with no queue or service added, was decided with the phase 2 plan on 2026-12-10;
   the engineering choices below are this ADR's.
 - Builds on: [ADR 0011](0011-keyset-pagination.md) (keyset pages),
@@ -39,6 +39,14 @@ the API, and a wrong URL shows only at the next incident.
   tables, read in a fixed number of queries (a page of the log is one; a delivery
   with its attempts two; a page of alerts three, with the monitor's).
 
+### What is sent to test a destination
+
+- `POST /t/<slug>/destinations/<id>/ping/`, by an owner or admin: 202, then one
+  message from the `deliveries` worker through the destination's own sending
+  (`notifications/ping.py`). A new destination is tested once after its creation
+  commits.
+- Every destination answer shows the last test (`last_ping`) and its `health`.
+
 ### D1. Who may read the log: the destinations' action
 
 The log's two routes take `Action.MANAGE_DESTINATIONS`, as every destination route:
@@ -71,6 +79,66 @@ one private base class.
 | **A sibling class (chosen)** | Each reads straight: one parameter, one order | Two small classes |
 | A direction flag on `AfterIdPagination` | One class | Two meanings in one class, a flag at every caller |
 | limit and offset | What invites and keys use | Rows added while a client pages (every alert adds some) repeat or skip rows |
+
+### D3. Health: the last outcome, and since when
+
+Columns on `destinations`: `last_outcome` (`ok`, `failed` or blank), `last_outcome_at`,
+`last_outcome_reason` and `health_since`, with a check that untested has no times and
+an outcome has both. The answer is `health`: `state` (`working`, `failing`,
+`untested`), `since`, `observed_at` and `reason`.
+
+- Every recorded attempt writes it, in `record`'s transaction, after the lease check;
+  every test writes it. A takeover (`lease_lost` says nothing about the receiver) and
+  a claim that ends a delivery without an attempt (`expired`, `skipped`) do not.
+- `reason` is the final reason's code when the attempt was final, else the attempt's
+  error: a code or a status, never a relay's words. A failure on Pulse's side
+  (`relay_unavailable`, `mail_off`, `rate_limited`, `send_failed`, `cannot_decrypt`)
+  is `failing` with that reason: health answers "did it work the last time Pulse used
+  it", and the reason says whose fault.
+- An older outcome never replaces a newer one (`last_outcome_at` compared on the
+  database clock), and `health_since` moves only when the state changes.
+
+| Option for `since` | Gives | Costs |
+| ------ | ----- | ----- |
+| The time of the latest outcome | The ticket's one field | Named `since` but not when the state began: "failing since 10:05" would move at every failure |
+| **When the state began, plus `observed_at` (chosen)** | Both questions answered: how long it has failed, and when it was last tried | One more column |
+
+### D4. `record` locks the destination for update
+
+`record` now writes the destination, so it takes it `FOR NO KEY UPDATE` instead of
+`FOR SHARE`; the order is unchanged (claim lock, destination, deliveries, attempts),
+and ADR 0054's "Lock order" says so.
+
+| Option | Gives | Costs |
+| ------ | ----- | ----- |
+| **A stronger lock in `record` (chosen)** | Two records of one destination at once (two leases after a takeover) queue instead of deadlocking, each holding a share lock and waiting for the other's to update | A claim of another delivery to that destination waits for a record's short transaction |
+| A `destination_health` table, upserted | No lock on the destination | One more table, and a join in every destination answer |
+| Health derived on read from the newest attempt | No writes | A scan of `delivery_attempts`, the largest table, per destination listed, and tests would still need columns |
+
+### D5. A test is one message through the type's own sending
+
+`notifications.tasks.ping_destination(destination_id, ping_id)` on the `deliveries`
+queue, with the hard time limit of the destination's type. It reads the destination
+again and skips one deleted or inactive since; it sends through the same strategy as
+a delivery (the same address checks, signature, timeout and mail limits) and writes
+`last_ping_*` and the health in one short transaction under the destination's lock.
+
+- A webhook receives `{"version": 1, "event": "ping", "delivery_id": <ping id>,
+  "organization_id", "organization", "destination_id", "sent_at"}`, signed; Slack
+  `Pulse test for destination <name>`; a mailbox a mail with the subject
+  `[Pulse] test for destination <name>`, counted as an alert mail.
+- The ping id is new for each test and is also the `webhook-id`. It is logged, never
+  stored: a test makes no notification, delivery or attempt.
+- Limits per destination, as `orgs.limits` defaults: 1 a clock minute and 10 a clock
+  hour (`destination_pings_per_minute`, `destination_pings_per_hour`), counted in
+  Redis with keys that carry the schema, the minute first. Redis down answers 503.
+  The test at creation is not counted.
+
+| Option | Gives | Costs |
+| ------ | ----- | ----- |
+| **A task of its own, writing on the destination (chosen)** | No row in the delivery log for a test; no retry; the request never waits on a receiver | A lost publish loses the test: nothing records it |
+| A delivery of a `ping` notification | The log and retries for free | Tests mixed into the dead-letter record, paced and ordered with alerts, and retried for 30 minutes |
+| Sending in the request | The answer says at once whether it worked | A request held for up to the type's timeout, and an outbound call from the API process |
 
 ### D9. `fallback` and `fallback_used`: always false until fallback routes
 
@@ -156,7 +224,8 @@ delivery of a stripped notification with 409 `content_purged`.
 
 - An owner or admin answers "did on-call get it, who accepted it, when, why not, is
   it tried again" from the API alone.
-- Nothing is written by these reads; no table or column is added.
+- Nothing is written by the log's reads. A destination gains its health and last
+  test columns (D3), written by attempts and tests.
 - `next_attempt_at` can be later than `retry_until`: a receiver's `Retry-After`
   longer than the window is waited for once (ADR 0054). Both are shown as they are.
 
@@ -168,6 +237,18 @@ delivery of a stripped notification with 409 `content_purged`.
 - Alerts from before deliveries show `routed` null and no deliveries.
 - Deliveries are kept until their retention is built, a purged monitor's too,
   stripped (above).
+- A test does not wait for the destination's pacing: it may reach a receiver beside
+  a delivery.
+- Fixed windows allow two tests within seconds across a minute's boundary (ADR
+  0016).
+- A lost publish of a test is not retried: the 202 stands and nothing records it.
+- A failure on Pulse's side (the relay down, the mail hour full) shows the
+  destination `failing`, with that reason.
+- The test at a destination's creation is not counted; a new URL is not tested by
+  itself. With no limit on how many destinations an organization makes, an owner
+  or admin can have Pulse post the test body to any public host, or mail any
+  address, once per destination made: bounded by the API's throttle per address
+  and, for mail, `emails_per_hour` (SECURITY.md, _Testing a destination_).
 
 ## When to revisit
 
@@ -177,3 +258,12 @@ delivery of a stripped notification with 409 `content_purged`.
   organization: a `(created_at, id)` keyset.
 - A client asks for the dead-letter view alone across organizations: an operator
   command, not this API.
+- 429s with `destination_pings_per_minute` or `_per_hour` in the logs during real
+  setup work: raise the limits, per organization once limits are per organization.
+- An admin asks for a test when a URL changes: queue one from `change_destination`
+  as creation does.
+- Destinations made and dropped to send tests (many creations in an organization
+  with few destinations alive): count the creation test against the organization,
+  or limit destinations per organization in `orgs/limits.py`.
+- Health flapping between `working` and `failing` confuses readers: show the last
+  few outcomes, not the last one.

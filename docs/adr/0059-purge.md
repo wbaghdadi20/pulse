@@ -343,7 +343,7 @@ kept, and a test fails on a column neither kept nor cleared):
 | `notifications` | `payload` to `{}` (the body: name, cause, ids; `closed_by`: who deleted it) | ids, `kind`, `dedup_key` (`alert:<id>`), `ordering_key` (`incident:<id>`), `group_key` (`monitor:<id>`, where the delivery log reads "deleted monitor <id>" from), `sequence`, `closes`, times, `content_purged_at` |
 | `deliveries` | `last_error` (may hold a relay's reply) | ids, status, `reason`, attempt counts, times, `last_status_code`; the lease is null, since none is being sent |
 | `delivery_attempts` | `error`, `target_shown` | number, times, `outcome`, `status_code`, `duration_ms` |
-| `destinations` (its own purge) | `credentials_ciphertext`, `key_id`, `secret_created_at`, `config` (`notifications/purge.py` `EMPTIED`) | ids, `name`, `type`, `scope`, `membership_id`, `status`, `status_reason`, times, `purged_at` |
+| `destinations` (its own purge) | `credentials_ciphertext`, `key_id`, `secret_created_at`, `config` (`notifications/purge.py` `EMPTIED`) | ids, `name`, `type`, `scope`, `membership_id`, `status`, `status_reason`, times, `purged_at`; its last test and health (`last_ping_*`, `last_outcome*`, `health_since`: codes, statuses and times, a refused mail's reply code only, ADR 0063) |
 
 **The database's guards** (notifications 0005 adds the column, 0006 the checks,
 `NOT VALID` then validated, each statement safe to run again after a stop):

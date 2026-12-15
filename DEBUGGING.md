@@ -706,6 +706,13 @@ error.
 
 ## An alert did not reach a destination
 
+First, the destination's `health` (`GET /t/<slug>/destinations/<id>/`, owner or
+admin): `failing` with its `reason` says how the last attempt or test failed and
+`since` since when; `POST /t/<slug>/destinations/<id>/ping/` sends it a test, whose
+result shows as `last_ping` a few seconds later (README, _Alert destinations_). A
+`reason` such as `relay_unavailable`, `mail_off` or `rate_limited` is on Pulse's
+side, not the receiver's. Then the newest attempt:
+
 Every notification becomes one delivery per destination, and every try of a
 delivery is a row ([ADR 0054](docs/adr/0054-delivery-per-destination.md)). Find
 where it stopped. An owner or admin of the organization reads the same rows through
