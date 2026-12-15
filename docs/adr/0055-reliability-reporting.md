@@ -344,7 +344,10 @@ rules read `core.db.database_clock()` after locking the monitor's row, as the
 incidents opened by hand already did. A move updates that row, so it waits for the
 opening or the opening waits for it, and their times are in that order. Before,
 the worker's own clock dated automatic incidents: one opened within the hosts'
-skew of a move could go to the other team.
+skew of a move could go to the other team. An incident's end and a maintenance
+window's start, which are compared with its opening, are on the database clock
+too: otherwise a worker behind it could end an incident before it opened, a
+negative duration in the report and the alert.
 
 #### A monitor's team in the answer
 
