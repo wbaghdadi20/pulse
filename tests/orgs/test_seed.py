@@ -1,15 +1,20 @@
-"""make seed: two development organizations with an owner each; in acme one account
-per kind of power, team ERP, shop's monitors and flaky (docs/design, Q9)."""
+"""make seed: two development organizations with an owner each and their
+destinations at the catcher; in acme one account per kind of power, team ERP, shop's
+monitors and flaky (docs/design, Q9)."""
 
 import re
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 from django.core.management import CommandError, call_command
 from django_tenants.utils import schema_exists
 
 from accounts.models import User
 from monitors.models import Check, Monitor
+from notifications.models import Destination
+from notifications.secrets import credentials_of
 from orgs.management.commands import seed_demo
 from orgs.models import Membership
 from teams.models import Team, TeamMember
@@ -18,6 +23,25 @@ from tests.conftest import client_for, owner_problems, use_public
 ROOT = Path(__file__).resolve().parent.parent.parent
 
 pytestmark = pytest.mark.django_db
+
+
+def sealed(destination: Destination) -> dict[str, Any]:
+    found = credentials_of(destination)
+    assert found is not None
+    return found
+
+
+@pytest.fixture(autouse=True)
+def catcher(monkeypatch) -> list[tuple[str, object]]:
+    """The inboxes the seed registers at the catcher, which no test runs."""
+    registered: list[tuple[str, object]] = []
+
+    def put(url: str, *, json: object, timeout: float) -> httpx.Response:
+        registered.append((url, json))
+        return httpx.Response(200, request=httpx.Request("PUT", url))
+
+    monkeypatch.setattr(httpx, "put", put)
+    return registered
 
 
 @pytest.fixture
@@ -154,6 +178,71 @@ def test_the_seed_creates_organizations_that_do_not_exist_yet(settings, monkeypa
             ("shop", owner.pk),
             ("shop deep", owner.pk),
         ]
+
+
+def test_each_organization_gets_a_webhook_a_slack_and_an_email_destination(
+    settings, catcher, acme, globex
+):
+    settings.PULSE_EMAIL_HOST = "mailpit"
+    settings.PULSE_EMAIL_FROM = "pulse@pulse.test"
+    settings.DEBUG = True
+    use_public()
+
+    call_command("seed_demo", stdout=None)
+    call_command("seed_demo", stdout=None)  # again: nothing is added twice
+
+    for org in (acme, globex):
+        slug = org.slug
+        with org:
+            made = {d.name: d for d in Destination.objects.all()}
+            assert sorted((d.name, d.type) for d in made.values()) == [
+                ("chat", "slack"),
+                ("general", "webhook"),
+                ("on-call", "email"),
+            ]
+            assert sealed(made["general"])["url"] == (
+                f"http://catcher:8000/hooks/{slug}-general"
+            )
+            assert sealed(made["chat"])["url"] == (
+                f"{settings.PULSE_SLACK_WEBHOOK_BASE}T{slug}/BCHAT/{slug}chat"
+            )
+            assert made["on-call"].config == {"to": f"oncall@{slug}.test"}
+            secret = sealed(made["general"])["secret"]
+        assert (
+            f"http://catcher:8000/inboxes/{slug}-general",
+            {"secrets": [secret]},
+        ) in (catcher)
+    assert len(catcher) == 2
+
+
+def test_the_seed_leaves_email_out_while_mail_is_off(settings, acme):
+    settings.DEBUG = True
+    use_public()
+
+    call_command("seed_demo", stdout=None)
+
+    with acme:
+        assert not Destination.objects.filter(type="email").exists()
+
+
+def test_a_catcher_that_does_not_answer_is_a_warning(
+    settings, monkeypatch, acme, capsys
+):
+    def down(url: str, **kwargs: object) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(httpx, "put", down)
+    settings.DEBUG = True
+    use_public()
+
+    call_command("seed_demo")
+
+    assert (
+        "warning: the catcher did not take inbox 'acme-general'"
+        in capsys.readouterr().err
+    )
+    with acme:
+        assert Destination.objects.filter(name="general").exists()
 
 
 def test_the_seed_refuses_to_run_without_debug(settings):

@@ -319,8 +319,8 @@ demo-ready: ## Before the demo: is everything it needs running? Each line says o
 	@curl -s localhost:8100/t/$(ORG)/status | python3 -c 'import json, sys; m = json.load(sys.stdin)["monitors"]; d = [x["name"] for x in m if x["state"] == "down"]; print("ok    %d monitors, all up" % len(m) if m and not d else "FAIL  down: %s. Run: make demo-fix, wait 30 s, make demo-ready" % (", ".join(d) or "no public monitor at all"))' 2>/dev/null \
 		|| echo "FAIL  no status page for $(ORG).      Run: make up, then make seed"
 
-demo-watch: ## Follow the worker: failed checks and alerts sent, as they happen (Ctrl+C stops)
-	$(DEV) logs -f --since 1m worker | grep --line-buffered -oE '"message": "(monitor [0-9]+ outcome=down[^"]*|alert [0-9]+ sent[^"]*)"'
+demo-watch: ## Follow worker and deliveries: failed checks, deliveries sent or failed, as they happen (Ctrl+C stops)
+	$(DEV) logs -f --since 1m worker deliveries | grep --line-buffered -oE '"message": "(monitor [0-9]+ outcome=down[^"]*|delivery_(sent|failed)[^"]*)"'
 
 demo-break: ## Stop shop's Redis: the deep monitor fails, the shallow one does not. Undo: make demo-fix
 	$(SHOP) stop shop-redis
@@ -328,8 +328,8 @@ demo-break: ## Stop shop's Redis: the deep monitor fails, the shallow one does n
 demo-fix: ## Start shop's Redis again
 	$(SHOP) start shop-redis
 
-demo-alerts: ## The alerts the catcher received, newest first, with their signatures
-	@curl -s localhost:8400/ | python3 -c 'import json, sys; [print(a["received_at"][11:19], a["body"]["event"], a["body"]["monitor"], "downtime_seconds=%s" % a["body"]["downtime_seconds"], "signature=%s..." % a["headers"]["x-pulse-signature"][:16], sep="  ") for a in json.load(sys.stdin)]'
+demo-alerts: ## What the catcher's inboxes received, newest first: webhooks with their signatures, Slack lines
+	@curl -s localhost:8400/ | python3 -c 'import json, sys; [print(a["received_at"][11:19], a["inbox"], *((a["body"]["event"], a["body"]["monitor"], "incident_state=%s" % a["body"]["incident_state"], "signature=%s..." % a["headers"]["x-pulse-signature"][:16]) if "event" in a["body"] else (a["body"]["text"],)), sep="  ") for a in json.load(sys.stdin)]'
 
 loadtest-up: ## Run api as it is load-tested: make loadtest-up WORKERS=8. Undo: make loadtest-down
 	$(DEV) stop worker deliveries scheduler beat
