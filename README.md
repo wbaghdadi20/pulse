@@ -1284,7 +1284,8 @@ The owner and admins read it; a member gets `403`, and so does every API key
   everyone who reads the monitor, API keys too: each alert with `routed` and, for
   each destination told, the delivery's status, reason, attempts, last status and
   error, `sent_at`, `confirmed_by` and `next_attempt_at`. It names destinations
-  (`name`, `layer`) and never their URL or address. `routed` is `false` when no
+  (`name`, `layer`) and never their URL or address; a mail the relay refused for
+  good shows its reply code only. `routed` is `false` when no
   destination was told (not a failure), and `null` for an alert from before
   destinations. A deleted monitor's alerts are listed again once it is restored.
 - **Never shown:** a sealed URL, a secret, a receiver's answer, a header. Reasons

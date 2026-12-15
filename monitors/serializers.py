@@ -11,7 +11,7 @@ from rest_framework.fields import empty
 
 from core import ssrf
 from notifications import log as delivery_log
-from notifications.models import Delivery, Destination
+from notifications.models import Delivery, Destination, Reason
 from notifications.strategies import ConfirmedBy
 from orgs.policy import MAX_MAINTENANCE
 from orgs.serializers import MemberSerializer
@@ -1175,6 +1175,11 @@ class AlertDeliverySerializer(serializers.ModelSerializer[Delivery]):
     next_attempt_at = serializers.SerializerMethodField(
         help_text="While `pending`: when it is tried next. null otherwise."
     )
+    last_error = serializers.SerializerMethodField(
+        help_text="The last attempt's error as a code or a status: a mail refused "
+        "for good gives its reply code only. The words, when there are any, are in "
+        "the delivery log, for the owner and admins."
+    )
 
     class Meta:
         model = Delivery
@@ -1196,11 +1201,13 @@ class AlertDeliverySerializer(serializers.ModelSerializer[Delivery]):
                 "help_text": "`pending`, `sending`, `sent`, `failed`, `expired` (not "
                 "sent in time) or `skipped` (cancelled)."
             },
-            "last_error": {
-                "help_text": "The last attempt's error: a code or a status, never an "
-                "address."
-            },
         }
+
+    def get_last_error(self, delivery: Delivery) -> str:
+        # A relay's reply can name the mailbox (docs/adr/0063): its code only.
+        if delivery.reason == Reason.EMAIL_REJECTED:
+            return str(delivery.last_status_code)
+        return delivery.last_error
 
     @extend_schema_field(
         serializers.ChoiceField(

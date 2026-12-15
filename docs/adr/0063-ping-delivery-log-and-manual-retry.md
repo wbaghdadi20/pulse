@@ -53,7 +53,10 @@ string. A member gets 403.
 
 The alerts route takes no action of its own: whoever reads the monitor (every member
 and key, ADR 0036) reads its alerts, which name destinations and never where they
-point. Moving the log's 403 for members to 200 for the deliveries to their own
+point. Their `last_error` is a code or a status. A mail the relay refused for good
+(`email_rejected`) shows its reply code only. The relay's words stay in the log, with
+every address in them replaced, because they can still name a mailbox's local part
+or its domain alone. Moving the log's 403 for members to 200 for the deliveries to their own
 destinations later is an addition, not a break.
 
 ### D2. Newest first: a sibling of the keyset pages

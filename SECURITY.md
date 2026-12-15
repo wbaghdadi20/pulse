@@ -1604,9 +1604,13 @@ host, Slack's first two parts, a mailbox's address. It is the owner's and admins
 as destinations are: a member gets `403` before any lookup, and an API key
 `key_not_allowed`. Reasons and errors are codes and status codes, never a
 receiver's body or a header (`tests/notifications/test_delivery_log.py` reads every
-answer for the URL's path, its token and the secret). A monitor's alerts, which
-every member and key reads, name each destination (`name`, `layer`) and never where
-it points (`tests/monitors/test_alerts_view.py`).
+answer and log line for the URL's path, its token and the secret), with one
+exception: a mail the relay refused for good keeps the relay's reply, every address
+in it replaced (`core.mail.shown`). The reply can still name the mailbox's local
+part or domain alone, so only the log shows it. A monitor's alerts, which every
+member and key reads, name each destination (`name`, `layer`) and never where it
+points, and give that refusal's reply code only
+(`tests/monitors/test_alerts_view.py`).
 
 A second factor's TOTP secret is sealed the same way (`mfa_factors`,
 `MfaFactor.ENCRYPTED`), so `make reencrypt-secrets` and `make check-secrets` cover

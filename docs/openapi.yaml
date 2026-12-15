@@ -11270,7 +11270,9 @@ components:
         last_error:
           type: string
           readOnly: true
-          description: 'The last attempt''s error: a code or a status, never an address.'
+          description: 'The last attempt''s error as a code or a status: a mail refused
+            for good gives its reply code only. The words, when there are any, are
+            in the delivery log, for the owner and admins.'
         sent_at:
           type: string
           format: date-time
