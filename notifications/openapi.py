@@ -87,6 +87,19 @@ WEBHOOK = {
     "status_reason": "",
     "secret_created_at": "2026-12-14T09:00:00Z",
     "created_at": "2026-12-14T09:00:00Z",
+    "last_ping": {
+        "at": "2026-12-14T09:00:01Z",
+        "status_code": 200,
+        "duration_ms": 184,
+        "error": "",
+        "confirmed_by": "receiver",
+    },
+    "health": {
+        "state": "working",
+        "since": "2026-12-14T09:00:01Z",
+        "observed_at": "2026-12-14T09:40:12Z",
+        "reason": None,
+    },
 }
 SLACK = {
     **WEBHOOK,
@@ -96,6 +109,19 @@ SLACK = {
     "url": "https://hooks.slack.example/services/T0123/B0456/…",
     "url_fingerprint": "3f9a01c2",
     "secret_created_at": None,
+    "last_ping": {
+        "at": "2026-12-14T09:00:01Z",
+        "status_code": 404,
+        "duration_ms": 97,
+        "error": "404",
+        "confirmed_by": None,
+    },
+    "health": {
+        "state": "failing",
+        "since": "2026-12-14T09:00:01Z",
+        "observed_at": "2026-12-14T09:00:01Z",
+        "reason": "receiver_refused",
+    },
 }
 EMAIL = {
     **WEBHOOK,
@@ -106,6 +132,8 @@ EMAIL = {
     "to": "ops@acme.example",
     "url_fingerprint": None,
     "secret_created_at": None,
+    "last_ping": None,
+    "health": {"state": "untested", "since": None, "observed_at": None, "reason": None},
 }
 URL_REFUSALS = {
     "blocked": {"url": ["This address cannot receive alerts."]},
@@ -383,6 +411,54 @@ destinations_restore = extend_schema(
     examples=[OpenApiExample("Restored", response_only=True, value=WEBHOOK)],
 )
 
+
+destinations_ping = extend_schema(
+    operation_id="destinations_ping",
+    summary="Send a destination a test",
+    description=(
+        "Queues one test message to an active destination and answers 202 at once; "
+        "the worker sends it the way it sends alerts (a webhook a signed `ping` "
+        "event, Slack and mail a line naming the destination) and writes the "
+        "result on the destination: `last_ping`, and `health`. Nothing appears in "
+        "the delivery log. A new destination is tested once by itself. At most 1 "
+        "test of a destination a clock minute and 10 a clock hour. No body. "
+        f"{FOR_OWNER_AND_ADMINS}"
+    ),
+    tags=TAGS,
+    parameters=[NO_STORE, *TENANT_PARAMETERS, ID],
+    request=None,
+    responses={
+        202: OpenApiResponse(description="Queued. No body."),
+        403: ROLE_OR_KEY,
+        **openapi.TENANT_TOKEN_ERRORS,
+        404: NOT_FOUND,
+        409: openapi.coded_error(
+            "The destination is inactive: switch it on to test it.",
+            inactive=(
+                "Destination 6 is inactive. Switch it on to test it.",
+                "destination_inactive",
+            ),
+        ),
+        429: openapi.tenant_throttled(
+            "Or this destination was tested this clock minute, or 10 times this "
+            "clock hour: `limit` is `destination_pings_per_minute` or "
+            "`destination_pings_per_hour`.",
+            tested_this_minute={
+                "detail": openapi.THROTTLED_TEXT,
+                "limit": "destination_pings_per_minute",
+            },
+            tested_too_often_this_hour={
+                "detail": openapi.THROTTLED_TEXT,
+                "limit": "destination_pings_per_hour",
+            },
+        ),
+        503: openapi.error(
+            "The tests cannot be counted right now. Try again after `Retry-After` "
+            "seconds.",
+            unavailable="Rate limits cannot be counted right now; try again shortly.",
+        ),
+    },
+)
 
 # --- the delivery log ----------------------------------------------------------------
 

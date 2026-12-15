@@ -3,15 +3,17 @@ first holds its transaction open until the second waits on one of its locks, the
 commits. The rows are committed for the other connection to see them, so there is no
 test transaction: `committed` empties acme's tables afterwards."""
 
+import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from django.db import connection
 
 from accounts.models import User
 from core.db import database_clock
-from notifications import deliveries, services, sweep, tasks
+from notifications import deliveries, ping, services, sweep, tasks
 from notifications.models import (
     AttemptOutcome,
     Delivery,
@@ -24,6 +26,7 @@ from notifications.strategies import Outcome
 from orgs.models import Membership, Organization
 from orgs.policy import Actor, SecondFactor
 from tests.conftest import client_for, create_destination, membership_of
+from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
 from tests.teams.test_team_delete_race import while_the_first_holds
 
 AT = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
@@ -266,3 +269,95 @@ def test_three_deliveries_of_one_organization_two_are_sent_at_once(
     assert answer == deliveries.Refused.WAIT_PACING
     third.refresh_from_db()
     assert third.status == DeliveryStatus.PENDING
+
+
+# --- health (docs/adr/0063) ----------------------------------------------------------
+
+
+def two_in_flight(destination) -> tuple[deliveries.Claimed, deliveries.Claimed]:
+    """Two attempts to one destination at once, as after a lease taken over while its
+    worker still ran: each claimed while the other's row was set aside."""
+    first, second = pending(destination), pending(destination, "report:2")
+    taken = deliveries.claim(Organization.objects.get(slug="acme"), first.pk)
+    assert isinstance(taken, deliveries.Claimed)
+    Delivery.objects.filter(pk=first.pk).update(
+        status=DeliveryStatus.FAILED,
+        reason="send_failed",
+        lease_token=None,
+        lease_expires_at=None,
+    )
+    other = deliveries.claim(Organization.objects.get(slug="acme"), second.pk)
+    assert isinstance(other, deliveries.Claimed)
+    Delivery.objects.filter(pk=first.pk).update(
+        status=DeliveryStatus.SENDING,
+        reason="",
+        lease_token=taken.token,
+        lease_expires_at=datetime(2100, 1, 1, tzinfo=UTC),
+    )
+    return taken, other
+
+
+def test_two_records_to_one_destination_queue_and_both_are_kept(
+    committed, published, monkeypatch
+):
+    """The second asks for the destination once the first holds it and before the
+    first writes its health. Were both to hold it shared, each would then wait for
+    the other to write: a deadlock."""
+    destination = create_destination()
+    taken, other = two_in_flight(destination)
+    failed = Outcome(AttemptOutcome.ERROR, error="timeout")
+    accepted = Outcome(AttemptOutcome.SENT, status_code=200)
+    answers: list[Any] = []
+
+    def record_the_other() -> None:
+        try:
+            answers.append(
+                inside(committed, lambda: deliveries.record(other, accepted, 5))()
+            )
+        except Exception as exc:
+            answers.append(exc)
+        finally:
+            connection.close()
+
+    second = threading.Thread(target=record_the_other)
+    observed = deliveries.observed
+
+    def first_lets_the_second_in(*args: Any) -> None:
+        if threading.current_thread() is not second:
+            second.start()
+            wait_until_someone_waits_for_us()
+        observed(*args)
+
+    monkeypatch.setattr(deliveries, "observed", first_lets_the_second_in)
+
+    deliveries.record(taken, failed, 5)
+    second.join(timeout=10)
+
+    assert not second.is_alive(), "the second record never ended"
+    assert answers == [DeliveryStatus.SENT]
+    destination.refresh_from_db()
+    assert destination.last_outcome == "ok"
+    assert [a.outcome for a in DeliveryAttempt.objects.order_by("delivery_id")] == [
+        AttemptOutcome.ERROR,
+        AttemptOutcome.SENT,
+    ]
+
+
+def test_a_ping_written_while_a_record_holds_the_destination_waits_and_wins(
+    committed, published
+):
+    destination = create_destination()
+    taken, _ = two_in_flight(destination)
+
+    while_the_first_holds(
+        lambda: deliveries.record(taken, Outcome(AttemptOutcome.ERROR, error="x"), 5),
+        inside(
+            committed,
+            lambda: ping.written(
+                destination.pk, Outcome(AttemptOutcome.SENT, status_code=200), 7
+            ),
+        ),
+    )
+
+    destination.refresh_from_db()
+    assert (destination.last_outcome, destination.last_ping_status_code) == ("ok", 200)

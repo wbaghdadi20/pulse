@@ -3,7 +3,8 @@ transaction, record its result only while the lease is still ours. One machine f
 every type of destination; only the strategy's `send` differs.
 
 Locks, in this order (docs/adr/0054): the organization's claim lock (advisory), the
-destination row FOR SHARE, then delivery rows, then attempt rows. Every time is
+destination row (FOR SHARE to claim; FOR NO KEY UPDATE to record, which writes its
+health, docs/adr/0063), then delivery rows, then attempt rows. Every time is
 compared on the database's clock.
 """
 
@@ -19,7 +20,7 @@ from typing import Any
 
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models import Case, Exists, F, OuterRef, Q, QuerySet, Value, When
 
 from core.db import database_clock, lock_not_granted, time_out_lock_waits
 from core.encryption import CannotDecrypt
@@ -29,6 +30,7 @@ from orgs.tenancy import on_commit
 
 from . import messages
 from . import secrets as destination_secrets
+from .messages import Message
 from .models import (
     WAITING,
     AttemptOutcome,
@@ -38,6 +40,7 @@ from .models import (
     Destination,
     DestinationStatus,
     Notification,
+    Observed,
     Reason,
 )
 from .strategies import STRATEGIES, DeliveryRef, Outcome, email_read_timeout_s
@@ -409,15 +412,9 @@ def attempt(claimed: Claimed) -> tuple[Outcome, int] | None:
 
 def _send(claimed: Claimed) -> Outcome | None:
     destination = claimed.destination
-    try:
-        credentials = destination_secrets.credentials_of(destination)
-    except CannotDecrypt:
-        return Outcome(
-            AttemptOutcome.ERROR,
-            final=True,
-            reason=Reason.CANNOT_DECRYPT,
-            error="cannot_decrypt",
-        )
+    credentials = opened_credentials(destination)
+    if isinstance(credentials, Outcome):
+        return credentials
     try:
         message = messages.render(claimed.notification, claimed.now)
     except Exception as exc:
@@ -431,14 +428,13 @@ def _send(claimed: Claimed) -> Outcome | None:
         )
         return None
     try:
-        return STRATEGIES[destination.type].send(
+        return send_with(
             destination,
             credentials,
             message,
             DeliveryRef(
                 claimed.delivery.public_id, claimed.thread_of, claimed.organization
             ),
-            timeout=settings.PULSE_DELIVERY_TIMEOUT_S,
         )
     except Exception as exc:
         return _send_failed(claimed, exc)
@@ -467,11 +463,43 @@ def _send_failed(claimed: Claimed, exc: Exception) -> Outcome:
         type(exc).__name__,
         extra=_about(claimed.delivery),
     )
-    return Outcome(
-        AttemptOutcome.ERROR,
-        final=True,
-        reason=Reason.SEND_FAILED,
-        error="send_failed",
+    return SEND_FAILED
+
+
+SEND_FAILED = Outcome(
+    AttemptOutcome.ERROR, final=True, reason=Reason.SEND_FAILED, error="send_failed"
+)
+
+
+def opened_credentials(destination: Destination) -> dict[str, Any] | None | Outcome:
+    """The destination's credentials, or the final outcome when no configured key
+    opens them. A delivery and a ping both open them first."""
+    try:
+        return destination_secrets.credentials_of(destination)
+    except CannotDecrypt:
+        return Outcome(
+            AttemptOutcome.ERROR,
+            final=True,
+            reason=Reason.CANNOT_DECRYPT,
+            error="cannot_decrypt",
+        )
+
+
+def send_with(
+    destination: Destination,
+    credentials: dict[str, Any] | None,
+    message: Message,
+    ref: DeliveryRef,
+) -> Outcome:
+    """One message through the destination's type, as a delivery and a ping send it.
+    Raises only for a bug in sending, which the caller logs by its type and counts as
+    SEND_FAILED."""
+    return STRATEGIES[destination.type].send(
+        destination,
+        credentials,
+        message,
+        ref,
+        timeout=settings.PULSE_DELIVERY_TIMEOUT_S,
     )
 
 
@@ -484,7 +512,7 @@ def record(
     """Write the attempt's result and the delivery's next state, only while the lease
     is still this attempt's. None when it was taken over meanwhile: nothing changes."""
     with transaction.atomic():
-        destination = _destination_for_share(claimed.destination.pk)
+        destination = destination_for_update(claimed.destination.pk)
         delivery = (
             Delivery.objects.select_for_update(no_key=True)
             .filter(
@@ -503,10 +531,39 @@ def record(
                 extra=_about(claimed.delivery) | {"attempt": claimed.number},
             )
             return None
+        observed(destination.pk, outcome, now)
         delivery.last_status_code = outcome.status_code
         delivery.last_error = outcome.error
         _next_state(delivery, destination, outcome, now)
         return DeliveryStatus(delivery.status)
+
+
+def destination_for_update(pk: int) -> Destination:
+    """FOR NO KEY UPDATE, since its health is written: two writers of one destination
+    queue instead of both holding FOR SHARE and each waiting for the other's."""
+    return Destination.objects.raw(
+        "SELECT * FROM destinations WHERE id = %s FOR NO KEY UPDATE", [pk]
+    )[0]
+
+
+def observed(destination_id: int, outcome: Outcome, now: datetime) -> None:
+    """The destination's health after an attempt or a ping seen at `now`, under its
+    row lock. An outcome older than the one stored changes nothing; `health_since`
+    moves only when the state changes. The reason is a code: the final Reason, else
+    the attempt's error."""
+    state = Observed.OK if outcome.result == AttemptOutcome.SENT else Observed.FAILED
+    reason = "" if state == Observed.OK else (outcome.reason or outcome.error)
+    Destination.objects.filter(
+        Q(last_outcome_at__isnull=True) | Q(last_outcome_at__lte=now),
+        pk=destination_id,
+    ).update(
+        last_outcome=state,
+        last_outcome_at=now,
+        last_outcome_reason=reason[:64],
+        health_since=Case(
+            When(last_outcome=state, then=F("health_since")), default=Value(now)
+        ),
+    )
 
 
 def _finish_attempt(

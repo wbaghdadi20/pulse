@@ -5,7 +5,7 @@ from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from . import log
+from . import log, ping
 from .models import (
     ENDED,
     NAME_MAX_LENGTH,
@@ -15,6 +15,8 @@ from .models import (
     Destination,
     DestinationStatus,
     DestinationType,
+    Health,
+    Observed,
 )
 from .strategies import MAX_ADDRESS_LENGTH, MAX_URL_LENGTH, STRATEGIES, ConfirmedBy
 
@@ -110,6 +112,62 @@ _HELP = {
 }
 
 
+class DestinationPingSerializer(serializers.Serializer[Destination]):
+    at = serializers.DateTimeField(source="last_ping_at")
+    status_code = serializers.IntegerField(
+        source="last_ping_status_code",
+        allow_null=True,
+        help_text="The receiver's HTTP status; null for mail and when none came.",
+    )
+    duration_ms = serializers.IntegerField(source="last_ping_ms")
+    error = serializers.CharField(
+        source="last_ping_error",
+        help_text="Empty when it was taken; else a code (`timeout`, "
+        "`blocked_address`, `cannot_decrypt`, ...) or the status refused.",
+    )
+    confirmed_by = serializers.SerializerMethodField(
+        help_text="Who took it: `receiver` (a webhook's or Slack's 2xx) or `relay` "
+        "(the mail relay accepted it, which says nothing of the mailbox); null when "
+        "it was not taken."
+    )
+
+    def get_confirmed_by(self, destination: Destination) -> ConfirmedBy | None:
+        taken = ping.accepted(destination)
+        return STRATEGIES[destination.type].confirmed_by if taken else None
+
+
+class DestinationHealthSerializer(serializers.Serializer[Destination]):
+    state = serializers.SerializerMethodField(
+        help_text="`working`: the last attempt or test was taken; `failing`: it was "
+        "not; `untested`: Pulse has sent it nothing yet."
+    )
+    since = serializers.DateTimeField(
+        source="health_since",
+        allow_null=True,
+        help_text="Since when it has been in this state.",
+    )
+    observed_at = serializers.DateTimeField(
+        source="last_outcome_at",
+        allow_null=True,
+        help_text="When the last attempt or test was made.",
+    )
+    reason = serializers.SerializerMethodField(
+        help_text="Failing only, null otherwise: the code of the last failure, as a "
+        "delivery's `reason` or an attempt's `error`."
+    )
+
+    def get_state(self, destination: Destination) -> Health:
+        if destination.last_outcome == Observed.OK:
+            return Health.WORKING
+        if destination.last_outcome == Observed.FAILED:
+            return Health.FAILING
+        return Health.UNTESTED
+
+    def get_reason(self, destination: Destination) -> str | None:
+        failing = destination.last_outcome == Observed.FAILED
+        return destination.last_outcome_reason if failing else None
+
+
 class DestinationSerializer(serializers.ModelSerializer[Destination]):
     """A destination, never its sealed URL or secret."""
 
@@ -128,6 +186,14 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
         allow_null=True,
         help_text=_HELP["url_fingerprint"],
     )
+    last_ping = serializers.SerializerMethodField(
+        help_text="The last test sent to it (POST .../ping/); null before the first."
+    )
+    health = DestinationHealthSerializer(
+        source="*",
+        read_only=True,
+        help_text="What the last delivery attempt or test to it came to.",
+    )
 
     class Meta:
         model = Destination
@@ -143,6 +209,8 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
             "status_reason",
             "secret_created_at",
             "created_at",
+            "last_ping",
+            "health",
         ]
         read_only_fields: list[Any] = fields
         extra_kwargs = {
@@ -150,6 +218,12 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
             "status_reason": {"help_text": _HELP["status_reason"]},
             "secret_created_at": {"help_text": _HELP["secret_created_at"]},
         }
+
+    @extend_schema_field(DestinationPingSerializer(allow_null=True))
+    def get_last_ping(self, destination: Destination) -> dict[str, Any] | None:
+        if destination.last_ping_at is None:
+            return None
+        return dict(DestinationPingSerializer(destination).data)
 
 
 class NewDestinationSerializer(DestinationSerializer):

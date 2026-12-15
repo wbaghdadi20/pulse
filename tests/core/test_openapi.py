@@ -102,6 +102,7 @@ OPERATIONS = {
     ("patch", "/t/{slug}/destinations/{id}/"): "destinations_partial_update",
     ("delete", "/t/{slug}/destinations/{id}/"): "destinations_destroy",
     ("post", "/t/{slug}/destinations/{id}/restore/"): "destinations_restore",
+    ("post", "/t/{slug}/destinations/{id}/ping/"): "destinations_ping",
     ("get", "/t/{slug}/deliveries/"): "deliveries_list",
     ("get", "/t/{slug}/deliveries/{id}/"): "deliveries_retrieve",
 }
@@ -174,6 +175,7 @@ ERRORS = {
     "destinations_partial_update": {"400", "401", "403", "404", "409", "429"},
     "destinations_destroy": {"400", "401", "403", "404", "409", "429"},
     "destinations_restore": {"401", "403", "404", "409", "429"},
+    "destinations_ping": {"401", "403", "404", "409", "429", "503"},
     "deliveries_list": {"400", "401", "403", "404", "429"},
     "deliveries_retrieve": {"401", "403", "404", "429"},
 }
@@ -198,6 +200,7 @@ REFUSED_TO_KEYS = {
     "destinations_partial_update",
     "destinations_destroy",
     "destinations_restore",
+    "destinations_ping",
     "deliveries_list",
     "deliveries_retrieve",
     "ownership_create",
@@ -347,6 +350,10 @@ def test_every_operation_has_a_summary_description_tags_and_an_example(schema):
         ), f"{where}: no example"
 
 
+# Their 202 has no body: the work runs in the worker.
+QUEUED_WITHOUT_BODY = {"destinations_ping"}
+
+
 def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
     for method, path, operation in operations(schema):
         where = f"{method.upper()} {path}"
@@ -355,7 +362,7 @@ def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
         assert len(success) == 1, where
         (ok,) = success
         content = operation["responses"][ok].get("content")
-        if ok == "204":
+        if ok == "204" or operation["operationId"] in QUEUED_WITHOUT_BODY:
             assert content is None, where
         else:
             assert content["application/json"]["schema"], where
@@ -363,7 +370,7 @@ def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
 
 
 # Their 409 says which rule with a `code`, as a 403 does.
-CODED_CONFLICTS = {"me_mfa_destroy"}
+CODED_CONFLICTS = {"me_mfa_destroy", "destinations_ping"}
 # Their 401 says what to do next with a `code`; /login's only for a second factor.
 CODED_401 = {"login_mfa"}
 

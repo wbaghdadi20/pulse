@@ -51,3 +51,12 @@ class DeliveryNotFound(NotFoundError):
     def __init__(self, pk: int) -> None:
         super().__init__(f"Delivery {pk} not found.")
         self.pk = pk
+
+
+class DestinationInactive(ConflictError):
+    def __init__(self, pk: int) -> None:
+        super().__init__(
+            f"Destination {pk} is inactive. Switch it on to test it.",
+            code="destination_inactive",
+        )
+        self.pk = pk

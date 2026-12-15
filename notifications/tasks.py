@@ -1,7 +1,8 @@
-"""Sending deliveries, on the `deliveries` queue (CELERY_TASK_ROUTES), consumed only
-by the `deliveries` container."""
+"""Sending deliveries and pings, on the `deliveries` queue (CELERY_TASK_ROUTES),
+consumed only by the `deliveries` container."""
 
 import logging
+import uuid
 from typing import Any
 
 from celery import Task, shared_task
@@ -9,7 +10,7 @@ from celery import Task, shared_task
 from orgs import lookup
 from orgs.tenancy import current_schema, in_each_organization
 
-from . import deliveries, sweep
+from . import deliveries, ping, sweep
 
 log = logging.getLogger(__name__)
 
@@ -48,3 +49,18 @@ def send_delivery(self: Task[Any, Any], delivery_id: int) -> None:
 def sweep_deliveries() -> int:
     """Queue again, in every organization, the deliveries whose message was lost."""
     return sum(in_each_organization("sweep_deliveries", sweep.sweep))
+
+
+@shared_task(time_limit=deliveries.TIME_LIMIT_S)
+def ping_destination(destination_id: int, ping_id: str) -> None:
+    """One test of a destination. Its message carries the hard limit of the
+    destination's type. No retry: a lost ping is asked for again."""
+    org = lookup.serving(current_schema())
+    if org is None:
+        log.info(
+            "destination_ping_not_sent_organization_inactive: %s",
+            destination_id,
+            extra={"destination_id": destination_id, "ping_id": ping_id},
+        )
+        return
+    ping.run_ping(org, destination_id, uuid.UUID(ping_id))

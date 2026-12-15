@@ -34,9 +34,11 @@ from accounts import services as accounts
 from accounts.models import Session, User
 from apikeys.models import ApiKey
 from monitors.models import Incident, Monitor
+from notifications import ping
 from notifications import services as notifications
 from notifications.models import Delivery, Destination
 from orgs import invites, middleware
+from orgs.limits import Limits
 from orgs.models import Invite, Membership, Organization
 from orgs.policy import SecondFactor, role_needs_second_factor
 from orgs.services import create_organization
@@ -215,6 +217,8 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("destination-detail", "delete"): Case(204),
     ("destination-restore", "post"): Case(200),
     ("destination-restore", "options"): Case(200),
+    ("destination-ping", "post"): Case(202),
+    ("destination-ping", "options"): Case(200),
     ("delivery-list", "get"): Case(200),
     ("delivery-list", "head"): Case(200),
     ("delivery-list", "options"): Case(200),
@@ -350,6 +354,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "api-key-detail pk": lambda rows: rows.key.pk,
     "destination-detail pk": lambda rows: rows.destination.pk,
     "destination-restore pk": lambda rows: rows.deleted_destination.pk,
+    "destination-ping pk": lambda rows: rows.destination.pk,
     "delivery-detail pk": lambda rows: rows.delivery.pk,
     "session_id": lambda rows: rows.member_session,
     "slug": lambda rows: "acme",
@@ -403,7 +408,10 @@ def callers(acme, globex) -> list[Caller]:
 
 
 @pytest.fixture
-def rows(callers, acme, globex, fake_check) -> Rows:
+def rows(callers, acme, globex, fake_check, monkeypatch) -> Rows:
+    # Every caller tests the same destination within the minute.
+    many = Limits(destination_pings_per_minute=1000, destination_pings_per_hour=1000)
+    monkeypatch.setattr(ping, "limits_of", lambda org: many)
     member = Membership.objects.get(organization=acme, user__email="member@example.com")
     teammate = membership_of(
         User.objects.create_user("acme-teammate@example.com"),

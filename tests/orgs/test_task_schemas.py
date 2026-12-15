@@ -273,6 +273,7 @@ def test_every_task_is_checked():
         "monitors.tasks.roll_up_checks",
         "monitors.tasks.run_check",
         "monitors.tasks.send_alert",
+        "notifications.tasks.ping_destination",
         "notifications.tasks.send_delivery",
         "notifications.tasks.sweep_deliveries",
         "orgs.tasks.purge_deleted",

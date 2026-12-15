@@ -15,7 +15,7 @@ from orgs.permissions import current_actor
 from orgs.policy import Action
 from orgs.views import ActionsByMethod
 
-from . import log, openapi, services
+from . import log, openapi, ping, services
 from .serializers import (
     ConfirmSerializer,
     DeletedDestinationSerializer,
@@ -138,6 +138,18 @@ def _confirmed(request: Request) -> bool:
     query.is_valid(raise_exception=True)
     confirm: bool = query.validated_data["confirm"]
     return confirm
+
+
+class DestinationPingView(ActionsByMethod):
+    """/t/<slug>/destinations/<pk>/ping/ : send it a test now, in the worker."""
+
+    actions = {"POST": MANAGE}
+
+    @openapi.destinations_ping
+    def post(self, request: Request, pk: int) -> Response:
+        destination = services.destination_by_id(pk)
+        ping.request_ping(current_actor(request), destination)
+        return Response(status=status.HTTP_202_ACCEPTED, headers=NO_STORE)
 
 
 class DestinationRestoreView(ActionsByMethod):
