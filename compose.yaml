@@ -67,9 +67,9 @@ services:
     build: .
     command: celery -A config --quiet worker -Q deliveries --concurrency 4
     env_file: .env
-    # Longer than an attempt's 65 s hard limit at most (2 x PULSE_DELIVERY_TIMEOUT_S
-    # + 5 s, the timeout at its 30 s bound): on stop, attempts finish and are recorded.
-    stop_grace_period: 80s
+    # Longer than an attempt's hard limit at most, a mail's 135 s (13 SMTP reads of
+    # 10 s, and 5 s): on stop, attempts finish and are recorded.
+    stop_grace_period: 145s
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "celery -A config --quiet inspect ping --destination celery@$$HOSTNAME --timeout 10 > /dev/null"]

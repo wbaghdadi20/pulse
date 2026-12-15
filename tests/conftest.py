@@ -475,14 +475,26 @@ def published(monkeypatch: pytest.MonkeyPatch) -> list[Published]:
     return sent
 
 
-def as_the_worker(task: celery.Task[Any, Any], schema: str, *args: Any) -> Any:
+def as_the_worker(
+    task: celery.Task[Any, Any],
+    schema: str,
+    *args: Any,
+    time_limit: int | None = None,
+) -> Any:
     """Run one message for `schema` the way the worker does, not in place: with
-    Redis, the message's headers arrive merged into the task's request."""
+    Redis, the message's headers arrive merged into the task's request. `time_limit`
+    is the hard limit the message carries, as `apply_async(time_limit=...)` sets."""
     from celery.app.trace import build_tracer
 
     run = build_tracer(task.name, task, eager=False, app=task.app)
     task_id = str(uuid.uuid4())
-    request = {"id": task_id, "_schema_name": schema, "delivery_info": {}}
+    request: dict[str, Any] = {
+        "id": task_id,
+        "_schema_name": schema,
+        "delivery_info": {},
+    }
+    if time_limit is not None:
+        request["timelimit"] = (time_limit, None)
     return run(task_id, list(args), {}, request)
 
 

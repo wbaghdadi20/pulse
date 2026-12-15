@@ -12,6 +12,7 @@ import yaml
 
 from core.system_checks import MAX_DELIVERY_TIMEOUT_S
 from monitors.tasks import CHECK_TIME_LIMIT_S, TICK_TIME_LIMIT_S
+from notifications.deliveries import attempt_time_limit_s
 from tests.test_supply_chain import ComposeLoader
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,8 +35,13 @@ def test_the_worker_gets_longer_to_stop_than_a_check_may_run():
 
 
 def test_deliveries_get_longer_to_stop_than_an_attempt_may_run_at_most():
-    """The hard limit is 2 x PULSE_DELIVERY_TIMEOUT_S + 5 s, the timeout at most 30."""
-    assert stop_grace_seconds("deliveries") > 2 * MAX_DELIVERY_TIMEOUT_S + 5
+    """The longest is a mail's, at the largest PULSE_DELIVERY_TIMEOUT_S."""
+    longest = max(
+        attempt_time_limit_s(kind, MAX_DELIVERY_TIMEOUT_S)
+        for kind in ("webhook", "slack", "email")
+    )
+
+    assert stop_grace_seconds("deliveries") > longest
 
 
 def test_deliveries_take_their_queue_only_and_the_worker_takes_the_default():

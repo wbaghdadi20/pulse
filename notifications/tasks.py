@@ -2,8 +2,9 @@
 by the `deliveries` container."""
 
 import logging
+from typing import Any
 
-from celery import shared_task
+from celery import Task, shared_task
 
 from orgs import lookup
 from orgs.tenancy import current_schema
@@ -13,8 +14,8 @@ from . import deliveries
 log = logging.getLogger(__name__)
 
 
-@shared_task(time_limit=deliveries.TIME_LIMIT_S)
-def send_delivery(delivery_id: int) -> None:
+@shared_task(bind=True, time_limit=deliveries.TIME_LIMIT_S)
+def send_delivery(self: Task[Any, Any], delivery_id: int) -> None:
     """One attempt of one delivery, if it can be claimed. No Celery retry: the row is
     the state, and a retry is a new message with its countdown. A repeated message
     finds the delivery in flight, ended or not due, and does nothing."""
@@ -26,7 +27,10 @@ def send_delivery(delivery_id: int) -> None:
             extra={"delivery": delivery_id},
         )
         return
-    claimed = deliveries.claim(org, delivery_id)
+    # The message's own limit (apply_async), else the task's: the one the worker kills at.
+    hard, _soft = self.request.timelimit or (None, None)
+    limit = hard or self.time_limit
+    claimed = deliveries.claim(org, delivery_id, time_limit_s=limit)
     if isinstance(claimed, deliveries.Refused):
         if claimed in deliveries.AGAIN:
             deliveries.again_soon(delivery_id)

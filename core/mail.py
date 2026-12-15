@@ -545,10 +545,16 @@ def unavailable(exc: Exception, to: str, level: int, why: str = "") -> Failure:
     )
 
 
+# Anything shaped like an address, in any script: a relay may echo the recipient in
+# its ASCII (punycode) form, or name another address it forwards to.
+ADDRESS = re.compile(r"[^\s<>()\[\],;:\"']+@[^\s<>()\[\],;:\"']+")
+
+
 def shown(text: str, to: str) -> str:
     """The relay's words, fit for a log line: one line, at most REPLY_CHARS_SHOWN
-    characters, without the recipient's address or Pulse's login. The login only
-    where it stands alone: a short one would cut words apart."""
+    characters, without any address or Pulse's login. The login only where it stands
+    alone: a short one would cut words apart."""
+    text = ADDRESS.sub("[...]", text)
     for secret in (to, settings.PULSE_EMAIL_PASSWORD):
         if secret:
             text = re.sub(re.escape(secret), "[...]", text, flags=re.IGNORECASE)

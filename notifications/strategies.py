@@ -22,6 +22,8 @@ from django.core.validators import validate_email
 
 from core import mail, outbound, ssrf
 from core.errors import InvalidInputError
+from core.models import MailKind
+from orgs.models import Organization
 
 from . import secrets
 from .messages import Message
@@ -36,6 +38,11 @@ INVALID_ADDRESS = "Enter a valid email address."
 SIGNATURE_HEADER = "X-Pulse-Signature"
 # The webhook answers that retrying cannot change; every other one is retried.
 WEBHOOK_REFUSALS = frozenset({400, 405, 410, 413, 415, 422})
+# Slack's, for a webhook removed, revoked, archived or sent a bad payload.
+SLACK_REFUSALS = frozenset({400, 403, 404, 410})
+# Slack names its refusal in a short body, read up to this many bytes.
+SLACK_WORD = re.compile(r"[a-z_]{1,64}")
+SLACK_WORD_BYTES = 64
 
 
 @dataclass(frozen=True)
@@ -45,12 +52,15 @@ class DeliveryRef:
     public_id: uuid.UUID  # the delivery_id: `webhook-id`, a mail's Message-ID
     # The delivery of the same ordering key to this destination that came first.
     thread_of: uuid.UUID | None
+    # Whose it is: mail is counted against its limits.
+    organization: Organization
 
 
 @dataclass(frozen=True)
 class Outcome:
-    """One attempt's result. `error` is a code or a status, never a receiver's
-    words, a URL, an address or a secret."""
+    """One attempt's result. `error` is a code or a status, never a URL, an address
+    or a secret; a receiver's words only for `email_rejected`: the relay's reply,
+    every address in it replaced (core.mail.shown)."""
 
     result: AttemptOutcome  # sent, rejected, error or blocked
     final: bool = False
@@ -274,7 +284,50 @@ class Slack:
         *,
         timeout: float,
     ) -> Outcome:
-        raise NotImplementedError("Slack deliveries come with their own change")
+        assert credentials is not None
+        body = json.dumps({"text": slack_escaped(message.line)}).encode()
+        headers = {"Content-Type": "application/json"}
+        return post(credentials["url"], headers, body, timeout, slack_answer)
+
+
+# Slack makes a link of a bare URL or domain by itself, and reads the full-width and
+# ideographic full stops as dots. Look-alikes no link has: a one-dot leader for each
+# of them inside a word, a ratio sign for the colon of `://`.
+INNER_DOT = re.compile(r"(?<=\S)[.\uff0e\u3002\uff61](?=\S)")
+
+
+def slack_escaped(line: str) -> str:
+    """Slack's three control characters, so no text mentions anyone or hides a link;
+    and no URL or domain Slack would link."""
+    line = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return INNER_DOT.sub("\u2024", line.replace("://", "\u2236//"))
+
+
+def slack_answer(response: httpx.Response) -> Outcome:
+    code = response.status_code
+    if 200 <= code < 300:
+        return Outcome(AttemptOutcome.SENT, status_code=code)
+    if 300 <= code < 400:
+        return refused(code, Reason.REDIRECT_REFUSED)
+    if code in SLACK_REFUSALS:
+        return refused(code, Reason.SLACK_REJECTED, slack_word(response))
+    return Outcome(
+        AttemptOutcome.REJECTED,
+        status_code=code,
+        error=str(code),
+        retry_after=retry_after(response.headers.get("Retry-After")),
+    )
+
+
+def slack_word(response: httpx.Response) -> str:
+    """Slack's word for a refusal (`no_service`), or "" for any other body."""
+    read = b""
+    for chunk in response.iter_bytes():
+        read += chunk
+        if len(read) > SLACK_WORD_BYTES:
+            return ""
+    word = read.decode("ascii", errors="replace").strip()
+    return word if SLACK_WORD.fullmatch(word) else ""
 
 
 class Email:
@@ -318,7 +371,46 @@ class Email:
         *,
         timeout: float,
     ) -> Outcome:
-        raise NotImplementedError("email deliveries come with their own change")
+        headers = {"Auto-Submitted": "auto-generated"}
+        if delivery.thread_of is not None:
+            first = mail.message_id_of(delivery.thread_of)
+            headers |= {"In-Reply-To": first, "References": first}
+        try:
+            sent = mail.send(
+                destination.config["to"],
+                message.subject,
+                message.text,
+                kind=MailKind.ALERT,
+                organization=delivery.organization,
+                headers=headers,
+                message_id=delivery.public_id,
+                timeout=email_read_timeout_s(timeout),
+            )
+        except mail.MailRefused as exc:
+            if not 200 <= exc.code <= 599:  # smtplib's -1: a reply with no code
+                return unanswered("unreadable_reply")
+            if exc.permanent:
+                return refused(
+                    exc.code, Reason.EMAIL_REJECTED, f"{exc.code} {exc.text}"[:255]
+                )
+            return Outcome(
+                AttemptOutcome.REJECTED, status_code=exc.code, error=str(exc.code)
+            )
+        except mail.MailRateLimited as exc:
+            return Outcome(
+                AttemptOutcome.ERROR, error="rate_limited", retry_after=exc.retry_after
+            )
+        except mail.MailUnavailable:
+            return unanswered("relay_unavailable")
+        except mail.MailOff:
+            return unanswered("mail_off")
+        return Outcome(AttemptOutcome.SENT, status_code=sent.reply_code)
+
+
+def email_read_timeout_s(timeout: float) -> float:
+    """Each SMTP read waits up to the delivery timeout, and never longer than any
+    other mail's (core.mail.MAIL_TIMEOUT_S)."""
+    return min(timeout, mail.MAIL_TIMEOUT_S)
 
 
 STRATEGIES: dict[str, Strategy] = {
