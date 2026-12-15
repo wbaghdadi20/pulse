@@ -74,6 +74,11 @@ def opened(incident: Incident) -> Alert:
 # --- producing --------------------------------------------------------------------
 
 
+def test_a_monitors_group_key_is_the_one_the_purge_reads():
+    """Stored on every alert's notification: changing it orphans the stored ones."""
+    assert alerting.group_key_for_monitor(42) == "monitor:42"
+
+
 def test_opening_an_incident_gives_one_pending_delivery_per_usable_destination(
     monitor, general, clock, published, django_capture_on_commit_callbacks
 ):
@@ -100,7 +105,7 @@ def test_opening_an_incident_gives_one_pending_delivery_per_usable_destination(
         "incident.opened",
         f"alert:{alert.pk}",
         f"incident:{incident.pk}",
-        f"monitor:{monitor.pk}",
+        alerting.group_key_for_monitor(monitor.pk),
         False,
     )
     assert queued(published) == [delivery.pk]
