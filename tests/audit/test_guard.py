@@ -163,6 +163,7 @@ EXEMPT: dict[str, str] = {
     "accounts.services.log_out": ACCOUNT,
     "accounts.services.log_out_everywhere": ACCOUNT,
     "accounts.services.login": ACCOUNT,
+    "accounts.services.login_with_code": ACCOUNT,
     "accounts.services.open_sessions": READS,
     "accounts.services.password_is_recent": CHECKS,
     "accounts.services.reauth": ACCOUNT,

@@ -399,6 +399,8 @@ paths:
         Opens a session of 30 days and answers its first tokens. Send the access token on every other call as `Authorization: Bearer <access_token>`; on `/docs`, paste it into Authorize. It is valid for `expires_in` seconds, 15 minutes unless the server is set otherwise. Before it expires, send the refresh token to `POST /token/refresh` for new ones. The session ends 30 days after this login however often it is refreshed: then log in again.
 
         While someone sends wrong passwords for your email, every login for it answers 429 until the minute ends, the right password included. If that keeps you out, the server's operator can give you a `recovery_proof`, after checking it is you: send it with your email and password. The password is still checked, and so is the limit per address.
+
+        **An account with a second factor** gets no tokens here: the right password answers 401 `mfa_code_required` with a `challenge`. Send it with the code your authenticator app shows to `POST /login/mfa` within 5 minutes. A wrong password answers as for any account.
       summary: 'Log in: tokens for an email and password'
       tags:
       - accounts
@@ -456,14 +458,22 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/LoginRefused'
               examples:
                 Refused:
                   value:
                     detail: Invalid email or password.
                   summary: refused
+                CodeRequired:
+                  value:
+                    detail: Enter the code from your authenticator app.
+                    code: mfa_code_required
+                    challenge: cH4lL3nGe-made-by-the-server
+                  summary: code required
           description: 'An unknown email and a wrong password: the same answer. A
-            wrong password with a recovery proof uses one of its 3 attempts.'
+            wrong password with a recovery proof uses one of its 3 attempts. The right
+            password of an account with a second factor: `mfa_code_required` and the
+            challenge for `POST /login/mfa`; the answer is not cached.'
         '429':
           headers:
             Retry-After:
@@ -484,6 +494,142 @@ paths:
             for this email this minute, from any address: then even the right one
             waits, unless it comes with a live `recovery_proof`. `Retry-After` says
             in how many seconds to try again, at the latest the next minute.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Logins with a second factor cannot be completed right
+                      now; try again shortly.
+                  summary: unavailable
+          description: The right password of an account with a second factor, while
+            the challenge cannot be stored. Try again after `Retry-After` seconds.
+  /login/mfa:
+    post:
+      operationId: login_mfa
+      description: |-
+        For an account with a second factor, after `POST /login` answered 401 `mfa_code_required`: the `challenge` it answered, and the 6 digits your authenticator app shows, or one of your recovery codes. Answers the tokens `POST /login` answers for other accounts; this session counts as proven, and the access token as a recent code (as after `POST /reauth`).
+
+        A challenge works once and for 5 minutes. A wrong code leaves it usable; `mfa_challenge_expired` means log in again. Wrong codes are counted for the account for the hour, on every route that checks one: over the limit, even the right code waits for the next hour.
+      summary: 'Log in, second step: tokens for a challenge and a code'
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginCodeRequest'
+            examples:
+              Acme:
+                value:
+                  challenge: cH4lL3nGe-made-by-the-server
+                  code: '492039'
+              ARecoveryCode:
+                value:
+                  challenge: cH4lL3nGe-made-by-the-server
+                  code: k7m2p-9xq4r
+                summary: A recovery code
+        required: true
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the tokens.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Token'
+              examples:
+                Acme:
+                  value:
+                    access_token: eyJ...
+                    token_type: Bearer
+                    expires_in: 900
+                    refresh_token: r3fr...
+                    refresh_expires_in: 2592000
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                NotACode:
+                  value:
+                    code:
+                    - Enter the 6 digits your app shows, or a recovery code.
+                  summary: not a code
+          description: A field is missing, or `code` is neither 6 digits nor a recovery
+            code.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                WrongCode:
+                  value:
+                    detail: Wrong code.
+                    code: invalid_mfa_code
+                  summary: wrong code
+                Expired:
+                  value:
+                    detail: 'This login has expired: log in again.'
+                    code: mfa_challenge_expired
+                  summary: expired
+          description: 'A wrong code, or a challenge that no longer works: used, older
+            than 5 minutes, or made before the password or the second factor changed.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: 'Over the limit of this address on the routes that check a
+            code, or too many wrong codes for this account this hour, on any route:
+            then even the right code waits until the hour ends. `Retry-After` says
+            in how many seconds to try again.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+                Unreadable:
+                  value:
+                    detail: The second factor cannot be checked right now.
+                  summary: unreadable
+          description: Codes cannot be counted, the challenge cannot be read, or the
+            second factor cannot be read, right now. Try again after `Retry-After`
+            seconds.
   /token/refresh:
     post:
       operationId: token_refresh
@@ -11203,6 +11349,48 @@ components:
       required:
       - detail
       - limit
+    LoginChallenge:
+      type: object
+      description: 'The right password of an account with a second factor: its code
+        is next.'
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+          description: '`mfa_code_required`.'
+        challenge:
+          type: string
+          description: Send it to `POST /login/mfa` with a code, within 5 minutes.
+      required:
+      - challenge
+      - code
+      - detail
+    LoginCodeRequest:
+      type: object
+      description: 'The second step of a login: the challenge /login answered, and
+        a code.'
+      properties:
+        challenge:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: What `POST /login` answered with `mfa_code_required`.
+          maxLength: 128
+        code:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: The 6 digits your authenticator app shows, or one of your recovery
+            codes, which then stops working.
+          maxLength: 32
+      required:
+      - challenge
+      - code
+    LoginRefused:
+      anyOf:
+      - $ref: '#/components/schemas/Error'
+      - $ref: '#/components/schemas/LoginChallenge'
     LoginRequest:
       type: object
       description: |-

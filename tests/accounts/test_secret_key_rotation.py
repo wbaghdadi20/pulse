@@ -74,6 +74,8 @@ def test_the_secret_key_has_only_the_use_security_md_describes():
         "accounts/services.py: digest = salted_hmac(",
         "accounts/password_reset.py: from django.utils.crypto import salted_hmac",
         "accounts/password_reset.py: digest = salted_hmac(",
+        "accounts/challenge.py: from django.utils.crypto import salted_hmac",
+        "accounts/challenge.py: return salted_hmac(",
         'config/settings.py: SECRET_KEY = env_str("DJANGO_SECRET_KEY")',
     }
     apps = {

@@ -125,3 +125,30 @@ class WrongConfirmationCode(InvalidInputError):
 class CodeRequired(InvalidInputError):
     def __init__(self) -> None:
         super().__init__("Required for an account with a second factor.", "code")
+
+
+class MfaCodeRequired(AuthenticationError):
+    """The password was right; the account's second factor is next, at /login/mfa
+    with this challenge."""
+
+    def __init__(self, challenge: str) -> None:
+        super().__init__(
+            "Enter the code from your authenticator app.",
+            "mfa_code_required",
+            {"challenge": challenge},
+        )
+
+
+class ChallengeExpired(AuthenticationError):
+    """Unknown, used, older than 5 minutes, or made before a password change: one
+    answer. Log in again."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This login has expired: log in again.", "mfa_challenge_expired"
+        )
+
+
+class InvalidLoginCode(AuthenticationError):
+    def __init__(self) -> None:
+        super().__init__("Wrong code.", "invalid_mfa_code")

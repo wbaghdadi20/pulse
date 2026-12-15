@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    LoginCodeView,
     LoginView,
     LogoutAllView,
     LogoutView,
@@ -20,6 +21,7 @@ from .views import (
 urlpatterns = [
     path("signup", SignupView.as_view(), name="signup"),
     path("login", LoginView.as_view(), name="login"),
+    path("login/mfa", LoginCodeView.as_view(), name="login-mfa"),
     path("token/refresh", RefreshView.as_view(), name="token-refresh"),
     path("reauth", ReauthView.as_view(), name="reauth"),
     path("password-reset", PasswordResetView.as_view(), name="password-reset"),

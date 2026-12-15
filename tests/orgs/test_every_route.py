@@ -228,6 +228,10 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
         200, {"email": "{caller}@example.com", "password": PASSWORD}, public=True
     ),
     ("login", "options"): Case(200, public=True),
+    ("login-mfa", "post"): Case(
+        400, {"challenge": "not-a-challenge", "code": "not a code"}, public=True
+    ),
+    ("login-mfa", "options"): Case(200, public=True),
     ("token-refresh", "post"): Case(200, {"refresh_token": "{refresh}"}, public=True),
     ("token-refresh", "options"): Case(200, public=True),
     ("reauth", "post"): Case(200, {"password": PASSWORD}, public=True),

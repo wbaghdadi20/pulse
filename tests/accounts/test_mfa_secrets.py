@@ -1,5 +1,6 @@
-"""A second factor's secrets: sealed at rest, moved by reencrypt_secrets, and never
-in a log line, an account event or an error body (docs/adr/0056)."""
+"""A second factor's secrets and a login's challenge: sealed at rest, moved by
+reencrypt_secrets, and never in a log line, an account event or an error body
+(docs/adr/0056)."""
 
 import logging
 from io import StringIO
@@ -49,11 +50,21 @@ def test_no_secret_uri_or_code_reaches_a_log_an_event_or_an_error(carol, caplog)
     reused = proven.post(
         "/reauth", {"password": PASSWORD, "code": codes[0]}, format="json"
     )
+    anyone = TenantClient(REMOTE_ADDR="203.0.113.8")
+    login = {"email": carol.email, "password": PASSWORD}
+    challenge = anyone.post("/login", login, format="json").json()["challenge"]
+    second = {"challenge": challenge, "code": "000000"}
+    wrong_at_login = anyone.post("/login/mfa", second, format="json")
+    second["code"] = replaced[0]
+    logged_in = anyone.post("/login/mfa", second, format="json")
+    assert logged_in.status_code == 200
+    expired = anyone.post("/login/mfa", second, format="json")
 
-    known = [started["secret"], started["otpauth_uri"], *codes, *replaced]
+    known = [started["secret"], started["otpauth_uri"], *codes, *replaced, challenge]
     known += [code.replace("-", "") for code in [*codes, *replaced]]
     events = repr(list(AccountEvent.objects.filter(user=carol).values()))
     bodies = [wrong.content, refused.content, reused.content]
+    bodies += [wrong_at_login.content, expired.content]
     for value in known:
         assert value not in caplog.text
         assert value not in events

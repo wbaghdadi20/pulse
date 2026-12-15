@@ -30,15 +30,18 @@ from orgs.operator_log import OperatorAction
 from orgs.policy import Actor, SecondFactor
 from orgs.tenancy import in_schema
 
-from . import mfa, recovery, tokens
+from . import challenge, mfa, recovery, tokens
 from .authentication import Access
 from .errors import (
+    ChallengeExpired,
     CodeRequired,
     EmailTaken,
     InvalidCredentials,
+    InvalidLoginCode,
     InvalidMfaCode,
     InvalidPassword,
     InvalidRefreshToken,
+    MfaCodeRequired,
     NoSuchSession,
     ReauthRequired,
     SessionEnded,
@@ -137,7 +140,8 @@ def login(
     """authenticate() hashes a password even when the email is unknown, so the two
     failures give the same answer in about the same time; a known email's also
     writes login_failed, about 2 ms more (SECURITY.md). A live recovery proof of the
-    email skips its wrong-password count; any other is an ordinary login."""
+    email skips its wrong-password count; any other is an ordinary login. An account
+    with a second factor gets a challenge instead of tokens: login_with_code."""
     email = User.objects.normalize_email(email)
     claim = (
         recovery.claim_attempt(recovery_proof, email, timezone.now())
@@ -155,6 +159,10 @@ def login(
         raise InvalidCredentials
     if attempt is not None:
         _not_a_failure(attempt)
+    if mfa.is_enrolled(user.pk):
+        raise MfaCodeRequired(
+            challenge.issue(user, claim.proof_id if claim is not None else None)
+        )
     if claim is not None:
         try:
             return start_session(user, label, address, proof=claim)
@@ -163,6 +171,71 @@ def login(
             # proof works once.
             _not_a_failure(_password_attempt(_email_key(email)))
     return start_session(user, label, address)
+
+
+def login_with_code(
+    token: str, code: str, label: str = "", address: str | None = None
+) -> Issued:
+    """The second step of a login: the challenge /login answered and a code
+    (normalized). A dead challenge (unknown, used, expired, made before a password
+    change or before the factor was reset) answers one way, uncounted; a wrong code
+    leaves it usable until it expires."""
+    now = timezone.now()
+    pending = challenge.pending(token)
+    if pending is None:
+        raise ChallengeExpired
+    attempt = mfa.count_attempt(pending.user_id)
+    used: mfa.Used | None = None
+    try:
+        with transaction.atomic():
+            _lock_person(pending.user_id)
+            user = User.objects.filter(pk=pending.user_id).first()
+            if (
+                user is None
+                or challenge.password_mark(user) != pending.password_mark
+                or not mfa.is_enrolled(user.pk)
+            ):
+                raise ChallengeExpired
+            used = mfa.spend(user.pk, code)
+            if used is not None:
+                if not challenge.spend(token):
+                    raise ChallengeExpired
+                issued = _proven_session(user, label, address, now, pending.proof_id)
+                if used is mfa.Used.RECOVERY_CODE:
+                    record_event(
+                        user.pk,
+                        AccountEvent.Action.MFA_RECOVERY_CODE_USED,
+                        address,
+                        now,
+                    )
+    except ChallengeExpired:
+        mfa.not_a_failure(attempt)
+        raise
+    if used is None:
+        record_event(user.pk, AccountEvent.Action.MFA_CODE_FAILED, address, now)
+        raise InvalidLoginCode
+    mfa.not_a_failure(attempt)
+    return issued
+
+
+def _proven_session(
+    user: User, label: str, address: str | None, now: datetime, proof_id: int | None
+) -> Issued:
+    """Inside the caller's transaction: a failed start rolls back to here only."""
+    if proof_id is not None:
+        try:
+            return start_session(
+                user,
+                label,
+                address,
+                now,
+                proof=recovery.Claim(proof_id, user.pk),
+                proven=True,
+            )
+        except recovery.ProofGone:
+            # As at /login: from here an ordinary login, so the proof works once.
+            _not_a_failure(_password_attempt(_email_key(user.email)))
+    return start_session(user, label, address, now, proven=True)
 
 
 @dataclass(frozen=True)
