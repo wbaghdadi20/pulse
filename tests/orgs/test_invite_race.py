@@ -13,6 +13,7 @@ from accounts.models import User
 from orgs import invites, members
 from orgs.errors import AlreadyAMember, InvalidInvite, RoleNotAllowed
 from orgs.models import Invite, Membership, Organization
+from orgs.policy import SecondFactor
 from tests.conftest import handed
 
 EMAILS = [
@@ -49,7 +50,11 @@ def invited(org: Organization, invites_made: int) -> tuple[User, list[str]]:
     tokens = [
         handed(
             invites.create_invite(
-                owner, EMAILS[1], Membership.Role.MEMBER, recent_password=True
+                owner,
+                EMAILS[1],
+                Membership.Role.MEMBER,
+                recent_password=True,
+                factor=SecondFactor.PROVEN,
             )
         )
         for _ in range(invites_made)
@@ -160,10 +165,14 @@ def test_an_invite_made_while_its_maker_is_demoted_waits_and_is_refused(at_once)
     owner, admin = owner_and_admin(at_once)
 
     with transaction.atomic():
-        members.change_role(owner, admin.pk, MEMBER)
+        members.change_role(owner, admin.pk, MEMBER, factor=SecondFactor.PROVEN)
         thread, outcome = in_a_thread(
             lambda: invites.create_invite(
-                admin, EMAILS[1], MEMBER, recent_password=True
+                admin,
+                EMAILS[1],
+                MEMBER,
+                recent_password=True,
+                factor=SecondFactor.PROVEN,
             )
         )
         assert waits_for_a_lock(thread), "the invite did not wait for the demotion"
@@ -177,9 +186,13 @@ def test_a_demotion_while_its_admin_makes_an_invite_waits_and_revokes_it(at_once
     owner, admin = owner_and_admin(at_once)
 
     with transaction.atomic():
-        new = invites.create_invite(admin, EMAILS[1], MEMBER, recent_password=True)
+        new = invites.create_invite(
+            admin, EMAILS[1], MEMBER, recent_password=True, factor=SecondFactor.PROVEN
+        )
         thread, outcome = in_a_thread(
-            lambda: members.change_role(owner, admin.pk, MEMBER)
+            lambda: members.change_role(
+                owner, admin.pk, MEMBER, factor=SecondFactor.PROVEN
+            )
         )
         assert waits_for_a_lock(thread), "the demotion did not wait for the invite"
     thread.join(10)

@@ -148,7 +148,8 @@ def again(actor: policy.Actor) -> tuple[policy.Actor, int | None]:
     if actor.membership_id is None:
         return actor, None
     fresh = read_again_by_id(actor.membership_id)
-    return policy.Actor.of(fresh), fresh.user_id
+    assert actor.factor is not None
+    return policy.Actor.of(fresh, actor.factor), fresh.user_id
 
 
 def key_ids_of(actor: policy.Actor) -> dict[str, int]:
@@ -156,11 +157,23 @@ def key_ids_of(actor: policy.Actor) -> dict[str, int]:
     return {} if actor.key_id is None else {"api_key_id": actor.key_id}
 
 
-def require_again(caller: Membership, action: policy.Action) -> Membership:
+def require_again(
+    caller: Membership, action: policy.Action, factor: policy.SecondFactor
+) -> Membership:
     """`action` checked on the caller read again: a role changed since the
-    request's own check is caught."""
+    request's own check is caught. `factor`: where the caller's session stands."""
     fresh = read_again(caller)
-    policy.require(policy.Actor.of(fresh), action)
+    policy.require(policy.Actor.of(fresh, factor), action)
+    return fresh
+
+
+def role_again(
+    caller: Membership, action: policy.Action, factor: policy.SecondFactor
+) -> Membership:
+    """`require_again` without the factor: the caller's service narrows the action
+    next and requires the narrower one in full (`policy.require_role`)."""
+    fresh = read_again(caller)
+    policy.require_role(policy.Actor.of(fresh, factor), action)
     return fresh
 
 
@@ -213,6 +226,8 @@ def change_role(
     pk: int,
     role: Membership.Role,
     now: datetime | None = None,
+    *,
+    factor: policy.SecondFactor,
 ) -> Membership:
     """Make a member an admin, or an admin a member; the same role again changes
     nothing. A demoted admin's pending invites are revoked with it: they were made
@@ -222,7 +237,7 @@ def change_role(
     now = now or timezone.now()
     with transaction.atomic():
         org = lock_organization(caller.organization_id)
-        actor = require_again(caller, policy.Action.SET_ADMIN)
+        actor = require_again(caller, policy.Action.SET_ADMIN, factor)
         target = members_of(org).filter(pk=pk).first()
         if target is None:
             raise MemberNotFound(pk)
@@ -245,7 +260,7 @@ def change_role(
         promoted = role == Membership.Role.ADMIN
         with in_schema(org.schema_name):
             audit.record(
-                policy.Actor.of(actor),
+                policy.Actor.of(actor, factor),
                 Audited.MEMBER_PROMOTED if promoted else Audited.MEMBER_DEMOTED,
                 Target.member(target),
                 before,
@@ -264,7 +279,11 @@ def change_role(
 
 
 def transfer_ownership(
-    caller: Membership, membership_id: int, now: datetime | None = None
+    caller: Membership,
+    membership_id: int,
+    now: datetime | None = None,
+    *,
+    factor: policy.SecondFactor,
 ) -> Membership:
     """The organization handed to another active admin, who answers as its owner;
     the owner becomes an admin. Their pending admin invites are revoked with it:
@@ -273,7 +292,7 @@ def transfer_ownership(
     now = now or timezone.now()
     with transaction.atomic():
         org = lock_organization(caller.organization_id)
-        actor = require_again(caller, policy.Action.TRANSFER_OWNERSHIP)
+        actor = require_again(caller, policy.Action.TRANSFER_OWNERSHIP, factor)
         revoked = _revoke(
             Invite.objects.pending(now).filter(
                 organization=org,
@@ -311,7 +330,7 @@ def transfer_ownership(
         assert actor.user is not None and new_owner.user is not None
         with in_schema(org.schema_name):
             audit.record(
-                policy.Actor.of(actor),
+                policy.Actor.of(actor, factor),
                 Audited.OWNERSHIP_TRANSFERRED,
                 Target.organization(),
                 {"owner": actor.user.email},

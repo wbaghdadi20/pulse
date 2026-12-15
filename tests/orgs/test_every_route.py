@@ -37,6 +37,7 @@ from monitors.models import Incident, Monitor
 from notifications.models import Destination
 from orgs import invites, middleware
 from orgs.models import Invite, Membership, Organization
+from orgs.policy import SecondFactor, role_needs_second_factor
 from orgs.services import create_organization
 from orgs.tenancy import current_schema, request_schema
 from teams.models import Team, TeamRole
@@ -46,6 +47,7 @@ from tests.conftest import (
     create_destination,
     create_monitor,
     create_team,
+    enrol,
     handed,
     membership_of,
     postgres_schema,
@@ -96,12 +98,14 @@ class Case:
     "{admin}" the membership id of an admin of acme who is no caller.
     `docs`: the API's documentation, whose examples are in acme's names; it holds
     no data, so instead of no other organization's secrets every caller gets the
-    same bytes."""
+    same bytes. `unenrolled`: on a public route, what a caller without a second
+    factor gets when it differs (the member and other, owners, have one)."""
 
     member: int
     body: dict[str, Any] | None = None
     public: bool = False
     docs: bool = False
+    unenrolled: int | None = None
 
 
 TENANT_CASES: dict[tuple[str, str], Case] = {
@@ -227,8 +231,9 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("ready_pipeline", "options"): Case(200, public=True),
     ("signup", "post"): Case(201, SIGNUP, public=True),
     ("signup", "options"): Case(200, public=True),
+    # An account without a second factor: the others' answer is the code step's.
     ("login", "post"): Case(
-        200, {"email": "{caller}@example.com", "password": PASSWORD}, public=True
+        200, {"email": "nobody@example.com", "password": PASSWORD}, public=True
     ),
     ("login", "options"): Case(200, public=True),
     ("login-mfa", "post"): Case(
@@ -237,7 +242,7 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("login-mfa", "options"): Case(200, public=True),
     ("token-refresh", "post"): Case(200, {"refresh_token": "{refresh}"}, public=True),
     ("token-refresh", "options"): Case(200, public=True),
-    ("reauth", "post"): Case(200, {"password": PASSWORD}, public=True),
+    ("reauth", "post"): Case(400, {"password": PASSWORD}, public=True, unenrolled=200),
     ("reauth", "options"): Case(200, public=True),
     # Pulse sends no mail here, so these routes do not exist.
     ("password-reset", "post"): Case(
@@ -262,12 +267,12 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("my-activity", "head"): Case(200, public=True),
     ("my-activity", "options"): Case(200, public=True),
     # No caller has a second factor: removing one and new codes find none.
-    ("my-mfa", "delete"): Case(404, public=True),
+    ("my-mfa", "delete"): Case(409, public=True, unenrolled=404),
     ("my-mfa", "options"): Case(200, public=True),
-    ("my-mfa", "post"): Case(201, public=True),
+    ("my-mfa", "post"): Case(409, public=True, unenrolled=201),
     ("my-mfa-confirm", "post"): Case(400, {"code": "not a code"}, public=True),
     ("my-mfa-confirm", "options"): Case(200, public=True),
-    ("my-mfa-recovery-codes", "post"): Case(404, public=True),
+    ("my-mfa-recovery-codes", "post"): Case(200, public=True, unenrolled=404),
     ("my-mfa-recovery-codes", "options"): Case(200, public=True),
     ("my-organizations", "get"): Case(200, public=True),
     ("my-organizations", "head"): Case(200, public=True),
@@ -339,22 +344,29 @@ class Caller:
     client: APIClient
     refresh_token: str
     slugs: set[str]  # the organizations they are an active member of
+    enrolled: bool = False
 
 
 def caller(
     name: str, *orgs: Organization, role: Membership.Role = Membership.Role.OWNER
 ) -> Caller:
-    """A person logged in, with `role` in each of `orgs`. Each call is rolled back,
-    so their refresh token works in every one."""
+    """A person logged in, with `role` in each of `orgs`; an owner or admin with a
+    second factor, proven by the session. Each call is rolled back, so their refresh
+    token works in every one."""
     user = User.objects.create_user(f"{name}@example.com", password=PASSWORD)
     for org in orgs:
         membership_of(user, org, role=role)
-    issued = accounts.start_session(user)
+    enrolled = bool(orgs) and role_needs_second_factor(role)
+    if enrolled:
+        enrol(user)
+    issued = accounts.start_session(user, proven=enrolled)
     client = APIClient()
     client.credentials(
         HTTP_AUTHORIZATION=f"Bearer {issued.access_token}", HTTP_ORIGIN=ORIGIN
     )
-    return Caller(name, client, issued.refresh_token, {org.slug for org in orgs})
+    return Caller(
+        name, client, issued.refresh_token, {org.slug for org in orgs}, enrolled
+    )
 
 
 @pytest.fixture
@@ -387,7 +399,11 @@ def rows(callers, acme, globex, fake_check) -> Rows:
         deleted_at=timezone.now(), purge_after=timezone.now() + timedelta(days=7)
     )
     invite = invites.create_invite(
-        member, "acme-invitee@example.com", Membership.Role.MEMBER, recent_password=True
+        member,
+        "acme-invitee@example.com",
+        Membership.Role.MEMBER,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
     ).invite
     colleague = membership_of(
         User.objects.create_user("acme-colleague@example.com"),
@@ -418,6 +434,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
                 f"{caller.name}@example.com",
                 Membership.Role.MEMBER,
                 recent_password=True,
+                factor=SecondFactor.PROVEN,
             )
         )
         for caller in callers
@@ -613,6 +630,8 @@ def sends_cors(name: str, slug: str | None) -> bool:
 def expected_by(
     caller: Caller, case: Case, name: str, method: str, slug: str | None
 ) -> int:
+    if case.public and not caller.enrolled and case.unenrolled is not None:
+        return case.unenrolled
     if case.public or caller.name == "member":
         return case.member
     if caller.name == OTHER_KEY:

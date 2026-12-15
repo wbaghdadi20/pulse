@@ -139,6 +139,7 @@ EXEMPT: dict[str, str] = {
     "orgs.members.read_again_by_id": LOCKS,
     "orgs.members.require_active_member": READS,
     "orgs.members.require_again": LOCKS,
+    "orgs.members.role_again": LOCKS,
     "orgs.sealed.check": CHECKS,
     "notifications.services.destination_by_id": READS,
     "notifications.services.notify": MONITORING,

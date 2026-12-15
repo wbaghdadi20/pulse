@@ -41,6 +41,15 @@ info:
     `403`. The organization's API keys and its alert destinations are the owner's and
     admins' too, with the same `403` first: a member may not even list them.
 
+    An owner or admin changes nothing, and reads none of what only they read, from a
+    session that has not proven their second factor, in a team they lead too: `403`
+    `mfa_enrollment_required` while they have none (set one up with `POST /me/mfa`),
+    `mfa_required` until the session proves it (log in with the code, or
+    `POST /reauth` with the password and a code). It comes where the role's `403`
+    would, after it: someone the role refuses is told about the role. On an action
+    that also needs a recent password, it comes before `reauth_required`. Members and
+    team leads are never asked; an API key acts without a code.
+
     ## Logging in
 
     1. `POST /signup` with an invite's token creates your account in that
@@ -111,8 +120,8 @@ info:
       `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
     - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
       password with `POST /reauth`), `invalid_password`, `role_not_allowed` (your
-      roles do not allow this change), or `key_not_allowed` (no API key may do this;
-      a person may).
+      roles do not allow this change), `mfa_required` or `mfa_enrollment_required`
+      (above), or `key_not_allowed` (no API key may do this; a person may).
     - A `409` that says a limit of the organization is reached also has its `code`,
       `limit_reached`, the limit's name and its value: `{"detail": "This organization
       has reached its limit of 50 for max_api_keys.", "code": "limit_reached",
@@ -2295,8 +2304,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: your role here does not allow this. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -2474,6 +2495,16 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
@@ -2481,7 +2512,9 @@ paths:
             a code typed for that token in the same 5 minutes too: send it with the
             password to `POST /reauth`. A token from `POST /token/refresh` never does.
             Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -2615,8 +2648,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: your role here does not allow this. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -2771,6 +2816,16 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
@@ -2778,7 +2833,9 @@ paths:
             a code typed for that token in the same 5 minutes too: send it with the
             password to `POST /reauth`. A token from `POST /token/refresh` never does.
             Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -2973,8 +3030,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: your role here does not allow this. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -3143,6 +3212,16 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
@@ -3150,7 +3229,9 @@ paths:
             a code typed for that token in the same 5 minutes too: send it with the
             password to `POST /reauth`. A token from `POST /token/refresh` never does.
             Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -3317,6 +3398,16 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
@@ -3324,7 +3415,9 @@ paths:
             a code typed for that token in the same 5 minutes too: send it with the
             password to `POST /reauth`. A token from `POST /token/refresh` never does.
             Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -4073,6 +4166,16 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: your role may not create a monitor there,
             not a public one, or not with this contact. The role is checked before
             `contact_id`: a member of the team naming anyone else gets this 403 whether
@@ -4080,7 +4183,9 @@ paths:
             a 400, except `timeout_s` against `interval_s` and `degraded_latency_ms`
             against `timeout_s`, compared as the monitor is saved, after the role.
             `key_not_allowed`: an API key whose role allows the rest named a contact
-            by `contact_id`.'
+            by `contact_id`. An owner or admin acts only from a session that proved
+            their second factor: `mfa_required` until it does (`POST /reauth` with
+            a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -4671,10 +4776,23 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: 'Your role may not change this monitor, or not this way. The
             body is checked first: an invalid one is a 400, except `timeout_s` against
             `interval_s` and `degraded_latency_ms` against `timeout_s`, compared as
-            the monitor is saved, after the role.'
+            the monitor is saved, after the role. An owner or admin acts only from
+            a session that proved their second factor: `mfa_required` until it does
+            (`POST /reauth` with a code), `mfa_enrollment_required` while they have
+            none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -4811,7 +4929,20 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: Your role may not delete this monitor.
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'Your role may not delete this monitor. An owner or admin acts
+            only from a session that proved their second factor: `mfa_required` until
+            it does (`POST /reauth` with a code), `mfa_enrollment_required` while
+            they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -4977,7 +5108,20 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: Your role may not restore this monitor.
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'Your role may not restore this monitor. An owner or admin
+            acts only from a session that proved their second factor: `mfa_required`
+            until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -5196,8 +5340,20 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: 'Only an admin or the owner moves monitors. The body is checked
-            first: an invalid one is a 400.'
+            first: an invalid one is a 400. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -5415,9 +5571,22 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: your role may not set this monitor''s
             contact. The body is checked first: an invalid one is a 400. `key_not_allowed`:
-            an API key named someone by `contact_id`; a key names a contact by `email`.'
+            an API key named someone by `contact_id`; a key names a contact by `email`.
+            An owner or admin acts only from a session that proved their second factor:
+            `mfa_required` until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -5540,7 +5709,20 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: You are not its contact, and your role may not set it.
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'You are not its contact, and your role may not set it. An
+            owner or admin acts only from a session that proved their second factor:
+            `mfa_required` until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -5694,7 +5876,20 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: Your role may not check this monitor now.
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'Your role may not check this monitor now. An owner or admin
+            acts only from a session that proved their second factor: `mfa_required`
+            until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -6415,8 +6610,21 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: 'Your role may not open an incident on this monitor, or on
-            a public one. The body is checked first: an invalid one is a 400.'
+            a public one. The body is checked first: an invalid one is a 400. An owner
+            or admin acts only from a session that proved their second factor: `mfa_required`
+            until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -7097,8 +7305,20 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: 'Only an admin or the owner creates teams. The body is checked
-            first: an invalid one is a 400.'
+            first: an invalid one is a 400. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -7436,8 +7656,21 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: 'Only the team''s lead, an admin or the owner changes it. The
-            body is checked first: an invalid one is a 400.'
+            body is checked first: an invalid one is a 400. An owner or admin acts
+            only from a session that proved their second factor: `mfa_required` until
+            it does (`POST /reauth` with a code), `mfa_enrollment_required` while
+            they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -7571,7 +7804,20 @@ paths:
                     detail: Your role does not allow this.
                     code: role_not_allowed
                   summary: role not allowed
-          description: Only an admin or the owner deletes teams.
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'Only an admin or the owner deletes teams. An owner or admin
+            acts only from a session that proved their second factor: `mfa_required`
+            until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -7771,9 +8017,21 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: 'The team''s lead, an admin or the owner puts someone in it
             as `member`; only an admin or the owner as `lead`. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -7961,9 +8219,21 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: 'Only an admin or the owner makes or unmakes a lead. The body
             is checked first: an invalid one is a 400. `key_not_allowed`: an API key
-            never does this.'
+            never does this. An owner or admin acts only from a session that proved
+            their second factor: `mfa_required` until it does (`POST /reauth` with
+            a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -8104,9 +8374,22 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: 'Someone else, and the caller''s roles do not allow it: only
             an admin or the owner takes a lead out, and only they or the team''s lead
-            a member. `key_not_allowed`: an API key never does this.'
+            a member. `key_not_allowed`: an API key never does this. An owner or admin
+            acts only from a session that proved their second factor: `mfa_required`
+            until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -8291,8 +8574,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -8465,8 +8760,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -8603,8 +8910,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -8797,8 +9116,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -9043,13 +9374,25 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
             or with `POST /reauth`, which answers a token that does. Once you have
             set up a second factor, a code typed for that token in the same 5 minutes
             too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
             never does. Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -9226,8 +9569,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -9372,8 +9727,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -9598,13 +9965,25 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
             or with `POST /reauth`, which answers a token that does. Once you have
             set up a second factor, a code typed for that token in the same 5 minutes
             too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
             never does. Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -9785,13 +10164,25 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
             or with `POST /reauth`, which answers a token that does. Once you have
             set up a second factor, a code typed for that token in the same 5 minutes
             too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
             never does. Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -9964,13 +10355,25 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
             or with `POST /reauth`, which answers a token that does. Once you have
             set up a second factor, a code typed for that token in the same 5 minutes
             too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
             never does. Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:

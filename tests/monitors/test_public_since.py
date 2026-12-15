@@ -16,7 +16,7 @@ from monitors import incident_rules, services
 from monitors.models import Incident, Monitor
 from orgs.errors import RoleNotAllowed
 from orgs.models import Membership, Organization
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from teams.models import TeamRole
 from tests.conftest import client_for, create_monitor, create_team, membership_of
 from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
@@ -135,7 +135,7 @@ def test_both_times_come_from_the_database_not_the_api_process(
     """Two API hosts whose clocks disagree: the one that opens the incident an hour
     ahead, the one that publishes an hour behind."""
     monitor = create_monitor()
-    owner = Actor.of(membership)
+    owner = Actor.of(membership, SecondFactor.PROVEN)
     real = timezone.now
 
     monkeypatch.setattr(timezone, "now", lambda: real() + timedelta(hours=1))
@@ -164,7 +164,11 @@ def erp_people(committed):
     erp = create_team("ERP", {lead: TeamRole.LEAD, member: TeamRole.MEMBER})
     monitor = create_monitor(lead, name="erp-login", team=erp)
     try:
-        yield Actor.of(lead), Actor.of(member), monitor
+        yield (
+            Actor.of(lead, SecondFactor.PROVEN),
+            Actor.of(member, SecondFactor.PROVEN),
+            monitor,
+        )
     finally:
         Membership.objects.filter(user__email__endswith="@example.com").delete()
         User.objects.filter(email__endswith="@example.com").delete()

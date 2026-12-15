@@ -12,6 +12,7 @@ from accounts.models import User
 from orgs import invites
 from orgs.errors import OwnerRoleFixed, RoleNotAllowed
 from orgs.models import Invite, Membership
+from orgs.policy import SecondFactor
 from teams.models import TeamRole
 from tests.conftest import create_team, membership_of, owner_problems
 from tests.orgs.conftest import logged_in
@@ -31,7 +32,9 @@ def invite(client, email="dan@example.com", role="member"):
 
 
 def made(by: Membership, email: str, role=MEMBER, **kwargs) -> invites.NewInvite:
-    return invites.create_invite(by, email, role, recent_password=True, **kwargs)
+    return invites.create_invite(
+        by, email, role, recent_password=True, factor=SecondFactor.PROVEN, **kwargs
+    )
 
 
 # Making one.
@@ -359,7 +362,9 @@ def test_an_admin_demoted_meanwhile_learns_nothing_about_an_invite_id(
     Membership.objects.filter(pk=bob.pk).update(role=MEMBER)
 
     with pytest.raises(RoleNotAllowed):
-        invites.revoke_invite(bob, new.pk if pending else new.pk + 1000)
+        invites.revoke_invite(
+            bob, new.pk if pending else new.pk + 1000, factor=SecondFactor.PROVEN
+        )
 
 
 def test_another_organizations_invite_is_a_404_and_stays(alice, globex):

@@ -14,6 +14,7 @@ from accounts.models import User
 from orgs import invites, members
 from orgs.errors import InvalidInvite, NotTransferable, RoleNotAllowed
 from orgs.models import Invite, Membership, Organization
+from orgs.policy import SecondFactor
 from tests.conftest import handed, owner_problems
 from tests.teams.test_team_delete_race import while_the_first_holds
 
@@ -69,7 +70,7 @@ def transferred_together(owner: Membership, targets: list[int]) -> list[str]:
     def run(target: int) -> None:
         barrier.wait()
         try:
-            members.transfer_ownership(owner, target)
+            members.transfer_ownership(owner, target, factor=SecondFactor.PROVEN)
             outcomes.append("transferred")
         except RoleNotAllowed:
             outcomes.append("role not allowed")
@@ -117,7 +118,11 @@ def test_two_transfers_to_the_same_admin_at_once_leave_one_owner(at_once, commit
 
 def test_an_admin_invite_accepted_during_the_transfer_is_not_valid(at_once):
     made = invites.create_invite(
-        at_once.owner, EMAILS[3], Membership.Role.ADMIN, recent_password=True
+        at_once.owner,
+        EMAILS[3],
+        Membership.Role.ADMIN,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
     )
     invitee = User.objects.create_user(EMAILS[3])
 
@@ -129,7 +134,9 @@ def test_an_admin_invite_accepted_during_the_transfer_is_not_valid(at_once):
         return "joined"
 
     outcome = while_the_first_holds(
-        lambda: members.transfer_ownership(at_once.owner, at_once.admins[0].pk),
+        lambda: members.transfer_ownership(
+            at_once.owner, at_once.admins[0].pk, factor=SecondFactor.PROVEN
+        ),
         accept,
     )
 

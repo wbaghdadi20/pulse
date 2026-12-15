@@ -27,7 +27,7 @@ from notifications.models import (
 )
 from notifications.secrets import credentials_of
 from notifications.strategies import SIGNATURE_HEADER, slack_escaped
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from tests.conftest import create_monitor, default_owner, membership_of
 from tests.notifications import conftest as deliveries
 from tests.notifications.conftest import START, due, webhook
@@ -313,7 +313,7 @@ def test_the_closed_alert_names_who_deleted_the_monitor(
     send(Delivery.objects.get())
     owner = membership_of(default_owner())
 
-    services.delete_monitor(Actor.of(owner), monitor)
+    services.delete_monitor(Actor.of(owner, SecondFactor.PROVEN), monitor)
     closing = Delivery.objects.get(sequence=2)
     due(closing, clock)
     send(closing)
@@ -403,7 +403,9 @@ def test_skipped_deliveries_of_a_deleted_monitor_say_why(acme, monitor, general,
     )
     opened(incident)
 
-    services.delete_monitor(Actor.of(membership_of(default_owner())), monitor)
+    services.delete_monitor(
+        Actor.of(membership_of(default_owner()), SecondFactor.PROVEN), monitor
+    )
 
     (delivery,) = Delivery.objects.all()
     assert (delivery.status, delivery.reason) == (

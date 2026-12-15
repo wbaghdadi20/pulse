@@ -12,6 +12,7 @@ from accounts.models import User
 from orgs import invites
 from orgs.errors import InvalidInvite
 from orgs.models import Invite, Membership, Organization
+from orgs.policy import SecondFactor
 from teams.models import TeamMember
 from tests.conftest import (
     TenantClient,
@@ -29,7 +30,9 @@ NOT_VALID = ["This invite is not valid."]
 
 
 def made(by: Membership, email: str, role=MEMBER) -> invites.NewInvite:
-    return invites.create_invite(by, email, role, recent_password=True)
+    return invites.create_invite(
+        by, email, role, recent_password=True, factor=SecondFactor.PROVEN
+    )
 
 
 def sign_up(token: str, email: str = "dan@example.com", **extra):
@@ -297,7 +300,13 @@ def test_a_token_from_another_organization_joins_that_one_only(globex):
         User.objects.create_user("gina@example.com"), globex, Membership.Role.OWNER
     )
     token = handed(
-        invites.create_invite(gina, "dan@example.com", MEMBER, recent_password=True)
+        invites.create_invite(
+            gina,
+            "dan@example.com",
+            MEMBER,
+            recent_password=True,
+            factor=SecondFactor.PROVEN,
+        )
     )
 
     response = TenantClient("acme").post(

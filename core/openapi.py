@@ -139,6 +139,43 @@ def responses_by_status(
     return result
 
 
+# The refusals orgs.policy adds to every role's (docs/adr/0056-mfa.md).
+MFA_REQUIRED = ("Confirm with a code: POST /reauth.", "mfa_required")
+MFA_ENROLLMENT_REQUIRED = (
+    "Set up a second factor first: POST /me/mfa.",
+    "mfa_enrollment_required",
+)
+FACTOR_REFUSED_TEXT = (
+    " An owner or admin acts only from a session that proved their second factor: "
+    "`mfa_required` until it does (`POST /reauth` with a code), "
+    "`mfa_enrollment_required` while they have none (`POST /me/mfa`)."
+)
+
+
+def factor_refusals(
+    result: dict[str, Any], generator: Any, request: Any, public: bool
+) -> dict[str, Any]:
+    """POSTPROCESSING_HOOKS: every operation whose 403 can say `role_not_allowed`
+    can also say why an owner or admin is refused: orgs.policy asks both at once."""
+    for operations in result["paths"].values():
+        for operation in operations.values():
+            refused = operation["responses"].get("403", {})
+            content = refused.get("content", {}).get("application/json", {})
+            found = content.get("examples", {})
+            if "RoleNotAllowed" not in found:
+                continue
+            for name, (detail, code) in {
+                "MfaRequired": MFA_REQUIRED,
+                "MfaEnrollmentRequired": MFA_ENROLLMENT_REQUIRED,
+            }.items():
+                found[name] = {
+                    "value": {"detail": detail, "code": code},
+                    "summary": code.replace("_", " "),
+                }
+            refused["description"] = refused["description"] + FACTOR_REFUSED_TEXT
+    return result
+
+
 def overlapping_shapes_any_of(
     result: dict[str, Any], generator: Any, request: Any, public: bool
 ) -> dict[str, Any]:

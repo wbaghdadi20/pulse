@@ -16,6 +16,7 @@ from accounts.models import User
 from monitors.models import Monitor
 from orgs.errors import RoleNotAllowed
 from orgs.models import Membership
+from orgs.policy import SecondFactor
 from teams import services
 from teams.models import Team, TeamMember, TeamRole
 from tests.conftest import (
@@ -266,7 +267,9 @@ def test_an_admin_demoted_since_the_request_began_may_not_add(erp, bob, dan):
     Membership.objects.filter(pk=bob.pk).update(role=Membership.Role.MEMBER)
 
     with pytest.raises(RoleNotAllowed):
-        services.add_team_member(bob, erp, "dan@example.com", TeamRole.LEAD)
+        services.add_team_member(
+            bob, erp, "dan@example.com", TeamRole.LEAD, factor=SecondFactor.PROVEN
+        )
     assert "dan@example.com" not in roster(erp)
 
 
@@ -377,7 +380,9 @@ def test_an_admin_demoted_since_the_request_began_may_not_change_a_role(
     Membership.objects.filter(pk=bob.pk).update(role=Membership.Role.MEMBER)
 
     with pytest.raises(RoleNotAllowed):
-        services.change_team_member(bob, entry, TeamRole.LEAD)
+        services.change_team_member(
+            bob, entry, TeamRole.LEAD, factor=SecondFactor.PROVEN
+        )
     assert roster(erp)["carol@example.com"] == "member"
 
 
@@ -485,7 +490,7 @@ def test_an_admin_demoted_since_the_request_began_may_not_remove(erp, bob, erin)
     Membership.objects.filter(pk=bob.pk).update(role=Membership.Role.MEMBER)
 
     with pytest.raises(RoleNotAllowed):
-        services.remove_team_member(bob, entry)
+        services.remove_team_member(bob, entry, factor=SecondFactor.PROVEN)
     assert roster(erp)["erin@example.com"] == "lead"
 
 

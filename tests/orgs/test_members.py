@@ -10,6 +10,7 @@ from accounts.models import User
 from orgs import invites, members
 from orgs.errors import InvalidInvite, OwnerRoleFixed, RoleNotAllowed
 from orgs.models import Invite, Membership
+from orgs.policy import SecondFactor
 from teams.models import TeamMember, TeamRole
 from tests.conftest import create_team, handed, membership_of, owner_problems
 from tests.orgs.conftest import logged_in
@@ -198,11 +199,23 @@ def test_a_demoted_admins_next_request_has_a_members_access(alice, bob):
 
 
 def test_demoting_an_admin_revokes_their_pending_invites_and_no_one_elses(alice, bob):
-    theirs = invites.create_invite(bob, "dan@example.com", MEMBER, recent_password=True)
-    used = invites.create_invite(bob, "erin@example.com", MEMBER, recent_password=True)
+    theirs = invites.create_invite(
+        bob, "dan@example.com", MEMBER, recent_password=True, factor=SecondFactor.PROVEN
+    )
+    used = invites.create_invite(
+        bob,
+        "erin@example.com",
+        MEMBER,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
+    )
     Invite.objects.filter(pk=used.invite.pk).update(used_at=used.invite.created_at)
     alices = invites.create_invite(
-        alice, "frank@example.com", MEMBER, recent_password=True
+        alice,
+        "frank@example.com",
+        MEMBER,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
     )
 
     set_role(logged_in(alice), bob.pk, "member")
@@ -228,7 +241,11 @@ def test_demoting_an_admin_here_keeps_their_invites_of_another_organization(
     membership_of(User.objects.create_user("gina@example.com"), globex, OWNER)
     in_globex = membership_of(bob.user, globex, ADMIN)
     theirs = invites.create_invite(
-        in_globex, "dan@example.com", MEMBER, recent_password=True
+        in_globex,
+        "dan@example.com",
+        MEMBER,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
     )
 
     set_role(logged_in(alice), bob.pk, "member")
@@ -250,7 +267,7 @@ def test_promoting_keeps_their_teams(alice, carol):
 
 def test_the_service_itself_makes_no_owner(alice, carol):
     with pytest.raises(OwnerRoleFixed):
-        members.change_role(alice, carol.pk, OWNER)
+        members.change_role(alice, carol.pk, OWNER, factor=SecondFactor.PROVEN)
 
     assert role_of(carol) == MEMBER
     assert owner_problems() == []
@@ -267,7 +284,7 @@ def test_the_role_is_read_again_inside_the_transaction(alice, carol):
     Membership.objects.filter(pk=alice.pk).update(role=ADMIN)
 
     with pytest.raises(RoleNotAllowed):
-        members.change_role(alice, carol.pk, ADMIN)
+        members.change_role(alice, carol.pk, ADMIN, factor=SecondFactor.PROVEN)
 
     assert role_of(carol) == MEMBER
 

@@ -14,7 +14,13 @@ from core.pagination import DefaultPagination
 from teams import services as team_services
 
 from . import invites, members, openapi
-from .permissions import Allows, current_key, current_membership
+from .permissions import (
+    Allows,
+    RoleAllows,
+    current_factor,
+    current_key,
+    current_membership,
+)
 from .policy import Action
 from .serializers import (
     AsSeen,
@@ -69,15 +75,19 @@ class OrganizationView(APIView):
 
 
 class ActionsByMethod(APIView):
-    """The organization action each method needs, checked after the defaults."""
+    """The organization action each method needs, checked after the defaults. For a
+    method in `narrowed`, the role alone: its service narrows the action from the
+    body or the object and requires that one with the second factor."""
 
     actions: ClassVar[dict[str, Action]] = {}
+    narrowed: ClassVar[frozenset[str]] = frozenset()
 
     def get_permissions(self) -> list[Any]:
         permissions = list(super().get_permissions())
         action = self.actions.get(self.request.method or "")
         if action is not None:
-            permissions.append(Allows(action)())
+            allows = RoleAllows if self.request.method in self.narrowed else Allows
+            permissions.append(allows(action)())
         return permissions
 
 
@@ -90,6 +100,7 @@ class InviteListView(ActionsByMethod):
         "HEAD": Action.SEE_MEMBERS,
         "POST": Action.INVITE_MEMBER,
     }
+    narrowed = frozenset({"POST"})
 
     @openapi.invites_list
     def get(self, request: Request) -> Response:
@@ -111,6 +122,7 @@ class InviteListView(ActionsByMethod):
             serializer.validated_data["email"],
             serializer.validated_data["role"],
             recent_password=accounts.password_is_recent(current_access(request)),
+            factor=current_factor(request),
         )
         return Response(
             NewInviteSerializer(made).data,
@@ -124,10 +136,13 @@ class InviteDetailView(ActionsByMethod):
     owner's to revoke: the service checks that."""
 
     actions = {"DELETE": Action.INVITE_MEMBER}
+    narrowed = frozenset({"DELETE"})
 
     @openapi.invites_destroy
     def delete(self, request: Request, pk: int) -> Response:
-        invites.revoke_invite(current_membership(request), pk)
+        invites.revoke_invite(
+            current_membership(request), pk, factor=current_factor(request)
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -136,6 +151,7 @@ class InviteResendView(ActionsByMethod):
     token. An admin's invite is the owner's to resend: the service checks that."""
 
     actions = {"POST": Action.INVITE_MEMBER}
+    narrowed = frozenset({"POST"})
 
     @openapi.invites_resend
     def post(self, request: Request, pk: int) -> Response:
@@ -143,6 +159,7 @@ class InviteResendView(ActionsByMethod):
             current_membership(request),
             pk,
             recent_password=accounts.password_is_recent(current_access(request)),
+            factor=current_factor(request),
         )
         return Response(
             InviteSerializer(invite).data, headers={"Cache-Control": "no-store"}
@@ -179,7 +196,10 @@ class MemberDetailView(APIView):
         serializer = RoleChangeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         member = members.change_role(
-            current_membership(request), pk, serializer.validated_data["role"]
+            current_membership(request),
+            pk,
+            serializer.validated_data["role"],
+            factor=current_factor(request),
         )
         return Response(OrganizationMemberSerializer(member).data)
 
@@ -200,6 +220,8 @@ class OwnershipView(APIView):
         serializer = OwnershipTransferSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         owner = members.transfer_ownership(
-            current_membership(request), serializer.validated_data["membership_id"]
+            current_membership(request),
+            serializer.validated_data["membership_id"],
+            factor=current_factor(request),
         )
         return Response(OrganizationMemberSerializer(owner).data)

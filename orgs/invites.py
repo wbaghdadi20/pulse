@@ -71,6 +71,7 @@ def create_invite(
     role: Membership.Role,
     *,
     recent_password: bool,
+    factor: policy.SecondFactor,
     now: datetime | None = None,
 ) -> NewInvite:
     """An invite into the caller's organization. Inviting an admin also needs the
@@ -84,7 +85,7 @@ def create_invite(
     token = None if mail_on() else new_token()
     with transaction.atomic():
         org = members.lock_organization(caller.organization_id)
-        actor = members.require_again(caller, INVITE_ACTION[role])
+        actor = members.require_again(caller, INVITE_ACTION[role], factor)
         if role == Membership.Role.ADMIN and not recent_password:
             raise ReauthRequired
         if members.members_of(org).filter(user__email=email).exists():
@@ -101,7 +102,7 @@ def create_invite(
         )
         with in_schema(org.schema_name):
             audit.record(
-                policy.Actor.of(actor),
+                policy.Actor.of(actor, factor),
                 Audited.INVITE_CREATED,
                 Target.invite(invite),
                 after={"email": email, "role": role, "expires_at": invite.expires_at},
@@ -172,7 +173,12 @@ counts_clock: Callable[[], float] = time.time
 
 
 def resend_invite(
-    caller: Membership, pk: int, *, recent_password: bool, now: datetime | None = None
+    caller: Membership,
+    pk: int,
+    *,
+    recent_password: bool,
+    factor: policy.SecondFactor,
+    now: datetime | None = None,
 ) -> Invite:
     """A new mail round for a pending invite of the caller's organization: its old
     token stops working, and it works 7 days from now. Whoever may make an invite of
@@ -180,7 +186,7 @@ def resend_invite(
     now = now or timezone.now()
     # The checks run once here, so a refused caller spends no count, then again
     # under the lock after it.
-    _, invite = _resendable(caller, pk, recent_password, now)
+    _, invite = _resendable(caller, pk, recent_password, factor, now)
     org = invite.organization
     with ratelimit.fail_closed():
         decision = ratelimit.fixed_window(
@@ -195,14 +201,16 @@ def resend_invite(
         )
     with transaction.atomic():
         org = members.lock_organization(caller.organization_id)
-        actor, invite = _resendable(caller, pk, recent_password, now, locked=True)
+        actor, invite = _resendable(
+            caller, pk, recent_password, factor, now, locked=True
+        )
         before = invite.expires_at
         invite.expires_at = now + INVITE_TTL
         Invite.objects.filter(pk=invite.pk).update(expires_at=invite.expires_at)
         queue_mail(invite)
         with in_schema(org.schema_name):
             audit.record(
-                policy.Actor.of(actor),
+                policy.Actor.of(actor, factor),
                 Audited.INVITE_RESENT,
                 Target.invite(invite),
                 before={"expires_at": before},
@@ -222,12 +230,13 @@ def _resendable(
     caller: Membership,
     pk: int,
     recent_password: bool,
+    factor: policy.SecondFactor,
     now: datetime,
     *,
     locked: bool = False,
 ) -> tuple[Membership, Invite]:
     """The caller read again and the invite, or the refusal, in the route's order."""
-    actor = members.require_again(caller, Action.INVITE_MEMBER)
+    actor = members.role_again(caller, Action.INVITE_MEMBER, factor)
     pending = Invite.objects.pending(now).select_related("organization", "created_by")
     if locked:
         pending = pending.select_for_update(of=("self",))
@@ -237,7 +246,7 @@ def _resendable(
     if invite is None:
         raise InviteNotFound(pk)
     role = Membership.Role(invite.role)
-    policy.require(policy.Actor.of(actor), INVITE_ACTION[role])
+    policy.require(policy.Actor.of(actor, factor), INVITE_ACTION[role])
     if role == Membership.Role.ADMIN and not recent_password:
         raise ReauthRequired
     if not mail_on():
@@ -256,13 +265,19 @@ def pending_invites(org: Organization, now: datetime | None = None) -> QuerySet[
     )
 
 
-def revoke_invite(caller: Membership, pk: int, now: datetime | None = None) -> None:
+def revoke_invite(
+    caller: Membership,
+    pk: int,
+    now: datetime | None = None,
+    *,
+    factor: policy.SecondFactor,
+) -> None:
     """Stop a pending invite of the caller's organization from working: whoever may
     make an invite of its role may revoke it."""
     now = now or timezone.now()
     with transaction.atomic():
         org = members.lock_organization(caller.organization_id)
-        actor = members.require_again(caller, Action.INVITE_MEMBER)
+        actor = members.role_again(caller, Action.INVITE_MEMBER, factor)
         invite = (
             Invite.objects.pending(now)
             .select_for_update()
@@ -271,7 +286,7 @@ def revoke_invite(caller: Membership, pk: int, now: datetime | None = None) -> N
         )
         if invite is None:
             raise InviteNotFound(pk)
-        acting = policy.Actor.of(actor)
+        acting = policy.Actor.of(actor, factor)
         policy.require(acting, INVITE_ACTION[Membership.Role(invite.role)])
         Invite.objects.filter(pk=invite.pk).update(revoked_at=now)
         with in_schema(org.schema_name):
@@ -324,7 +339,8 @@ def join(invite: Invite, user: User, now: datetime) -> Membership:
     Invite.objects.filter(pk=invite.pk).update(used_at=now)
     with in_schema(org.schema_name):
         audit.record(
-            policy.Actor.of(membership),
+            # Only recorded: the audit keeps no factor, and nothing is decided with it.
+            policy.Actor.of(membership, policy.SecondFactor.NOT_PROVEN),
             Audited.MEMBER_JOINED,
             Target.member(membership),
             after={"role": membership.role, "invite_id": invite.pk},

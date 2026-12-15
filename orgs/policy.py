@@ -10,7 +10,12 @@ from typing import TYPE_CHECKING
 
 from teams.models import TeamMember, TeamRole
 
-from .errors import KeyNotAllowed, RoleNotAllowed
+from .errors import (
+    KeyNotAllowed,
+    MfaEnrollmentRequired,
+    MfaRequired,
+    RoleNotAllowed,
+)
 from .limits import LimitName
 from .models import Membership, MembershipRole
 
@@ -113,9 +118,10 @@ TEAM_TABLE: dict[str, frozenset[Action]] = {
     TeamRole.MEMBER: _TEAM_MEMBER,
 }
 
-# What a person does only from a session that proved a second factor: every action
-# only owners and admins hold (docs/adr/0056). Listed, not derived, so granting one
-# to a team role fails tests/orgs/test_mfa_policy.py instead of dropping the factor.
+# The actions only owners and admins hold: a role that grants any of them needs a
+# second factor, proven by the session for every action it takes (docs/adr/0056).
+# Listed, not derived, so granting one to a team role fails
+# tests/orgs/test_mfa_policy.py instead of dropping the factor.
 MFA_ACTIONS = frozenset(
     {
         Action.CREATE_TEAM,
@@ -142,9 +148,12 @@ class SecondFactor(StrEnum):
     NOT_ENROLLED = "not_enrolled"
 
 
-def role_needs_second_factor(role: str) -> bool:
-    """Whether someone holding this organization role keeps a second factor: their
-    role grants an action that needs one."""
+def role_needs_second_factor(role: str | None) -> bool:
+    """Whether someone holding this organization role keeps a second factor, and
+    proves it before every action: their role grants an action only owners and
+    admins hold (the owner's decision, 2026-12-15)."""
+    if role is None:
+        return False
     return bool(ORGANIZATION_TABLE.get(role, frozenset()) & MFA_ACTIONS)
 
 
@@ -236,16 +245,23 @@ class Actor:
     membership_id: int | None
     key_id: int | None = None
     key_kind: KeyKind | None = None
+    factor: SecondFactor | None = None
 
     def __post_init__(self) -> None:
         if (self.membership_id is None) == (self.key_id is None):
             raise ValueError("An actor is one membership or one key.")
         if (self.key_id is None) != (self.key_kind is None):
             raise ValueError("A key has an id and a kind.")
+        if (self.membership_id is None) != (self.factor is None):
+            raise ValueError("A person has a second factor's state; a key has none.")
 
     @classmethod
-    def of(cls, membership: Membership) -> Actor:
-        return cls(membership.role, _TeamRolesOf(membership.pk), membership.pk)
+    def of(cls, membership: Membership, factor: SecondFactor) -> Actor:
+        """`factor`: where the person's session stands, from their request
+        (accounts.authentication.Access), kept across a re-read of the membership."""
+        return cls(
+            membership.role, _TeamRolesOf(membership.pk), membership.pk, factor=factor
+        )
 
     @classmethod
     def of_key(cls, key: ApiKey) -> Actor:
@@ -260,9 +276,45 @@ def allows(actor: Actor, action: Action, team_id: int | None = None) -> bool:
     """The organization role first; for a team action on a known team, then the
     actor's role in that team. A team action asked without its team is decided by
     the organization role alone, so the mistake refuses rather than allows. A key
-    never does what its kind never does, whatever its roles."""
+    never does what its kind never does, whatever its roles; an owner or admin
+    does nothing from a session that has not proven their second factor."""
+    return (
+        not _never_for_key(actor, action)
+        and _role_allows(actor, action, team_id)
+        and _factor_missing(actor) is None
+    )
+
+
+def require(actor: Actor, action: Action, team_id: int | None = None) -> None:
+    """KeyNotAllowed before RoleNotAllowed: a key is told no role would help. The
+    second factor's refusal after the role's: someone the role refuses is never told
+    about a factor."""
+    require_role(actor, action, team_id)
+    missing = _factor_missing(actor)
+    if missing is not None:
+        raise missing
+
+
+def require_role(actor: Actor, action: Action, team_id: int | None = None) -> None:
+    """`require` without the factor, for a route whose action narrows once its body
+    or its object is read (an admin's invite is the owner's): the narrower action is
+    then required in full, so a refusal on role never asks for a code first."""
     if _never_for_key(actor, action):
-        return False
+        raise KeyNotAllowed
+    if not _role_allows(actor, action, team_id):
+        raise RoleNotAllowed
+
+
+def require_own_change(actor: Actor) -> None:
+    """A change to the actor's own place (stepping down as a monitor's contact,
+    leaving a team): no role needed, but an owner or admin acts from a proven
+    session there too."""
+    missing = _factor_missing(actor)
+    if missing is not None:
+        raise missing
+
+
+def _role_allows(actor: Actor, action: Action, team_id: int | None) -> bool:
     role = actor.organization_role
     if role is not None and action in ORGANIZATION_TABLE.get(role, frozenset()):
         return True
@@ -272,12 +324,17 @@ def allows(actor: Actor, action: Action, team_id: int | None = None) -> bool:
     return team_role is not None and action in TEAM_TABLE.get(team_role, frozenset())
 
 
-def require(actor: Actor, action: Action, team_id: int | None = None) -> None:
-    """KeyNotAllowed before RoleNotAllowed: a key is told no role would help."""
-    if _never_for_key(actor, action):
-        raise KeyNotAllowed
-    if not allows(actor, action, team_id):
-        raise RoleNotAllowed
+def _factor_missing(actor: Actor) -> MfaEnrollmentRequired | MfaRequired | None:
+    """The one rule of docs/adr/0056-mfa.md (Q2): an owner or admin takes no action
+    from a session that has not proven their second factor, in a team they lead
+    too. Keys and other roles are not asked."""
+    if actor.factor is None or not role_needs_second_factor(actor.organization_role):
+        return None
+    if actor.factor is SecondFactor.NOT_ENROLLED:
+        return MfaEnrollmentRequired()
+    if actor.factor is SecondFactor.NOT_PROVEN:
+        return MfaRequired()
+    return None
 
 
 def _never_for_key(actor: Actor, action: Action) -> bool:

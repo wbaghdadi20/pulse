@@ -14,7 +14,7 @@ from accounts.models import User
 from monitors import services
 from monitors.models import Monitor
 from orgs.models import Membership
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from tests.conftest import client_for, contact_problems, create_monitor, membership_of
 from tests.teams.test_team_delete_race import while_the_first_holds
 
@@ -58,7 +58,9 @@ def test_the_second_change_replaces_the_first_and_logs_it_as_previous(at_once, c
     assert owner.user
 
     def first() -> None:
-        services.set_contact(Actor.of(owner), monitor, contact_id=at_once.dan.pk)
+        services.set_contact(
+            Actor.of(owner, SecondFactor.PROVEN), monitor, contact_id=at_once.dan.pk
+        )
 
     def second():
         return client_for(owner.user).put(

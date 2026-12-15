@@ -13,7 +13,7 @@ from notifications import services as notifications
 from notifications.models import Destination
 from orgs import lookup, members, services
 from orgs.models import Membership, Organization
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from teams.models import Team, TeamMember, TeamRole
 
 # Development only: these accounts and passwords are in the repository.
@@ -108,8 +108,12 @@ class Command(BaseCommand):
                         team=team, membership=people[name], defaults={"role": team_role}
                     )
             for fields in DEMO_MONITORS:
-                self._monitor(Actor.of(owner), fields)
-            self._monitor(Actor.of(people["dev"]), {**TEAM_MONITOR, "team_id": team.pk})
+                # The operator's command acts for the demo's people: no session.
+                self._monitor(Actor.of(owner, SecondFactor.PROVEN), fields)
+            self._monitor(
+                Actor.of(people["dev"], SecondFactor.PROVEN),
+                {**TEAM_MONITOR, "team_id": team.pk},
+            )
 
     def _destinations(self, owner: Membership) -> None:
         slug = owner.organization.slug
@@ -133,7 +137,9 @@ class Command(BaseCommand):
                 if fields["type"] == "email" and not mail.mail_on():
                     self.stdout.write("  destination 'on-call' left out: mail is off")
                     continue
-                created = notifications.create_destination(Actor.of(owner), fields)
+                created = notifications.create_destination(
+                    Actor.of(owner, SecondFactor.PROVEN), fields
+                )
                 self.stdout.write(f"  destination {fields['name']!r}")
                 if created.secret is not None:
                     self._inbox(f"{slug}-general", created.secret)

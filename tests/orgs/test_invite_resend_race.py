@@ -12,6 +12,7 @@ from accounts.models import User
 from core.models import MailKind, OutgoingMail
 from orgs import invite_mail, invites
 from orgs.models import Invite, Membership, Organization
+from orgs.policy import SecondFactor
 from tests.orgs.test_invite_mail import LINK
 from tests.orgs.test_invite_race import (
     EMAILS,
@@ -35,7 +36,7 @@ def mailed(
         role=Membership.Role.OWNER,
     )
     invite = invites.create_invite(
-        owner, EMAILS[1], MEMBER, recent_password=True
+        owner, EMAILS[1], MEMBER, recent_password=True, factor=SecondFactor.PROVEN
     ).invite
     with at_once:
         assert invite_mail.attempt(invite.pk, 1) is None
@@ -49,7 +50,9 @@ def mailed(
 
 
 def resend(owner: Membership, invite: Invite) -> None:
-    invites.resend_invite(owner, invite.pk, recent_password=True)
+    invites.resend_invite(
+        owner, invite.pk, recent_password=True, factor=SecondFactor.PROVEN
+    )
 
 
 def test_two_resends_at_once_take_turns_and_the_last_round_is_queued(mailed, published):

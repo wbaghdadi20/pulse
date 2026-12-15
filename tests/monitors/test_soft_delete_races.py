@@ -18,7 +18,7 @@ from monitors.models import Alert, Incident, Monitor
 from notifications import deliveries
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
 from orgs.models import Membership, Organization
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from tests.conftest import (
     client_for,
     contact_problems,
@@ -38,7 +38,7 @@ class Scene:
     monitor: Monitor
 
     def delete(self) -> None:
-        services.delete_monitor(Actor.of(self.owner), self.monitor)
+        services.delete_monitor(Actor.of(self.owner, SecondFactor.PROVEN), self.monitor)
 
     def in_org(self, act: Callable[[], Any]) -> Callable[[], Any]:
         """`act` on the other connection, in this organization's schema."""

@@ -9,7 +9,7 @@ from monitors.models import Monitor
 from orgs.errors import KeyNotAllowed, NotAnActiveMember, RoleNotAllowed
 from orgs.members import require_active_member
 from orgs.models import Membership, Organization
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from teams.models import Team, TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
@@ -35,14 +35,16 @@ def gina(globex) -> Membership:
 
 
 def test_the_contact_can_be_an_active_member_of_its_organization(alice):
-    monitor = services.create_monitor(Actor.of(alice), {**MONITOR_PAYLOAD})
+    monitor = services.create_monitor(
+        Actor.of(alice, SecondFactor.PROVEN), {**MONITOR_PAYLOAD}
+    )
 
     assert monitor.contact == alice
     assert contact_problems() == []
 
 
 def test_the_contact_is_the_same_in_a_team_or_in_none(alice, team):
-    by_alice = Actor.of(alice)
+    by_alice = Actor.of(alice, SecondFactor.PROVEN)
     in_team = services.create_monitor(by_alice, {**MONITOR_PAYLOAD, "team_id": team.pk})
     in_none = services.create_monitor(by_alice, {**MONITOR_PAYLOAD, "name": "own"})
 
@@ -60,15 +62,21 @@ def test_a_monitor_created_with_a_key_has_no_contact(db):
 
 def test_a_member_of_another_organization_cannot_be_the_contact(gina):
     with pytest.raises(NotAnActiveMember):
-        services.create_monitor(Actor.of(gina), {**MONITOR_PAYLOAD})
+        services.create_monitor(
+            Actor.of(gina, SecondFactor.PROVEN), {**MONITOR_PAYLOAD}
+        )
     assert not Monitor.objects.exists()
 
 
 def test_the_contact_cannot_become_a_member_of_another_organization(alice, gina):
-    monitor = services.create_monitor(Actor.of(alice), {**MONITOR_PAYLOAD})
+    monitor = services.create_monitor(
+        Actor.of(alice, SecondFactor.PROVEN), {**MONITOR_PAYLOAD}
+    )
 
     with pytest.raises(NotAnActiveMember) as refused:
-        services.set_contact(Actor.of(alice), monitor, contact_id=gina.pk)
+        services.set_contact(
+            Actor.of(alice, SecondFactor.PROVEN), monitor, contact_id=gina.pk
+        )
     monitor.refresh_from_db()
     assert monitor.contact == alice
     assert refused.value.field == "contact_id"
@@ -77,10 +85,14 @@ def test_the_contact_cannot_become_a_member_of_another_organization(alice, gina)
 
 def test_a_change_of_the_monitor_never_changes_its_contact(alice, acme):
     """Only PUT .../contact/ does; update_monitor writes the fields it is given."""
-    monitor = services.create_monitor(Actor.of(alice), {**MONITOR_PAYLOAD})
+    monitor = services.create_monitor(
+        Actor.of(alice, SecondFactor.PROVEN), {**MONITOR_PAYLOAD}
+    )
     other = membership_of(User.objects.create_user("other@example.com"), acme)
 
-    services.update_monitor(Actor.of(alice), monitor, {"name": "renamed"})
+    services.update_monitor(
+        Actor.of(alice, SecondFactor.PROVEN), monitor, {"name": "renamed"}
+    )
 
     assert Monitor.objects.get().contact == alice
     assert not other.monitors.exists()
@@ -210,7 +222,11 @@ def test_setting_the_contact_is_a_leads_of_the_monitors_team(alice, acme):
     monitor = create_monitor(alice, team=erp)
 
     with pytest.raises(RoleNotAllowed):
-        services.set_contact(Actor.of(dan), monitor, contact_id=dan.pk)
-    services.set_contact(Actor.of(erin), monitor, email="dan@example.com")
+        services.set_contact(
+            Actor.of(dan, SecondFactor.PROVEN), monitor, contact_id=dan.pk
+        )
+    services.set_contact(
+        Actor.of(erin, SecondFactor.PROVEN), monitor, email="dan@example.com"
+    )
 
     assert Monitor.objects.get().contact == dan

@@ -22,7 +22,7 @@ from orgs.errors import KeyNotAllowed, RoleNotAllowed
 from orgs.limits import Limits
 from orgs.models import Membership
 from orgs.permissions import Allows, _Allows
-from orgs.policy import Action, Actor, KeyKind, Scope
+from orgs.policy import Action, Actor, KeyKind, Scope, SecondFactor
 from teams.models import TeamRole
 from tests.conftest import (
     create_api_key,
@@ -129,7 +129,7 @@ CELLS = [
 
 
 def actor(role: str | None, team_roles=None) -> Actor:
-    return Actor(role, team_roles or {}, membership_id=1)
+    return Actor(role, team_roles or {}, membership_id=1, factor=SecondFactor.PROVEN)
 
 
 def expected(role: str, place: str, action: Action) -> bool:
@@ -251,7 +251,9 @@ def test_a_key_may_what_a_person_with_its_roles_may_except_what_keys_never_do(
     name, action
 ):
     role, team_roles = KEY_ROLES[name]
-    person_like_it = Actor(role, team_roles, membership_id=1)
+    person_like_it = Actor(
+        role, team_roles, membership_id=1, factor=SecondFactor.PROVEN
+    )
 
     for team_id in (TEAM, None):
         assert policy.allows(key(role, team_roles), action, team_id) is (
@@ -306,7 +308,7 @@ def test_an_actor_reads_its_team_roles_in_one_query_the_first_time(
     create_team("Sales")
 
     with django_assert_num_queries(0):
-        caller = Actor.of(dan)
+        caller = Actor.of(dan, SecondFactor.PROVEN)
     with django_assert_num_queries(1):
         assert policy.allows(caller, Action.CHANGE_MONITOR, erp.pk)
     with django_assert_num_queries(0):
@@ -319,7 +321,7 @@ def test_an_actor_reads_its_team_roles_in_one_query_the_first_time(
 def test_an_owner_or_an_admin_never_reads_team_roles(
     acme, role, django_assert_num_queries
 ):
-    caller = Actor.of(person(f"{role}@example.com", role))
+    caller = Actor.of(person(f"{role}@example.com", role), SecondFactor.PROVEN)
     team = create_team("ERP")
 
     with django_assert_num_queries(0):
@@ -333,8 +335,12 @@ def test_an_actor_reads_the_team_roles_of_the_organization_it_is_in(acme, globex
     alice = person("alice@example.com", MEMBER)
     erp = create_team("ERP", {alice: TeamRole.LEAD})
     with globex:
-        assert not policy.allows(Actor.of(alice), Action.DELETE_MONITOR, erp.pk)
-    assert policy.allows(Actor.of(alice), Action.DELETE_MONITOR, erp.pk)
+        assert not policy.allows(
+            Actor.of(alice, SecondFactor.PROVEN), Action.DELETE_MONITOR, erp.pk
+        )
+    assert policy.allows(
+        Actor.of(alice, SecondFactor.PROVEN), Action.DELETE_MONITOR, erp.pk
+    )
 
 
 # The permission of an organization action.

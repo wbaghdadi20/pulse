@@ -9,6 +9,7 @@ from accounts.errors import SignupClosed
 from accounts.models import User
 from orgs import invites, onboarding
 from orgs.models import Membership, Organization
+from orgs.policy import SecondFactor
 from tests.accounts.test_signup_organization import SIGNUP, nothing_was_created
 from tests.conftest import TenantClient, membership_of
 from tests.orgs.conftest import PASSWORD
@@ -62,7 +63,11 @@ def test_with_a_member_invitation_it_joins_that_organization(acme):
     with acme:
         owner = membership_of(User.objects.create_user("alice@example.com"), acme)
         token = invites.create_invite(
-            owner, "dan@example.com", Membership.Role.MEMBER, recent_password=True
+            owner,
+            "dan@example.com",
+            Membership.Role.MEMBER,
+            recent_password=True,
+            factor=SecondFactor.PROVEN,
         ).token
 
     response = post(

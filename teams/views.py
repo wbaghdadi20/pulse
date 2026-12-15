@@ -6,7 +6,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.pagination import DefaultPagination
-from orgs.permissions import current_actor, current_membership
+from orgs.permissions import current_actor, current_factor, current_membership
 
 from . import openapi, services
 from .serializers import (
@@ -88,6 +88,7 @@ class TeamMemberListView(APIView):
             team,
             serializer.validated_data["email"],
             serializer.validated_data["role"],
+            factor=current_factor(request),
         )
         return Response(
             RosterEntrySerializer(entry, context={"request": request}).data,
@@ -107,12 +108,17 @@ class TeamMemberDetailView(APIView):
         serializer = TeamRoleChangeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         entry = services.change_team_member(
-            current_membership(request), entry, serializer.validated_data["role"]
+            current_membership(request),
+            entry,
+            serializer.validated_data["role"],
+            factor=current_factor(request),
         )
         return Response(RosterEntrySerializer(entry, context={"request": request}).data)
 
     @openapi.team_members_destroy
     def delete(self, request: Request, pk: int, membership_id: int) -> Response:
         entry = services.team_member(services.team_by_id(pk), membership_id)
-        services.remove_team_member(current_membership(request), entry)
+        services.remove_team_member(
+            current_membership(request), entry, factor=current_factor(request)
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)

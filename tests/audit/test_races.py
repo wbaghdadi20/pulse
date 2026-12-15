@@ -17,7 +17,7 @@ from apikeys import services as keys
 from monitors import services as monitors
 from orgs import members
 from orgs.models import Membership
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from teams import services as teams
 from tests.conftest import (
     client_for,
@@ -70,7 +70,9 @@ def test_the_second_window_change_records_the_first_as_before(at_once):
 
     answer = while_the_first_holds(
         lambda: monitors.update_monitor(
-            Actor.of(at_once.owner), monitor, {"maintenance_until": first_end}
+            Actor.of(at_once.owner, SecondFactor.PROVEN),
+            monitor,
+            {"maintenance_until": first_end},
         ),
         lambda: at_once.client.patch(
             f"/monitors/{monitor.pk}/",
@@ -96,7 +98,9 @@ def test_the_second_team_rename_records_the_first_as_before(at_once):
     team = create_team("ERP")
 
     answer = while_the_first_holds(
-        lambda: teams.change_team(Actor.of(at_once.owner), team, {"name": "Billing"}),
+        lambda: teams.change_team(
+            Actor.of(at_once.owner, SecondFactor.PROVEN), team, {"name": "Billing"}
+        ),
         lambda: at_once.client.patch(
             f"/teams/{team.pk}/", {"name": "Payments"}, format="json"
         ),
@@ -113,7 +117,9 @@ def test_one_demotion_records_once(at_once):
     admin = at_once.admin
 
     answer = while_the_first_holds(
-        lambda: members.change_role(at_once.owner, admin.pk, Membership.Role.MEMBER),
+        lambda: members.change_role(
+            at_once.owner, admin.pk, Membership.Role.MEMBER, factor=SecondFactor.PROVEN
+        ),
         lambda: at_once.client.patch(
             f"/members/{admin.pk}/", {"role": "member"}, format="json"
         ),
@@ -127,7 +133,7 @@ def test_one_revocation_records_once(at_once):
     key, _ = create_api_key("member", created_by=at_once.owner)
 
     answer = while_the_first_holds(
-        lambda: keys.revoke_key(at_once.owner, key.pk),
+        lambda: keys.revoke_key(at_once.owner, key.pk, factor=SecondFactor.PROVEN),
         lambda: at_once.client.delete(f"/api-keys/{key.pk}/"),
     )
 

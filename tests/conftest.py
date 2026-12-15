@@ -781,12 +781,13 @@ def totp(secret: str = MFA_SECRET, steps: int = 0) -> str:
 
 
 def token_for(
-    user: User, now: datetime | None = None, *, factor: Factor = "none"
+    user: User, now: datetime | None = None, *, factor: Factor = "proven"
 ) -> str:
     """The access token of a new session of this user, opened as a login would,
     without the password: what a test sends in place of logging in. `factor`: the
-    account has none, or has one ("enrolled"), and the session proved it ("proven")
-    as a login with its code does."""
+    session proved the account's second factor as a login with its code does
+    ("proven", the default: an owner or admin acts only so), the account has one
+    the session has not proven ("enrolled"), or none ("none")."""
     if factor != "none" and not MfaFactor.objects.filter(user=user).exists():
         enrol(user)
     proven = factor == "proven"
@@ -799,7 +800,9 @@ def session_id_of(access_token: str) -> uuid.UUID:
     return uuid.UUID(claims["sid"])
 
 
-def client_for(user: User, slug: str = "acme", *, factor: Factor = "none") -> APIClient:
+def client_for(
+    user: User, slug: str = "acme", *, factor: Factor = "proven"
+) -> APIClient:
     """A client that sends a token of a new session of this user (`factor`: as
     token_for's)."""
     client = TenantClient(slug)

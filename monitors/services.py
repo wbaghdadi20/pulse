@@ -415,7 +415,9 @@ def clear_contact(actor: Actor, monitor: Monitor) -> None:
         stepping_down = actor.membership_id is not None and (
             actor.membership_id == previous
         )
-        if not stepping_down:
+        if stepping_down:
+            policy.require_own_change(actor)
+        else:
             policy.require(actor, Action.SET_CONTACT, monitor.team_id)
         if previous is None:
             return

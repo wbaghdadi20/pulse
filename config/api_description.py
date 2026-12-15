@@ -39,6 +39,15 @@ lead's to learn: the `400` of an email no active member has comes after the
 `403`. The organization's API keys and its alert destinations are the owner's and
 admins' too, with the same `403` first: a member may not even list them.
 
+An owner or admin changes nothing, and reads none of what only they read, from a
+session that has not proven their second factor, in a team they lead too: `403`
+`mfa_enrollment_required` while they have none (set one up with `POST /me/mfa`),
+`mfa_required` until the session proves it (log in with the code, or
+`POST /reauth` with the password and a code). It comes where the role's `403`
+would, after it: someone the role refuses is told about the role. On an action
+that also needs a recent password, it comes before `reauth_required`. Members and
+team leads are never asked; an API key acts without a code.
+
 ## Logging in
 
 1. `POST /signup` with an invite's token creates your account in that
@@ -109,8 +118,8 @@ Every error answer is JSON:
   `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
 - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
   password with `POST /reauth`), `invalid_password`, `role_not_allowed` (your
-  roles do not allow this change), or `key_not_allowed` (no API key may do this;
-  a person may).
+  roles do not allow this change), `mfa_required` or `mfa_enrollment_required`
+  (above), or `key_not_allowed` (no API key may do this; a person may).
 - A `409` that says a limit of the organization is reached also has its `code`,
   `limit_reached`, the limit's name and its value: `{"detail": "This organization
   has reached its limit of 50 for max_api_keys.", "code": "limit_reached",

@@ -13,6 +13,7 @@ from monitors.models import Monitor
 from orgs import invites, members
 from orgs.errors import InvalidInvite, NotTransferable, RoleNotAllowed
 from orgs.models import Invite, Membership
+from orgs.policy import SecondFactor
 from teams.models import TeamMember, TeamRole
 from tests.conftest import (
     client_for,
@@ -161,16 +162,20 @@ def test_a_caller_who_is_no_longer_the_owner_is_refused_in_the_service(alice, bo
     Membership.objects.filter(pk=bob.pk).update(role=OWNER)
 
     with pytest.raises(RoleNotAllowed):
-        members.transfer_ownership(alice, bob.pk)
+        members.transfer_ownership(alice, bob.pk, factor=SecondFactor.PROVEN)
 
 
 def test_nothing_changes_when_the_target_is_refused(alice, bob, carol):
     pending = invites.create_invite(
-        alice, "dan@example.com", ADMIN, recent_password=True
+        alice,
+        "dan@example.com",
+        ADMIN,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
     ).invite
 
     with pytest.raises(NotTransferable):
-        members.transfer_ownership(alice, carol.pk)
+        members.transfer_ownership(alice, carol.pk, factor=SecondFactor.PROVEN)
 
     pending.refresh_from_db()
     assert pending.revoked_at is None
@@ -184,10 +189,18 @@ def test_the_former_owners_admin_invites_are_revoked_and_their_member_invites_wo
     alice, bob
 ):
     admin_invite = invites.create_invite(
-        alice, "dan@example.com", ADMIN, recent_password=True
+        alice,
+        "dan@example.com",
+        ADMIN,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
     )
     member_invite = invites.create_invite(
-        alice, "erin@example.com", MEMBER, recent_password=True
+        alice,
+        "erin@example.com",
+        MEMBER,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
     )
 
     transfer(alice, {"membership_id": bob.pk})
@@ -203,7 +216,13 @@ def test_the_former_owners_admin_invites_are_revoked_and_their_member_invites_wo
 
 
 def test_the_former_owners_admin_invite_token_answers_the_one_400(alice, bob):
-    made = invites.create_invite(alice, "dan@example.com", ADMIN, recent_password=True)
+    made = invites.create_invite(
+        alice,
+        "dan@example.com",
+        ADMIN,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
+    )
     dan = client_for(User.objects.create_user("dan@example.com"))
 
     transfer(alice, {"membership_id": bob.pk})
@@ -218,7 +237,11 @@ def test_the_former_owners_admin_invite_token_answers_the_one_400(alice, bob):
 def test_used_expired_and_revoked_admin_invites_are_left_as_they_are(alice, bob):
     made = {
         state: invites.create_invite(
-            alice, f"{state}@example.com", ADMIN, recent_password=True
+            alice,
+            f"{state}@example.com",
+            ADMIN,
+            recent_password=True,
+            factor=SecondFactor.PROVEN,
         ).invite
         for state in ("used", "expired", "revoked")
     }
@@ -239,10 +262,16 @@ def test_used_expired_and_revoked_admin_invites_are_left_as_they_are(alice, bob)
 
 
 def test_another_admins_invites_are_not_touched(alice, bob):
-    bobs = invites.create_invite(bob, "dan@example.com", MEMBER, recent_password=True)
+    bobs = invites.create_invite(
+        bob, "dan@example.com", MEMBER, recent_password=True, factor=SecondFactor.PROVEN
+    )
     others = person("frank@example.com", ADMIN)
     franks = invites.create_invite(
-        others, "erin@example.com", MEMBER, recent_password=True
+        others,
+        "erin@example.com",
+        MEMBER,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
     )
 
     transfer(alice, {"membership_id": bob.pk})
@@ -256,7 +285,13 @@ def test_the_transfer_logs_one_line_with_the_count_of_revoked_invites(
     alice, bob, caplog
 ):
     caplog.set_level(logging.INFO, logger="orgs.members")
-    invites.create_invite(alice, "dan@example.com", ADMIN, recent_password=True)
+    invites.create_invite(
+        alice,
+        "dan@example.com",
+        ADMIN,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
+    )
 
     transfer(alice, {"membership_id": bob.pk})
 

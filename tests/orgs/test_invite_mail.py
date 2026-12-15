@@ -18,6 +18,7 @@ from core.mail import MailRateLimited, MailRefused, MailUnavailable
 from core.models import MailKind, OutgoingMail
 from orgs import invite_mail, invites, onboarding, tasks
 from orgs.models import Invite, Membership, Organization
+from orgs.policy import SecondFactor
 from tests.conftest import as_the_worker, membership_of
 from tests.orgs.conftest import PASSWORD, logged_in
 from tests.orgs.test_joining import accept, sign_up
@@ -29,7 +30,9 @@ LINK = re.compile(r"https://pulse\.example\.com/invites/accept#token=([\w-]+)")
 
 
 def made(by: Membership, email: str = "dan@example.com", role=MEMBER) -> Invite:
-    return invites.create_invite(by, email, role, recent_password=True).invite
+    return invites.create_invite(
+        by, email, role, recent_password=True, factor=SecondFactor.PROVEN
+    ).invite
 
 
 def mailed(invite: Invite, mail_round: int = 1) -> str:
@@ -275,7 +278,7 @@ def test_an_older_rounds_task_sends_nothing_and_changes_nothing(alice, mail_on):
 
 def test_a_revoked_invites_task_sends_nothing(alice, mail_on):
     invite = made(alice)
-    invites.revoke_invite(alice, invite.pk)
+    invites.revoke_invite(alice, invite.pk, factor=SecondFactor.PROVEN)
 
     assert invite_mail.attempt(invite.pk, 1) is None
 
@@ -382,7 +385,9 @@ def test_a_resend_while_the_first_mail_is_being_sent_keeps_the_new_round(
     deliver = mail.deliver
 
     def resent_meanwhile(message: Any, **kwargs: Any) -> Any:
-        invites.resend_invite(alice, invite.pk, recent_password=True)
+        invites.resend_invite(
+            alice, invite.pk, recent_password=True, factor=SecondFactor.PROVEN
+        )
         return deliver(message, **kwargs)
 
     monkeypatch.setattr(mail, "deliver", resent_meanwhile)
