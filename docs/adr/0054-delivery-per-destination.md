@@ -102,13 +102,17 @@ again 2 s later):
    lock.
 2. The destination `FOR SHARE`, then the delivery `FOR NO KEY UPDATE`.
 3. Gone or ended: nothing. `sending` with a live lease: nothing (the holder comes
-   back). `pending` and not due: queued again for its `next_attempt_at`, with a
-   `delivery_not_due` line. Celery runs an ETA message a few milliseconds early,
-   and a worker's clock can be behind the database's; a message refused for that and
-   not queued again would leave the delivery `pending` for ever. A repeat queued
-   this way finds the delivery in flight, ended or not due, so an extra message
-   costs a claim each time the delivery comes due, until it ends (amended
-   2026-12-15).
+   back). `pending` and not due: queued again with a countdown, the time left to
+   its `next_attempt_at` on the database's clock and at least `AGAIN_IN_S` (2 s),
+   with a `delivery_not_due` line. Celery runs an ETA message a few milliseconds
+   early, and a worker whose clock is ahead of the database's runs it early by that
+   much; a message refused for that and not queued again would leave the delivery
+   `pending` for ever. A countdown, not an absolute time: Celery turns it into a
+   time on the clock of the worker that publishes it, so a worker ahead by any
+   amount waits the time left instead of running the message again at once. A
+   repeat queued this way finds the delivery in flight, ended or not due, so an
+   extra message costs a claim each time the delivery comes due, and at most one
+   every 2 s, until it ends (amended 2026-12-15).
 4. `sending` with an expired lease: taken over. Its open attempt becomes
    `lease_lost`, the delivery `pending` again; past the retry window it ends
    `failed` (`retry_window_ended`, `last_error` `lease_lost`): a lost attempt is an
