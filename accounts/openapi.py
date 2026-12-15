@@ -343,6 +343,8 @@ login_mfa = extend_schema(
             "Codes cannot be counted, the challenge cannot be read, or the second "
             "factor cannot be read, right now. Try again after `Retry-After` seconds.",
             unavailable="Rate limits cannot be counted right now; try again shortly.",
+            challenge_unreadable="Logins with a second factor cannot be completed "
+            "right now; try again shortly.",
             unreadable="The second factor cannot be checked right now.",
         ),
     },

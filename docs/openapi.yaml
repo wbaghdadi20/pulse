@@ -624,6 +624,11 @@ paths:
                   value:
                     detail: Rate limits cannot be counted right now; try again shortly.
                   summary: unavailable
+                ChallengeUnreadable:
+                  value:
+                    detail: Logins with a second factor cannot be completed right
+                      now; try again shortly.
+                  summary: challenge unreadable
                 Unreadable:
                   value:
                     detail: The second factor cannot be checked right now.
