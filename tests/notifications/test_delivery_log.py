@@ -406,35 +406,52 @@ def test_no_answer_holds_the_url_token_or_secret(
         json.dumps(log(api)) + api.get(f"/deliveries/{delivery.pk}/").content.decode()
     )
 
+    logged = "\n".join(
+        f"{r.getMessage()} {vars(r)}" for r in caplog.records if r.name != "httpx"
+    )
     for secret in ("t0ken", "s3cret", "whsec_test", "/hook/", "internal"):
         assert secret not in shown
+        assert secret not in logged
 
 
 # --- queries and who may read --------------------------------------------------------
 
 
-@pytest.mark.parametrize("count", [1, 5])
-def test_the_queries_do_not_grow_with_the_deliveries(
-    api, hook, receiver, clock, send, count
+def queries(read: Any) -> int:
+    with CaptureQueriesContext(connection) as seen:
+        read()
+    return len(seen.captured_queries)
+
+
+def test_the_list_reads_as_many_queries_for_seven_rows_as_for_one(
+    api, hook, receiver, clock, send, mail_on
+):
+    """Every query is counted: a destination or notification read per row would
+    show here."""
+    receiver.answer(HOST, httpx.Response(503))
+    send(made(hook))
+    one = queries(lambda: log(api))
+    others = [slack_destination("#ops"), email_destination("ops@acme.test"), hook]
+    for n, destination in enumerate(others * 2, start=10):
+        send(made(destination, n))
+
+    assert len(log(api)["results"]) == 7
+    assert queries(lambda: log(api)) == one
+
+
+def test_the_detail_reads_as_many_queries_for_three_attempts_as_for_one(
+    api, hook, receiver, clock, send
 ):
     receiver.answer(HOST, httpx.Response(503))
-    rows = [made(hook, n) for n in range(count)]
-    for delivery in rows:
+    delivery = made(hook)
+    send(delivery)
+    one = queries(lambda: api.get(f"/deliveries/{delivery.pk}/"))
+    for _ in range(2):
+        due(delivery, clock)
         send(delivery)
 
-    with CaptureQueriesContext(connection) as listed:
-        log(api)
-    with CaptureQueriesContext(connection) as detailed:
-        api.get(f"/deliveries/{rows[0].pk}/")
-
-    deliveries = [q for q in listed.captured_queries if '"deliveries"' in q["sql"]]
-    assert len(deliveries) == 1
-    reads = [
-        q
-        for q in detailed.captured_queries
-        if '"deliveries"' in q["sql"] or '"delivery_attempts"' in q["sql"]
-    ]
-    assert len(reads) == 2
+    assert len(api.get(f"/deliveries/{delivery.pk}/").json()["attempt_list"]) == 3
+    assert queries(lambda: api.get(f"/deliveries/{delivery.pk}/")) == one
 
 
 def test_a_member_is_refused_and_an_admin_reads_it(acme, hook):
