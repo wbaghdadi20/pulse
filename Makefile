@@ -105,7 +105,7 @@ define typed_here
 endef
 
 define pulse_stopped
-@test -z "$$($(STACK) ps --quiet api worker beat)" || { echo "api, worker or beat is running: make down first"; exit 1; }
+@test -z "$$($(STACK) ps --quiet api worker deliveries beat)" || { echo "api, worker, deliveries or beat is running: make down first"; exit 1; }
 endef
 
 .DEFAULT_GOAL := help
@@ -145,7 +145,7 @@ deploy-check: ## On a production host, after editing .env and before make up: th
 	$(STACK) run --build --rm --no-deps api python manage.py check --deploy --fail-level WARNING
 
 deployed: ## The image each Pulse service runs and its registry digest, to compare with the release notes; changes nothing
-	@for service in api worker beat backup; do \
+	@for service in api worker deliveries beat backup; do \
 		container=$$($(STACK) ps --quiet $$service); \
 		if [ -z "$$container" ]; then echo "$$service: not running"; continue; fi; \
 		image=$$(docker inspect --format '{{.Config.Image}}' $$container); \
@@ -288,8 +288,8 @@ restore-done: ## What dropping the database from before make restore means; CONF
 	$(confirmed)
 	$(BACKUP) restore-done $(if $(filter yes,$(CONFIRM)),--confirm)
 
-restore-clear-redis: ## After make restore, before make up: stop api, worker and beat, and empty the task queue, the cache and the locks in Redis
-	$(STACK) stop api worker beat
+restore-clear-redis: ## After make restore, before make up: stop api, worker, deliveries and beat, and empty the task queue, the cache and the locks in Redis
+	$(STACK) stop api worker deliveries beat
 	$(STACK) run --rm api python manage.py flush_redis
 
 restore-tenant: ## The plan for restoring one organization into the running database: make restore-tenant FILE=<dump> ORG_ID=<public id>; CONFIRM=yes applies it, OPERATOR=<your name> names you in the operator log

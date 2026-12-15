@@ -323,7 +323,7 @@ jobs:
           esac
 
       - name: Only Pulse's services, and the proxy
-        run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat postgres proxy redis worker"
+        run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat deliveries postgres proxy redis worker"
 
       # As make up: the database first, in a one-off container, then the services.
       - name: Migrates
@@ -366,7 +366,7 @@ jobs:
 
       - name: Memory limits and the worker's concurrency
         run: |
-          for service in api worker beat redis backup proxy; do
+          for service in api worker deliveries beat redis backup proxy; do
             memory=$(docker inspect --format '{{.HostConfig.Memory}}' "$($COMPOSE ps --quiet "$service")")
             echo "$service: $memory"
             test "$memory" -gt 0
@@ -376,13 +376,14 @@ jobs:
           networks() { docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$($COMPOSE ps --quiet "$1")"; }
           test "$(networks api)" = "pulse_default pulse_edge "
           test "$(networks worker)" = "pulse_default "
+          test "$(networks deliveries)" = "pulse_default "
           test "$(networks proxy)" = "pulse_edge "
           test "$(networks redis)" = "pulse_default "
 
       # PID 1 goes away under `exec`, which may then exit non-zero: the poll decides.
       - name: A stopped process comes back
         run: |
-          for service in worker beat api; do
+          for service in worker deliveries beat api; do
             $COMPOSE exec -T "$service" sh -c 'kill -TERM 1' || true
             container=$($COMPOSE ps --quiet "$service")
             for attempt in $(seq 1 60); do
