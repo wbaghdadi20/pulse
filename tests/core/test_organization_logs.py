@@ -5,17 +5,19 @@ its slug, next to `request_id`. Never its schema or its integer id (docs/adr/003
 import json
 import logging
 
-import httpx
 import pytest
 
 from core import logs
-from monitors import clients, services, tasks
+from monitors import alerting, services, tasks
 from monitors.models import Alert, Incident
+from notifications import tasks as delivery_tasks
+from notifications.models import Delivery
 from orgs import services as orgs
 from orgs import tenancy
 from orgs.models import Organization
 from orgs.tenancy import current_schema
-from tests.conftest import as_the_worker, create_monitor
+from tests.conftest import as_the_worker, create_destination, create_monitor
+from tests.notifications import conftest as deliveries
 
 pytestmark = pytest.mark.django_db
 
@@ -77,29 +79,40 @@ def test_the_organization_is_cleared_with_the_request_id(api):
 # Tasks
 
 
-@pytest.fixture
-def receiver(monkeypatch) -> None:
-    monkeypatch.setattr(
-        clients,
-        "webhook_client",
-        lambda: httpx.Client(
-            transport=httpx.MockTransport(lambda request: httpx.Response(200))
-        ),
-    )
+receiver = deliveries.receiver
+
+
+def delivery_in(org: Organization | None = None) -> Delivery:
+    """An "opened" alert's delivery to the organization's webhook, the connection's
+    organization by default."""
+
+    def make() -> Delivery:
+        create_destination()
+        incident = Incident.objects.create(monitor=create_monitor(None))
+        alert = alerting.queue_alert(incident, Alert.Kind.OPENED)
+        assert alert is not None
+        return Delivery.objects.get(notification=alert.notification)
+
+    if org is None:
+        return make()
+    with org:
+        return make()
+
+
+def sent_line(delivery: Delivery) -> str:
+    return f"delivery_attempt: {delivery.pk} attempt 1 sent"
 
 
 @pytest.mark.starts_in_public
 def test_every_line_of_a_task_in_globex_carries_globex(globex, receiver, logged):
     """Read from globex's row when the task starts."""
-    with globex:
-        incident = Incident.objects.create(monitor=create_monitor(None))
-        alert = Alert.objects.create(incident=incident, kind=Alert.Kind.OPENED)
+    delivery = delivery_in(globex)
 
-    as_the_worker(tasks.send_alert, globex.schema_name, alert.pk)
+    as_the_worker(delivery_tasks.send_delivery, globex.schema_name, delivery.pk)
     log.info("after the task")
 
     lines = organizations(logged())
-    assert (f"alert {alert.pk} sent: opened", "globex") in lines
+    assert (sent_line(delivery), "globex") in lines
     assert [message for message, organization in lines if organization is None] == [
         "after the task"
     ], "Celery's own line about the task carries it too"
@@ -108,13 +121,11 @@ def test_every_line_of_a_task_in_globex_carries_globex(globex, receiver, logged)
 @pytest.mark.starts_in_public
 def test_a_slug_with_a_hyphen_is_in_the_logs_as_it_is(receiver, logged):
     org = orgs.create_organization("Acme EU", "acme-eu", by="test")
-    with org:
-        incident = Incident.objects.create(monitor=create_monitor(None))
-        alert = Alert.objects.create(incident=incident, kind=Alert.Kind.OPENED)
+    delivery = delivery_in(org)
 
-    as_the_worker(tasks.send_alert, org.schema_name, alert.pk)
+    as_the_worker(delivery_tasks.send_delivery, org.schema_name, delivery.pk)
 
-    assert (f"alert {alert.pk} sent: opened", "acme-eu") in organizations(logged())
+    assert (sent_line(delivery), "acme-eu") in organizations(logged())
 
 
 @pytest.mark.starts_in_public
@@ -143,12 +154,11 @@ def test_a_task_run_in_place_gives_its_caller_back_its_organization(
 def test_a_task_called_as_a_function_in_an_organization_carries_it(
     acme, receiver, logged
 ):
-    incident = Incident.objects.create(monitor=create_monitor(None))
-    alert = Alert.objects.create(incident=incident, kind=Alert.Kind.OPENED)
+    delivery = delivery_in()
 
-    tasks.send_alert(alert.pk)
+    delivery_tasks.send_delivery(delivery.pk)
 
-    assert (f"alert {alert.pk} sent: opened", "acme") in organizations(logged())
+    assert (sent_line(delivery), "acme") in organizations(logged())
 
 
 # Loops over organizations

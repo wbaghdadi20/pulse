@@ -2,15 +2,13 @@
 the `latency` incident a run of them opens, and what the status page shows
 (docs/adr/0038). N = 3 and M = 2 unless a test says otherwise."""
 
-import json
 from datetime import timedelta
 
-import httpx
 import pytest
 from django.utils import timezone
 
 from accounts.models import User
-from monitors import clients, incident_rules, services, status_page, tasks
+from monitors import incident_rules, services, status_page, tasks
 from monitors.incidents import Action
 from monitors.models import Alert, Check, CheckOutcome, Incident, Monitor
 from monitors.thresholds import Threshold, ThresholdSource, degraded_latency
@@ -26,7 +24,6 @@ from tests.conftest import (
     default_owner,
     membership_of,
 )
-from tests.monitors.test_alerts import Receiver
 
 pytestmark = pytest.mark.django_db
 
@@ -371,20 +368,12 @@ def test_with_no_threshold_old_degraded_checks_open_nothing(monitor):
     assert not Incident.objects.exists()
 
 
-def test_its_alert_carries_the_kind(acme, erp_login, fake_check, monkeypatch):
-    receiver = Receiver()
-    monkeypatch.setattr(
-        clients,
-        "webhook_client",
-        lambda: httpx.Client(transport=httpx.MockTransport(receiver.handle)),
-    )
+def test_its_alert_carries_the_kind(acme, erp_login, fake_check):
     check(erp_login, fake_check, 3, **SLOW)
     alert = Alert.objects.get(kind=Alert.Kind.OPENED)
 
-    tasks.send_alert(alert.pk)
-
-    (request,) = receiver.requests
-    body = json.loads(request.content)
+    assert alert.notification is not None
+    body = alert.notification.payload["body"]
     assert body["incident_kind"] == "latency"
     assert body["cause"] == "3 checks in a row slower than 800 ms (team default)"
 

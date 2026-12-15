@@ -95,7 +95,7 @@ def worded(destinations: list[Destination], **fields):
 
 def opened_and_ended(destination: Destination) -> tuple[Delivery, Delivery]:
     opened = services.notify(
-        kind="incident.opened",
+        kind="job.started",
         payload={"subject": "down", "text": "It is down.", "line": "down"},
         destination_ids=[destination.pk],
         dedup_key="alert:1",
@@ -105,7 +105,7 @@ def opened_and_ended(destination: Destination) -> tuple[Delivery, Delivery]:
         occurred_at=START,
     )
     ended = services.notify_ending(
-        kind="incident.resolved",
+        kind="job.finished",
         payload={"subject": "up", "text": "It is up.", "line": "up"},
         dedup_key="alert:2",
         ordering_key="incident:1",

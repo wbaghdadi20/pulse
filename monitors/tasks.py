@@ -4,14 +4,11 @@ Arguments cross the broker as JSON, so tasks take ids, never model instances, an
 load the row fresh: it may have changed since the message was queued.
 """
 
-from typing import Any
-
-import httpx
-from celery import Task, shared_task
+from celery import shared_task
 from celery.utils.log import get_task_logger
-from django.conf import settings
+from django.db import transaction
+from django.db.models.expressions import RawSQL
 
-from core.system_checks import MAX_ALERT_ATTEMPTS
 from orgs.tenancy import current_organization, current_schema, in_each_organization
 
 from . import alerting, locks, retention, rollup, services
@@ -120,42 +117,25 @@ def _roll_up() -> tuple[int, int, int, int, int] | None:
     return counts
 
 
-@shared_task(bind=True, max_retries=MAX_ALERT_ATTEMPTS - 1)
-def send_alert(self: Task[Any, Any], alert_id: int) -> None:
-    """Deliver one alert; retry with exponential backoff while the receiver fails.
-
-    At-least-once: a second run for an alert already sent stops, but an attempt the
-    receiver stored and answered too late is retried and arrives twice.
-    Only the receiver failing is a task failure: a down target never is.
-    """
-    try:
-        alert = Alert.objects.select_related("incident__monitor").get(pk=alert_id)
-    except Alert.DoesNotExist:
-        log.info("alert %d no longer exists", alert_id)
-        return
-    if alert.status != Alert.Status.PENDING:
-        log.info("alert %d is already %s, nothing to do", alert_id, alert.status)
-        return
-    try:
-        sent = alerting.deliver(alert)
-    except httpx.HTTPError as exc:
-        max_attempts: int = settings.PULSE_ALERT_MAX_ATTEMPTS
-        if alert.attempts >= max_attempts:
-            alerting.mark_failed(alert)
-            log.error(
-                "alert %d failed after %d attempts: %r", alert_id, alert.attempts, exc
-            )
-            return
-        countdown = alerting.retry_delay(alert.attempts)
-        log.warning(
-            "alert %d attempt %d failed (%r); retrying in %.1f s",
-            alert_id,
-            alert.attempts,
-            exc,
-            countdown,
+@shared_task
+def send_alert(alert_id: int) -> None:
+    """A message of the previous release (ADR 0041): an alert it made and had not
+    sent yet goes to the destinations now (docs/adr/0054). Removed with the alerts'
+    old columns in the next release."""
+    with transaction.atomic():
+        alert = (
+            Alert.objects.select_for_update(of=("self",))
+            .select_related("incident__monitor")
+            # The previous release's column, still in the table for one release.
+            .annotate(old_status=RawSQL('"alerts"."status"', ()))
+            .filter(pk=alert_id)
+            .first()
         )
-        raise self.retry(exc=exc, countdown=countdown) from exc
-    if not sent:
-        log.info("alert %d was skipped meanwhile, nothing to do", alert_id)
-        return
-    log.info("alert %d sent: %s", alert_id, alert.kind)
+        if alert is None:
+            log.info("alert %d no longer exists", alert_id)
+            return
+        if alert.notification_id is not None or alert.old_status != "pending":
+            log.info("alert %d needs nothing from an earlier release", alert_id)
+            return
+        alerting.notify_alert(alert)
+    log.info("alert %d from an earlier release handed to deliveries", alert_id)
