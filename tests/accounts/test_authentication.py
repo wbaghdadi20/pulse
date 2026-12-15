@@ -21,6 +21,8 @@ pytestmark = pytest.mark.django_db
 PUBLIC = {"health", "ready", "status-page", "status-live", "signup", "login"}
 PUBLIC |= {
     "token-refresh",
+    # The challenge /login answered is its credential (docs/adr/0056-mfa.md).
+    "login-mfa",
     "schema",
     "docs",
     "password-reset",

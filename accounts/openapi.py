@@ -24,6 +24,8 @@ from .serializers import (
     ConfirmCodeSerializer,
     EnrolmentSerializer,
     InviteSignupSerializer,
+    LoginChallengeSerializer,
+    LoginCodeSerializer,
     LoginSerializer,
     PasswordResetAskedSerializer,
     PasswordResetConfirmSerializer,
@@ -236,7 +238,11 @@ login = extend_schema(
         "answers 429 until the minute ends, the right password included. If that "
         "keeps you out, the server's operator can give you a `recovery_proof`, "
         "after checking it is you: send it with your email and password. The "
-        "password is still checked, and so is the limit per address."
+        "password is still checked, and so is the limit per address.\n\n"
+        "**An account with a second factor** gets no tokens here: the right "
+        "password answers 401 `mfa_code_required` with a `challenge`. Send it with "
+        "the code your authenticator app shows to `POST /login/mfa` within 5 "
+        "minutes. A wrong password answers as for any account."
     ),
     tags=["accounts"],
     auth=[],
@@ -249,12 +255,32 @@ login = extend_schema(
             "too long.",
             not_an_email={"email": ["Enter a valid email address."]},
         ),
-        401: openapi.error(
+        401: OpenApiResponse(
+            PolymorphicProxySerializer(
+                component_name="LoginRefused",
+                serializers=[openapi.ErrorSerializer, LoginChallengeSerializer],
+                resource_type_field_name=None,
+            ),
             "An unknown email and a wrong password: the same answer. A wrong "
-            "password with a recovery proof uses one of its 3 attempts.",
-            refused="Invalid email or password.",
+            "password with a recovery proof uses one of its 3 attempts. The right "
+            "password of an account with a second factor: `mfa_code_required` and "
+            "the challenge for `POST /login/mfa`; the answer is not cached.",
+            openapi.examples(
+                refused={"detail": "Invalid email or password."},
+                code_required={
+                    "detail": "Enter the code from your authenticator app.",
+                    "code": "mfa_code_required",
+                    "challenge": "cH4lL3nGe-made-by-the-server",
+                },
+            ),
         ),
         429: LOGIN_THROTTLED,
+        503: openapi.error(
+            "The right password of an account with a second factor, while the "
+            "challenge cannot be stored. Try again after `Retry-After` seconds.",
+            unavailable="Logins with a second factor cannot be completed right now; "
+            "try again shortly.",
+        ),
     },
     examples=[
         OpenApiExample(
@@ -273,6 +299,66 @@ login = extend_schema(
                 "password": "a long passphrase only Acme knows",
                 "recovery_proof": "pr00f...",
             },
+        ),
+        OpenApiExample(
+            "Acme",
+            response_only=True,
+            status_codes=[200],
+            value=TOKENS_EXAMPLE,
+        ),
+    ],
+)
+
+login_mfa = extend_schema(
+    operation_id="login_mfa",
+    summary="Log in, second step: tokens for a challenge and a code",
+    description=(
+        "For an account with a second factor, after `POST /login` answered 401 "
+        "`mfa_code_required`: the `challenge` it answered, and the 6 digits your "
+        "authenticator app shows, or one of your recovery codes. Answers the tokens "
+        "`POST /login` answers for other accounts; this session counts as proven, "
+        "and the access token as a recent code (as after `POST /reauth`).\n\n"
+        "A challenge works once and for 5 minutes. A wrong code leaves it usable; "
+        "`mfa_challenge_expired` means log in again. Wrong codes are counted for the "
+        "account for the hour, on every route that checks one: over the limit, "
+        "even the right code waits for the next hour."
+    ),
+    tags=["accounts"],
+    auth=[],
+    request=LoginCodeSerializer,
+    parameters=[NO_STORE, openapi.RETRY_AFTER],
+    responses={
+        200: TokenSerializer,
+        400: openapi.field_errors(
+            "A field is missing, or `code` is neither 6 digits nor a recovery code.",
+            not_a_code={
+                "code": ["Enter the 6 digits your app shows, or a recovery code."]
+            },
+        ),
+        401: openapi.coded_error(
+            "A wrong code, or a challenge that no longer works: used, older than 5 "
+            "minutes, or made before the password or the second factor changed.",
+            wrong_code=("Wrong code.", "invalid_mfa_code"),
+            expired=("This login has expired: log in again.", "mfa_challenge_expired"),
+        ),
+        429: CODE_THROTTLED,
+        503: openapi.error(
+            "Codes cannot be counted, the challenge cannot be read, or the second "
+            "factor cannot be read, right now. Try again after `Retry-After` seconds.",
+            unavailable="Rate limits cannot be counted right now; try again shortly.",
+            unreadable="The second factor cannot be checked right now.",
+        ),
+    },
+    examples=[
+        OpenApiExample(
+            "Acme",
+            request_only=True,
+            value={"challenge": "cH4lL3nGe-made-by-the-server", "code": "492039"},
+        ),
+        OpenApiExample(
+            "A recovery code",
+            request_only=True,
+            value={"challenge": "cH4lL3nGe-made-by-the-server", "code": "k7m2p-9xq4r"},
         ),
         OpenApiExample(
             "Acme",

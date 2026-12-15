@@ -125,6 +125,35 @@ def test_a_right_code_gives_its_count_back(carol, clock, settings):
     assert reauth(carol, totp(steps=6)).status_code == 403
 
 
+def test_wrong_codes_at_login_count_with_those_at_reauth(carol, clock, settings):
+    settings.PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR = 3
+    anyone = TenantClient(REMOTE_ADDR="203.0.113.9")
+    login = {"email": carol.email, "password": PASSWORD}
+    second = {
+        "challenge": anyone.post("/login", login, format="json").json()["challenge"]
+    }
+    for steps in (5, 6):
+        second["code"] = totp(steps=steps)
+        assert anyone.post("/login/mfa", second, format="json").status_code == 401
+    assert reauth(carol, totp(steps=7)).status_code == 403
+
+    second["code"] = totp()
+    over = anyone.post("/login/mfa", second, format="json")
+
+    assert over.status_code == 429
+    assert "Retry-After" in over
+
+
+def test_the_login_code_route_is_limited_per_address(carol, settings):
+    settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 2
+    anyone = TenantClient(REMOTE_ADDR="203.0.113.10")
+    body = {"challenge": "not-a-challenge", "code": "123456"}
+
+    answers = [anyone.post("/login/mfa", body, format="json") for _ in range(3)]
+
+    assert [a.status_code for a in answers] == [401, 401, 429]
+
+
 def test_the_confirm_route_is_limited_per_address(settings):
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 2
     clients = [
@@ -163,6 +192,14 @@ def test_with_redis_down_a_confirm_answers_503(redis_down):
 
     assert (response.status_code, response.json()) == (503, UNAVAILABLE)
     assert response["Retry-After"] == "5"
+
+
+def test_with_redis_down_a_login_code_answers_503(redis_down):
+    response = TenantClient(REMOTE_ADDR="203.0.113.7").post(
+        "/login/mfa", {"challenge": "not-a-challenge", "code": "123456"}, format="json"
+    )
+
+    assert (response.status_code, response.json()) == (503, UNAVAILABLE)
 
 
 def test_with_redis_down_no_code_is_checked_uncounted(carol, redis_down):

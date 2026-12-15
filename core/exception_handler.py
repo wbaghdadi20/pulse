@@ -46,6 +46,8 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
             extra = {"code": exc.code, **exc.extra}
         exc = Conflict(str(exc))
     elif isinstance(exc, AuthenticationError):
+        if exc.code is not None:
+            extra = {"code": exc.code, **exc.answer}
         exc = exceptions.AuthenticationFailed(str(exc))
         # DRF sets WWW-Authenticate only on its own 401s, before this handler runs.
         if "view" in context:
@@ -65,6 +67,9 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
     response = drf_exception_handler(exc, context)
     if response is not None:
         response.data.update(extra)
+        if extra.keys() - {"code", "limit", "value"}:
+            # It carries something for this caller only, a login's challenge.
+            response["Cache-Control"] = "no-store"
     if response is not None and response.status_code == 404 and "view" in context:
         # DRF would add Allow from the view's methods: a non-member's 404 would then
         # differ from an unknown slug's, which has no view.

@@ -23,6 +23,7 @@ MAX_RESET_TOKEN_LENGTH = 128
 # A code is 6 digits or a recovery code of 10 characters, give or take spaces and
 # dashes.
 MAX_CODE_LENGTH = 32
+MAX_CHALLENGE_LENGTH = 128
 
 
 # No password rules on /login: they would describe the policy to whoever guesses.
@@ -90,6 +91,31 @@ class ReauthSerializer(PasswordSerializer):
         help_text="Required once a second factor is set up: the 6 digits your "
         "authenticator app shows, or one of your recovery codes, which then stops "
         "working. Checked for its shape whenever it is sent.",
+    )
+
+
+class LoginCodeSerializer(serializers.Serializer[Any]):
+    """The second step of a login: the challenge /login answered, and a code."""
+
+    challenge = serializers.CharField(
+        write_only=True,
+        max_length=MAX_CHALLENGE_LENGTH,
+        help_text="What `POST /login` answered with `mfa_code_required`.",
+    )
+    code = CodeField(
+        help_text="The 6 digits your authenticator app shows, or one of your "
+        "recovery codes, which then stops working."
+    )
+
+
+# Documents the 401 accounts.errors.MfaCodeRequired makes; it shapes nothing.
+class LoginChallengeSerializer(serializers.Serializer[Any]):
+    """The right password of an account with a second factor: its code is next."""
+
+    detail = serializers.CharField()
+    code = serializers.CharField(help_text="`mfa_code_required`.")
+    challenge = serializers.CharField(
+        help_text="Send it to `POST /login/mfa` with a code, within 5 minutes."
     )
 
 

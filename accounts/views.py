@@ -25,6 +25,7 @@ from .serializers import (
     AccountEventSerializer,
     ConfirmCodeSerializer,
     InviteSignupSerializer,
+    LoginCodeSerializer,
     LoginSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
@@ -67,6 +68,25 @@ class LoginView(PublicAPIView):
         serializer.is_valid(raise_exception=True)
         issued = services.login(
             **serializer.validated_data,
+            label=request.headers.get("User-Agent", ""),
+            address=client_address(request),
+        )
+        return tokens_answer(issued)
+
+
+# Never inside a request's transaction: a wrong code's event and the challenge's
+# use stand although the answer is a 401.
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
+class LoginCodeView(PublicAPIView):
+    throttle_classes = [MfaCodeThrottle]
+
+    @openapi.login_mfa
+    def post(self, request: Request) -> Response:
+        serializer = LoginCodeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        issued = services.login_with_code(
+            serializer.validated_data["challenge"],
+            serializer.validated_data["code"],
             label=request.headers.get("User-Agent", ""),
             address=client_address(request),
         )

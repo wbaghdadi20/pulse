@@ -11,18 +11,20 @@ import pytest
 from django.db import connection
 from django.utils import timezone
 
-from accounts import enrolment, mfa, services, tokens
+from accounts import challenge, enrolment, mfa, services, tokens
 from accounts.errors import (
+    ChallengeExpired,
+    InvalidLoginCode,
     InvalidMfaCode,
     NoSecondFactor,
     WrongConfirmationCode,
 )
-from accounts.models import MfaFactor, User
+from accounts.models import MfaFactor, MfaRecoveryCode, User
 from tests.conftest import enrol, on_test_database, totp
 
 EMAIL = "mfa-racer@example.com"
 PASSWORD = "a long passphrase only the racer knows"
-REFUSED = (InvalidMfaCode, NoSecondFactor, WrongConfirmationCode)
+REFUSED = (InvalidLoginCode, InvalidMfaCode, NoSecondFactor, WrongConfirmationCode)
 
 
 @pytest.fixture
@@ -67,6 +69,8 @@ def in_thread(work: Callable[[], Any], outcomes: list[str]) -> threading.Thread:
             outcomes.append("in")
         except REFUSED:
             outcomes.append("refused")
+        except ChallengeExpired:
+            outcomes.append("expired")
         except Exception as exc:
             outcomes.append(f"{type(exc).__name__}: {exc}")
         finally:
@@ -161,3 +165,54 @@ def test_two_confirms_at_once_confirm_once(racer, first_pauses):
 
     assert sorted(outcomes) == ["in", "refused"]
     assert MfaFactor.objects.filter(user=racer).count() == 1
+
+
+def test_one_code_at_two_logins_at_once_lets_one_in(racer, first_pauses):
+    """The second waits for the person's lock, then finds the step used."""
+    enrol(racer)
+    code = totp()
+    one, two = challenge.issue(racer, None), challenge.issue(racer, None)
+
+    outcomes = race(
+        first_pauses(mfa, "spend"),
+        lambda: services.login_with_code(one, code),
+        lambda: services.login_with_code(two, code),
+    )
+
+    assert outcomes == ["in", "refused"]
+
+
+def test_one_code_at_a_login_and_a_reauth_at_once_lets_one_in(racer, first_pauses):
+    """/reauth takes no person lock: the conditional UPDATE of the factor's
+    last_step waits for the login's, then finds the step used."""
+    enrol(racer)
+    code = totp()
+    claims = claims_of(racer)
+
+    outcomes = race(
+        first_pauses(mfa, "spend"),
+        lambda: services.login_with_code(challenge.issue(racer, None), code),
+        lambda: services.reauth(racer, claims, PASSWORD, code),
+    )
+
+    assert outcomes == ["in", "refused"]
+
+
+def test_one_challenge_with_two_right_codes_at_once_lets_one_in(racer, first_pauses):
+    """Both read the challenge before either spends it; the second waits for the
+    person's lock, spends its own code, then finds the challenge spent: it rolls
+    back, and its recovery code stays unused."""
+    enrol(racer)
+    recovery_code = mfa.normalized(mfa.new_recovery_codes(racer.pk, timezone.now())[0])
+    token = challenge.issue(racer, None)
+
+    outcomes = race(
+        first_pauses(mfa, "spend"),
+        lambda: services.login_with_code(token, totp()),
+        lambda: services.login_with_code(token, recovery_code),
+    )
+
+    assert outcomes == ["in", "expired"]
+    assert (
+        MfaRecoveryCode.objects.filter(user=racer, used_at__isnull=True).count() == 10
+    )

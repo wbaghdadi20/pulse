@@ -25,7 +25,18 @@ class ConflictError(DomainError):
 
 
 class AuthenticationError(DomainError):
-    """The caller did not prove who they are."""
+    """The caller did not prove who they are. `code`, when given, tells a client
+    what to do next; `answer` is more for the body, which no cache then keeps."""
+
+    def __init__(
+        self,
+        message: str = "",
+        code: str | None = None,
+        answer: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.answer = answer or {}
 
 
 class ForbiddenError(DomainError):
