@@ -1533,7 +1533,8 @@ What the figures mean:
   hour to judge, and `notes` names each such monitor and team.
 - **Each monitor over its own lifetime**: from its creation, to its deletion if it
   was deleted (with `deleted_at`). A deleted monitor still counts for the time it
-  existed.
+  existed, after its purge too: its figures and incidents stay, its name does not
+  (`name` null, with a note saying so; [ADR 0059](docs/adr/0059-purge.md)).
 - **The past stays with the team of the time.** A monitor moved from ERP to Web
   on 14 November counts in ERP until then and in Web after, checks by the hour and
   incidents by the moment they opened; in the organization it counts once. `team`
@@ -2651,7 +2652,10 @@ monitor, leaves it as it was. These rows hold ids, counts, status codes and caus
 names, nothing else, and are kept `PULSE_DAILY_ROLLUP_DAYS` days (default 400:
 the current month and the 12 before it); so are the team periods that ended within
 them, and a monitor's current period whatever its age. The reliability report
-reads them ([ADR 0055](docs/adr/0055-reliability-reporting.md)).
+reads them ([ADR 0055](docs/adr/0055-reliability-reporting.md)). A purged monitor
+leaves its ids and times (`purged_monitors`) and the kind, times and ending of
+each incident (`incident_summaries`), never its name, URL or an incident's cause;
+they go at the same horizon ([ADR 0059](docs/adr/0059-purge.md)).
 
 The first run after the upgrade starts `PULSE_DAILY_ROLLUP_DAYS` days back, at the
 first day a monitor existed if later, and stores 31 days per run, so 400 days take

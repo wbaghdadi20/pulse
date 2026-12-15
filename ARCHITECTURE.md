@@ -832,6 +832,8 @@ erDiagram
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
     MONITOR ||--o{ MONITOR_TEAM_PERIOD : "was in teams, by id"
     MONITOR ||--o{ CHECK_DAY : "is summed up daily in, by id"
+    MONITOR ||--o| PURGED_MONITOR : "leaves when purged, by id"
+    MONITOR ||--o{ INCIDENT_SUMMARY : "leaves one per incident when purged, by id"
     MONITOR ||--o{ INCIDENT : "has"
     INCIDENT ||--o{ ALERT : "produces"
 
@@ -1084,6 +1086,21 @@ erDiagram
         timestamptz since
         timestamptz until "nullable: the current team"
     }
+    PURGED_MONITOR {
+        bigint id PK "the purged monitor's"
+        bigint team_id "nullable: organization level; no foreign key"
+        timestamptz deleted_at
+        timestamptz purge_after
+        timestamptz purged_at
+    }
+    INCIDENT_SUMMARY {
+        bigint id PK "the incident's"
+        bigint monitor_id "no foreign key"
+        varchar kind "availability or latency"
+        timestamptz opened_at
+        timestamptz resolved_at
+        varchar closed_reason "recovered or monitor_deleted"
+    }
     INCIDENT {
         bigint id PK
         bigint monitor_id FK
@@ -1140,6 +1157,7 @@ erDiagram
 | `check_hours` | index on `(hour)`                                                          | "how far has the roll-up got": the newest hour |
 | `check_days` | `uq_check_day` unique `(monitor_id, day, team_id)`, nulls not distinct; `check_days_day_idx` on `(day)` | a day is stored once, however often the roll-up runs or races (`ON CONFLICT DO NOTHING`); a report's period, and "how far has the daily roll-up got" (ADR 0055) |
 | `monitor_team_periods` | `uq_monitor_team_open` unique `(monitor_id)` where `until IS NULL`; `ck_monitor_team_period` check `until` null or `>= since`; `team_periods_monitor_since_idx` on `(monitor_id, since)`; triggers `monitor_team_created` and `monitor_team_changed` on `monitors` | one current team per monitor, whoever writes `monitors.team_id` (the previous release and a psql prompt included); "which team was it in at this moment" (ADR 0055) |
+| `incident_summaries` | `ck_incident_summary_kind` check `availability` or `latency`; `ck_incident_summary_ending` check `recovered` or `monitor_deleted`; `summaries_resolved_at_idx` on `(resolved_at)`, `summaries_monitor_id_idx` on `(monitor_id)` | a purged monitor's incidents counted by the report as before; the report's period and the horizon's deletion (ADR 0059) |
 | `incidents` | `uq_one_open_incident_per_kind` unique `(monitor_id, kind)` where `resolved_at IS NULL` | at most one open incident per monitor and kind |
 | `incidents` | `ck_incident_kind` check `availability` or `latency`                         | no writer stores a kind no rule judges          |
 | `incidents` | `ck_incident_closed_reason` check null, or `recovered` or `monitor_deleted` once `resolved_at` is set | how an incident ended is known only once it has; until the next release's contract step, an ended row may have none and reads `recovered` (ADR 0048) |
@@ -1181,6 +1199,10 @@ added them starts from each monitor's team then
 days are summed up once into `check_days`, a row per team it was in that day, and
 never changed: they reference nothing either, and are kept
 `PULSE_DAILY_ROLLUP_DAYS` days (400), with the team periods that ended within them.
+A purged monitor leaves a `purged_monitors` row (ids and times) and one
+`incident_summaries` row per incident (kind, times, how it ended; no cause), so the
+report gives the same figures for the periods it lived in; both go at the same
+horizon ([ADR 0059](docs/adr/0059-purge.md)).
 
 An audit entry (`audit_events`, in the organization's schema) copies who acted (a
 `users` id and email, or `key:<prefix>`, or `system`), their organization and team
@@ -2075,7 +2097,7 @@ sequenceDiagram
     W->>DB: newest check_days.day, then the oldest monitor alive since
     W->>DB: INSERT INTO check_days, the next complete days (31 at most), ON CONFLICT DO NOTHING
     W->>DB: DELETE checks kept long enough, check_hours past 91 days
-    W->>DB: DELETE check_days and ended team periods past PULSE_DAILY_ROLLUP_DAYS
+    W->>DB: DELETE check_days, ended team periods, incident summaries and purged monitors past PULSE_DAILY_ROLLUP_DAYS
     W->>DB: COMMIT
     Note over W: one log line: hours and days summed up, checks, hours and days deleted
 ```
@@ -2447,6 +2469,7 @@ table after them lists every record.
 | [0056](docs/adr/0056-mfa.md) | Accepted, to be built in parts: a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
 | [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart |
+| [0059](docs/adr/0059-purge.md) | Accepted, built in parts (part 1: what a purged monitor leaves for the report; the purge itself next; organizations after ticket 45): a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null and a note, and deleted with the daily figures at their horizon |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, part 1 built (part 2, the report's verdicts and budgets, follows): an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
