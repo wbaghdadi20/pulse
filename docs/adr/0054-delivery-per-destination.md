@@ -340,10 +340,13 @@ and the alert points at it (`alerts.notification_id`):
 `PULSE_WEBHOOK_TIMEOUT_S`, `monitors.clients.webhook_client` and the catcher's
 `/webhook` go. Settings no longer read warn at start while `.env` sets them
 (`pulse.W002` names `PULSE_DELIVERY_TIMEOUT_S`, `pulse.W003`
-`PULSE_DELIVERY_RETRY_MINUTES`). `PULSE_WEBHOOK_URL` warns too (`pulse.W005`): it no
-longer sends anything, and an installation that still sets it is one whose
-organizations may have no destination yet. A warning does not stop a start, so the
-line stays for a rollback, as the upgrade note asks; the secret warns nothing. `make seed` gives each demo organization a webhook, a Slack channel and
+`PULSE_DELIVERY_RETRY_MINUTES`). `PULSE_WEBHOOK_URL` is shown too, as information
+(`pulse.I001`): it no longer sends anything, and an installation that still sets it
+is one whose organizations may have no destination yet. Not a warning: the upgrade
+note asks to keep the line for a rollback, and `make deploy-check` fails on any
+warning, so a warning would fail every upgraded host's checklist until the next
+release. An information prints at start and in `deploy-check`, and fails neither.
+The secret shows nothing. `make seed` gives each demo organization a webhook, a Slack channel and
 an on-call mailbox, all into the catcher.
 
 **Across the release** (ADR 0041). Migration `monitors.0036` adds

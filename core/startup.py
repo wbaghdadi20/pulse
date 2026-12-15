@@ -5,7 +5,7 @@ Safe to import before Django is set up: config/wsgi.py and config/celery.py do.
 
 import logging
 
-from django.core.checks import run_checks
+from django.core.checks import WARNING, run_checks
 from django.core.exceptions import ImproperlyConfigured
 
 logger = logging.getLogger(__name__)
@@ -28,4 +28,5 @@ def check_settings_at_start() -> None:
             "Pulse's settings are out of their bounds:\n"
             + "\n".join(str(e) for e in errors)
         )
-    logger.info("settings checked at start", extra={"warnings": len(others)})
+    warnings = sum(m.level >= WARNING for m in others)
+    logger.info("settings checked at start", extra={"warnings": warnings})

@@ -9,13 +9,13 @@ alert that is retried for hours.
 import base64
 import binascii
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
 from django.apps import AppConfig
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Warning, register
+from django.core.checks import CheckMessage, Error, Info, Warning, register
 
 from core.mail import sender_address
 from core.startup import SETTINGS_TAG
@@ -464,25 +464,35 @@ def _decoded(value: str) -> bytes | None:
         return None
 
 
-# name: (message, hint, id)
+class Retired(NamedTuple):
+    level: type[Warning] | type[Info]
+    message: str
+    hint: str
+    id: str
+
+
 RETIRED_SETTINGS = {
-    "PULSE_WEBHOOK_TIMEOUT_S": (
+    "PULSE_WEBHOOK_TIMEOUT_S": Retired(
+        Warning,
         "PULSE_WEBHOOK_TIMEOUT_S is no longer read; set PULSE_DELIVERY_TIMEOUT_S.",
         "Remove PULSE_WEBHOOK_TIMEOUT_S from .env (docs/adr/0054).",
         "pulse.W002",
     ),
-    "PULSE_ALERT_MAX_ATTEMPTS": (
+    "PULSE_ALERT_MAX_ATTEMPTS": Retired(
+        Warning,
         "PULSE_ALERT_MAX_ATTEMPTS is no longer read; set PULSE_DELIVERY_RETRY_MINUTES.",
         "Remove PULSE_ALERT_MAX_ATTEMPTS from .env (docs/adr/0054).",
         "pulse.W003",
     ),
-    "PULSE_WEBHOOK_URL": (
+    # Kept on purpose until the next release, so it must not fail deploy-check.
+    "PULSE_WEBHOOK_URL": Retired(
+        Info,
         "PULSE_WEBHOOK_URL is no longer read: alerts go to each organization's "
         "destinations.",
         "An organization with no destination is not alerted: its owner or an admin "
         "creates them (README, Alert destinations). Keep the line until the next "
         "release, so a rollback starts (docs/adr/0054).",
-        "pulse.W005",
+        "pulse.I001",
     ),
 }
 
@@ -492,8 +502,8 @@ def check_retired_settings(
     app_configs: Sequence[AppConfig] | None, **kwargs: Any
 ) -> list[CheckMessage]:
     return [
-        Warning(message, hint=hint, id=id)
-        for message, hint, id in (
+        retired.level(retired.message, hint=retired.hint, id=retired.id)
+        for retired in (
             RETIRED_SETTINGS[name] for name in settings.PULSE_RETIRED_SETTINGS
         )
     ]

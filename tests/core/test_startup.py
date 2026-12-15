@@ -4,7 +4,7 @@ import logging
 from collections.abc import Iterator
 
 import pytest
-from django.core.checks import Error, Warning, registry
+from django.core.checks import Error, Info, Warning, registry
 from django.core.exceptions import ImproperlyConfigured
 
 from core.startup import SETTINGS_TAG, check_settings_at_start
@@ -55,6 +55,23 @@ def test_a_warning_is_logged_and_the_start_goes_on(register_check, caplog):
     levels = [(r.levelname, r.getMessage()) for r in caplog.records]
     assert ("WARNING", "?: (pulse.W999) a test warning") in levels
     assert ("INFO", "settings checked at start") in levels
+
+
+def test_an_info_is_logged_as_info_and_counts_as_no_warning(register_check, caplog):
+    register_check(Info("a test info", id="pulse.I999"), SETTINGS_TAG)
+
+    with caplog.at_level(logging.INFO, logger="core.startup"):
+        check_settings_at_start()
+
+    info, done = caplog.records
+    assert (info.levelname, info.getMessage()) == (
+        "INFO",
+        "?: (pulse.I999) a test info",
+    )
+    assert (done.getMessage(), done.__dict__["warnings"]) == (
+        "settings checked at start",
+        0,
+    )
 
 
 def test_a_silenced_error_does_not_stop_the_start(settings):
