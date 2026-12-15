@@ -270,8 +270,11 @@ it in `public`, and there the tick and the roll-up visit every organization. Wor
 registered to run after a commit runs in the schema it was registered in, not
 wherever the connection is at commit (`orgs.tenancy.on_commit`; ruff bans
 `transaction.on_commit` and `connection.on_commit` elsewhere). A callback that raises is
-logged with the callback's name and the exception's type, never raised into the request
-(ADR 0062). `tests/orgs/test_task_schemas.py`, `tests/orgs/test_after_commit.py`.
+logged, never raised into the request (ADR 0062): the line names the callback (or its
+type, never its repr) and the exception's type, and its traceback holds the exception's
+message. Today every callback's exception is a library's connection error (a host and
+port, never a password); a callback whose exception could carry a URL, an address or a
+secret catches it itself and logs the type only, as sending a delivery does. `tests/orgs/test_task_schemas.py`, `tests/orgs/test_after_commit.py`.
 
 **The response contract.** Every `/t/<slug>/` URL answers in one order: a slug
 that does not exist 404 for everyone; the status API of an existing organization
