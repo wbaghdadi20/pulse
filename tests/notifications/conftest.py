@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from core import outbound
-from notifications import deliveries, services, tasks
+from notifications import deliveries, services, sweep, tasks
 from notifications.models import Delivery, DeliveryStatus, Destination
 from tests.conftest import FakeTransport, create_destination
 
@@ -42,6 +42,7 @@ def clock(monkeypatch) -> Clock:
     pinned = Clock()
     monkeypatch.setattr(deliveries, "database_clock", pinned)
     monkeypatch.setattr(services, "database_clock", pinned)
+    monkeypatch.setattr(sweep, "database_clock", pinned)
     deliveries._rng.seed(33)
     return pinned
 

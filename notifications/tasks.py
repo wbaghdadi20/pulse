@@ -7,9 +7,9 @@ from typing import Any
 from celery import Task, shared_task
 
 from orgs import lookup
-from orgs.tenancy import current_schema
+from orgs.tenancy import current_schema, in_each_organization
 
-from . import deliveries
+from . import deliveries, sweep
 
 log = logging.getLogger(__name__)
 
@@ -39,3 +39,9 @@ def send_delivery(self: Task[Any, Any], delivery_id: int) -> None:
     outcome, duration_ms = deliveries.attempt(claimed)
     deliveries.outcome_logged(claimed, outcome)
     deliveries.record(claimed, outcome, duration_ms)
+
+
+@shared_task(time_limit=sweep.SWEEP_TIME_LIMIT_S)
+def sweep_deliveries() -> int:
+    """Queue again, in every organization, the deliveries whose message was lost."""
+    return sum(in_each_organization("sweep_deliveries", sweep.sweep))

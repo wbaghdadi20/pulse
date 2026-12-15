@@ -4,13 +4,14 @@ commits. The rows are committed for the other connection to see them, so there i
 test transaction: `committed` empties acme's tables afterwards."""
 
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from accounts.models import User
-from notifications import deliveries, services
+from core.db import database_clock
+from notifications import deliveries, services, sweep, tasks
 from notifications.models import (
     AttemptOutcome,
     Delivery,
@@ -86,6 +87,52 @@ def test_two_deliveries_to_one_destination_one_waits_for_the_other(
     )
 
     assert second == deliveries.Refused.WAIT_PACING
+
+
+def test_a_sweep_never_waits_for_a_claim_and_its_message_finds_the_delivery_in_flight(
+    committed, published
+):
+    """The sweep takes no lock: it reads the committed row, pending, while a claim
+    holds it, and the claim decides what its message does."""
+    delivery = pending(create_destination())
+    Delivery.objects.filter(pk=delivery.pk).update(
+        next_attempt_at=delivery.next_attempt_at - timedelta(minutes=3)
+    )
+    published.clear()
+
+    swept = while_the_first_holds(
+        lambda: deliveries.claim(committed, delivery.pk),
+        inside(committed, sweep.sweep),
+        second_waits=False,
+    )
+
+    assert swept == 1
+    (message,) = published
+    tasks.send_delivery(*message.args)
+    delivery.refresh_from_db()
+    assert delivery.status == DeliveryStatus.SENDING
+    assert DeliveryAttempt.objects.filter(delivery=delivery).count() == 1
+
+
+def test_a_claim_refused_for_a_busy_lock_leaves_its_delivery_to_its_next_message(
+    committed, published, monkeypatch
+):
+    """Its message comes again in AGAIN_IN_S, so no sweep queues another."""
+    monkeypatch.setattr(deliveries, "CLAIM_LOCK_WAIT_MS", 100)
+    destination = create_destination()
+    holder, waiting = pending(destination), pending(destination, "report:2")
+    Delivery.objects.filter(pk=waiting.pk).update(
+        next_attempt_at=waiting.next_attempt_at - timedelta(minutes=3)
+    )
+
+    answer = while_the_first_holds(
+        lambda: deliveries.claim(committed, holder.pk),
+        inside(committed, lambda: deliveries.claim(committed, waiting.pk)),
+        second_waits=False,
+    )
+
+    assert answer == deliveries.Refused.BUSY
+    assert sweep.overdue_heads(database_clock()) == []
 
 
 def test_a_claim_after_a_switch_off_commits_finds_its_delivery_skipped(

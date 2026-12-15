@@ -514,6 +514,13 @@ CELERY_BEAT_SCHEDULE = {
         # A tick still queued when the next is sent would only repeat it.
         "options": {"expires": 10.0},
     },
+    "sweep-deliveries": {
+        "task": "notifications.tasks.sweep_deliveries",
+        "schedule": 60.0,
+        # On the deliveries queue: a sweep still queued a minute later is dropped, so
+        # a backlog of messages is never added to (docs/adr/0062).
+        "options": {"expires": 60.0},
+    },
     "roll-up-checks": {
         "task": "monitors.tasks.roll_up_checks",
         # Ten past every hour: the hour that just ended has settled by then.
