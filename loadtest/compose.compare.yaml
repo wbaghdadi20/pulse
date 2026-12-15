@@ -24,8 +24,6 @@ services:
       PULSE_SECRETS_KEY: ${PULSE_SECRETS_KEY:?a key of the run's own, made by loadtest/compare.py}
       CELERY_BROKER_URL: redis://redis:6379/0
       PULSE_REDIS_URL: redis://redis:6379/1
-      PULSE_WEBHOOK_URL: http://catcher:8000/webhook
-      PULSE_WEBHOOK_SECRET: loadtest-only-not-a-secret
       # As in compose.loadtest.yaml: each Locust user is its own client address.
       PULSE_RATE_LIMIT_PER_MINUTE: "6000"
       PULSE_NUM_PROXIES: "1"

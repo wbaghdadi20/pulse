@@ -82,8 +82,6 @@ jobs:
       POSTGRES_HOST: localhost
       CELERY_BROKER_URL: redis://localhost:6379/0
       PULSE_REDIS_URL: redis://localhost:6379/1
-      PULSE_WEBHOOK_URL: http://catcher:8000/webhook
-      PULSE_WEBHOOK_SECRET: ci-only-not-a-secret
       PULSE_JWT_SECRET: ci-only-not-a-secret-0123456789abcdef0123456789abcdef0123456789abcdef
       # The thorough profile in tests/conftest.py: 2000 examples per property.
       HYPOTHESIS_PROFILE: ci
@@ -288,12 +286,11 @@ jobs:
 
       - name: A production .env from the template
         run: |
-          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_WEBHOOK_SECRET|PULSE_SECRETS_KEY|POSTGRES_PASSWORD|PULSE_WEBHOOK_URL|PULSE_VERSION|PULSE_REGISTRY|PULSE_DOMAIN|PULSE_PROXY_TLS|PULSE_PROXY_HTTP_PORT|PULSE_PROXY_HTTPS_PORT)=' .env.production.example > .env
-          for name in DJANGO_SECRET_KEY PULSE_JWT_SECRET PULSE_WEBHOOK_SECRET POSTGRES_PASSWORD; do
+          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_SECRETS_KEY|POSTGRES_PASSWORD|PULSE_VERSION|PULSE_REGISTRY|PULSE_DOMAIN|PULSE_PROXY_TLS|PULSE_PROXY_HTTP_PORT|PULSE_PROXY_HTTPS_PORT)=' .env.production.example > .env
+          for name in DJANGO_SECRET_KEY PULSE_JWT_SECRET POSTGRES_PASSWORD; do
             echo "$name=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" >> .env
           done
           echo "PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')" >> .env
-          echo "PULSE_WEBHOOK_URL=https://receiver.invalid/webhook" >> .env
           echo "PULSE_REGISTRY=localhost" >> .env
           echo "PULSE_VERSION=ci" >> .env
           printf '%s\n' COMPOSE_PROFILES=proxy PULSE_DOMAIN=pulse.example.com PULSE_PROXY_TLS=internal >> .env
@@ -470,6 +467,7 @@ jobs:
       POSTGRES_HOST: localhost
       CELERY_BROKER_URL: redis://localhost:6379/0
       PULSE_REDIS_URL: redis://localhost:6379/1
+      # Read only by releases before 0.3.0, which refuse to start without them.
       PULSE_WEBHOOK_URL: http://catcher:8000/webhook
       PULSE_WEBHOOK_SECRET: ci-only-not-a-secret
       PULSE_JWT_SECRET: ci-only-not-a-secret-0123456789abcdef0123456789abcdef0123456789abcdef
@@ -571,7 +569,7 @@ jobs:
         run: docker build --tag catcher:ci catcher
 
       - name: Tests (pytest)
-        run: docker run --rm --env PULSE_WEBHOOK_SECRET=ci-only-not-a-secret catcher:ci pytest -q
+        run: docker run --rm catcher:ci pytest -q
 
   backup:
     runs-on: ubuntu-latest

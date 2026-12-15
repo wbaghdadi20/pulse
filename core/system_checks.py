@@ -24,10 +24,6 @@ from monitors.models import MAX_INTERVAL_S
 # Route 53 and ALB cap their equivalents at 10; above that, detection time is
 # better expressed by lengthening interval_s than by piling up checks.
 MAX_THRESHOLD = 10
-# Ten doubling delays is ~17 minutes of retrying; an alert older than that is stale.
-MAX_ALERT_ATTEMPTS = 10
-# Same ceiling as a monitor's timeout_s: a receiver slower than that is down.
-MAX_WEBHOOK_TIMEOUT_S = 30
 # An attempt's steps each wait this long at most; a receiver slower than that is
 # down, and the task's hard limit (2T + 5 s) stays under a minute and a quarter.
 MAX_DELIVERY_TIMEOUT_S = 30
@@ -122,20 +118,6 @@ def check_bounded_settings(
             id="pulse.E001",
             hint="Set it in .env; to detect slower, raise the monitor's interval_s instead.",
         )
-    errors += _in_range(
-        "PULSE_ALERT_MAX_ATTEMPTS",
-        1,
-        MAX_ALERT_ATTEMPTS,
-        id="pulse.E002",
-        hint="Set it in .env. Delays double per attempt, so 10 attempts already span ~17 minutes.",
-    )
-    errors += _in_range(
-        "PULSE_WEBHOOK_TIMEOUT_S",
-        1,
-        MAX_WEBHOOK_TIMEOUT_S,
-        id="pulse.E004",
-        hint="Set it in .env. Every attempt can take this long, on top of the retry delays.",
-    )
     errors += _delivery_errors()
     errors += _in_range(
         "PULSE_STATUS_CACHE_SECONDS",
@@ -480,6 +462,26 @@ def _decoded(value: str) -> bytes | None:
         return base64.urlsafe_b64decode(value)
     except binascii.Error, ValueError:
         return None
+
+
+RETIRED_SETTINGS = {
+    "PULSE_WEBHOOK_TIMEOUT_S": ("PULSE_DELIVERY_TIMEOUT_S", "pulse.W002"),
+    "PULSE_ALERT_MAX_ATTEMPTS": ("PULSE_DELIVERY_RETRY_MINUTES", "pulse.W003"),
+}
+
+
+@register(SETTINGS_TAG)
+def check_retired_settings(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[CheckMessage]:
+    return [
+        Warning(
+            f"{name} is no longer read; set {RETIRED_SETTINGS[name][0]}.",
+            hint=f"Remove {name} from .env (docs/adr/0054).",
+            id=RETIRED_SETTINGS[name][1],
+        )
+        for name in settings.PULSE_RETIRED_SETTINGS
+    ]
 
 
 @register(SETTINGS_TAG)

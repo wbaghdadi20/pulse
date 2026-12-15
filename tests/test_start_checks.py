@@ -61,8 +61,6 @@ def base_env(tmp_path: Path) -> dict[str, str]:
         "POSTGRES_PORT": "9",
         "CELERY_BROKER_URL": f"redis://{NOWHERE}:9/0",
         "PULSE_REDIS_URL": f"redis://{NOWHERE}:9/1",
-        "PULSE_WEBHOOK_URL": "https://receiver.invalid/webhook",
-        "PULSE_WEBHOOK_SECRET": "start-checks-test",
         "PULSE_JWT_SECRET": "start-checks-test-0123456789abcdef0123456789abcdef",
         "PULSE_SECRETS_KEY": Fernet.generate_key().decode(),
         "PULSE_LOG_LEVEL": "INFO",
@@ -227,11 +225,6 @@ def test_starts_with_both_thresholds_at_the_largest_allowed_value(run, process):
             "(pulse.E001) PULSE_FAIL_THRESHOLD=11 must be between 1 and 10.",
         ),
         (
-            "PULSE_ALERT_MAX_ATTEMPTS",
-            "0",
-            "(pulse.E002) PULSE_ALERT_MAX_ATTEMPTS=0 must be between 1 and 10.",
-        ),
-        (
             "PULSE_SIGNUP",
             "maybe",
             "(pulse.E024) PULSE_SIGNUP='maybe' must be closed or open.",
@@ -241,7 +234,6 @@ def test_starts_with_both_thresholds_at_the_largest_allowed_value(run, process):
         "fail-threshold",
         "ok-threshold",
         "threshold-above-10",
-        "alert-attempts",
         "signup-mode",
     ],
 )
@@ -259,13 +251,23 @@ def test_refuses_to_start_with_a_setting_out_of_bounds(
 
 
 @pytest.mark.parametrize("process", PROCESSES)
-@pytest.mark.parametrize("value", [None, ""], ids=["unset", "blank"])
-def test_refuses_to_start_without_the_alert_receiver(run, process, value):
-    """No default: a production host would send alerts to a catcher it does not run."""
+def test_starts_with_the_retired_alert_settings_and_warns(run, process):
+    """Alerts go to destinations: a rollback's .env, with the single receiver's
+    variables still in it, starts this release too."""
     outcome = run(
-        process, CELERY_BROKER_URL=f"redis://{NOWHERE}:9/0", PULSE_WEBHOOK_URL=value
+        process,
+        PULSE_WEBHOOK_URL="https://receiver.invalid/webhook",
+        PULSE_WEBHOOK_SECRET="start-checks-test",
+        PULSE_WEBHOOK_TIMEOUT_S="5",
+        PULSE_ALERT_MAX_ATTEMPTS="5",
     )
 
-    assert not outcome.started, outcome.output
-    assert outcome.returncode != 0
-    assert "PULSE_WEBHOOK_URL is not set" in outcome.output
+    assert outcome.started, outcome.output
+    assert (
+        "(pulse.W002) PULSE_WEBHOOK_TIMEOUT_S is no longer read; set "
+        "PULSE_DELIVERY_TIMEOUT_S." in outcome.output
+    )
+    assert (
+        "(pulse.W003) PULSE_ALERT_MAX_ATTEMPTS is no longer read; set "
+        "PULSE_DELIVERY_RETRY_MINUTES." in outcome.output
+    )
