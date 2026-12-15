@@ -34,7 +34,8 @@ from accounts import services as accounts
 from accounts.models import Session, User
 from apikeys.models import ApiKey
 from monitors.models import Incident, Monitor
-from notifications.models import Destination
+from notifications import services as notifications
+from notifications.models import Delivery, Destination
 from orgs import invites, middleware
 from orgs.models import Invite, Membership, Organization
 from orgs.policy import SecondFactor, role_needs_second_factor
@@ -78,6 +79,10 @@ READER_MAY_NOT_READ = {
     ("destination-deleted-list", "head"),
     ("destination-detail", "get"),
     ("destination-detail", "head"),
+    ("delivery-list", "get"),
+    ("delivery-list", "head"),
+    ("delivery-detail", "get"),
+    ("delivery-detail", "head"),
 }
 REFUSED = {"detail": "Your role does not allow this.", "code": "role_not_allowed"}
 NOT_FOUND = {"detail": "Not found."}
@@ -160,6 +165,9 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("reliability", "options"): Case(200),
     ("monitor-incidents", "options"): Case(200),
     ("monitor-incidents", "post"): Case(201, {"cause": "planned"}),
+    ("monitor-alerts", "get"): Case(200),
+    ("monitor-alerts", "head"): Case(200),
+    ("monitor-alerts", "options"): Case(200),
     ("team-list", "get"): Case(200),
     ("team-list", "head"): Case(200),
     ("team-list", "options"): Case(200),
@@ -206,6 +214,12 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("destination-detail", "delete"): Case(204),
     ("destination-restore", "post"): Case(200),
     ("destination-restore", "options"): Case(200),
+    ("delivery-list", "get"): Case(200),
+    ("delivery-list", "head"): Case(200),
+    ("delivery-list", "options"): Case(200),
+    ("delivery-detail", "get"): Case(200),
+    ("delivery-detail", "head"): Case(200),
+    ("delivery-detail", "options"): Case(200),
     ("status-page", "get"): Case(200, public=True),
     ("status-page", "head"): Case(200, public=True),
     ("status-page", "options"): Case(204, public=True),
@@ -313,6 +327,8 @@ class Rows:
     secrets: dict[str, set[str]]
     # Deleted, in the team: what the restore route takes.
     deleted: Monitor
+    # To acme-hook.
+    delivery: Delivery
 
 
 # Path parameters, by name, or by route and name where routes give one name
@@ -330,6 +346,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "api-key-detail pk": lambda rows: rows.key.pk,
     "destination-detail pk": lambda rows: rows.destination.pk,
     "destination-restore pk": lambda rows: rows.deleted_destination.pk,
+    "delivery-detail pk": lambda rows: rows.delivery.pk,
     "session_id": lambda rows: rows.member_session,
 }
 
@@ -418,6 +435,13 @@ def rows(callers, acme, globex, fake_check) -> Rows:
     key, _ = create_api_key("member", name="acme-deploy", created_by=member)
     destination = create_destination("acme-hook")
     deleted_destination = create_destination("acme-old-hook", deleted=True)
+    (delivery,) = notifications.notify(
+        kind="incident.opened",
+        payload={},
+        destination_ids=[destination.pk],
+        dedup_key="acme-alert",
+        occurred_at=timezone.now(),
+    ).deliveries.all()
     with globex:
         theirs = Membership.objects.get(organization=globex)
         create_team("globex-payroll", {theirs: TeamRole.LEAD})
@@ -479,6 +503,7 @@ def rows(callers, acme, globex, fake_check) -> Rows:
             },
         },
         deleted=deleted,
+        delivery=delivery,
     )
 
 

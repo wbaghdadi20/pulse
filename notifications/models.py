@@ -301,6 +301,13 @@ class Delivery(models.Model):
                 condition=Q(status=DeliveryStatus.SENDING),
                 name="ix_delivery_sending",
             ),
+            # The delivery log's: what was not sent, newest first, and a time window.
+            models.Index(
+                F("id").desc(),
+                condition=Q(status__in=NOT_SENT),
+                name="ix_delivery_not_sent",
+            ),
+            models.Index(fields=["created_at"], name="ix_delivery_created"),
         ]
 
     def __str__(self) -> str:

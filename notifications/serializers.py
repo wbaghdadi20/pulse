@@ -1,9 +1,22 @@
-from typing import Any
+from datetime import datetime
+from typing import Any, cast
 
+from django.utils.dateparse import parse_datetime
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from .models import NAME_MAX_LENGTH, Destination, DestinationStatus, DestinationType
-from .strategies import MAX_ADDRESS_LENGTH, MAX_URL_LENGTH, STRATEGIES
+from . import log
+from .models import (
+    ENDED,
+    NAME_MAX_LENGTH,
+    Delivery,
+    DeliveryAttempt,
+    DeliveryStatus,
+    Destination,
+    DestinationStatus,
+    DestinationType,
+)
+from .strategies import MAX_ADDRESS_LENGTH, MAX_URL_LENGTH, STRATEGIES, ConfirmedBy
 
 TYPE_HELP = (
     "`webhook`: Pulse POSTs JSON to `url`, signed with the secret shown once when "
@@ -202,3 +215,306 @@ class OpenIncidentsSerializer(serializers.Serializer[Any]):
         help_text="The incidents this destination was told of and not yet told the "
         "end of.",
     )
+
+
+# --- the delivery log (docs/adr/0063) --------------------------------------------------
+
+KIND = r"^[a-z][a-z0-9_.]{0,63}$"
+NOT_A_TIME = "A time as 2026-12-14T10:00:00Z, with its offset."
+
+
+class AwareDateTimeField(serializers.DateTimeField):
+    """A time with its offset: without one, whose clock it is would be a guess."""
+
+    default_error_messages = {"invalid": NOT_A_TIME}
+
+    def to_internal_value(self, value: Any) -> datetime:
+        try:
+            parsed = parse_datetime(value) if isinstance(value, str) else None
+        except ValueError:  # well formed, but no such day or hour
+            parsed = None
+        if parsed is None or parsed.tzinfo is None:
+            self.fail("invalid")
+        return parsed
+
+
+class DeliveryFilterSerializer(serializers.Serializer[Any]):
+    """Validates the query string of GET /deliveries/, given as a plain dict."""
+
+    destination = serializers.IntegerField(
+        min_value=1,
+        max_value=2**63 - 1,
+        required=False,
+        help_text="A destination's `id`: its deliveries only.",
+    )
+    status = serializers.ChoiceField(
+        choices=DeliveryStatus.choices,
+        required=False,
+        help_text="`failed`, `expired` and `skipped` are what was not sent.",
+    )
+    kind = serializers.RegexField(
+        KIND,
+        required=False,
+        error_messages={"invalid": "A kind, as `incident.opened`."},
+        help_text="What it announces, as `incident.opened`.",
+    )
+
+    def get_fields(self) -> dict[str, serializers.Field[Any, Any, Any, Any]]:
+        # `from` is a Python keyword, so these two cannot be class attributes.
+        fields = super().get_fields()
+        fields["from"] = AwareDateTimeField(
+            source="since",
+            required=False,
+            help_text="Made at or after this time, with its offset.",
+        )
+        fields["to"] = AwareDateTimeField(
+            source="until",
+            required=False,
+            help_text="Made before this time, with its offset.",
+        )
+        return fields
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if "since" in attrs and "until" in attrs and attrs["since"] >= attrs["until"]:
+            raise serializers.ValidationError({"to": ["Must be later than `from`."]})
+        return attrs
+
+
+_DELIVERY_HELP = {
+    "id": "`/t/<slug>/deliveries/<id>/`.",
+    "delivery_id": "Sent as `webhook-id` with every attempt; it never changes.",
+    "event_id": "The notification's id, the same for every destination told of it.",
+    "notification_id": "The notification it delivers: one per event, to every "
+    "destination told.",
+    "kind": "What it announces, as `incident.opened`.",
+    "status": "`pending` (waiting for its next attempt), `sending`, `sent`, "
+    "`failed`, `expired` (not sent in time) or `skipped` (cancelled).",
+    "reason": "Why it was not sent, a code: set for `failed`, `expired` and "
+    "`skipped`, blank otherwise. Values may be added.",
+    "attempts": "Every attempt it had, over every cycle.",
+    "last_status_code": "The last attempt's HTTP status or SMTP reply code.",
+    "last_error": "The last attempt's error: a code or a status, never the "
+    "receiver's words, except a relay's reply to an email with every address "
+    "replaced.",
+    "confirmed_by": "Who accepted it, once `sent`: `receiver` (the webhook or "
+    "Slack answered 2xx) or `relay` (the mail relay took it; whether the mailbox "
+    "got it is never known). null otherwise.",
+    "next_attempt_at": "While `pending`: when it is tried next. It may be after "
+    "`retry_until` when the receiver asked to wait longer. null otherwise.",
+    "retry_until": "While waiting and once tried: when its retry window ends; an "
+    "attempt failing after that ends it `failed`.",
+    "expires_at": "While waiting: when it ends `expired` if it was never claimed.",
+    "fallback": "Whether it went to a fallback destination. Always false: fallback "
+    "routes are not built yet.",
+}
+
+
+class DeliveryDestinationSerializer(serializers.ModelSerializer[Destination]):
+    layer = serializers.CharField(
+        source="scope", read_only=True, help_text=_HELP["layer"]
+    )
+
+    class Meta:
+        model = Destination
+        fields = ["id", "name", "layer", "type"]
+        read_only_fields: list[Any] = fields
+
+
+class DeliverySerializer(serializers.ModelSerializer[Delivery]):
+    """One delivery of the log, read through notifications.log."""
+
+    delivery_id = serializers.UUIDField(
+        source="public_id", read_only=True, help_text=_DELIVERY_HELP["delivery_id"]
+    )
+    event_id = serializers.UUIDField(
+        source="notification.public_id",
+        read_only=True,
+        help_text=_DELIVERY_HELP["event_id"],
+    )
+    notification_id = serializers.IntegerField(
+        read_only=True, help_text=_DELIVERY_HELP["notification_id"]
+    )
+    kind = serializers.CharField(
+        source="notification.kind", read_only=True, help_text=_DELIVERY_HELP["kind"]
+    )
+    destination = DeliveryDestinationSerializer(read_only=True)
+    # A string, not an enum: blank while it is not ended unsent, and codes may be added.
+    reason = serializers.CharField(read_only=True, help_text=_DELIVERY_HELP["reason"])
+    confirmed_by = serializers.SerializerMethodField(
+        help_text=_DELIVERY_HELP["confirmed_by"]
+    )
+    next_attempt_at = serializers.SerializerMethodField(
+        help_text=_DELIVERY_HELP["next_attempt_at"]
+    )
+    retry_until = serializers.SerializerMethodField(
+        help_text=_DELIVERY_HELP["retry_until"]
+    )
+    expires_at = serializers.SerializerMethodField(
+        help_text=_DELIVERY_HELP["expires_at"]
+    )
+    fallback = serializers.SerializerMethodField(help_text=_DELIVERY_HELP["fallback"])
+
+    class Meta:
+        model = Delivery
+        fields = [
+            "id",
+            "delivery_id",
+            "event_id",
+            "notification_id",
+            "kind",
+            "destination",
+            "status",
+            "reason",
+            "attempts",
+            "last_status_code",
+            "last_error",
+            "created_at",
+            "sent_at",
+            "confirmed_by",
+            "next_attempt_at",
+            "retry_until",
+            "expires_at",
+            "fallback",
+        ]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            name: {"help_text": text}
+            for name, text in _DELIVERY_HELP.items()
+            if name
+            in {
+                "id",
+                "status",
+                "attempts",
+                "last_status_code",
+                "last_error",
+            }
+        }
+
+    @extend_schema_field(
+        serializers.ChoiceField(
+            choices=[by.value for by in ConfirmedBy], allow_null=True
+        )
+    )
+    def get_confirmed_by(self, delivery: Delivery) -> str | None:
+        return log.confirmed_by(delivery)
+
+    def get_next_attempt_at(self, delivery: Delivery) -> datetime | None:
+        return log.next_attempt_at(delivery)
+
+    def get_retry_until(self, delivery: Delivery) -> datetime | None:
+        return log.retry_until(delivery)
+
+    def get_expires_at(self, delivery: Delivery) -> datetime | None:
+        return log.expires_at(delivery)
+
+    def get_fallback(self, delivery: Delivery) -> bool:
+        return False
+
+
+class AttemptSerializer(serializers.ModelSerializer[DeliveryAttempt]):
+    """One attempt, its result written once. Its target as the destination shows it:
+    `url` for a webhook or Slack, `to` for email, the other null."""
+
+    url = serializers.SerializerMethodField(
+        help_text="Webhook and Slack: where it went, as the destination shows its "
+        "URL. null for email."
+    )
+    to = serializers.SerializerMethodField(
+        help_text="Email: the address it went to. null for the other types."
+    )
+
+    class Meta:
+        model = DeliveryAttempt
+        fields = [
+            "number",
+            "started_at",
+            "finished_at",
+            "outcome",
+            "status_code",
+            "error",
+            "duration_ms",
+            "url",
+            "to",
+        ]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            "number": {"help_text": "1 for its first; numbers go on across cycles."},
+            "finished_at": {"help_text": "null while it runs."},
+            "outcome": {
+                "help_text": "`sent`; `rejected` (an answer that refuses); `error` "
+                "(no answer, or one to try again); `blocked` (the address may not be "
+                "reached, nothing sent); `lease_lost` (the worker never said); null "
+                "while it runs."
+            },
+            "status_code": {"help_text": "The HTTP status or SMTP reply code."},
+            "error": {"help_text": _DELIVERY_HELP["last_error"]},
+        }
+
+    def get_url(self, attempt: DeliveryAttempt) -> str | None:
+        return self._target(attempt, "url")
+
+    def get_to(self, attempt: DeliveryAttempt) -> str | None:
+        return self._target(attempt, "to")
+
+    @staticmethod
+    def _target(attempt: DeliveryAttempt, field: str) -> str | None:
+        shown_in = log.target_field(attempt.delivery.destination)
+        return attempt.target_shown if shown_in == field else None
+
+
+class CycleSerializer(serializers.Serializer[Any]):
+    """The attempts between two manual retries, and how they ended."""
+
+    first_attempt = serializers.IntegerField(
+        allow_null=True, help_text="Its first attempt's `number`; null if it had none."
+    )
+    last_attempt = serializers.IntegerField(
+        allow_null=True, help_text="Its last attempt's `number`; null if it had none."
+    )
+    ended_status = serializers.ChoiceField(
+        choices=[status.value for status in ENDED],
+        allow_null=True,
+        help_text="How it ended; null while it runs.",
+    )
+    reason = serializers.CharField(help_text=_DELIVERY_HELP["reason"])
+    error = serializers.CharField(help_text=_DELIVERY_HELP["last_error"])
+    retried_by = serializers.CharField(
+        allow_null=True,
+        help_text="Who sent it again after this cycle; null for the last one.",
+    )
+    retried_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When it was sent again after this cycle; null for the last one.",
+    )
+
+
+class DeliveryDetailSerializer(DeliverySerializer):
+    attempt_list = AttemptSerializer(
+        source="attempt_rows",
+        many=True,
+        read_only=True,
+        help_text="Every attempt, in number order. `attempts` is how many.",
+    )
+    cycles = serializers.SerializerMethodField(
+        help_text="Oldest first. A manual retry ends a cycle and starts the next; "
+        "the last is the one running, or the one it ended with."
+    )
+
+    class Meta(DeliverySerializer.Meta):
+        fields = [*DeliverySerializer.Meta.fields, "attempt_list", "cycles"]
+        read_only_fields: list[Any] = fields
+
+    @extend_schema_field(CycleSerializer(many=True))
+    def get_cycles(self, delivery: Delivery) -> list[dict[str, Any]]:
+        return cast(
+            list[dict[str, Any]],
+            CycleSerializer(log.cycles_of(delivery), many=True).data,
+        )
+
+
+# core.pagination.BeforeIdPagination.
+class DeliveryPageSerializer(serializers.Serializer[Any]):
+    next = serializers.URLField(
+        allow_null=True, help_text="null on the last page. Follow it until then."
+    )
+    results = DeliverySerializer(many=True)

@@ -1,4 +1,4 @@
-"""The OpenAPI description of /t/<slug>/destinations/."""
+"""The OpenAPI description of /t/<slug>/destinations/ and /t/<slug>/deliveries/."""
 
 from drf_spectacular.utils import (
     OpenApiExample,
@@ -14,6 +14,9 @@ from orgs.openapi import SAME_404, TENANT_ERRORS, TENANT_PARAMETERS
 from .serializers import (
     ConfirmSerializer,
     DeletedDestinationPageSerializer,
+    DeliveryDetailSerializer,
+    DeliveryFilterSerializer,
+    DeliveryPageSerializer,
     DestinationChangeSerializer,
     DestinationCreateSerializer,
     DestinationPageSerializer,
@@ -378,4 +381,178 @@ destinations_restore = extend_schema(
         404: NOT_FOUND,
     },
     examples=[OpenApiExample("Restored", response_only=True, value=WEBHOOK)],
+)
+
+
+# --- the delivery log ----------------------------------------------------------------
+
+DELIVERY_TAGS = ["deliveries"]
+DELIVERY_ID = OpenApiParameter(
+    "id",
+    int,
+    OpenApiParameter.PATH,
+    description="The delivery's `id`, from `GET /t/<slug>/deliveries/`.",
+    examples=[OpenApiExample("41", value=41)],
+)
+BEFORE = OpenApiParameter(
+    "before",
+    {"type": "integer", "minimum": 1},
+    description="The page after this delivery id, from `next`; none for the newest.",
+)
+BAD_BEFORE = {"before": ["Must be the id of the last row seen, from `next`."]}
+DELIVERY_NOT_FOUND = openapi.error(
+    f"{SAME_404} Or no delivery of this organization has this id.",
+    no_organization="Not found.",
+    no_delivery="Delivery 41 not found.",
+)
+FAILED_DELIVERY = {
+    "id": 41,
+    "delivery_id": "2f1c8a4e-6b0d-4c7e-9a51-0d3f6e2b7c19",
+    "event_id": "9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408",
+    "notification_id": 40,
+    "kind": "incident.opened",
+    "destination": {
+        "id": 6,
+        "name": "On-call",
+        "layer": "organization",
+        "type": "webhook",
+    },
+    "status": "failed",
+    "reason": "retry_window_ended",
+    "attempts": 2,
+    "last_status_code": 503,
+    "last_error": "503",
+    "created_at": "2026-12-14T03:12:00Z",
+    "sent_at": None,
+    "confirmed_by": None,
+    "next_attempt_at": None,
+    "retry_until": None,
+    "expires_at": None,
+    "fallback": False,
+}
+WAITING_DELIVERY = {
+    **FAILED_DELIVERY,
+    "id": 42,
+    "delivery_id": "c4d7e0a2-58b1-4f39-8e6a-2b9d1f07c3e5",
+    "destination": {
+        "id": 8,
+        "name": "Ops mailbox",
+        "layer": "organization",
+        "type": "email",
+    },
+    "status": "pending",
+    "reason": "",
+    "attempts": 1,
+    "last_status_code": 421,
+    "last_error": "421",
+    "next_attempt_at": "2026-12-14T03:12:31Z",
+    "retry_until": "2026-12-14T03:42:00Z",
+    "expires_at": "2026-12-16T03:12:00Z",
+}
+SENT_DELIVERY = {
+    **FAILED_DELIVERY,
+    "id": 43,
+    "delivery_id": "71a3f9c0-2e84-4d5b-a1c6-8f0e3b9d2a47",
+    "destination": {"id": 7, "name": "#ops", "layer": "organization", "type": "slack"},
+    "status": "sent",
+    "reason": "",
+    "attempts": 1,
+    "last_status_code": 200,
+    "last_error": "",
+    "sent_at": "2026-12-14T03:12:01Z",
+    "confirmed_by": "receiver",
+}
+
+deliveries_list = extend_schema(
+    operation_id="deliveries_list",
+    summary="List the deliveries",
+    description=(
+        "Every delivery of a notification to a destination, newest first: whether "
+        "it was sent, who accepted it, why not, and when it is tried again. Those "
+        "`failed`, `expired` or `skipped` are what was not sent (`?status=`), kept "
+        "with their attempts until their retention ends. Pages: "
+        "`?before=<last id>&limit=`; follow `next` until it is null. "
+        f"{FOR_OWNER_AND_ADMINS}"
+    ),
+    tags=DELIVERY_TAGS,
+    parameters=[NO_STORE, *TENANT_PARAMETERS, DeliveryFilterSerializer, BEFORE, LIMIT],
+    responses={
+        200: DeliveryPageSerializer,
+        400: openapi.field_errors(
+            "A filter is not of its type, `to` is not later than `from`, or "
+            "`before` is not an id.",
+            bad_status={"status": ['"lost" is not a valid choice.']},
+            no_offset={"from": ["A time as 2026-12-14T10:00:00Z, with its offset."]},
+            empty_window={"to": ["Must be later than `from`."]},
+            bad_before=BAD_BEFORE,
+        ),
+        403: ROLE_OR_KEY,
+        **TENANT_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "Failed, waiting and sent",
+            response_only=True,
+            value={
+                "next": "https://pulse.example/t/acme/deliveries/?limit=3&before=41",
+                "results": [SENT_DELIVERY, WAITING_DELIVERY, FAILED_DELIVERY],
+            },
+        )
+    ],
+)
+
+deliveries_retrieve = extend_schema(
+    operation_id="deliveries_retrieve",
+    summary="Read a delivery",
+    description=(
+        "A delivery, every attempt it had in number order, and its cycles: a "
+        "manual retry ends one and starts the next. Where each attempt went is "
+        "shown as the destination shows it, never the sealed URL. "
+        f"{FOR_OWNER_AND_ADMINS}"
+    ),
+    tags=DELIVERY_TAGS,
+    parameters=[NO_STORE, *TENANT_PARAMETERS, DELIVERY_ID],
+    responses={
+        200: DeliveryDetailSerializer,
+        403: ROLE_OR_KEY,
+        **openapi.TENANT_TOKEN_ERRORS,
+        404: DELIVERY_NOT_FOUND,
+    },
+    examples=[
+        OpenApiExample(
+            "Failed after its window",
+            response_only=True,
+            value={
+                **FAILED_DELIVERY,
+                "attempt_list": [
+                    {
+                        "number": number,
+                        "started_at": started,
+                        "finished_at": started,
+                        "outcome": "error",
+                        "status_code": 503,
+                        "error": "503",
+                        "duration_ms": 212,
+                        "url": "https://hooks.example.com/…",
+                        "to": None,
+                    }
+                    for number, started in (
+                        (1, "2026-12-14T03:12:00Z"),
+                        (2, "2026-12-14T03:42:00Z"),
+                    )
+                ],
+                "cycles": [
+                    {
+                        "first_attempt": 1,
+                        "last_attempt": 2,
+                        "ended_status": "failed",
+                        "reason": "retry_window_ended",
+                        "error": "503",
+                        "retried_by": None,
+                        "retried_at": None,
+                    }
+                ],
+            },
+        )
+    ],
 )

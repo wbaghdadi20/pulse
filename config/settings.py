@@ -296,6 +296,11 @@ SPECTACULAR_SETTINGS = {
             "description": "Where an organization's alerts go: webhooks, Slack and "
             "email.",
         },
+        {
+            "name": "deliveries",
+            "description": "What was sent to each destination, each attempt, and what "
+            "was not sent.",
+        },
         {"name": "status", "description": "The public status API."},
         {"name": "health", "description": "Whether Pulse itself is up."},
     ],
@@ -355,6 +360,9 @@ SPECTACULAR_SETTINGS = {
         "KeyRoleEnum": "apikeys.models.KeyRole",
         "DestinationStatusEnum": "notifications.models.DestinationStatus",
         "DestinationTypeEnum": "notifications.models.DestinationType",
+        "DeliveryStatusEnum": "notifications.models.DeliveryStatus",
+        "AlertKindEnum": ["opened", "resolved", "closed"],
+        "KindEnum": "monitors.models.IncidentKind",
     },
     # A reload forgets the token pasted into Authorize.
     "SWAGGER_UI_SETTINGS": {"deepLinking": True, "persistAuthorization": False},

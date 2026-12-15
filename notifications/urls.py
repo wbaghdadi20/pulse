@@ -1,9 +1,12 @@
-"""The organization's destinations, under /t/<slug>/ (config/urls.py)."""
+"""The organization's destinations and its delivery log, under /t/<slug>/
+(config/urls.py)."""
 
 from django.urls import path
 
 from .views import (
     DeletedDestinationListView,
+    DeliveryDetailView,
+    DeliveryListView,
     DestinationDetailView,
     DestinationListView,
     DestinationRestoreView,
@@ -26,4 +29,6 @@ urlpatterns = [
         DestinationRestoreView.as_view(),
         name="destination-restore",
     ),
+    path("deliveries/", DeliveryListView.as_view(), name="delivery-list"),
+    path("deliveries/<int:pk>/", DeliveryDetailView.as_view(), name="delivery-detail"),
 ]

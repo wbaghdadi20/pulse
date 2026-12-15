@@ -76,6 +76,7 @@ OPERATIONS = {
     ("get", "/t/{slug}/monitors/{id}/uptime/"): "monitors_uptime",
     ("get", "/t/{slug}/monitors/{id}/breakdown/"): "monitors_breakdown",
     ("post", "/t/{slug}/monitors/{id}/incidents/"): "monitors_incidents_create",
+    ("get", "/t/{slug}/monitors/{id}/alerts/"): "monitors_alerts_list",
     ("get", "/t/{slug}/reliability/"): "reliability_report",
     ("get", "/t/{slug}/status"): "status_retrieve",
     ("get", "/t/{slug}/teams/"): "teams_list",
@@ -99,6 +100,8 @@ OPERATIONS = {
     ("patch", "/t/{slug}/destinations/{id}/"): "destinations_partial_update",
     ("delete", "/t/{slug}/destinations/{id}/"): "destinations_destroy",
     ("post", "/t/{slug}/destinations/{id}/restore/"): "destinations_restore",
+    ("get", "/t/{slug}/deliveries/"): "deliveries_list",
+    ("get", "/t/{slug}/deliveries/{id}/"): "deliveries_retrieve",
 }
 # The errors each operation can answer, and nothing else: 405, 415 and 500 are in
 # the schema's description, once.
@@ -146,6 +149,7 @@ ERRORS = {
     "monitors_uptime": {"400", "401", "404", "429"},
     "monitors_breakdown": {"400", "401", "404", "429"},
     "monitors_incidents_create": {"400", "401", "403", "404", "409", "429"},
+    "monitors_alerts_list": {"400", "401", "404", "429"},
     "reliability_report": {"400", "401", "404", "429", "503"},
     "status_retrieve": {"404"},
     "teams_list": {"401", "404", "429"},
@@ -166,6 +170,8 @@ ERRORS = {
     "destinations_partial_update": {"400", "401", "403", "404", "409", "429"},
     "destinations_destroy": {"400", "401", "403", "404", "409", "429"},
     "destinations_restore": {"401", "403", "404", "409", "429"},
+    "deliveries_list": {"400", "401", "403", "404", "429"},
+    "deliveries_retrieve": {"401", "403", "404", "429"},
 }
 # The operations no API key may do, whatever its role (orgs.policy.KEY_NEVER).
 REFUSED_TO_KEYS = {
@@ -188,6 +194,8 @@ REFUSED_TO_KEYS = {
     "destinations_partial_update",
     "destinations_destroy",
     "destinations_restore",
+    "deliveries_list",
+    "deliveries_retrieve",
     "ownership_create",
 }
 # Refused to keys only for one way of calling them: naming a contact by id.
@@ -202,6 +210,7 @@ TAGS = {
     "teams",
     "api keys",
     "destinations",
+    "deliveries",
     "status",
     "health",
 }

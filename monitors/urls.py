@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     DeletedMonitorListView,
+    MonitorAlertListView,
     MonitorBreakdownView,
     MonitorCheckView,
     MonitorContactView,
@@ -50,6 +51,11 @@ urlpatterns = [
         "monitors/<int:pk>/incidents/",
         MonitorIncidentListView.as_view(),
         name="monitor-incidents",
+    ),
+    path(
+        "monitors/<int:pk>/alerts/",
+        MonitorAlertListView.as_view(),
+        name="monitor-alerts",
     ),
     path("reliability/", ReliabilityView.as_view(), name="reliability"),
 ]

@@ -22,6 +22,7 @@ from django.db.models import (
     ExpressionWrapper,
     F,
     OuterRef,
+    Prefetch,
     Q,
     QuerySet,
     Subquery,
@@ -36,6 +37,7 @@ from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
 from core.db import check_at_each_statement, database_clock, violated_constraint
+from notifications.models import Delivery
 from orgs import policy
 from orgs.members import active_member_with_email, require_active_member
 from orgs.models import Membership
@@ -60,7 +62,7 @@ from .errors import (
     MonitorNotFound,
     TimeoutNotBelowInterval,
 )
-from .models import NEVER_DUE, TEAM_FOREIGN_KEY, Check, Incident, Monitor
+from .models import NEVER_DUE, TEAM_FOREIGN_KEY, Alert, Check, Incident, Monitor
 
 # How long a claim waits for a lock on the monitors table before its organization's
 # tick gives up; the next tick tries again.
@@ -159,6 +161,24 @@ def get_monitor(pk: int, caller: Actor) -> Monitor:
         return _monitors(caller).get(pk=pk)
     except Monitor.DoesNotExist:
         raise MonitorNotFound(pk) from None
+
+
+def alerts_of(pk: int, caller: Actor) -> QuerySet[Alert]:
+    """The alerts of a monitor the caller can read, lazy, each with its notification's
+    deliveries and their destinations: a page is three queries with the monitor's,
+    however many alerts. Shows what was sent where, never to which address."""
+    monitor = get_monitor(pk, caller)
+    deliveries = (
+        Delivery.objects.select_related("destination")
+        .defer("destination__credentials_ciphertext", "destination__config")
+        .order_by("pk")
+    )
+    return (
+        Alert.objects.filter(incident__monitor=monitor)
+        .select_related("notification")
+        .defer("notification__payload")
+        .prefetch_related(Prefetch("notification__deliveries", queryset=deliveries))
+    )
 
 
 def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:

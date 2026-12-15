@@ -6683,6 +6683,186 @@ paths:
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
             `limit` for any key.
+  /t/{slug}/monitors/{id}/alerts/:
+    get:
+      operationId: monitors_alerts_list
+      description: 'Each incident event of the monitor, newest first: whether it was
+        routed, and what became of it at each destination told (sent, by whom, why
+        not, when it is tried next). Destinations are named, never where they point;
+        the owner and admins read a whole delivery at `/t/<slug>/deliveries/<id>/`.
+        Every member and key that reads the monitor reads its alerts. A deleted monitor''s
+        are not listed until it is restored. Pages: `?before=<last id>&limit=`; follow
+        `next` until it is null.'
+      summary: A monitor's alerts
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      - in: query
+        name: before
+        schema:
+          type: integer
+          minimum: 1
+        description: The page after this alert id, from `next`; none for the newest.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Alerts per page, 20 unless given. Above 100 counts as 100; 0,
+          a negative number or not a number counts as 20.
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertPage'
+              examples:
+                SentToOne,WaitingAtTheOther:
+                  value:
+                    next: null
+                    results:
+                    - id: 31
+                      incident_id: 17
+                      kind: opened
+                      created_at: '2026-12-14T03:12:00Z'
+                      routed: true
+                      fallback_used: false
+                      deliveries:
+                      - id: 41
+                        destination:
+                          name: On-call
+                          layer: organization
+                        status: sent
+                        reason: ''
+                        attempts: 1
+                        last_status_code: 200
+                        last_error: ''
+                        sent_at: '2026-12-14T03:12:01Z'
+                        confirmed_by: receiver
+                        next_attempt_at: null
+                      - id: 42
+                        destination:
+                          name: Ops mailbox
+                          layer: organization
+                        status: pending
+                        reason: ''
+                        attempts: 1
+                        last_status_code: 421
+                        last_error: '421'
+                        sent_at: null
+                        confirmed_by: null
+                        next_attempt_at: '2026-12-14T03:12:31Z'
+                  summary: Sent to one, waiting at the other
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadBefore:
+                  value:
+                    before:
+                    - Must be the id of the last row seen, from `next`.
+                  summary: bad before
+          description: '`before` is not an id.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
   /t/{slug}/reliability/:
     get:
       operationId: reliability_report
@@ -10432,6 +10612,476 @@ paths:
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
             `limit` for any key.
+  /t/{slug}/deliveries/:
+    get:
+      operationId: deliveries_list
+      description: 'Every delivery of a notification to a destination, newest first:
+        whether it was sent, who accepted it, why not, and when it is tried again.
+        Those `failed`, `expired` or `skipped` are what was not sent (`?status=`),
+        kept with their attempts until their retention ends. Pages: `?before=<last
+        id>&limit=`; follow `next` until it is null. For the owner and admins; the
+        role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.'
+      summary: List the deliveries
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: destination
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+        description: 'A destination''s `id`: its deliveries only.'
+      - in: query
+        name: status
+        schema:
+          enum:
+          - pending
+          - sending
+          - sent
+          - failed
+          - expired
+          - skipped
+          type: string
+          minLength: 1
+        description: '`failed`, `expired` and `skipped` are what was not sent.'
+      - in: query
+        name: kind
+        schema:
+          type: string
+          minLength: 1
+          pattern: ^[a-z][a-z0-9_.]{0,63}$
+        description: What it announces, as `incident.opened`.
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date-time
+        description: Made at or after this time, with its offset.
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date-time
+        description: Made before this time, with its offset.
+      - in: query
+        name: before
+        schema:
+          type: integer
+          minimum: 1
+        description: The page after this delivery id, from `next`; none for the newest.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Destinations per page, 20 unless given. Above 100 counts as 100;
+          0, a negative number or not a number counts as 20.
+      tags:
+      - deliveries
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps addresses or the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryPage'
+              examples:
+                Failed,WaitingAndSent:
+                  value:
+                    next: https://pulse.example/t/acme/deliveries/?limit=3&before=41
+                    results:
+                    - id: 43
+                      delivery_id: 71a3f9c0-2e84-4d5b-a1c6-8f0e3b9d2a47
+                      event_id: 9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408
+                      notification_id: 40
+                      kind: incident.opened
+                      destination:
+                        id: 7
+                        name: '#ops'
+                        layer: organization
+                        type: slack
+                      status: sent
+                      reason: ''
+                      attempts: 1
+                      last_status_code: 200
+                      last_error: ''
+                      created_at: '2026-12-14T03:12:00Z'
+                      sent_at: '2026-12-14T03:12:01Z'
+                      confirmed_by: receiver
+                      next_attempt_at: null
+                      retry_until: null
+                      expires_at: null
+                      fallback: false
+                    - id: 42
+                      delivery_id: c4d7e0a2-58b1-4f39-8e6a-2b9d1f07c3e5
+                      event_id: 9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408
+                      notification_id: 40
+                      kind: incident.opened
+                      destination:
+                        id: 8
+                        name: Ops mailbox
+                        layer: organization
+                        type: email
+                      status: pending
+                      reason: ''
+                      attempts: 1
+                      last_status_code: 421
+                      last_error: '421'
+                      created_at: '2026-12-14T03:12:00Z'
+                      sent_at: null
+                      confirmed_by: null
+                      next_attempt_at: '2026-12-14T03:12:31Z'
+                      retry_until: '2026-12-14T03:42:00Z'
+                      expires_at: '2026-12-16T03:12:00Z'
+                      fallback: false
+                    - id: 41
+                      delivery_id: 2f1c8a4e-6b0d-4c7e-9a51-0d3f6e2b7c19
+                      event_id: 9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408
+                      notification_id: 40
+                      kind: incident.opened
+                      destination:
+                        id: 6
+                        name: On-call
+                        layer: organization
+                        type: webhook
+                      status: failed
+                      reason: retry_window_ended
+                      attempts: 2
+                      last_status_code: 503
+                      last_error: '503'
+                      created_at: '2026-12-14T03:12:00Z'
+                      sent_at: null
+                      confirmed_by: null
+                      next_attempt_at: null
+                      retry_until: null
+                      expires_at: null
+                      fallback: false
+                  summary: Failed, waiting and sent
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadStatus:
+                  value:
+                    status:
+                    - '"lost" is not a valid choice.'
+                  summary: bad status
+                NoOffset:
+                  value:
+                    from:
+                    - A time as 2026-12-14T10:00:00Z, with its offset.
+                  summary: no offset
+                EmptyWindow:
+                  value:
+                    to:
+                    - Must be later than `from`.
+                  summary: empty window
+                BadBefore:
+                  value:
+                    before:
+                    - Must be the id of the last row seen, from `next`.
+                  summary: bad before
+          description: A filter is not of its type, `to` is not later than `from`,
+            or `before` is not an id.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/deliveries/{id}/:
+    get:
+      operationId: deliveries_retrieve
+      description: 'A delivery, every attempt it had in number order, and its cycles:
+        a manual retry ends one and starts the next. Where each attempt went is shown
+        as the destination shows it, never the sealed URL. For the owner and admins;
+        the role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.'
+      summary: Read a delivery
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The delivery's `id`, from `GET /t/<slug>/deliveries/`.
+        required: true
+        examples:
+          '41':
+            value: 41
+      tags:
+      - deliveries
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps addresses or the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryDetail'
+              examples:
+                FailedAfterItsWindow:
+                  value:
+                    id: 41
+                    delivery_id: 2f1c8a4e-6b0d-4c7e-9a51-0d3f6e2b7c19
+                    event_id: 9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408
+                    notification_id: 40
+                    kind: incident.opened
+                    destination:
+                      id: 6
+                      name: On-call
+                      layer: organization
+                      type: webhook
+                    status: failed
+                    reason: retry_window_ended
+                    attempts: 2
+                    last_status_code: 503
+                    last_error: '503'
+                    created_at: '2026-12-14T03:12:00Z'
+                    sent_at: null
+                    confirmed_by: null
+                    next_attempt_at: null
+                    retry_until: null
+                    expires_at: null
+                    fallback: false
+                    attempt_list:
+                    - number: 1
+                      started_at: '2026-12-14T03:12:00Z'
+                      finished_at: '2026-12-14T03:12:00Z'
+                      outcome: error
+                      status_code: 503
+                      error: '503'
+                      duration_ms: 212
+                      url: https://hooks.example.com/…
+                      to: null
+                    - number: 2
+                      started_at: '2026-12-14T03:42:00Z'
+                      finished_at: '2026-12-14T03:42:00Z'
+                      outcome: error
+                      status_code: 503
+                      error: '503'
+                      duration_ms: 212
+                      url: https://hooks.example.com/…
+                      to: null
+                    cycles:
+                    - first_attempt: 1
+                      last_attempt: 2
+                      ended_status: failed
+                      reason: retry_window_ended
+                      error: '503'
+                      retried_by: null
+                      retried_at: null
+                  summary: Failed after its window
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoDelivery:
+                  value:
+                    detail: Delivery 41 not found.
+                  summary: no delivery
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no delivery of this
+            organization has this id.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
 components:
   schemas:
     AccessToken:
@@ -10539,6 +11189,153 @@ components:
       - admin
       - member
       type: string
+    Alert:
+      type: object
+      description: One incident event, and what became of it at each destination.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        incident_id:
+          type: integer
+          readOnly: true
+          description: The incident it is an event of.
+        kind:
+          allOf:
+          - $ref: '#/components/schemas/AlertKindEnum'
+          readOnly: true
+          description: '`opened`, `resolved`, or `closed` (its monitor was deleted
+            while the incident was open).'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        routed:
+          type: boolean
+          nullable: true
+          readOnly: true
+          description: 'Whether it was sent anywhere: true when it has deliveries;
+            false when no destination was told (not a failure); null for an alert
+            from before deliveries, sent to the server''s webhook.'
+        fallback_used:
+          type: boolean
+          readOnly: true
+          description: 'Whether a fallback destination was used. Always false: fallback
+            routes are not built yet.'
+        deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlertDelivery'
+          readOnly: true
+          description: One per destination told, oldest first.
+      required:
+      - created_at
+      - deliveries
+      - fallback_used
+      - id
+      - incident_id
+      - kind
+      - routed
+    AlertDelivery:
+      type: object
+      description: |-
+        What became of the alert at one destination. The owner and admins read the
+        whole delivery at /t/<slug>/deliveries/<id>/.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        destination:
+          allOf:
+          - $ref: '#/components/schemas/AlertDestination'
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryStatusEnum'
+          readOnly: true
+          description: '`pending`, `sending`, `sent`, `failed`, `expired` (not sent
+            in time) or `skipped` (cancelled).'
+        reason:
+          type: string
+          readOnly: true
+          description: Why it was not sent, a code; blank unless `failed`, `expired`
+            or `skipped`. Values may be added.
+        attempts:
+          type: integer
+          readOnly: true
+        last_status_code:
+          type: integer
+          readOnly: true
+          nullable: true
+        last_error:
+          type: string
+          readOnly: true
+          description: 'The last attempt''s error: a code or a status, never an address.'
+        sent_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        confirmed_by:
+          allOf:
+          - $ref: '#/components/schemas/ConfirmedByEnum'
+          nullable: true
+          readOnly: true
+          description: 'Who accepted it, once `sent`: `receiver` (the webhook or Slack)
+            or `relay` (the mail relay; whether the mailbox got it is never known).
+            null otherwise.'
+        next_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: 'While `pending`: when it is tried next. null otherwise.'
+      required:
+      - attempts
+      - confirmed_by
+      - destination
+      - id
+      - last_error
+      - last_status_code
+      - next_attempt_at
+      - reason
+      - sent_at
+      - status
+    AlertDestination:
+      type: object
+      description: 'Which destination, never where it points: every member reads alerts.'
+      properties:
+        name:
+          type: string
+          readOnly: true
+        layer:
+          type: string
+          readOnly: true
+          description: '`organization`: it receives the organization''s alerts.'
+      required:
+      - layer
+      - name
+    AlertKindEnum:
+      enum:
+      - opened
+      - resolved
+      - closed
+      type: string
+    AlertPage:
+      type: object
+      properties:
+        next:
+          type: string
+          format: uri
+          nullable: true
+          description: null on the last page. Follow it until then.
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Alert'
+      required:
+      - next
+      - results
     ApiKey:
       type: object
       description: 'A key, never the key itself: it was shown once, when it was made.'
@@ -10665,6 +11462,77 @@ components:
       - next
       - previous
       - results
+    Attempt:
+      type: object
+      description: |-
+        One attempt, its result written once. Its target as the destination shows it:
+        `url` for a webhook or Slack, `to` for email, the other null.
+      properties:
+        number:
+          type: integer
+          readOnly: true
+          description: 1 for its first; numbers go on across cycles.
+        started_at:
+          type: string
+          format: date-time
+          readOnly: true
+        finished_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: null while it runs.
+        outcome:
+          allOf:
+          - $ref: '#/components/schemas/AttemptOutcomeEnum'
+          readOnly: true
+          nullable: true
+          description: '`sent`; `rejected` (an answer that refuses); `error` (no answer,
+            or one to try again); `blocked` (the address may not be reached, nothing
+            sent); `lease_lost` (the worker never said); null while it runs.'
+        status_code:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: The HTTP status or SMTP reply code.
+        error:
+          type: string
+          readOnly: true
+          description: 'The last attempt''s error: a code or a status, never the receiver''s
+            words, except a relay''s reply to an email with every address replaced.'
+        duration_ms:
+          type: integer
+          readOnly: true
+          nullable: true
+        url:
+          type: string
+          nullable: true
+          readOnly: true
+          description: 'Webhook and Slack: where it went, as the destination shows
+            its URL. null for email.'
+        to:
+          type: string
+          nullable: true
+          readOnly: true
+          description: 'Email: the address it went to. null for the other types.'
+      required:
+      - duration_ms
+      - error
+      - finished_at
+      - number
+      - outcome
+      - started_at
+      - status_code
+      - to
+      - url
+    AttemptOutcomeEnum:
+      enum:
+      - sent
+      - rejected
+      - error
+      - blocked
+      - lease_lost
+      type: string
     Breakdown:
       type: object
       description: The monitor's checks over the last `days` days, broken down.
@@ -10901,6 +11769,54 @@ components:
           maxLength: 32
       required:
       - code
+    ConfirmedByEnum:
+      enum:
+      - receiver
+      - relay
+      type: string
+    Cycle:
+      type: object
+      description: The attempts between two manual retries, and how they ended.
+      properties:
+        first_attempt:
+          type: integer
+          nullable: true
+          description: Its first attempt's `number`; null if it had none.
+        last_attempt:
+          type: integer
+          nullable: true
+          description: Its last attempt's `number`; null if it had none.
+        ended_status:
+          allOf:
+          - $ref: '#/components/schemas/EndedStatusEnum'
+          nullable: true
+          description: How it ended; null while it runs.
+        reason:
+          type: string
+          description: 'Why it was not sent, a code: set for `failed`, `expired` and
+            `skipped`, blank otherwise. Values may be added.'
+        error:
+          type: string
+          description: 'The last attempt''s error: a code or a status, never the receiver''s
+            words, except a relay''s reply to an email with every address replaced.'
+        retried_by:
+          type: string
+          nullable: true
+          description: Who sent it again after this cycle; null for the last one.
+        retried_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When it was sent again after this cycle; null for the last
+            one.
+      required:
+      - ended_status
+      - error
+      - first_attempt
+      - last_attempt
+      - reason
+      - retried_at
+      - retried_by
     DaysEnum:
       enum:
       - 7
@@ -11234,6 +12150,303 @@ components:
       - next
       - previous
       - results
+    Delivery:
+      type: object
+      description: One delivery of the log, read through notifications.log.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: '`/t/<slug>/deliveries/<id>/`.'
+        delivery_id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: Sent as `webhook-id` with every attempt; it never changes.
+        event_id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: The notification's id, the same for every destination told
+            of it.
+        notification_id:
+          type: integer
+          readOnly: true
+          description: 'The notification it delivers: one per event, to every destination
+            told.'
+        kind:
+          type: string
+          readOnly: true
+          description: What it announces, as `incident.opened`.
+        destination:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryDestination'
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryStatusEnum'
+          readOnly: true
+          description: '`pending` (waiting for its next attempt), `sending`, `sent`,
+            `failed`, `expired` (not sent in time) or `skipped` (cancelled).'
+        reason:
+          type: string
+          readOnly: true
+          description: 'Why it was not sent, a code: set for `failed`, `expired` and
+            `skipped`, blank otherwise. Values may be added.'
+        attempts:
+          type: integer
+          readOnly: true
+          description: Every attempt it had, over every cycle.
+        last_status_code:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: The last attempt's HTTP status or SMTP reply code.
+        last_error:
+          type: string
+          readOnly: true
+          description: 'The last attempt''s error: a code or a status, never the receiver''s
+            words, except a relay''s reply to an email with every address replaced.'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        sent_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        confirmed_by:
+          allOf:
+          - $ref: '#/components/schemas/ConfirmedByEnum'
+          nullable: true
+          readOnly: true
+          description: 'Who accepted it, once `sent`: `receiver` (the webhook or Slack
+            answered 2xx) or `relay` (the mail relay took it; whether the mailbox
+            got it is never known). null otherwise.'
+        next_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: 'While `pending`: when it is tried next. It may be after `retry_until`
+            when the receiver asked to wait longer. null otherwise.'
+        retry_until:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: 'While waiting and once tried: when its retry window ends;
+            an attempt failing after that ends it `failed`.'
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: 'While waiting: when it ends `expired` if it was never claimed.'
+        fallback:
+          type: boolean
+          readOnly: true
+          description: 'Whether it went to a fallback destination. Always false: fallback
+            routes are not built yet.'
+      required:
+      - attempts
+      - confirmed_by
+      - created_at
+      - delivery_id
+      - destination
+      - event_id
+      - expires_at
+      - fallback
+      - id
+      - kind
+      - last_error
+      - last_status_code
+      - next_attempt_at
+      - notification_id
+      - reason
+      - retry_until
+      - sent_at
+      - status
+    DeliveryDestination:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          readOnly: true
+        layer:
+          type: string
+          readOnly: true
+          description: '`organization`: it receives the organization''s alerts.'
+        type:
+          allOf:
+          - $ref: '#/components/schemas/DestinationTypeEnum'
+          readOnly: true
+      required:
+      - id
+      - layer
+      - name
+      - type
+    DeliveryDetail:
+      type: object
+      description: One delivery of the log, read through notifications.log.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: '`/t/<slug>/deliveries/<id>/`.'
+        delivery_id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: Sent as `webhook-id` with every attempt; it never changes.
+        event_id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: The notification's id, the same for every destination told
+            of it.
+        notification_id:
+          type: integer
+          readOnly: true
+          description: 'The notification it delivers: one per event, to every destination
+            told.'
+        kind:
+          type: string
+          readOnly: true
+          description: What it announces, as `incident.opened`.
+        destination:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryDestination'
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryStatusEnum'
+          readOnly: true
+          description: '`pending` (waiting for its next attempt), `sending`, `sent`,
+            `failed`, `expired` (not sent in time) or `skipped` (cancelled).'
+        reason:
+          type: string
+          readOnly: true
+          description: 'Why it was not sent, a code: set for `failed`, `expired` and
+            `skipped`, blank otherwise. Values may be added.'
+        attempts:
+          type: integer
+          readOnly: true
+          description: Every attempt it had, over every cycle.
+        last_status_code:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: The last attempt's HTTP status or SMTP reply code.
+        last_error:
+          type: string
+          readOnly: true
+          description: 'The last attempt''s error: a code or a status, never the receiver''s
+            words, except a relay''s reply to an email with every address replaced.'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        sent_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        confirmed_by:
+          allOf:
+          - $ref: '#/components/schemas/ConfirmedByEnum'
+          nullable: true
+          readOnly: true
+          description: 'Who accepted it, once `sent`: `receiver` (the webhook or Slack
+            answered 2xx) or `relay` (the mail relay took it; whether the mailbox
+            got it is never known). null otherwise.'
+        next_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: 'While `pending`: when it is tried next. It may be after `retry_until`
+            when the receiver asked to wait longer. null otherwise.'
+        retry_until:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: 'While waiting and once tried: when its retry window ends;
+            an attempt failing after that ends it `failed`.'
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: 'While waiting: when it ends `expired` if it was never claimed.'
+        fallback:
+          type: boolean
+          readOnly: true
+          description: 'Whether it went to a fallback destination. Always false: fallback
+            routes are not built yet.'
+        attempt_list:
+          type: array
+          items:
+            $ref: '#/components/schemas/Attempt'
+          readOnly: true
+          description: Every attempt, in number order. `attempts` is how many.
+        cycles:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cycle'
+          readOnly: true
+          description: Oldest first. A manual retry ends a cycle and starts the next;
+            the last is the one running, or the one it ended with.
+      required:
+      - attempt_list
+      - attempts
+      - confirmed_by
+      - created_at
+      - cycles
+      - delivery_id
+      - destination
+      - event_id
+      - expires_at
+      - fallback
+      - id
+      - kind
+      - last_error
+      - last_status_code
+      - next_attempt_at
+      - notification_id
+      - reason
+      - retry_until
+      - sent_at
+      - status
+    DeliveryPage:
+      type: object
+      properties:
+        next:
+          type: string
+          format: uri
+          nullable: true
+          description: null on the last page. Follow it until then.
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Delivery'
+      required:
+      - next
+      - results
+    DeliveryStatusEnum:
+      enum:
+      - pending
+      - sending
+      - sent
+      - failed
+      - expired
+      - skipped
+      type: string
     Destination:
       type: object
       description: A destination, never its sealed URL or secret.
@@ -11358,6 +12571,13 @@ components:
       - webhook
       - slack
       - email
+      type: string
+    EndedStatusEnum:
+      enum:
+      - sent
+      - failed
+      - expired
+      - skipped
       type: string
     Enrolment:
       type: object
@@ -14078,6 +15298,8 @@ tags:
   description: Keys that scripts use instead of a person's token.
 - name: destinations
   description: 'Where an organization''s alerts go: webhooks, Slack and email.'
+- name: deliveries
+  description: What was sent to each destination, each attempt, and what was not sent.
 - name: status
   description: The public status API.
 - name: health
