@@ -504,7 +504,8 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   sessions), `recovery_issued` (the operator issued a recovery proof for your
   email), `recovery_login` (a login with it, right after its `login`),
   `password_reset` (a new password set with a mailed link), and for a second
-  factor `mfa_enrolled`, `mfa_removed`, `mfa_code_failed` (a wrong code),
+  factor `mfa_enrolled`, `mfa_removed`, `mfa_code_required` (the right password
+  on `/login`, waiting for a code), `mfa_code_failed` (a wrong code),
   `mfa_recovery_code_used` and `mfa_recovery_codes_replaced`, each with
   the address and the request id, whichever organization
   you were in. An email without an account records nothing. Events are kept 90
@@ -3864,7 +3865,8 @@ page is http://127.0.0.1:8025 (_Development_).
 - **401 `mfa_code_required`** on `/login`: the password was right and the account
   has a second factor: send the answer's `challenge` and a code to `/login/mfa`.
   **401 `mfa_challenge_expired`** there: the challenge is older than 5 minutes,
-  used, or the password or factor changed since: log in again.
+  used, or since then the password changed or the factor was removed or
+  replaced: log in again.
 - **401 or 403 `invalid_mfa_code`** on `/login/mfa` or `/reauth`: not a code the account's second factor
   accepts now, or one used already (a code works once, a recovery code too). Check
   the phone's clock: a code more than 30 s early or late is refused. Each is an

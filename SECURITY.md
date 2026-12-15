@@ -55,8 +55,9 @@ credentials at all.
   account that has one, the right password answers 401 `mfa_code_required` with a
   challenge, and only `POST /login/mfa` with it and a code answers tokens. The
   challenge is 256 random bits, kept in Redis under its sha256 for 5 minutes with
-  an HMAC of the password hash (`DJANGO_SECRET_KEY`), and works once: a password
-  changed or the factor reset between the steps makes it dead
+  an HMAC of the password hash (`DJANGO_SECRET_KEY`) and the factor's id, and
+  works once: a password changed, or the factor removed or replaced, between the
+  steps makes it dead
   (`mfa_challenge_expired`). It is issued only after the right password, so it
   tells nothing a right password does not. Wrong codes are counted per account
   for the hour across every route (section 4); the challenge survives a wrong code
@@ -721,8 +722,8 @@ together: `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE`, default 10. Wrong passwords o
   does not tell who has an account.
 - The counter's key is an HMAC of the email with `DJANGO_SECRET_KEY`: Redis holds
   no email, and a guessed email cannot be confirmed against a copy of it. The
-  key's only other use is a login's password mark (_Secrets_, _Rotating
-  DJANGO_SECRET_KEY_).
+  key's other uses are the password-reset count and a login's password mark
+  (_Secrets_, _Rotating DJANGO_SECRET_KEY_).
 - **Slow down, never lock**: nothing outlives the minute, so the owner gets in a
   minute after the failures stop. As long as someone keeps failing on the email,
   every login on it waits, the owner's too; the owner's open sessions keep

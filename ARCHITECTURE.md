@@ -1402,14 +1402,15 @@ sequenceDiagram
     participant S as accounts.services
     participant Ch as accounts.challenge
     participant M as accounts.mfa
-    participant Ca as Redis db 0, cache
+    participant Ca as Redis db 1, cache
     participant C as Redis db 1, counters
     participant DB as Postgres
 
     Person->>S: POST /login, email and password (the ordinary checks and counts)
-    S->>DB: a confirmed factor for the account?
-    S->>Ch: issue(user, the claimed recovery proof, if any)
-    Ch->>Ca: SET mfa-challenge:sha256(challenge) = user, HMAC of the password hash, proof, 300 s
+    S->>DB: the account's confirmed factor?
+    S->>Ch: issue(user, the factor, the claimed recovery proof, if any)
+    Ch->>Ca: SET mfa-challenge:sha256(challenge) = user, HMAC of the password hash, factor id, proof, 300 s
+    S->>DB: INSERT mfa_code_required
     S-->>Person: 401 mfa_code_required with the challenge, Cache-Control no-store
     Person->>S: POST /login/mfa, challenge and code (MfaCodeThrottle per address first)
     S->>Ch: pending(challenge)
@@ -1417,13 +1418,13 @@ sequenceDiagram
         S-->>Person: 401 mfa_challenge_expired, uncounted
     else live
         S->>M: count_attempt(user): INCR mfa-code:user for the hour, fail-closed
-        S->>DB: one transaction: lock the user's row; same password hash and still a factor?
+        S->>DB: one transaction: lock the user's row; same password hash and still the same factor?
         alt no
             S-->>Person: 401 mfa_challenge_expired, the count given back
         else yes
             S->>M: spend(code): UPDATE last_step WHERE last_step < step, or a recovery code's used_at WHERE NULL
             alt not accepted
-                S->>DB: after the rollback, INSERT mfa_code_failed
+                S->>DB: after the transaction (nothing changed), INSERT mfa_code_failed
                 S-->>Person: 401 invalid_mfa_code; the challenge still works until it expires
             else accepted
                 S->>Ch: DEL the challenge: only one request gets 1
@@ -1436,7 +1437,8 @@ sequenceDiagram
 
 Two right codes sent with one challenge at once wait on the person's row lock; the
 second finds the challenge gone and rolls back, its code unspent. A password
-changed between the steps, or the factor reset, makes the challenge dead.
+changed between the steps, or the factor removed or replaced, makes the challenge
+dead.
 
 ### Refresh: `POST /token/refresh`
 
