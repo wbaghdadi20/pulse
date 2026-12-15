@@ -3127,6 +3127,7 @@ outside Pulse and alert on 503.
 | `scheduler` | a monitor has been due for more than 60 s, in any organization | `scheduler` or `beat` stopped: nothing claims due monitors |
 | `checking` | checks were queued more than 120 s ago and none has ended since | `worker` stopped or stuck: checks are queued and not run |
 | `redis` | the broker's or the cache's Redis (`CELERY_BROKER_URL`, `PULSE_REDIS_URL`) does not answer a `PING` within `PULSE_DEPENDENCY_TIMEOUT_S` | Redis is down or unreachable |
+| `delivering` | a delivery has been due for 5 minutes in an organization where no attempt started in those 5 minutes; or, in 15 minutes, 5 attempts of one type failed for a cause no organization produces and none of that type was sent: the email relay unreachable or refusing Pulse's login, Slack unreachable, webhook receivers unreachable in 3 organizations | `deliveries` stopped or stuck; or the relay, Slack or the network is down. A receiver's own refusal (a 500, a revoked Slack token, a refused address) never counts |
 
 The thresholds are constants: each follows from the 10 s tick or a check's 75 s time
 limit. `checking` reads the worker's own record (two Redis keys, below), never the
@@ -3141,7 +3142,7 @@ The record, in the cache's Redis (`PULSE_REDIS_URL`), each key kept a day:
 $ curl -s -w ' [%{http_code}]\n' localhost:8100/ready/pipeline
 {"status":"ok"} [200]
 $ grep '^PULSE_METRICS_TOKEN=' .env | sed 's/^PULSE_METRICS_TOKEN=/Authorization: Bearer /' | curl -s -H @- localhost:8100/ready/pipeline
-{"status":"ok","signals":{"scheduler":"ok","checking":"ok","redis":"ok"}}
+{"status":"ok","signals":{"scheduler":"ok","checking":"ok","redis":"ok","delivering":"ok"}}
 ```
 
 - **Without the token** the body is only `{"status": "ok"}` or
@@ -3167,6 +3168,8 @@ polled every 10 s):
 | `scheduler`, 2.7 minutes | 110 s after the stop (the drill's monitors fall due once a minute, together) | 503, `scheduler` failed; `checking` and `redis` `ok` throughout | 200 |
 | `worker`, 3.4 minutes | 141 s after the stop: its last queued checks waited 147 s | 503, `checking` failed; the others `ok` | 200 |
 | `redis`, 54 s | at the first poll, 8 s after the stop | 503, `redis` failed, and `checking` with it: it reads Redis | 503 |
+| `deliveries`, 7.5 minutes, 6 alerts pending in 3 organizations | 5 min 3 s after the alerts were queued | 503, `delivering` failed; the others `ok` | 200 |
+| the webhook receiver (`catcher`), 70 s, 6 alerts in 3 organizations, nothing else sent for 15 minutes | 11 s after the alerts were queued, at their first attempts | 503, `delivering` failed | 200 |
 
 Each came back `ok` at the first poll after the restart. A change of a signal is a
 WARNING in the API's log, with its reason (_DEBUGGING.md_).
