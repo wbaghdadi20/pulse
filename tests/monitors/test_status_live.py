@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 
-from monitors import incident_rules, status_page, tasks
+from monitors import incident_rules, status_page
 from monitors.models import Check, Monitor
 from tests.conftest import create_monitor
 
@@ -16,11 +16,6 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture
 def monitor(db) -> Monitor:
     return create_monitor(is_public=True)
-
-
-@pytest.fixture
-def no_alerts(monkeypatch) -> None:
-    monkeypatch.setattr(tasks.send_alert, "apply_async", lambda **kwargs: None)
 
 
 def test_the_page_comes_with_a_weak_etag_and_must_be_revalidated(anon, monitor):
@@ -74,7 +69,7 @@ def test_a_page_rebuilt_with_nothing_new_is_still_not_modified(anon, monitor, se
 
 
 def test_an_incident_changes_the_etag(
-    anon, monitor, no_alerts, django_capture_on_commit_callbacks
+    anon, monitor, django_capture_on_commit_callbacks
 ):
     first = anon.get("/status")
     with django_capture_on_commit_callbacks(execute=True):

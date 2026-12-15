@@ -39,11 +39,6 @@ def clock(monkeypatch) -> Clock:
     return clock
 
 
-@pytest.fixture
-def no_alerts(monkeypatch) -> None:
-    monkeypatch.setattr(tasks.send_alert, "apply_async", lambda **kwargs: None)
-
-
 def taking(
     clock: Clock, seconds: int, observation: Observation
 ) -> Callable[..., Observation]:
@@ -81,9 +76,7 @@ def a_late_failure_after_a_newer_success(monkeypatch, clock, monitor) -> None:
     check(monkeypatch, clock, monitor, T0, taking(clock, 30, FAILED))
 
 
-def test_a_late_failure_does_not_override_a_newer_success(
-    monkeypatch, clock, monitor, no_alerts
-):
+def test_a_late_failure_does_not_override_a_newer_success(monkeypatch, clock, monitor):
     a_late_failure_after_a_newer_success(monkeypatch, clock, monitor)
 
     assert newest(monitor).outcome == "up"
@@ -93,7 +86,7 @@ def test_a_late_failure_does_not_override_a_newer_success(
 
 
 def test_saved_in_start_order_the_newer_success_is_still_the_newest(
-    monkeypatch, clock, monitor, no_alerts
+    monkeypatch, clock, monitor
 ):
     """The late failure is saved first this time, then the check now."""
     check(monkeypatch, clock, monitor, T0, taking(clock, 30, FAILED))
@@ -106,9 +99,7 @@ def test_saved_in_start_order_the_newer_success_is_still_the_newest(
     assert monitor.last_checked_at == T0 + timedelta(seconds=5)
 
 
-def test_the_latest_check_shown_is_the_newer_success(
-    api, monkeypatch, clock, monitor, no_alerts
-):
+def test_the_latest_check_shown_is_the_newer_success(api, monkeypatch, clock, monitor):
     """`api` before `clock`: its token is made and checked on the real clock."""
     a_late_failure_after_a_newer_success(monkeypatch, clock, monitor)
     monkeypatch.undo()
@@ -119,7 +110,7 @@ def test_the_latest_check_shown_is_the_newer_success(
 
 
 def test_a_late_failure_opens_no_incident_when_one_failure_would(
-    monkeypatch, clock, monitor, no_alerts, settings
+    monkeypatch, clock, monitor, settings
 ):
     settings.PULSE_FAIL_THRESHOLD = 1
 

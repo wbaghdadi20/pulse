@@ -11,7 +11,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from accounts.models import User
-from monitors import incident_rules, state, status_page, tasks
+from monitors import incident_rules, state, status_page
 from monitors.models import Check, Incident, Monitor
 from orgs import releases
 from tests.conftest import MONITOR_PAYLOAD, create_monitor, membership_of
@@ -290,14 +290,8 @@ def test_zero_seconds_turns_the_cache_off(
 # --- no stale page ------------------------------------------------------------------
 
 
-@pytest.fixture
-def no_alerts(monkeypatch) -> None:
-    """Committing an incident queues its alert; these tests are not about that."""
-    monkeypatch.setattr(tasks.send_alert, "apply_async", lambda **kwargs: None)
-
-
 def test_an_incident_that_opens_shows_on_the_next_request(
-    api, monitor, no_alerts, django_capture_on_commit_callbacks
+    api, monitor, django_capture_on_commit_callbacks
 ):
     assert page_entry(api, monitor.name)["state"] == "up"  # and now it is cached
 
@@ -310,7 +304,7 @@ def test_an_incident_that_opens_shows_on_the_next_request(
 
 
 def test_an_incident_that_resolves_shows_on_the_next_request(
-    api, monitor, no_alerts, django_capture_on_commit_callbacks
+    api, monitor, django_capture_on_commit_callbacks
 ):
     incident = Incident.objects.create(monitor=monitor)
     assert page_entry(api, monitor.name)["state"] == "down"
