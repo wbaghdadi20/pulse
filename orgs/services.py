@@ -113,7 +113,7 @@ def _schema_name_taken(org: Organization, cause: Exception) -> SchemaNameTaken:
 
 
 def active_tenants() -> list[Organization]:
-    """Every active organization's tenant, oldest first."""
+    """Every active organization's tenant, oldest first: none that is deleted."""
     return list(Organization.objects.active().order_by("id"))
 
 

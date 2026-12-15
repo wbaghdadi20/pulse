@@ -65,7 +65,7 @@ from notifications.secrets import seal_credentials
 from notifications.strategies import fingerprint
 from orgs import invites, lookup, middleware, releases, schemas, template
 from orgs import services as orgs
-from orgs.models import Membership, Organization
+from orgs.models import DeleteReason, Membership, Organization
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
 from teams.models import Team, TeamMember, TeamRole
 from tests import loopback
@@ -595,6 +595,12 @@ def create_team(
     return team
 
 
+def every_organization() -> list[Organization]:
+    """Deleted ones too: the rules hold while an organization waits to be purged, and
+    hold again when it is restored."""
+    return list(Organization.objects.any_state().order_by("id"))
+
+
 def active_memberships_by_organization() -> dict[Organization, set[int]]:
     return {
         org: set(
@@ -602,7 +608,7 @@ def active_memberships_by_organization() -> dict[Organization, set[int]]:
             .filter(organization=org)
             .values_list("pk", flat=True)
         )
-        for org in orgs.active_tenants()
+        for org in every_organization()
     }
 
 
@@ -638,7 +644,7 @@ def api_key_creator_problems() -> list[str]:
     """Each API key's creator is empty or a membership of the key's organization,
     active or not: a key outlives its creator. One line per key that breaks it."""
     problems = []
-    for org in orgs.active_tenants():
+    for org in every_organization():
         ever = set(
             Membership.objects.filter(organization=org).values_list("pk", flat=True)
         )
@@ -712,13 +718,33 @@ def open_signup(settings) -> None:
     settings.PULSE_SIGNUP = "open"
 
 
+def mark_deleted(org: Organization) -> Organization:
+    """The row as a deletion leaves it, without the service's checks or records."""
+    now = timezone.now()
+    Organization.objects.filter(pk=org.pk).update(
+        deleted_at=now,
+        purge_after=now + timedelta(days=django_settings.PULSE_GRACE_DAYS),
+        delete_reason=DeleteReason.DELETED,
+    )
+    org.refresh_from_db()
+    return org
+
+
+def mark_restored(org: Organization) -> Organization:
+    Organization.objects.filter(pk=org.pk).update(
+        deleted_at=None, purge_after=None, delete_reason=None, deleted_by=None
+    )
+    org.refresh_from_db()
+    return org
+
+
 def owner_problems() -> list[str]:
     """Every organization with a membership has exactly one owner, whose account
     exists. One line per organization that breaks it. One with no membership at all
     is unclaimed: its owner has not accepted the operator's invitation yet
     (docs/adr/0049), as the test database's acme and globex until a test adds one."""
     problems = []
-    for org in Organization.objects.active():
+    for org in every_organization():
         memberships = Membership.objects.filter(organization=org)
         if not memberships.exists():
             continue

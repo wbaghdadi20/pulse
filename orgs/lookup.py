@@ -14,7 +14,7 @@ from .models import Organization
 
 
 def routable(slug: str) -> Organization | None:
-    """The organization /t/<slug>/ leads to: active ones only."""
+    """The organization /t/<slug>/ leads to: active ones only, never a deleted one."""
     org: Organization | None = (
         Organization.objects.active()
         .filter(slug=slug)
@@ -26,7 +26,7 @@ def routable(slug: str) -> Organization | None:
 
 def serving(schema_name: str) -> Organization | None:
     """The active organization of this schema, read now: not the URL's cached row,
-    which may be up to five minutes old."""
+    which may be up to five minutes old, nor one deleted since."""
     org: Organization | None = (
         Organization.objects.active()
         .filter(schema_name=schema_name)
