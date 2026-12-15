@@ -285,6 +285,18 @@ Pulse sends nothing anywhere to say it is alive (the owner's decision of 2026-12
 mandatory heartbeat vendor). `/ready/pipeline` is polled instead, by whatever
 acksession chooses; a complete outage of Pulse is a documented limit.
 
+### The self-watch
+
+The ticket makes Pulse watching itself a setup, not code: a monitor in acksession's
+organization on `http://api:8000/ready/pipeline`, that organization with a destination
+on another channel than the one most likely to fail (README, _Pulse watches itself_).
+Tried once (2026-12-15): with the mail relay stopped, `delivering` failed 23 s after
+alert emails were queued, the self-watch opened its incident 2 min 49 s after the stop,
+and Slack received the alert 2 s later while its email failed. It cannot report what
+it needs itself (the tick, the worker, `deliveries`), and in production it needs `api`
+in the installation-wide `PULSE_ALLOWED_PRIVATE_HOSTS` until grants per organization
+exist (ADR 0015).
+
 ## Decision
 
 `CELERY_TASK_ROUTES` sends `monitors.tasks.enqueue_due_checks` to the queue
@@ -338,8 +350,10 @@ logged at WARNING. `/ready` is unchanged.
   a worker too slow for its queue: messages not picked up within their interval
   expire unrun while the ones it takes end. Both show as stale monitors on the status
   pages and in the reason once `checking` fails.
-- Pulse cannot report its own complete outage, nor its API being down: something
-  outside it has to poll (README, _Health and readiness_).
+- Pulse cannot report its own complete outage, and its self-watch cannot report a
+  stopped `scheduler`, `worker` or `deliveries`, which it needs to be checked and to
+  alert: something outside Pulse has to poll (README, _What Pulse can and cannot
+  detect about itself_).
 - An installation of fewer than 3 organizations never trips `delivering`'s webhook
   rule: a network failure that stops every webhook is seen only as each delivery
   fails at the end of its retry window (ADR 0054).

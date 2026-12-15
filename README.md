@@ -3218,21 +3218,51 @@ connection held by Pulse in `pg_stat_activity`.
 
 ### Pulse watches itself
 
-In development, `api` is in `PULSE_ALLOWED_PRIVATE_HOSTS` and in
-`DJANGO_ALLOWED_HOSTS` (`.env.example`), so a monitor can point at Pulse's own
-readiness. The production template leaves both without it: the allow-list is shared
-by every organization. In development:
+A monitor in acksession's own organization can check Pulse's `/ready/pipeline`, so a
+stopped part of Pulse opens an incident like any other target. Every alert of an
+organization goes to each of its destinations (_Alert destinations_), so give that
+organization a destination on another channel than the one most likely to fail: a
+Slack channel beside the email, say. It is a setup, not code (ADR 0058).
 
-```bash
-curl -X POST localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"name": "pulse-ready", "url": "http://api:8000/ready", "team_id": null, "interval_s": 30, "timeout_s": 10}'
-```
+- **The monitor.** `http://api:8000/ready/pipeline`, `interval_s` 60 and `timeout_s` 15:
+  with Postgres down the endpoint takes about 8 s to answer 503.
 
-`/ready` can need a `timeout_s` of 10, so `interval_s` must be above it. The times
-below were measured with `interval_s` 10, which is now refused with a `timeout_s` of
-10 (ADR 0008). With 30, the third failed check comes 60 to 90 s after the stop, so
-keep the API stopped for two minutes.
+  ```bash
+  curl -X POST localhost:8100/t/my-team/monitors/ -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d '{"name": "pulse-pipeline", "url": "http://api:8000/ready/pipeline", "team_id": null, "interval_s": 60, "timeout_s": 15}'
+  ```
+
+- **Pulse may check `api`.** In development `api` is in `PULSE_ALLOWED_PRIVATE_HOSTS`
+  and `DJANGO_ALLOWED_HOSTS` (`.env.example`). The production template leaves both
+  without it, because that allow-list is shared by every organization: adding `api`
+  there lets any organization check Pulse's own API (ADR 0015). A grant for one
+  organization only is not built yet.
+- **What it catches and misses** is in the table below: it needs the tick, the worker
+  and `deliveries` running to check and to alert, so it reports a relay or a channel
+  down and the API gone, not a stopped part of the pipeline itself.
+
+**The mail relay down** (`docker compose stop mailpit`, 10 min 26 s, 6 alert emails
+queued in two organizations; the self-watch's organization has a Slack destination
+and a mailbox):
+
+| Time     | What happened                                                       |
+| -------- | ------------------------------------------------------------------- |
+| 04:09:22 | the relay stopped; the 6 emails queued                              |
+| 04:09:45 | `delivering` failed: `email: 6 attempts failed at the relay in 2 organization(s) in 15 minutes, none sent` |
+| 04:10:11 | the self-watch's first 503                                          |
+| 04:12:11 | its third: incident opened, 2 min 49 s after the relay stopped      |
+| 04:12:13 | Slack received `pulse-pipeline is down: 3 failed checks in a row`; the incident's email failed `relay_unavailable` |
+| 04:19:48 | the relay started                                                   |
+| 04:20:19 | `delivering` ok                                                     |
+| 04:21:53 | the incident's opening email sent, at its next retry                |
+| 04:22:11 | second good check: incident resolved; Slack `is up again after 10 min`, and its email |
+
+Two drills from phase 1, with a monitor on `/ready`, when the tick ran in `worker` and
+alerts went to one webhook; a monitor on `/ready/pipeline` fails the same way. They ran
+with `interval_s` 10, which a `timeout_s` of 10 or more now refuses. An incident opens
+at the third failed check in a row, so with the recipe's `interval_s` 60 keep the API
+stopped for at least 3 minutes (3 × `interval_s`) to see one.
 
 **Stopping the API** (`docker compose stop api`, 57 s) is noticed:
 
@@ -3256,13 +3286,52 @@ keep the API stopped for two minutes.
 | Failed checks, incidents, alerts         | 0, 0, 0                                                       |
 | After `docker compose start postgres`    | `/ready` 200, checks resume, nothing says there was an outage |
 
-The scheduler claims due monitors from Postgres, and a check, an incident and an
-alert are all rows in Postgres. With it down there is nothing to queue and nowhere
-to write. Pulse can report that its API is gone; it cannot report that its own
-database is, because that is the one thing it needs in order to report anything.
-`/ready` is the right signal, but something outside Pulse has to be the one
-asking: a second instance elsewhere, or a heartbeat to an outside service that
-alerts when the heartbeat stops.
+With Postgres down there is nothing to queue and nowhere to write a check, an incident
+or an alert. Pulse can report that its API is gone; it cannot report that its own
+database is, because that is the one thing it needs to report anything. `/ready` and
+`/ready/pipeline` both answer 503 (measured: in 3.8 s and 7.7 s, `scheduler` and
+`delivering` failed), but something outside Pulse has to be the one asking.
+
+### What Pulse can and cannot detect about itself
+
+What notices each failure, and who is told. "The self-watch" is the monitor above;
+"nobody" means nobody unless something outside Pulse polls it (below).
+
+| Failure | `/ready` | `/ready/pipeline` | The self-watch | Who is told |
+| --- | --- | --- | --- | --- |
+| API down | no answer | no answer | yes: no answer from `api` | the self-watch's destinations |
+| `beat` or `scheduler` stopped | 200 | `scheduler`, after 1 to 2 minutes (measured 110 s) | no: nothing claims its checks either | nobody |
+| `worker` stopped | 200 | `checking`, after 2 to 3 minutes (measured 141 s) | no: nothing runs its checks | nobody |
+| `deliveries` stopped | 200 | `delivering`, once due work is 5 minutes overdue (measured 5 min 3 s) | its incident opens, its alert waits in Postgres | nobody until `deliveries` is back; then the alert is sent |
+| Mail relay down | 200 | `delivering`, once 5 attempts failed at the relay in 15 minutes and none was sent (measured 23 s from the queued emails) | yes, on another channel | the self-watch's other destinations. Mail outside alerts (invites, password resets) is not counted |
+| One channel failing | 200 | for everyone (Slack unreachable): `delivering`. One organization's receiver: never, by design | for everyone: yes, on another channel | one organization's: that organization, in its delivery log |
+| Redis down | 503 | `redis` (and `checking`, which reads Redis) | no: no queue, no checks | nobody |
+| Postgres down | 503 | 503 | no: nothing recorded | nobody |
+| Disk full | 200 while reads work | `scheduler`, once the tick cannot write its claims (expected, not tried) | no: no check can be recorded | nobody |
+| Host down | no answer | no answer | no | nobody |
+| Network down | no answer from outside | from outside, no answer; inside, `delivering` once the relay, Slack or receivers are unreachable | no: its alert cannot leave | nobody |
+| Hosting account lost | no answer | no answer | no | nobody |
+
+`/metrics` adds its column when it is built (ticket 39).
+
+**During a complete Pulse outage** (its host, network, database or hosting account
+gone), no monitor is checked and no notification is sent. Missed checks are not made
+up afterwards: the history has a gap, and a service that failed and recovered inside
+it is never recorded. Alert work Pulse had already recorded waits in Postgres and is
+sent when `deliveries` runs again, up to `PULSE_DELIVERY_MAX_AGE_HOURS` (48) after its
+event; older work is `expired` and stays in the delivery log (`?status=expired`). It
+cannot be sent again until the manual retry (ADR 0063) exists.
+
+**An independent monitor** closes that gap: a service on another network and another
+provider than Pulse's host polls `https://<pulse>/ready/pipeline` every minute and
+pages a named person when it answers anything but 200, or nothing, a few times in a
+row. The status code alone is enough; with `Authorization: Bearer
+<PULSE_METRICS_TOKEN>` it also names the failed signal, and the token is then a secret
+that service holds. This is recommended once Pulse is the only monitor of
+business-critical services: until then, Pulse's own outage silences every alert and
+those services can fail unseen. Choosing, running and paying for that monitor is
+acksession's decision (the owner's of 2026-12-10, no mandatory vendor); until it is
+made, a complete Pulse outage is an accepted risk (SECURITY.md, _What is still open_).
 
 ## Stopping without losing work
 
