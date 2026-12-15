@@ -33,6 +33,9 @@ Tests live in `tests/<app>/`; shared fixtures in `tests/conftest.py`.
   `outgoing_mail` is in public: a `committed` test that sends deletes its rows (`mail_rows` in
   `tests/core/test_mail_limits.py`).
 - A second connection sees only committed rows: the `committed` fixture, never `transaction=True`.
+- Work after a commit that raises is logged, not raised (ADR 0062), so the autouse `after_commit_guard`
+  (`tests/after_commit_guard.py`) fails the test at teardown on an `after_commit_failed` line. A test that makes a
+  callback fail on purpose is marked `@pytest.mark.after_commit_may_fail`.
 - Sign-up without an invitation is closed, as in production (`PULSE_SIGNUP=closed`): a test that posts `/signup`
   with an organization, or calls `accounts.services.signup`, takes the `open_signup` fixture, per test or per module.
   Never for the whole suite: the default is what most tests run.

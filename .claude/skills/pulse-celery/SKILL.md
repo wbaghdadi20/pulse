@@ -21,7 +21,8 @@ and no retry (ADR 0061); loops over organizations (`in_each_organization`) leave
    with ids, never URLs, names or secrets. Arguments are ids: they sit in Redis in clear.
 2. **Queue after the commit, from the organization's schema**: `task.delay_on_commit(pk)` or
    `tenancy.on_commit(lambda: task.apply_async(args=(pk,)))`. Never tenant work from public; never a schema name as an
-   argument (the header carries it).
+   argument (the header carries it). A callback that raises is logged (`after_commit_failed`) and swallowed, and the
+   next one runs (ADR 0062): what must not be lost needs a row and a sweep, as deliveries have.
 3. **A repeat must be harmless.** Tasks are acknowledged early (ADR 0021: a killed worker's task is lost, not
    redelivered) and a message can still arrive twice. Use a unique constraint (`uq_alert_incident_kind`), a claim
    under a lease (`send_delivery`, ADR 0054), `ON CONFLICT DO UPDATE` (the roll-up) or a Redis lock (`run_check`).

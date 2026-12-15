@@ -15,6 +15,7 @@ holds the how.
 |---|---|---|---|
 | `manage.py migrate` (django-tenants' `migrate_schemas`) skips the template schema | `make migrate` (`migrate_all`); otherwise every signup answers 503 `TemplateNotReady` | 503 at runtime | ADR 0026; `pulse-data` |
 | Django's `transaction.on_commit` runs in whatever schema the connection is in at commit | `orgs.tenancy.on_commit`, or a task's `delay_on_commit` | ruff TID251 | `pulse-celery` |
+| Expecting work after a commit to fail the request | `orgs.tenancy.on_commit` logs and swallows (`after_commit_failed`); what must not be lost is a row a sweep finds, not a callback | `after_commit_guard` fails a test on that line unless marked `after_commit_may_fail` | ADR 0062; `pulse-testing` |
 | `compose.yaml` fixes the project name `pulse` | In any other checkout, no `make` and no `docker compose exec`: they act on the main stack and the checkout it mounts. Run on the host against your own Postgres and Redis | Review | `pulse-testing` running.md |
 | Tests keep their database (`--reuse-db`) | After a migration change, run once with `--create-db` | Wrong results only | `pyproject.toml` |
 | An endpoint, field, message or example changed without the schema | Regenerate `docs/openapi.yaml` in the checkout you are changing; commit it in the same PR | CI "API schema is current" | ADR 0028; `pulse-django` |
