@@ -75,11 +75,12 @@ def send_until_it_ends(delivery, send, clock) -> list[timedelta]:
 
 
 def test_a_kind_nothing_renders_is_sent_with_its_payload(
-    general, receiver, clock, send
+    general, receiver, clock, send, caplog
 ):
     delivery = only(notify([general]))
 
-    send(delivery)
+    with caplog.at_level(logging.INFO, logger="notifications.deliveries"):
+        send(delivery)
 
     (request,) = receiver.to(GENERAL)
     assert request.method == "POST"
@@ -104,6 +105,8 @@ def test_a_kind_nothing_renders_is_sent_with_its_payload(
         START,
     )
     assert attempt.target_shown == "https://hooks.example.com/…"
+    # The line RESTORE.md's rehearsal stops on.
+    assert f"delivery_sent: {delivery.pk}" in caplog.messages
 
 
 def test_the_request_goes_to_the_address_judged_now_under_its_name(
@@ -432,7 +435,7 @@ def test_a_name_that_now_resolves_privately_is_blocked_and_never_called(
 
 
 def test_credentials_no_key_opens_fail_at_once_and_nothing_is_sent(
-    general, receiver, clock, send, published, settings
+    general, receiver, clock, send, published, settings, caplog
 ):
     """As after a restore under another PULSE_SECRETS_KEY."""
     delivery = only(notify([general]))
@@ -440,7 +443,8 @@ def test_credentials_no_key_opens_fail_at_once_and_nothing_is_sent(
     settings.PULSE_SECRETS_KEY_PREVIOUS = ""
     published.clear()
 
-    send(delivery)
+    with caplog.at_level(logging.INFO, logger="notifications.deliveries"):
+        send(delivery)
 
     assert receiver.requests == []
     assert (delivery.status, delivery.reason) == (
@@ -450,6 +454,9 @@ def test_credentials_no_key_opens_fail_at_once_and_nothing_is_sent(
     (attempt,) = attempts_of(delivery)
     assert (attempt.outcome, attempt.error) == (AttemptOutcome.ERROR, "cannot_decrypt")
     assert published == []
+    # What RESTORE.md's rehearsal expects for each alert, never delivery_sent.
+    assert f"delivery_failed: {delivery.pk}, cannot_decrypt" in caplog.messages
+    assert not any(m.startswith("delivery_sent") for m in caplog.messages)
 
 
 def test_a_retry_after_pulse_cannot_read_is_retried_as_without_one(

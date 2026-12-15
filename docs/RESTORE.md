@@ -222,9 +222,14 @@ new machine with Docker, the commands typed in the repository's folder:
    comparison passed. In A7, run the check above once more, in this shell, right
    before `make up`, and skip
    `make resend-owner-invite` and every step that tells someone something: the
-   people are production's. In A9, an alert shows as `alert <id> attempt <n>
-   failed (ConnectError(...))`, then `alert <id> failed after <n> attempts`; a line
-   `alert <id> sent` means an alert left this machine: stop and check `.env`.
+   people are production's. In A9, follow `make logs SERVICE=deliveries`: each
+   alert to a webhook or Slack shows as `delivery_failed: <id>, cannot_decrypt`, and
+   one to a mailbox as `delivery_retry: <id> next at ...` (mail is off) until
+   `delivery_failed: <id>, retry_window_ended`; a line `delivery_sent: <id>` means an
+   alert left this machine: stop (`make down`) and check `.env`. A release before
+   0.3.0 sends from `worker` instead (`make logs SERVICE=worker`): there an alert
+   shows as `alert <id> failed after <n> attempts`, and `alert <id> sent` means one
+   left.
    Undo: copy `.env` from the secret store again (H1).
 
 ## A. The whole database
@@ -344,10 +349,11 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
 9. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:
    its status page answers with its monitors, from the restored data.
    Undo: nothing changed.
-10. **A9. `make logs SERVICE=worker`.** Shows checks running again
-    (`monitor <id> outcome=...`) and alerts sent (`alert <id> sent`); on a
-    rehearsal machine, alerts failing instead (step 4 of _After a lost host_).
-    Ctrl+C stops following. Undo: nothing changed.
+10. **A9. `make logs SERVICE=worker`, then `make logs SERVICE=deliveries`.** The
+    first shows checks running again (`monitor <id> outcome=...`), the second alerts
+    sent (`delivery_sent: <id>`, one per destination); on a rehearsal machine,
+    alerts failing instead (step 4 of _After a lost host_). Ctrl+C stops following.
+    Undo: nothing changed.
 11. **A10. `make restore-done CONFIRM=yes`.** Drops `pulse_before_restore`
     (without `CONFIRM=yes` it only says so). Only once the restored database is the
     one to keep: after this there is no going back.
@@ -474,9 +480,9 @@ dump.
   after step 4's `sed` command and its `docker compose ... config` check answering
   `true` five times, again right before A7's `make up`, and `make check-secrets` showing `ok 0`, without
   `make resend-owner-invite` or any message to the people in the dump. Check that
-  alerts fail and none is sent: in A9 the worker logs `alert <id> failed after
-  <n> attempts` for each, never `alert <id> sent`, and production's alert receiver
-  gets nothing from that machine. Check that no proxy runs there: on the host, in
+  alerts fail and none is sent: in A9 `deliveries` logs `delivery_failed: <id>,
+  cannot_decrypt` (or, for mail, retries until `retry_window_ended`) for each, never
+  `delivery_sent: <id>`, and production's receivers get nothing from that machine. Check that no proxy runs there: on the host, in
   the repository's folder, `docker compose -f compose.yaml -f compose.release.yaml
   ps` (the running containers of the release's stack) lists no `proxy`. Write the
   times
