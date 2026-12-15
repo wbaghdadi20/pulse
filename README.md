@@ -702,8 +702,8 @@ so another organization's teams are out of reach (_Database_).
   The answer (201) is the team as `GET /t/<slug>/teams/<id>/` shows it.
 - **Changing a team**: `PATCH /t/<slug>/teams/<id>/` with `{"name"}`, its
   `degraded_latency_ms` (the slow-response default of its monitors, _Slow
-  responses_), or both, by the team's lead, an admin or the owner. Its monitors
-  and people stay.
+  responses_), its `availability_target` (_Availability targets_), or any of
+  them, by the team's lead, an admin or the owner. Its monitors and people stay.
 - **Deleting a team**: `DELETE /t/<slug>/teams/<id>/`, by the owner or an admin,
   answers 204. Everyone's place in the team goes with it; their memberships of the
   organization stay. A team that still has monitors is not deleted: 409
@@ -1425,6 +1425,38 @@ Its last entry, today's so far:
 }
 ```
 
+### Availability targets
+
+A monitor or a team may have an availability target: the share of checks that
+should be up, in percent. The reliability report (below) then says whether it was
+met ([ADR 0060](docs/adr/0060-availability-targets-and-error-budgets.md)). It is
+information for the organization, not a contractual SLA.
+
+```bash
+curl -X PATCH localhost:8100/t/my-team/monitors/5/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"availability_target": "99.9"}'
+curl -X PATCH localhost:8100/t/my-team/teams/3/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"availability_target": 99.5}'
+```
+
+`-X PATCH` changes only the field sent; `5` is a monitor's `id`, `3` a team's.
+Each answers the monitor or the team, with `"availability_target": "99.900"`.
+
+- **No default.** Pulse sets none: a new monitor or team has `null` until someone
+  sets one, and `null` clears it.
+- **From 90 to 99.999, at most three decimals**, as a number or a string.
+  Anything else is a 400 on the field, before the role is judged:
+  `{"availability_target": ["Ensure this value is less than or equal to 99.999."]}`
+  for 100, `"Ensure that there are no more than 3 decimal places."` for 99.9999.
+  Postgres holds the same range (_Rules the database enforces_).
+- **Who may set it**: whoever may change the monitor (a member of its team, its
+  lead, an admin, the owner, or a key allowed to change it), or the team (its lead,
+  an admin, the owner, or a key allowed to change it: an admin key, or the team's
+  own `lead` key). `POST /t/<slug>/monitors/` takes it too; creating a team does
+  not.
+- **A monitor does not take its team's target.** A team's target judges the mean
+  of its monitors; each monitor is judged only by its own.
+- **Audited**: the change is in `monitor.updated` or `team.updated`, before and
+  after, as `"99.900"`.
+
 ### The reliability report
 
 `GET /t/<slug>/reliability/` answers, for each monitor, each team and the whole
@@ -1974,6 +2006,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | A monitor's `interval_s` is at most 86,400 | `ck_monitor_interval_at_most_day` (check), also a validator: the API answers 400 before Postgres sees it | 500, a bug      |
 | A monitor's `degraded_latency_ms` is null, or from 1 to below its `timeout_s` × 1000 | `ck_monitor_degraded_below_timeout` (check) | 400 on `degraded_latency_ms`, also when `timeout_s` was the field lowered |
 | A team's `degraded_latency_ms` is null, or from 1 to 29,999 | `ck_team_degraded_latency_range` (check), also the serializer's bounds: the API answers 400 before Postgres sees it | 500, a bug      |
+| A monitor's or a team's `availability_target` is null, or from 90 to 99.999 | `ck_monitor_availability_target_range`, `ck_team_availability_target_range` (checks), also the serializers' bounds: the API answers 400 before Postgres sees it | 500, a bug      |
 | A monitor expects classes `2xx` to `5xx` and codes 200 to 599, at most 20 codes, and at least one class or code | `ck_monitor_status_classes_valid`, `ck_monitor_status_codes_valid`, `ck_monitor_expects_a_status` (checks), also the serializer's rules: the API answers 400 before Postgres sees it | 500, a bug      |
 | One organization per slug     | `uq_organization_slug` (unique)                                                          | 409             |
 | An organization's schema is named after its id, and is no other's | `ck_organization_schema_name_is_id` (check: `org_` and the id, or `public`), `uq_organization_schema_name` (unique) | 500, logged at ERROR: ids and schemas disagree |

@@ -909,6 +909,7 @@ erDiagram
         bigint id PK
         varchar name "unique ignoring case, trimmed"
         int degraded_latency_ms "nullable: its monitors' slow-response default"
+        numeric availability_target "nullable: 90 to 99.999, its mean's target"
         timestamptz created_at
     }
     TEAM_MEMBER {
@@ -1007,6 +1008,7 @@ erDiagram
         smallint timeout_s "1 to 30, less than interval_s"
         int interval_s "10 to 86400, a day"
         int degraded_latency_ms "nullable: the team's; below timeout_s x 1000"
+        numeric availability_target "nullable: 90 to 99.999, never the team's"
         jsonb assertions "nullable"
         timestamptz created_at
         timestamptz last_checked_at "nullable"
@@ -1104,6 +1106,7 @@ erDiagram
 | `monitors`  | `monitors_team_id_idx` on `(team_id)`; foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, `PROTECT` | `?team=<id>` and `?team=none` (Postgres indexes nulls); a team with monitors is not deleted |
 | `teams`     | `uq_team_name` unique index on `lower(name)`; `ck_team_name_trimmed` check: not empty, no whitespace at either end (`name !~ '^\s\|\s$'`) | "ERP" and "erp" are one team, in every organization (a clone keeps an index's name); the list's order |
 | `teams`     | `ck_team_degraded_latency_range` check null or 1 to 29,999                   | a team default no writer can set out of range; the serializer answers 400 first |
+| `monitors`, `teams` | `ck_monitor_availability_target_range`, `ck_team_availability_target_range` check null or 90 to 99.999 | no writer stores a target that would leave no error budget (100) or is outside the range; the serializers answer 400 first (ADR 0060) |
 | `team_members` | `uq_team_member` unique `(team_id, membership_id)`; `ck_team_member_role` check `lead` or `member`; `team_members_membership_idx` on `(membership_id)` | one role per person per team, and the index behind a team's roster; a person's teams, when removing them |
 | `api_keys`  | `uq_api_key_hash` unique `(key_hash)`; `uq_api_key_prefix` unique `(prefix)`; `ck_api_key_hash_format` 64 hex characters; `ck_api_key_prefix_format` 8 base62 characters | a request finds its key by hash through the index; two keys never share a hash or the characters shown (a collision is made again, up to three times) |
 | `api_keys`  | `ck_api_key_role` check an organization key `admin` or `member`, a team key `lead` or `member`; `ck_api_key_name_trimmed`; `ck_api_key_expiry_after_creation` check null or after `created_at` | no writer stores a role its scope has not, or a key that ends before it begins; the serializer answers 400 first |
@@ -2422,6 +2425,7 @@ table after them lists every record.
 | [0056](docs/adr/0056-mfa.md) | Accepted, to be built in parts: a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
 | [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart |
+| [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, part 1 built (part 2, the report's verdicts and budgets, follows): an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
