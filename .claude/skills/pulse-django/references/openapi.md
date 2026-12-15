@@ -37,5 +37,8 @@ Commit the file in the same PR; CI regenerates it and fails on a diff.
   `core.serializers.WholeOnPatch`.
 - The hooks in `core/openapi.py`, and `apikeys/openapi.py`'s `key_auth_in_organizations_only` (adds `apiKeyAuth`
   under `/t/<slug>/`), reorder answers, turn `oneOf` into `anyOf`, mark answer fields required and drop
-  unused components: a surprising diff in `docs/openapi.yaml` often comes from them.
+  unused components: a surprising diff in `docs/openapi.yaml` often comes from them. A field some answers leave
+  out stays optional when its serializer says so: `@extend_schema_serializer(extensions={SOMETIMES_ABSENT: [...]})`
+  (`accounts.serializers.LoginRefusedSerializer`). Prefer that to a `PolymorphicProxySerializer` on an answer
+  clients already read: oasdiff reports the `anyOf` as breaking.
 - `SPECTACULAR_SETTINGS["VERSION"]` is the next release; `make release-check TAG=vX.Y.Z` compares it with the tag.
