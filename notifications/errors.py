@@ -30,3 +30,18 @@ class CredentialsUnreadable(ConflictError):
             "cannot be changed. Delete it and create it again."
         )
         self.pk = pk
+
+
+class OpenIncidents(ConflictError):
+    """The destination was told of incidents not yet ended: a new address or a
+    deletion changes who hears that they ended. Asked again with confirm, it goes
+    ahead."""
+
+    def __init__(self, count: int) -> None:
+        incidents = "open incident" if count == 1 else "open incidents"
+        super().__init__(
+            f"This destination has {count} {incidents}. Send ?confirm=true to go ahead.",
+            code="open_incidents",
+            count=count,
+        )
+        self.count = count

@@ -150,7 +150,7 @@ ERRORS = {
     "destinations_deleted_list": {"400", "401", "403", "404", "429"},
     "destinations_retrieve": {"401", "403", "404", "429"},
     "destinations_partial_update": {"400", "401", "403", "404", "409", "429"},
-    "destinations_destroy": {"401", "403", "404", "429"},
+    "destinations_destroy": {"400", "401", "403", "404", "409", "429"},
     "destinations_restore": {"401", "403", "404", "409", "429"},
 }
 # The operations no API key may do, whatever its role (orgs.policy.KEY_NEVER).
@@ -348,6 +348,14 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
                 assert set(body["properties"]) == {"detail", "code"}, where
             elif status == "409" and operation["operationId"] == "api_keys_create":
                 assert set(body["properties"]) == {"detail", "code", "limit", "value"}
+            elif status == "409" and operation["operationId"] == "destinations_destroy":
+                assert set(body["properties"]) == {"detail", "code", "count"}, where
+            elif (
+                status == "409"
+                and operation["operationId"] == "destinations_partial_update"
+            ):
+                shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
+                assert shapes == [{"detail"}, {"detail", "code", "count"}], where
             elif status == "429" and path.startswith("/t/{slug}/"):
                 shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
                 assert shapes == [{"detail"}, {"detail", "limit"}], where

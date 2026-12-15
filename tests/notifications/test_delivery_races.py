@@ -1,0 +1,219 @@
+"""Claims racing each other and a destination's change, on two real connections: the
+first holds its transaction open until the second waits on one of its locks, then
+commits. The rows are committed for the other connection to see them, so there is no
+test transaction: `committed` empties acme's tables afterwards."""
+
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from accounts.models import User
+from notifications import deliveries, services
+from notifications.models import (
+    AttemptOutcome,
+    Delivery,
+    DeliveryAttempt,
+    DeliveryStatus,
+    DestinationStatus,
+    Reason,
+)
+from notifications.strategies import Outcome
+from orgs.models import Membership, Organization
+from orgs.policy import Actor
+from tests.conftest import client_for, create_destination, membership_of
+from tests.teams.test_team_delete_race import while_the_first_holds
+
+AT = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
+EMAIL = "delivery-race-admin@example.com"
+
+
+def inside(org: Organization, work: Callable[[], Any]) -> Callable[[], Any]:
+    """`work` for the other connection, which starts in public."""
+
+    def run() -> Any:
+        with org:
+            return work()
+
+    return run
+
+
+@pytest.fixture
+def actor(committed) -> Iterator[Actor]:
+    user = User.objects.create_user(EMAIL)
+    try:
+        yield Actor.of(membership_of(user, role=Membership.Role.ADMIN))
+    finally:
+        Membership.objects.filter(user=user).delete()
+        user.delete()
+
+
+def pending(destination, key: str = "report:1") -> Delivery:
+    notification = services.notify(
+        kind="report.ready",
+        payload={},
+        destination_ids=[destination.pk],
+        dedup_key=key,
+        occurred_at=datetime.now(UTC),
+    )
+    return notification.deliveries.get()
+
+
+def test_two_claims_of_one_delivery_one_takes_it(committed, published):
+    delivery = pending(create_destination())
+
+    second = while_the_first_holds(
+        lambda: deliveries.claim(committed, delivery.pk),
+        inside(committed, lambda: deliveries.claim(committed, delivery.pk)),
+    )
+
+    assert second == deliveries.Refused.IN_FLIGHT
+    assert DeliveryAttempt.objects.filter(delivery=delivery).count() == 1
+
+
+def test_two_deliveries_to_one_destination_one_waits_for_the_other(
+    committed, published
+):
+    destination = create_destination()
+    first, other = pending(destination), pending(destination, "report:2")
+
+    second = while_the_first_holds(
+        lambda: deliveries.claim(committed, first.pk),
+        inside(committed, lambda: deliveries.claim(committed, other.pk)),
+    )
+
+    assert second == deliveries.Refused.WAIT_PACING
+
+
+def test_a_claim_after_a_switch_off_commits_finds_its_delivery_skipped(
+    committed, published, actor
+):
+    destination = create_destination()
+    delivery = pending(destination)
+
+    second = while_the_first_holds(
+        lambda: services.change_destination(
+            actor, destination.pk, {"status": "inactive"}, recent_password=True
+        ),
+        inside(committed, lambda: deliveries.claim(committed, delivery.pk)),
+    )
+
+    assert second == deliveries.Refused.ENDED
+    delivery.refresh_from_db()
+    assert (delivery.status, delivery.reason) == (
+        DeliveryStatus.SKIPPED,
+        Reason.DESTINATION_INACTIVE,
+    )
+
+
+def test_a_switch_off_waits_for_a_claim_and_leaves_the_attempt_to_finish(
+    committed, published, actor
+):
+    destination = create_destination()
+    delivery = pending(destination)
+    claimed: list[Any] = []
+
+    answer = while_the_first_holds(
+        lambda: claimed.append(deliveries.claim(committed, delivery.pk)),
+        inside(
+            committed,
+            lambda: services.change_destination(
+                actor, destination.pk, {"status": "inactive"}, recent_password=True
+            ),
+        ),
+    )
+
+    assert answer is None
+    (taken,) = claimed
+    assert isinstance(taken, deliveries.Claimed)
+    delivery.refresh_from_db()
+    assert delivery.status == DeliveryStatus.SENDING
+    ended = deliveries.record(taken, Outcome(AttemptOutcome.ERROR, error="timeout"), 5)
+
+    assert ended == DeliveryStatus.SKIPPED
+    delivery.refresh_from_db()
+    assert delivery.reason == Reason.DESTINATION_INACTIVE
+    destination.refresh_from_db()
+    assert destination.status == DestinationStatus.INACTIVE
+
+
+def test_a_claim_after_a_delete_commits_finds_its_delivery_skipped(
+    committed, published, actor
+):
+    destination = create_destination()
+    delivery = pending(destination)
+
+    second = while_the_first_holds(
+        lambda: services.delete_destination(actor, destination.pk, confirm=True),
+        inside(committed, lambda: deliveries.claim(committed, delivery.pk)),
+    )
+
+    assert second == deliveries.Refused.ENDED
+    delivery.refresh_from_db()
+    assert delivery.reason == Reason.DESTINATION_DELETED
+
+
+def test_a_delete_over_http_waits_for_a_claim(committed, published, actor):
+    destination = create_destination()
+    delivery = pending(destination)
+    user = User.objects.get(email=EMAIL)
+
+    answer = while_the_first_holds(
+        lambda: deliveries.claim(committed, delivery.pk),
+        lambda: client_for(user).delete(
+            f"/destinations/{destination.pk}/?confirm=true"
+        ),
+    )
+
+    assert answer.status_code == 204
+    delivery.refresh_from_db()
+    assert delivery.status == DeliveryStatus.SENDING
+
+
+def test_a_late_record_waits_for_the_takeover_and_then_changes_nothing(
+    committed, published
+):
+    delivery = pending(create_destination())
+    first = deliveries.claim(committed, delivery.pk)
+    assert isinstance(first, deliveries.Claimed)
+    Delivery.objects.filter(pk=delivery.pk).update(
+        lease_expires_at=datetime(2000, 1, 1, tzinfo=UTC)
+    )
+    late = Outcome(AttemptOutcome.SENT, status_code=200)
+
+    answer = while_the_first_holds(
+        lambda: deliveries.claim(committed, delivery.pk),
+        inside(committed, lambda: deliveries.record(first, late, 5)),
+    )
+
+    assert answer is None
+    delivery.refresh_from_db()
+    assert (delivery.status, delivery.attempts) == (DeliveryStatus.SENDING, 2)
+    outcomes = DeliveryAttempt.objects.filter(delivery=delivery).order_by("number")
+    assert [a.outcome for a in outcomes] == [AttemptOutcome.LEASE_LOST, None]
+
+
+def test_three_deliveries_of_one_organization_two_are_sent_at_once(
+    committed, published
+):
+    """Three destinations: one each is allowed, two at once for the organization."""
+    under_way, first, third = (
+        pending(
+            create_destination(f"d{n}", f"https://d{n}.example/hook"), f"report:{n}"
+        )
+        for n in range(3)
+    )
+    assert isinstance(deliveries.claim(committed, under_way.pk), deliveries.Claimed)
+    claimed: list[Any] = []
+
+    answer = while_the_first_holds(
+        lambda: claimed.append(deliveries.claim(committed, first.pk)),
+        inside(committed, lambda: deliveries.claim(committed, third.pk)),
+    )
+
+    (taken,) = claimed
+    assert isinstance(taken, deliveries.Claimed)
+    assert answer == deliveries.Refused.WAIT_PACING
+    third.refresh_from_db()
+    assert third.status == DeliveryStatus.PENDING
