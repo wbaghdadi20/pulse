@@ -94,18 +94,31 @@ class MailOff(MailError):
 
 
 class MailRefused(MailError):
-    """The relay answered no. Permanent only when it refused the recipient for good."""
+    """The relay answered no. Permanent only when it refused the recipient for good.
+    `at_recipient`: once the relay had the recipient (RCPT, DATA)."""
 
-    def __init__(self, code: int, text: str, *, permanent: bool) -> None:
+    def __init__(
+        self, code: int, text: str, *, permanent: bool, at_recipient: bool = False
+    ) -> None:
         super().__init__(f"the relay refused: {code} {text}")
         self.code = code
         self.text = text
         self.permanent = permanent
+        self.at_recipient = at_recipient
 
 
 class MailUnavailable(MailError):
     """No answer from the relay: it could not be reached, did not answer in time,
-    or the connection could not be secured. Or the limits' lock was not free."""
+    or the connection could not be secured. Or the limits' lock was not free.
+    `at_recipient`: once the relay had the recipient (RCPT, DATA)."""
+
+    def __init__(self, *args: object, at_recipient: bool = False) -> None:
+        super().__init__(*args)
+        self.at_recipient = at_recipient
+
+
+class AtRecipient(Exception):
+    """What smtplib or the socket raised once the relay had the recipient."""
 
 
 class MailRateLimited(MailError):
@@ -166,12 +179,16 @@ class SMTPBackend(EmailBackend):
         code, text = smtp.mail(sender)
         if code != 250:
             raise smtplib.SMTPSenderRefused(code, text, sender)
-        code, text = smtp.rcpt(recipient)
-        if code not in (250, 251):
-            raise smtplib.SMTPRecipientsRefused({recipient: (code, text)})
-        code, text = smtp.data(message.message(policy=email.policy.SMTP).as_bytes())
-        if code != 250:
-            raise smtplib.SMTPDataError(code, text)
+        try:
+            code, text = smtp.rcpt(recipient)
+            if code not in (250, 251):
+                raise smtplib.SMTPRecipientsRefused({recipient: (code, text)})
+            content = message.message(policy=email.policy.SMTP).as_bytes()
+            code, text = smtp.data(content)
+            if code != 250:
+                raise smtplib.SMTPDataError(code, text)
+        except OSError as exc:
+            raise AtRecipient() from exc
         return code, text.decode(errors="replace")
 
     def _hang_up(self) -> None:
@@ -487,13 +504,18 @@ class Failure:
     details: dict[str, Any]
 
 
-def failure(exc: Exception, to: str) -> Failure | None:
+def failure(exc: Exception, to: str, *, at_recipient: bool = False) -> Failure | None:
     """The MailError for what smtplib or the socket raised, with its log line; None
     for anything else, which is a bug and goes up as it is."""
     match exc:
+        case AtRecipient():
+            assert isinstance(exc.__cause__, Exception)
+            return failure(exc.__cause__, to, at_recipient=True)
         case smtplib.SMTPRecipientsRefused():
             ((code, text),) = exc.recipients.values()
-            return refusal(code, text, to, permanent=500 <= code < 600)
+            return refusal(
+                code, text, to, permanent=500 <= code < 600, at_recipient=True
+            )
         case smtplib.SMTPSenderRefused() | smtplib.SMTPAuthenticationError():
             failed = refusal(exc.smtp_code, exc.smtp_error, to, permanent=False)
             return Failure(
@@ -506,7 +528,13 @@ def failure(exc: Exception, to: str) -> Failure | None:
         case smtplib.SMTPConnectError():
             return unavailable(exc, to, logging.WARNING)
         case smtplib.SMTPResponseException():
-            return refusal(exc.smtp_code, exc.smtp_error, to, permanent=False)
+            return refusal(
+                exc.smtp_code,
+                exc.smtp_error,
+                to,
+                permanent=False,
+                at_recipient=at_recipient,
+            )
         case NoLoginOffered():
             return unavailable(
                 exc,
@@ -519,29 +547,47 @@ def failure(exc: Exception, to: str) -> Failure | None:
         case smtplib.SMTPNotSupportedError() | ssl.SSLError():
             return unavailable(exc, to, logging.ERROR, "no secure connection")
         case OSError():
-            return unavailable(exc, to, logging.WARNING)
+            return unavailable(exc, to, logging.WARNING, at_recipient=at_recipient)
     return None
 
 
-def refusal(code: int, text: bytes | str, to: str, *, permanent: bool) -> Failure:
+def refusal(
+    code: int,
+    text: bytes | str,
+    to: str,
+    *,
+    permanent: bool,
+    at_recipient: bool = False,
+) -> Failure:
     raw = text.decode(errors="replace") if isinstance(text, bytes) else text
-    error = MailRefused(code, shown(raw, to), permanent=permanent)
+    error = MailRefused(
+        code, shown(raw, to), permanent=permanent, at_recipient=at_recipient
+    )
     return Failure(
         error,
         logging.WARNING,
         "mail refused",
-        {"reply_code": code, "reply_text": error.text, "permanent": permanent},
+        {
+            "reply_code": code,
+            "reply_text": error.text,
+            "permanent": permanent,
+            "at_recipient": at_recipient,
+        },
     )
 
 
-def unavailable(exc: Exception, to: str, level: int, why: str = "") -> Failure:
+def unavailable(
+    exc: Exception, to: str, level: int, why: str = "", *, at_recipient: bool = False
+) -> Failure:
     detail = shown(str(exc), to)
     line = f"mail relay unavailable: {why}" if why else "mail relay unavailable"
     return Failure(
-        MailUnavailable(f"{line}: {type(exc).__name__} {detail}"),
+        MailUnavailable(
+            f"{line}: {type(exc).__name__} {detail}", at_recipient=at_recipient
+        ),
         level,
         line,
-        {"error": type(exc).__name__, "detail": detail},
+        {"error": type(exc).__name__, "detail": detail, "at_recipient": at_recipient},
     )
 
 

@@ -306,10 +306,14 @@ and a mail client can drop it. An ending answers its opening: `In-Reply-To` and
 that destination. A recipient refused for good (5xx) is final, `email_rejected`,
 the error the reply code and the relay's words with every address replaced
 (`core.mail.shown`: the recipient's, its ASCII form, any other). A reply with no
-code (smtplib's -1) is retried as `unreadable_reply`, no status. A 4xx, a refused login or sender (`core.mail` logs ERROR),
-no relay (`relay_unavailable`) and mail turned off (`mail_off`: the operator may
-turn it on within the window) are retried; a mail limit (`rate_limited`) waits
-for its slot.
+code (smtplib's -1) is retried as `unreadable_reply`, no status. Retried too: a
+refusal before the relay has the recipient, at the greeting, HELO, AUTH or MAIL FROM
+(`relay_refused`, with its code; a refused login or sender also logs ERROR in
+`core.mail`); a temporary refusal from RCPT on (`recipient_refused`, with its code);
+no relay (`relay_unavailable`), or no answer once it has the recipient
+(`recipient_unanswered`); and mail turned off (`mail_off`: the operator may turn it on
+within the window). A mail limit (`rate_limited`) waits for its slot. The step tells
+the relay's failures from the recipient's, which `/ready/pipeline` needs (ADR 0058).
 
 **The installation's mail minute** (ADR 0045 left this to email destinations).
 `PULSE_EMAIL_MAX_PER_MINUTE` (60) keeps Pulse under its relay's rate; alert mail
