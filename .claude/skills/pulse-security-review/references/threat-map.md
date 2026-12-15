@@ -19,7 +19,7 @@ nothing else fits.
 | `apikeys/`, `orgs/limits.py`, `orgs/throttling.py` | 2, 5, 6, 7 |
 | `core/throttling.py`, `core/ratelimit.py`, the `ratelimit` cache | 7 |
 | `*/tasks.py`, `orgs/worker.py`, `monitors/locks.py`, `config/celery.py`, cache keys | 8 |
-| Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
+| Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `monitors/daily.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
 | `core/middleware.py`, `core/deprecation.py` (headers added to answers: `Deprecation`, `Sunset`, `Link`; a log line per use of a deprecated operation or parameter, with the membership id or the API key's id and prefix, never the key) | 3 (a non-member's 404 stays an unknown slug's, headers included); logs (ids only, never a parameter's value) |
 | `core/docs.py`, CORS headers, the status API, templates | 10 |
 | `requirements*.txt`, Dockerfiles, `compose*.yaml`, `deploy/` (the shipped proxy's config), `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitleaks.toml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `.claude/skills/pulse-workflow/`, `AGENTS.md`, `CLAUDE.md` | 11 |

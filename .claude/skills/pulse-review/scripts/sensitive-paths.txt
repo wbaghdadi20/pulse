@@ -68,6 +68,7 @@ monitors/tasks.py
 core/db.py
 monitors/uptime.py
 monitors/breakdown.py
+monitors/daily.py
 
 # Schema changes, in every organization
 */migrations/*

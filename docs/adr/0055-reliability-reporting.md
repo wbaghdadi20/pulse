@@ -1,12 +1,13 @@
 # 55. Reliability reporting
 
-- Status: accepted. Part 1 built 2026-12-15 (a monitor's team history). Parts 2
-  (daily figures) and 3 (the report) follow in their own pull requests.
+- Status: accepted. Part 1 built 2026-12-15 (a monitor's team history). Part 2
+  built 2026-12-15 (daily figures). Part 3 (the report) follows in its own pull
+  request.
   The ticket's product rules (availability by checks, a team's figure as the mean
   of its monitors, a deleted monitor still counting for the time it existed, a
   monitor's history staying with the team it was in then) were accepted by the
-  owner with the phase 2 plan on 2026-12-10; the engineering choices are this
-  ADR's.
+  owner with the phase 2 plan on 2026-12-10, and UTC days and months on
+  2026-12-15 (part 2); the engineering choices are this ADR's.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database
   holds), [ADR 0024](0024-check-retention.md) (hourly sums, 91 days),
   [ADR 0026](0026-schema-per-tenant.md) (one schema per organization, the
@@ -117,3 +118,141 @@ recording (`backup/test_backup.py`).
   once per row, which is fine for hundreds and should be measured for more.
 - Postgres is replaced by a store without triggers, or the schema-per-organization
   model changes (ADR 0026): (ii) becomes the writer.
+
+## Part 2: daily figures kept 13 months
+
+### Context
+
+Hourly sums are kept 91 days (ADR 0024), and a report must answer for a calendar
+month of the last 12. Something smaller than an hour per monitor has to be kept
+longer, and it must say the same as the hours did: a month read in January must
+not change in February because its hourly rows expired, nor because the monitor
+was deleted or, later, purged (ticket 48).
+
+### Options
+
+#### Which day: UTC, the owner's decision, 2026-12-15
+
+- (a) UTC days and months for every organization. Chosen by the owner: one row per
+  monitor and day serves every reader, days are stored once and never recomputed,
+  and the uptime endpoint and the breakdown already cut days in UTC. A team in
+  UTC-8 sees a month that starts and ends at 16:00 local time; the report says
+  its time zone in its answer, and the README says so.
+- (b) A time zone per organization. Its days match the clients' calendar, but a
+  change of zone rolls every stored day again, and a past day can only be
+  recomputed while its raw checks are still kept (`PULSE_RAW_CHECK_DAYS`, a week);
+  older days could be cut only at whole hours from `check_hours` (91 days), and
+  not at all beyond.
+
+#### What a day holds
+
+- (a) The hourly counts summed (checks, down, degraded, those in maintenance, the
+  latency buckets, codes and causes), plus the day's hours judged by ADR 0047's
+  rule: counted, in maintenance, covered. Chosen. The hours are judged with the
+  monitor's interval when the day is stored, which is closer to the truth than
+  ADR 0047's endpoint, which judges a whole window with the current interval.
+- (b) Ticket v2's `hours_with_checks`: an hour with any check. It predates ADR
+  0047's freshness rule, under which a daily monitor's check covers the hours
+  after it, and would make the report disagree with the uptime endpoint.
+
+#### One row per what
+
+- (a) Per monitor, day and team: a monitor moved during a day gets a row for each
+  team, and a team's report sums only its own rows. Chosen. Each hour goes to the
+  team the monitor was in when the hour began (part 1's periods); checks are only
+  known to the hour once summed up, so the hour is the finest cut that reads the
+  same from raw checks and from hours.
+- (b) Per monitor and day, with the day's team at midnight: a move costs a team
+  up to a day of another team's checks.
+
+#### One definition, or two
+
+- (a) One statement (`monitors/daily.py`, `DAILY`) computes a day from `check_hours`
+  before the roll-up's end and from raw checks after, exactly as the uptime
+  endpoint reads them, and judges its hours with the uptime endpoint's own SQL,
+  now shared (`uptime.JUDGED_HOURS`, used by both). The roll-up stores what it
+  returns; the report runs it for the days not stored yet. Chosen: a day reads
+  the same before and after it is stored, and coverage has one definition.
+- (b) The roll-up computes days its own way and the report reads the hours for
+  recent days. Two definitions of every figure, bound to drift.
+
+#### When a stored day is read
+
+- (a) Every stored day is read from `check_days`, and a stored day never changes:
+  the roll-up inserts with `ON CONFLICT DO NOTHING` and never goes back. Chosen.
+  A month reads the same before and after its hourly rows expire, and after a
+  monitor's checks and hours are deleted (the purge).
+- (b) Read the hours while they exist, the days after. A month's figure would
+  change on the day the hours expire, by whatever a late check or a restore
+  changed in between.
+
+#### Where the roll-up runs
+
+- (a) Inside the hourly job (`rollup.hourly()`), after the hours are summed up
+  and in the same transaction and 1 s lock timeout. Chosen: no beat entry, no
+  ordering between two jobs, and a run that is skipped is caught up by the next.
+- (b) A daily beat entry at 00:30: it depends on the hourly run having finished,
+  and needs the same catch-up anyway.
+- (c) A task chained after the hourly one: more moving parts for the same result.
+
+#### How far it goes in one run
+
+The newest stored day marks how far it has got: days are stored oldest first, in
+one statement per run, so no day before it is missing. A run stores the complete
+days after it (those whose last hour has settled, as the hourly roll-up waits for
+an hour), 31 at most (`DAYS_PER_RUN`), so the first run after the upgrade, which
+starts `PULSE_DAILY_ROLLUP_DAYS` back, takes 13 runs for 400 days. A day nobody was
+monitored in has no row, so a run starts at the first day a monitor was alive in,
+never waiting on an empty stretch. A monitor alive in a day with no check gets a
+row of no data: missing data is counted and not covered, never left out.
+
+### Decision
+
+The options marked chosen. `check_days` is a tenant table with no foreign keys (a
+purged monitor's days stay, a deleted team's days still count in the organization's
+figures), unique on `(monitor_id, day, team_id)` with nulls not distinct
+(`uq_check_day`), indexed on `day`. Days and the team periods that ended before
+the horizon are deleted at each run; a monitor's open period is kept whatever its
+age. `PULSE_DAILY_ROLLUP_DAYS` (default 400, the current month and the 12 before
+it) is bounded 92 to 3660 (`pulse.E037`): below 92 a day could be deleted before
+the hourly rows it was summed from. The job's log line counts the days summed up
+and deleted with the rest.
+
+Checks with no outcome to judge (`invalid`, [ADR 0057](0057-pulse-side-network-failures.md))
+are counted apart, in `invalid_checks`, and in nothing else: not in the checks,
+the buckets, the codes or the causes, and they cover no hour. The statement reads
+them as the hourly roll-up stores them: `check_hours.invalid_checks` before the
+roll-up's end, the raw checks' outcome after.
+
+The table comes with `monitors` 0033. 31 days of 500 monitors with a check every
+5 minutes, from hourly rows, took 5.1 s
+on a development laptop (15,500 rows); the same statement over 30 days for the
+report took 5.1 s. With 91 days of hourly rows for those monitors, the first run
+after the upgrade (31 days older than any hourly row) took 3.3 s, and a run of 31
+days within the hourly rows 5.7 s: the statement reads only the hours of its own
+days (8.5 s for the first run when it read up to the roll-up's end).
+
+### Known limits
+
+- A stored day never changes. A check saved for it after it was stored (none in
+  normal operation: the hourly roll-up waits five minutes for late checks) is
+  not in its figures.
+- Checks are given to a team by the hour: a monitor moved at 14:30 counts that
+  hour in the team it left. Incidents are given by the second (part 3).
+- A monitor deleted then restored: days stored while it was deleted have no row
+  for it; on days not stored yet at the restore, the hours in between count as
+  without checks.
+- Days whose hourly rows had already gone before the first run (older than 91
+  days at the upgrade) are stored as days without checks: a report says "no
+  data" for them, never "up".
+
+### When to revisit
+
+- A run of the daily roll-up passes 10 s for one organization: lower
+  `DAYS_PER_RUN`, or move it out of the hourly transaction.
+- `check_days` passes 10 million rows in one schema (25,000 monitors at 400 days):
+  partition it by month.
+- A client asks for reports in its own time zone: a zone per organization, one row
+  per local day. Days already stored are recomputed only as far back as their raw
+  checks are kept (a week), or at whole hours from `check_hours` (91 days); older
+  days stay in UTC.
