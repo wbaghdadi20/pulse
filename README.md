@@ -3179,6 +3179,7 @@ What each one does on the host: [docs/DEPLOY.md](docs/DEPLOY.md),
 | `PULSE_WORKER_CONCURRENCY` | Checks and alerts the worker runs at once. Default `4`. Raise `PULSE_WORKER_MEMORY` with it. |
 | `PULSE_DOMAIN` | The host name the shipped proxy serves and gets a certificate for. Required with `COMPOSE_PROFILES=proxy`; the proxy stops at start without it. |
 | `PULSE_PROXY_TLS` | Where the shipped proxy's certificate comes from: `acme` (Let's Encrypt; public DNS and port 80 needed) or `internal` (Caddy's own authority, not trusted by browsers: staging). Required with `COMPOSE_PROFILES=proxy`, no default. |
+| `PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT` | The host ports the shipped proxy answers HTTP and HTTPS on. Defaults `80` and `443`; keep them on a real host: Let's Encrypt (`acme`) reaches the host on 80 and 443, and the proxy's redirect to HTTPS names no port. Other values are for a test machine where those ports are taken, such as CI. |
 
 A production host starts from `.env.production.example` instead
 (`cp .env.production.example .env`): the same variables, with `DEBUG` off, an empty
@@ -3355,8 +3356,8 @@ proxy does not send `X-Forwarded-Proto`.
 behind a proxy or load balancer of its own leaves it off, and sets
 `PULSE_NUM_PROXIES` to the number of proxies in front of Pulse. With it on:
 
-- it answers ports 80 and 443 on every IPv4 address of the host, redirects HTTP to
-  HTTPS (`308`), and forwards to `api:8000` over a network of its own, `pulse_edge`,
+- it answers ports 80 and 443 (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`) on
+  every IPv4 address of the host, redirects HTTP to HTTPS (`308`), and forwards to `api:8000` over a network of its own, `pulse_edge`,
   which only `api` joins: it cannot reach Redis or Postgres. HTTP/1.1 and HTTP/2;
 - IPv4 only: Docker hands an IPv6 connection to a published port through its
   userland proxy, and Caddy would see Docker's gateway instead of the client, so

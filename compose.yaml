@@ -157,8 +157,8 @@ services:
     # IPv4 only: Docker hands IPv6 connections to an IPv4-only network through its
     # userland proxy, and Caddy would see the gateway instead of the client.
     ports:
-      - "0.0.0.0:80:80"
-      - "0.0.0.0:443:443"
+      - "0.0.0.0:${PULSE_PROXY_HTTP_PORT:-80}:80"
+      - "0.0.0.0:${PULSE_PROXY_HTTPS_PORT:-443}:443"
     # Reaches api only: api joins it in compose.release.yaml; Redis and Postgres are
     # not on it.
     networks: [edge]

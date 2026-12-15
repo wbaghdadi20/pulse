@@ -288,7 +288,7 @@ jobs:
 
       - name: A production .env from the template
         run: |
-          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_WEBHOOK_SECRET|PULSE_SECRETS_KEY|POSTGRES_PASSWORD|PULSE_WEBHOOK_URL|PULSE_VERSION|PULSE_REGISTRY|PULSE_DOMAIN|PULSE_PROXY_TLS)=' .env.production.example > .env
+          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_WEBHOOK_SECRET|PULSE_SECRETS_KEY|POSTGRES_PASSWORD|PULSE_WEBHOOK_URL|PULSE_VERSION|PULSE_REGISTRY|PULSE_DOMAIN|PULSE_PROXY_TLS|PULSE_PROXY_HTTP_PORT|PULSE_PROXY_HTTPS_PORT)=' .env.production.example > .env
           for name in DJANGO_SECRET_KEY PULSE_JWT_SECRET PULSE_WEBHOOK_SECRET POSTGRES_PASSWORD; do
             echo "$name=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" >> .env
           done
@@ -297,6 +297,13 @@ jobs:
           echo "PULSE_REGISTRY=localhost" >> .env
           echo "PULSE_VERSION=ci" >> .env
           printf '%s\n' COMPOSE_PROFILES=proxy PULSE_DOMAIN=pulse.example.com PULSE_PROXY_TLS=internal >> .env
+          # The runner's own 80 and 443 may be taken: two free ports instead.
+          ports=$(python3 -c '
+          import socket
+          sockets = [socket.create_server(("0.0.0.0", 0)) for _ in range(2)]
+          for name, s in zip(["HTTP", "HTTPS"], sockets):
+              print(f"PULSE_PROXY_{name}_PORT={s.getsockname()[1]}")')
+          echo "$ports" | tee -a .env >> "$GITHUB_ENV"
           docker network create pulse-targets
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -351,8 +358,8 @@ jobs:
       - name: HTTPS through the proxy
         run: |
           $COMPOSE cp proxy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/caddy-root.crt"
-          https="curl --silent --show-error --cacert $RUNNER_TEMP/caddy-root.crt --resolve pulse.example.com:443:127.0.0.1"
-          redirect=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' --resolve pulse.example.com:80:127.0.0.1 http://pulse.example.com/health)
+          https="curl --silent --show-error --cacert $RUNNER_TEMP/caddy-root.crt --connect-to pulse.example.com:443:127.0.0.1:$PULSE_PROXY_HTTPS_PORT"
+          redirect=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' --connect-to "pulse.example.com:80:127.0.0.1:$PULSE_PROXY_HTTP_PORT" http://pulse.example.com/health)
           test "$redirect" = "308 https://pulse.example.com/health"
           $https --fail --head -H 'X-Forwarded-Proto: http' https://pulse.example.com/health \
             | tr -d '\r' | grep -ix 'strict-transport-security: max-age=31536000'
