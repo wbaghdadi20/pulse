@@ -15,7 +15,7 @@ from django.utils import timezone
 from kombu.utils.uuid import uuid
 from pythonjsonlogger.json import JsonFormatter
 
-from accounts import password_reset, tasks
+from accounts import mailing, password_reset, tasks
 from accounts.models import AccountEvent, PasswordReset, User
 from core import mail
 from core.logs import logging_config
@@ -359,5 +359,5 @@ def test_the_notice_task_retries_through_celery_to_the_end_of_its_schedule(
     result = tasks.send_password_notice.apply(args=(bob.pk,))
 
     assert result.successful(), result.result
-    assert tried == list(range(len(password_reset.NOTICE_MAIL_DELAYS_S) + 1))
+    assert tried == list(range(len(mailing.NOTICE_MAIL_DELAYS_S) + 1))
     assert "password notice not mailed" in [r.getMessage() for r in caplog.records]
