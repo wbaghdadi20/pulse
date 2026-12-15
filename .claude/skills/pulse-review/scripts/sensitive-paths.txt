@@ -43,6 +43,7 @@ core/outbound.py
 monitors/clients.py
 monitors/checks.py
 monitors/alerting.py
+monitors/routing.py
 monitors/validators.py
 # Mail: TLS, header safety, the request and tenant guards, the redaction, the limits
 core/mail.py
@@ -141,7 +142,6 @@ tests/orgs/test_backup_shared_tables.py
 tests/orgs/test_backup_clone_lock.py
 tests/monitors/test_sql_injection.py
 tests/monitors/test_mass_assignment.py
-tests/monitors/test_clients.py
 tests/core/test_outbound.py
 tests/loopback.py
 tests/core/test_imports.py

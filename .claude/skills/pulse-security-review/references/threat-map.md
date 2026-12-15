@@ -13,7 +13,7 @@ nothing else fits.
 | `orgs/middleware.py`, `orgs/tenancy.py`, `orgs/lookup.py`, `orgs/template.py`, `orgs/schemas.py`, `orgs/tenant_urls.py`, `config/urls*.py`, a schema switch | 1, 3 |
 | `orgs/policy.py`, `orgs/permissions.py`, `orgs/members.py`, `orgs/invites.py`, a write in `*/services.py`, a new route | 2, 3 |
 | A new or changed error, status, list, or lookup by email or slug | 3 |
-| `core/ssrf.py`, `core/outbound.py`, `monitors/clients.py`, `checks.py`, `validators.py`, `alerting.py`, `core/mail.py`, a new outbound call | 4 |
+| `core/ssrf.py`, `core/outbound.py`, `monitors/clients.py`, `checks.py`, `validators.py`, `alerting.py`, `routing.py`, `core/mail.py`, a new outbound call | 4 |
 | A field that could hold a credential, URL fields, logs | 5 |
 | `accounts/`, `make end-sessions`, `make recovery-proof` | 6, 7 |
 | `apikeys/`, `orgs/limits.py`, `orgs/throttling.py` | 2, 5, 6, 7 |
@@ -152,7 +152,7 @@ released only by their owner; alerts are deliveries to each destination, signed 
 with the destination's own secret), claimed under a lease, delivered at least once (ADR 0054).
 
 - **Held by**: `tests/orgs/test_task_schemas.py`, `tests/monitors/test_locks.py`, `test_alerts.py`,
-  `test_retry_policy.py`, `tests/config/test_celery_call.py`.
+  `tests/notifications/test_deliveries.py` (the claim, the lease, the retries), `tests/config/test_celery_call.py`.
 - **Look for**: a task argument that is a whole object or a secret (messages sit in Redis in clear); a task that
   trusts a schema or id from its message without the worker's check; a lock released without its token; a result
   backend turned on; an unsigned outbound payload; a Redis port published outside the compose network.
