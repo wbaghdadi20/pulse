@@ -731,6 +731,18 @@ def mark_deleted(org: Organization) -> Organization:
     return org
 
 
+def mark_past_grace(org: Organization) -> Organization:
+    """Deleted, and its grace period over: due for the purge (ticket 48)."""
+    long_ago = timezone.now() - timedelta(days=django_settings.PULSE_GRACE_DAYS + 1)
+    Organization.objects.filter(pk=org.pk).update(
+        deleted_at=long_ago,
+        purge_after=long_ago + timedelta(days=django_settings.PULSE_GRACE_DAYS),
+        delete_reason=DeleteReason.DELETED,
+    )
+    org.refresh_from_db()
+    return org
+
+
 def mark_restored(org: Organization) -> Organization:
     Organization.objects.filter(pk=org.pk).update(
         deleted_at=None, purge_after=None, delete_reason=None, deleted_by=None

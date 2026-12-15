@@ -141,9 +141,11 @@ def every_schema() -> list[tuple[str, str, Recorded | None]]:
 
 
 def purged_organizations() -> list[tuple[str, str]]:
-    """(schema, slug) of each deleted organization whose schema is gone, oldest
-    first: migrate_all skips them, and no release is recorded for them again
-    (docs/adr/0061). None while public lacks the deletion's columns."""
+    """(schema, slug) of each deleted organization whose grace period is over and
+    whose schema is gone, oldest first: migrate_all skips them, and no release is
+    recorded for them again (docs/adr/0061). One whose schema is lost while it may
+    still be restored is a fault, never skipped. None while public lacks the
+    deletion's columns."""
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT EXISTS (SELECT FROM information_schema.columns"
@@ -154,7 +156,7 @@ def purged_organizations() -> list[tuple[str, str]]:
             return []
         cursor.execute(
             "SELECT schema_name, slug FROM public.organizations"
-            " WHERE deleted_at IS NOT NULL AND to_regnamespace(schema_name) IS NULL"
+            " WHERE purge_after <= now() AND to_regnamespace(schema_name) IS NULL"
             " ORDER BY id"
         )
         return list(cursor.fetchall())
