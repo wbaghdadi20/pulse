@@ -36,6 +36,7 @@ BY_ID = [
     ("post", "monitor-check", None),
     ("get", "monitor-uptime", None),
     ("get", "monitor-breakdown", None),
+    ("get", "monitor-alerts", None),
     ("post", "monitor-incidents", {"cause": "planted"}),
 ]
 # Routes for a deleted monitor, 404 on a live one: tests/monitors/test_restore.py.
