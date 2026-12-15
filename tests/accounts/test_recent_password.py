@@ -16,9 +16,11 @@ from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
 
 from accounts import services, tokens
+from accounts.authentication import Access
 from accounts.errors import ReauthRequired
 from accounts.models import AccountEvent, Session, User
 from accounts.permissions import RecentPassword, sensitive
+from orgs.policy import SecondFactor
 from tests.conftest import TenantClient, session_id_of
 
 pytestmark = pytest.mark.django_db
@@ -72,6 +74,12 @@ def end(access_token: str, session_id: uuid.UUID):
 
 
 CLAIMS = tokens.Claims(7, uuid.uuid4(), 1_800_000_000, "password")
+
+
+def no_factor(claims: tokens.Claims) -> Access:
+    return Access(claims, None, SecondFactor.NOT_ENROLLED)
+
+
 AT_LOGIN = datetime.fromtimestamp(1_800_000_000, tz=UTC)
 
 
@@ -81,23 +89,25 @@ AT_LOGIN = datetime.fromtimestamp(1_800_000_000, tz=UTC)
 def test_a_password_login_counts_for_five_minutes(seconds, recent):
     now = AT_LOGIN + timedelta(seconds=seconds)
 
-    assert services.password_is_recent(CLAIMS, now) is recent
+    assert services.password_is_recent(no_factor(CLAIMS), now) is recent
 
 
 def test_a_confirmation_counts_for_five_minutes_however_old_the_login():
     claims = tokens.Claims(7, uuid.uuid4(), 1_800_000_000, "password", 1_800_003_600)
     confirmed_at = AT_LOGIN + timedelta(hours=1)
 
-    assert services.password_is_recent(claims, confirmed_at + timedelta(seconds=300))
+    assert services.password_is_recent(
+        no_factor(claims), confirmed_at + timedelta(seconds=300)
+    )
     assert not services.password_is_recent(
-        claims, confirmed_at + timedelta(seconds=301)
+        no_factor(claims), confirmed_at + timedelta(seconds=301)
     )
 
 
 def test_a_token_from_a_refresh_never_counts_even_at_the_login_second():
     refreshed = tokens.Claims(7, uuid.uuid4(), 1_800_000_000, "refresh")
 
-    assert not services.password_is_recent(refreshed, AT_LOGIN)
+    assert not services.password_is_recent(no_factor(refreshed), AT_LOGIN)
 
 
 # POST /logout/all
@@ -346,7 +356,7 @@ def test_every_view_that_needs_it_lists_it_last_after_the_defaults():
                 assert classes[-1] is RecentPassword, view
                 defaults = api_settings.DEFAULT_PERMISSION_CLASSES
                 assert classes[: len(defaults)] == list(defaults), view
-    assert users == ["LogoutAllView"]
+    assert users == ["LogoutAllView", "MyMfaView", "MyRecoveryCodesView"]
 
 
 def test_listed_alone_without_a_token_it_still_answers_401(db):
@@ -391,6 +401,6 @@ def test_a_service_checks_a_need_known_after_a_lookup_with_the_same_rule():
     )
     refreshed = tokens.Claims(1, login.session_id, login.auth_time, "refresh")
 
-    services.require_recent_password(login)
+    services.require_recent_password(no_factor(login))
     with pytest.raises(ReauthRequired):
-        services.require_recent_password(refreshed)
+        services.require_recent_password(no_factor(refreshed))

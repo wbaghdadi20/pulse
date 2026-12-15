@@ -54,5 +54,16 @@ class PasswordResetThrottle(AuthRateThrottle):
             return super().allow_request(request, view)
 
 
+class MfaCodeThrottle(AuthRateThrottle):
+    """Routes that check a second factor's code: counted apart from logins, and
+    refused with 503 when it cannot be counted."""
+
+    scope = "mfa"
+
+    def allow_request(self, request: Request, view: APIView) -> bool:
+        with fail_closed():
+            return super().allow_request(request, view)
+
+
 def client_address(request: Request) -> str:
     return BaseThrottle().get_ident(request)

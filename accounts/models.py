@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.db.models.functions import Lower
 
 from core.db import FixedCharField
+from core.encryption import EncryptedColumns
 
 LABEL_MAX_LENGTH = 100
 RECOVERY_PROOF_LIFETIME = timedelta(minutes=15)
@@ -90,6 +91,8 @@ class Session(models.Model):
     last_used_at = models.DateTimeField()
     expires_at = models.DateTimeField()
     revoked_at = models.DateTimeField(null=True, blank=True)
+    # When a second factor was last proven in this session, on the database's clock.
+    mfa_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "sessions"
@@ -149,6 +152,12 @@ class AccountEvent(models.Model):
         RECOVERY_ISSUED = "recovery_issued"
         RECOVERY_LOGIN = "recovery_login"
         PASSWORD_RESET = "password_reset"
+        MFA_ENROLLED = "mfa_enrolled"
+        MFA_REMOVED = "mfa_removed"
+        MFA_CODE_FAILED = "mfa_code_failed"
+        MFA_RECOVERY_CODE_USED = "mfa_recovery_code_used"
+        MFA_RECOVERY_CODES_REPLACED = "mfa_recovery_codes_replaced"
+        MFA_RESET_BY_OPERATOR = "mfa_reset_by_operator"
 
     user = models.ForeignKey(
         User, on_delete=models.DB_CASCADE, related_name="events", db_index=False
@@ -239,3 +248,68 @@ class PasswordReset(models.Model):
 
     def __str__(self) -> str:
         return f"password reset {self.pk} of {self.user_id}"
+
+
+class MfaFactor(models.Model):
+    """An account's authenticator app: pending until a code from it is confirmed.
+    The TOTP secret is stored sealed (core.encryption); `last_step` is the newest
+    time step a code was accepted for, so none is accepted twice (docs/adr/0056)."""
+
+    ENCRYPTED: ClassVar[EncryptedColumns] = EncryptedColumns(
+        ciphertext="secret_ciphertext", key_id="key_id"
+    )
+
+    user = models.ForeignKey(
+        User, on_delete=models.DB_CASCADE, related_name="mfa_factors", db_index=False
+    )
+    secret_ciphertext = models.BinaryField()
+    key_id = models.CharField(max_length=16)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    last_step = models.BigIntegerField(db_default=0)
+    created_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "mfa_factors"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=Q(confirmed_at__isnull=False),
+                name="uq_mfa_factor_confirmed_per_user",
+            ),
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=Q(confirmed_at__isnull=True),
+                name="uq_mfa_factor_pending_per_user",
+            ),
+            models.CheckConstraint(
+                condition=Q(last_step__gte=0), name="ck_mfa_factor_last_step"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"second factor {self.pk} of {self.user_id}"
+
+
+class MfaRecoveryCode(models.Model):
+    """One single-use recovery code of an account, by its SHA-256."""
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.DB_CASCADE,
+        related_name="mfa_recovery_codes",
+        db_index=False,
+    )
+    code_hash = FixedCharField(max_length=64)
+    used_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "mfa_recovery_codes"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "code_hash"], name="uq_mfa_recovery_code_user_hash"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"recovery code {self.pk} of {self.user_id}"

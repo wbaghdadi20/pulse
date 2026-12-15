@@ -26,6 +26,7 @@ from monitors.models import Check, CheckDay, CheckHour, Monitor, MonitorTeamPeri
 from orgs import middleware
 from orgs.models import Membership, Organization
 from orgs.permissions import IsMember
+from orgs.policy import SecondFactor
 from orgs.template import _compose
 from orgs.tenancy import current_schema
 from tests.conftest import (
@@ -143,7 +144,7 @@ def membership_seen(user: User, schema: str) -> tuple[Any, Any]:
 def access(membership: Membership) -> Access:
     """request.auth for this member: only the membership is read here."""
     claims = tokens.Claims(0, uuid.uuid4(), 0, "password")
-    return Access(claims, membership)
+    return Access(claims, membership, SecondFactor.NOT_ENROLLED)
 
 
 def test_a_member_of_both_organizations_is_in_each_with_that_ones_membership(
@@ -641,6 +642,8 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
         "account_events",
         "recovery_proofs",
         "password_resets",
+        "mfa_factors",
+        "mfa_recovery_codes",
         "organizations",
         "memberships",
         "invites",

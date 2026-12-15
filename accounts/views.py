@@ -11,22 +11,24 @@ from rest_framework.views import APIView
 from core.pagination import DefaultPagination
 from core.throttling import (
     AuthRateThrottle,
+    MfaCodeThrottle,
     PasswordResetThrottle,
     RateLimitThrottle,
     client_address,
 )
 from core.views import PublicAPIView
 
-from . import openapi, password_reset, services
+from . import enrolment, openapi, password_reset, services
 from .authentication import KEYWORD, Access, current_access, current_user
 from .permissions import sensitive
 from .serializers import (
     AccountEventSerializer,
+    ConfirmCodeSerializer,
     InviteSignupSerializer,
     LoginSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
-    PasswordSerializer,
+    ReauthSerializer,
     RefreshSerializer,
     SessionSerializer,
     SignedUpSerializer,
@@ -96,12 +98,13 @@ class ReauthView(APIView):
 
     @openapi.reauth
     def post(self, request: Request) -> Response:
-        serializer = PasswordSerializer(data=request.data)
+        serializer = ReauthSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         reissued = services.reauth(
             current_user(request),
             current_access(request).claims,
             serializer.validated_data["password"],
+            serializer.validated_data.get("code"),
             address=client_address(request),
         )
         return Response(
@@ -228,6 +231,67 @@ class MyActivityView(APIView):
         )
         response["Cache-Control"] = "no-store"
         return response
+
+
+class MyMfaView(APIView):
+    """/me/mfa : the caller's second factor."""
+
+    permission_classes = sensitive()
+
+    @openapi.me_mfa_create
+    def post(self, request: Request) -> Response:
+        started = enrolment.start(current_user(request))
+        return Response(
+            {"secret": started.secret, "otpauth_uri": started.otpauth_uri},
+            status=status.HTTP_201_CREATED,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @openapi.me_mfa_destroy
+    def delete(self, request: Request) -> Response:
+        enrolment.remove(
+            current_user(request),
+            current_access(request).claims.session_id,
+            address=client_address(request),
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# As /login: a wrong code's mfa_code_failed is written although the answer is a 400.
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
+class MyMfaConfirmView(APIView):
+    """/me/mfa/confirm : the first code of a new second factor."""
+
+    throttle_classes = [MfaCodeThrottle]
+
+    @openapi.me_mfa_confirm
+    def post(self, request: Request) -> Response:
+        serializer = ConfirmCodeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        codes = enrolment.confirm(
+            current_user(request),
+            current_access(request).claims.session_id,
+            serializer.validated_data["code"],
+            address=client_address(request),
+        )
+        return recovery_codes_answer(codes)
+
+
+class MyRecoveryCodesView(APIView):
+    """/me/mfa/recovery-codes : new recovery codes in place of the old ones."""
+
+    permission_classes = sensitive()
+
+    @openapi.me_mfa_recovery_codes
+    def post(self, request: Request) -> Response:
+        codes = enrolment.replace_recovery_codes(
+            current_user(request), address=client_address(request)
+        )
+        return recovery_codes_answer(codes)
+
+
+def recovery_codes_answer(codes: list[str]) -> Response:
+    return Response({"recovery_codes": codes}, headers={"Cache-Control": "no-store"})
 
 
 def tokens_answer(issued: services.Issued) -> Response:

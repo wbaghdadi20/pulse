@@ -7,9 +7,10 @@ from rest_framework.request import Request
 
 from orgs.members import active_membership
 from orgs.models import Membership
+from orgs.policy import SecondFactor
 from orgs.tenancy import request_schema
 
-from . import tokens
+from . import mfa, tokens
 from .models import Session, User, session_is_open
 
 KEYWORD = "Bearer"
@@ -21,6 +22,7 @@ INVALID = "Invalid or expired token."
 class Access:
     claims: tokens.Claims
     membership: Membership | None
+    factor: SecondFactor
 
 
 class JWTAuthentication(BaseAuthentication):
@@ -46,16 +48,17 @@ class JWTAuthentication(BaseAuthentication):
             )
             if membership is not None:
                 assert membership.user is not None, "active() has a user"
-                return membership.user, Access(claims, membership)
+                return membership.user, Access(
+                    claims, membership, mfa.state_of(membership)
+                )
         # Inside a tenant, IsMember turns a non-member away.
-        session = (
-            Session.objects.select_related("user")
-            .filter(session_is_open(claims.session_id, now), user_id=claims.user_id)
-            .first()
+        open_session = Session.objects.select_related("user").filter(
+            session_is_open(claims.session_id, now), user_id=claims.user_id
         )
+        session = mfa.with_second_factor(open_session).first()
         if session is None:
             raise AuthenticationFailed(INVALID)
-        return session.user, Access(claims, None)
+        return session.user, Access(claims, None, mfa.state_of(session))
 
     def authenticate_header(self, request: Request) -> str:
         # Without this DRF answers a missing or bad token with 403 instead of 401.

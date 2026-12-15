@@ -304,9 +304,10 @@ ROLE_NOT_ALLOWED = ("Your role does not allow this.", "role_not_allowed")
 REAUTH_REQUIRED = ("Confirm your password.", "reauth_required")
 REAUTH_REQUIRED_TEXT = (
     "This action needs your password typed in the last 5 minutes: at a login, or "
-    "with `POST /reauth`, which answers a token that does. A token from "
-    "`POST /token/refresh` never does. Confirm, then send the action again with "
-    "the new token."
+    "with `POST /reauth`, which answers a token that does. Once you have set up a "
+    "second factor, a code typed for that token in the same 5 minutes too: send it "
+    "with the password to `POST /reauth`. A token from `POST /token/refresh` never "
+    "does. Confirm, then send the action again with the new token."
 )
 
 
