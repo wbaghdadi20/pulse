@@ -40,14 +40,34 @@ from .models import (
     Notification,
     Reason,
 )
-from .strategies import STRATEGIES, DeliveryRef, Outcome
+from .strategies import STRATEGIES, DeliveryRef, Outcome, email_read_timeout_s
 
 log = logging.getLogger(__name__)
 
-# The task's hard time limit bounds a whole attempt (smtplib's and httpx's timeouts
-# are per step); the lease outlives it, so a live attempt is never taken over.
-TIME_LIMIT_S = 2 * settings.PULSE_DELIVERY_TIMEOUT_S + 5
-LEASE = timedelta(seconds=TIME_LIMIT_S + 5)
+# Network steps of one attempt. A webhook or Slack: connect, then the answer. A mail:
+# connect, banner, EHLO, STARTTLS, the TLS handshake, EHLO, AUTH (two reads: its
+# challenge, then the answer), MAIL, RCPT, DATA, the message's end and QUIT.
+WEB_STEPS = 2
+MAIL_STEPS = 13
+
+
+def attempt_time_limit_s(
+    kind: str, timeout: int = settings.PULSE_DELIVERY_TIMEOUT_S
+) -> int:
+    """The hard limit on a whole attempt, each step at its timeout (they bound one step
+    only), and 5 s for the rest: a mail's reservation waits up to 2 s for its lock."""
+    if kind == "email":
+        return int(MAIL_STEPS * email_read_timeout_s(timeout)) + 5
+    return WEB_STEPS * timeout + 5
+
+
+def lease_for(time_limit_s: int) -> timedelta:
+    """Outlives the attempt's hard limit, so a live attempt is never taken over."""
+    return timedelta(seconds=time_limit_s + 5)
+
+
+TIME_LIMIT_S = attempt_time_limit_s("webhook")
+LEASE = lease_for(TIME_LIMIT_S)
 # pg_advisory_xact_lock's two-key form: its keys never meet core.mail's one-key lock.
 CLAIM_LOCK = 7_011_988
 CLAIM_LOCK_WAIT_MS = 2000
@@ -85,6 +105,7 @@ class Claimed:
     number: int
     now: datetime
     thread_of: uuid.UUID | None
+    organization: Organization
 
 
 def counted() -> Q:
@@ -103,9 +124,13 @@ def max_age() -> timedelta:
 # --- the claim ------------------------------------------------------------------
 
 
-def claim(org: Organization, delivery_id: int) -> Claimed | Refused:
+def claim(
+    org: Organization, delivery_id: int, *, time_limit_s: int | None = None
+) -> Claimed | Refused:
     """Take the delivery for one attempt, or say why not. Ends it instead when it is
-    too old, its destination is gone, or its retry window ran out."""
+    too old, its destination is gone, or its retry window ran out. The lease outlives
+    `time_limit_s`, the hard limit the worker enforces on this attempt; called in
+    place, the limit of the destination's type."""
     try:
         with transaction.atomic():
             time_out_lock_waits(connection, CLAIM_LOCK_WAIT_MS, transaction_only=True)
@@ -114,7 +139,7 @@ def claim(org: Organization, delivery_id: int) -> Claimed | Refused:
                     "SELECT pg_advisory_xact_lock(%s, %s)",
                     [CLAIM_LOCK, org.pk % 2**31],
                 )
-            return _claim(org, delivery_id)
+            return _claim(org, delivery_id, time_limit_s)
     except DatabaseError as exc:
         if not lock_not_granted(exc):
             raise
@@ -126,7 +151,9 @@ def claim(org: Organization, delivery_id: int) -> Claimed | Refused:
         return Refused.BUSY
 
 
-def _claim(org: Organization, delivery_id: int) -> Claimed | Refused:
+def _claim(
+    org: Organization, delivery_id: int, time_limit_s: int | None
+) -> Claimed | Refused:
     destination_id = (
         Delivery.objects.filter(pk=delivery_id)
         .values_list("destination_id", flat=True)
@@ -174,7 +201,8 @@ def _claim(org: Organization, delivery_id: int) -> Claimed | Refused:
     slot = _hourly_slot(org, now)
     if slot is not None:
         return _wait_for_a_slot(delivery, slot)
-    return _start(delivery, destination, now)
+    limit = time_limit_s or attempt_time_limit_s(destination.type)
+    return _start(org, delivery, destination, now, lease_for(limit))
 
 
 def _destination_for_share(pk: int) -> Destination:
@@ -256,7 +284,13 @@ def _wait_for_a_slot(delivery: Delivery, slot: datetime) -> Refused:
     return Refused.NOT_DUE
 
 
-def _start(delivery: Delivery, destination: Destination, now: datetime) -> Claimed:
+def _start(
+    org: Organization,
+    delivery: Delivery,
+    destination: Destination,
+    now: datetime,
+    lease: timedelta,
+) -> Claimed:
     token = uuid.uuid4()
     # Still conditional: the row lock makes it the only writer, and the condition
     # states what a claim may take.
@@ -265,7 +299,7 @@ def _start(delivery: Delivery, destination: Destination, now: datetime) -> Claim
     ).update(
         status=DeliveryStatus.SENDING,
         lease_token=token,
-        lease_expires_at=now + LEASE,
+        lease_expires_at=now + lease,
         attempts=delivery.attempts + 1,
         cycle_attempts=delivery.cycle_attempts + 1,
         cycle_started_at=delivery.cycle_started_at or now,
@@ -293,6 +327,7 @@ def _start(delivery: Delivery, destination: Destination, now: datetime) -> Claim
         number=number,
         now=now,
         thread_of=_first_of_its_order(delivery),
+        organization=org,
     )
 
 
@@ -344,7 +379,9 @@ def _send(claimed: Claimed) -> Outcome:
             destination,
             credentials,
             message,
-            DeliveryRef(claimed.delivery.public_id, claimed.thread_of),
+            DeliveryRef(
+                claimed.delivery.public_id, claimed.thread_of, claimed.organization
+            ),
             timeout=settings.PULSE_DELIVERY_TIMEOUT_S,
         )
     except Exception as exc:
@@ -546,12 +583,14 @@ def queue(ids: Iterable[int], *, at: datetime | None = None) -> None:
     the row stays pending, and its next message or the sweep sends it."""
     from .tasks import send_delivery  # tasks imports this module: bind at call time
 
+    ids = list(ids)
+    limits = _time_limits(ids)
     for pk in ids:
         try:
             if at is None:
-                send_delivery.apply_async(args=(pk,))
+                send_delivery.apply_async(args=(pk,), time_limit=limits[pk])
             else:
-                send_delivery.apply_async(args=(pk,), eta=at)
+                send_delivery.apply_async(args=(pk,), eta=at, time_limit=limits[pk])
         except Exception:
             log.warning(
                 "delivery_publish_failed: %s",
@@ -561,12 +600,29 @@ def queue(ids: Iterable[int], *, at: datetime | None = None) -> None:
             )
 
 
+def _time_limits(ids: list[int]) -> dict[int, int]:
+    """Each message carries its attempt's hard limit, by the destination's type; the
+    longest, a mail's, when the row cannot be read."""
+    kinds: dict[int, str] = {}
+    try:
+        kinds = dict(
+            Delivery.objects.filter(pk__in=ids).values_list("pk", "destination__type")
+        )
+    except DatabaseError:
+        log.warning("delivery_type_unread: %s", ids, exc_info=True)
+    return {pk: attempt_time_limit_s(kinds.get(pk, "email")) for pk in ids}
+
+
 def again_soon(delivery_id: int) -> None:
     """A claim refused for pacing or a busy lock: tried again in AGAIN_IN_S."""
     from .tasks import send_delivery
 
     try:
-        send_delivery.apply_async(args=(delivery_id,), countdown=AGAIN_IN_S)
+        send_delivery.apply_async(
+            args=(delivery_id,),
+            countdown=AGAIN_IN_S,
+            time_limit=_time_limits([delivery_id])[delivery_id],
+        )
     except Exception:
         log.warning(
             "delivery_publish_failed: %s",

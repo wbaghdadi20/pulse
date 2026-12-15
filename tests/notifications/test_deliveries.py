@@ -28,6 +28,7 @@ from notifications.models import (
     Notification,
     Reason,
 )
+from notifications.strategies import Outcome
 from orgs import limits
 from orgs.limits import Limits
 from tests.conftest import as_the_worker
@@ -872,9 +873,48 @@ def test_run_as_the_worker_in_globex_it_sends_globexs_only(
     assert mine.status == DeliveryStatus.PENDING
 
 
-def test_a_lease_outlives_the_tasks_hard_limit():
-    assert tasks.send_delivery.time_limit == deliveries.TIME_LIMIT_S
-    assert deliveries.LEASE.total_seconds() > deliveries.TIME_LIMIT_S
+@pytest.mark.parametrize(
+    "time_limit, lease_s",
+    [
+        (None, deliveries.attempt_time_limit_s("webhook") + 5),  # the task's own
+        (deliveries.attempt_time_limit_s("email"), 75),  # a type it could not read
+    ],
+)
+def test_the_lease_outlives_the_hard_limit_the_message_carries(
+    acme, receiver, clock, monkeypatch, time_limit, lease_s
+):
+    """The worker kills the attempt at the message's limit, whatever the type says."""
+    delivery = only(notify([webhook("general", GENERAL)]))
+    leases = []
+
+    def attempt(claimed):
+        leases.append(Delivery.objects.get(pk=claimed.delivery.pk).lease_expires_at)
+        return Outcome(AttemptOutcome.SENT, status_code=200), 1
+
+    monkeypatch.setattr(deliveries, "attempt", attempt)
+
+    as_the_worker(
+        tasks.send_delivery, acme.schema_name, delivery.pk, time_limit=time_limit
+    )
+
+    assert leases == [START + timedelta(seconds=lease_s)]
+    assert tasks.send_delivery.time_limit == deliveries.attempt_time_limit_s("webhook")
+
+
+def test_an_attempt_may_take_each_of_its_network_steps_at_the_timeout(settings):
+    """A webhook or Slack: connect, then the answer. A mail: 13 reads, each at most
+    core.mail's 10 s, and the mail lock's wait."""
+    assert deliveries.attempt_time_limit_s("webhook", 5) == 15
+    assert deliveries.attempt_time_limit_s("slack", 5) == 15
+    assert deliveries.attempt_time_limit_s("email", 5) == 70
+    assert deliveries.attempt_time_limit_s("email", 30) == 135
+
+
+def test_a_delivery_whose_type_cannot_be_read_gets_the_longest_limit(published):
+    deliveries.queue([999_999])
+
+    (message,) = published
+    assert message.options["time_limit"] == deliveries.attempt_time_limit_s("email")
 
 
 def test_no_update_of_a_delivery_writes_its_public_id():

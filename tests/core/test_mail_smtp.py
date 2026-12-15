@@ -366,6 +366,25 @@ def test_no_log_line_holds_the_address_the_content_or_the_login(
     assert lines[0]["recipient_domain"] == "globex.test"
 
 
+@pytest.mark.parametrize(
+    "to, rcpt",
+    [
+        ("ops@bücher.test", "550 5.1.1 <ops@xn--bcher-kva.test>: Recipient rejected"),
+        ("ops@bücher.test", "550 5.1.1 <ops@bücher.test>: Recipient rejected"),
+        ("bob@globex.test", "550 5.1.1 alias of carol@acme.test: mailbox full"),
+        ("bob@globex.test", "550 5.1.1 <BOB@GLOBEX.TEST> unknown"),
+    ],
+)
+def test_a_refusal_keeps_no_address_in_any_form(relay, to, rcpt):
+    relay({"RCPT": rcpt})
+
+    with pytest.raises(MailRefused) as refused:
+        send_one(to=to)
+
+    assert "@" not in refused.value.text
+    assert refused.value.text.startswith("5.1.1 ")
+
+
 # --- What send records of each outcome ---
 
 
