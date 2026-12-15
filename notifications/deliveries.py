@@ -86,7 +86,7 @@ _rng = random.Random()
 class Refused(StrEnum):
     GONE = "gone"
     ENDED = "ended"  # already, or by this claim
-    NOT_DUE = "not_due"  # a message with its countdown comes
+    NOT_DUE = "not_due"  # queued again for its time
     IN_FLIGHT = "in_flight"
     WAIT_ORDER = "wait_order"  # queued when the delivery before it ends
     WAIT_PACING = "wait_pacing"  # tried again in AGAIN_IN_S
@@ -174,7 +174,7 @@ def _claim(
     if delivery.status not in WAITING:
         return Refused.ENDED
     if delivery.status == DeliveryStatus.PENDING and delivery.next_attempt_at > now:
-        return Refused.NOT_DUE
+        return _not_due(delivery)
     if delivery.status == DeliveryStatus.SENDING:
         assert delivery.lease_expires_at is not None
         if delivery.lease_expires_at > now:
@@ -203,6 +203,20 @@ def _claim(
         return _wait_for_a_slot(delivery, slot)
     limit = time_limit_s or attempt_time_limit_s(destination.type)
     return _start(org, delivery, destination, now, lease_for(limit))
+
+
+def _not_due(delivery: Delivery) -> Refused:
+    """A message run before its time: Celery runs an ETA message a few milliseconds
+    early, and a worker's clock can be behind the database's. Queued again for its
+    time; a repeat finds it in flight or ended."""
+    log.info(
+        "delivery_not_due: %s until %s",
+        delivery.pk,
+        delivery.next_attempt_at.isoformat(),
+        extra=_about(delivery),
+    )
+    _queue_after_commit([delivery.pk], at=delivery.next_attempt_at)
+    return Refused.NOT_DUE
 
 
 def _destination_for_share(pk: int) -> Destination:

@@ -240,6 +240,34 @@ def test_a_failing_receiver_does_not_hold_up_another_and_is_retried_for_its_wind
     assert {a.outcome for a in attempts_of(failing)} == {AttemptOutcome.REJECTED}
 
 
+def test_a_retry_run_before_it_is_due_is_queued_again_for_its_time(
+    general, receiver, clock, send, published, caplog
+):
+    """Celery can run an ETA message a few milliseconds early, and a worker's clock
+    can be behind the database's: the message must not be the delivery's last."""
+    caplog.set_level(logging.INFO, logger="notifications.deliveries")
+    receiver.answer(GENERAL, httpx.Response(503), httpx.Response(200))
+    delivery = only(notify([general]))
+    send(delivery)
+    due_at = delivery.next_attempt_at
+    published.clear()
+
+    clock.to(due_at - timedelta(milliseconds=10))
+    send(delivery)
+
+    assert (delivery.status, delivery.attempts) == (DeliveryStatus.PENDING, 1)
+    (again,) = published
+    assert (again.task, again.args) == (tasks.send_delivery.name, (delivery.pk,))
+    assert again.options["eta"] == due_at
+    assert f"delivery_not_due: {delivery.pk}" in [
+        m.split(" until ")[0] for m in caplog.messages
+    ]
+
+    clock.to(due_at)
+    send(delivery)
+    assert (delivery.status, delivery.attempts) == (DeliveryStatus.SENT, 2)
+
+
 def test_a_retry_after_longer_than_the_backoff_is_waited_for(
     general, receiver, clock, send
 ):

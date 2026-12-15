@@ -631,7 +631,8 @@ container's JSON lines; `grep -F` keeps those about the delivery whose id replac
 `delivery_attempt` (with `outcome`, `status_code` and `error`), `delivery_sent`,
 `delivery_retry`, `delivery_failed`, `delivery_expired`, `delivery_skipped`,
 `delivery_paced`, `delivery_waits_for_order`, `delivery_rate_limited`,
-`delivery_claim_busy`, `delivery_lease_taken_over`, `delivery_late_result_ignored`.
+`delivery_claim_busy`, `delivery_not_due` (a message run before its time, queued
+again for it), `delivery_lease_taken_over`, `delivery_late_result_ignored`.
 `delivery_publish_failed` and `notification_created` are in the log of the
 container that made the notification. No line holds a URL, a secret or a body.
 
