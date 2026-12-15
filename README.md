@@ -2525,9 +2525,10 @@ neither replaces the newer result as `latest_check` nor counts after it in the
 incident rules.
 
 **Changing `interval_s`.** The next check is due one new interval after the last
-result, or at its current time if that is sooner (now if it was never checked).
-Shortening 3,600 s to 60 s on a monitor last checked 30 minutes ago makes it
-`unknown` at once and due at once: the next 10 s tick checks it. Lengthening 60 s
+result, or at its current time if that is sooner (now if it was never checked), and
+never before the change unless it was already due. Shortening 3,600 s to 60 s on a
+monitor last checked 30 minutes ago makes it `unknown` at once and due at once (its
+`next_check_at` reads the time of the change): the next 10 s tick checks it. Lengthening 60 s
 to 3,600 s keeps its next slot; the freshness limit always uses the current
 interval, so a monitor `unknown` under the old interval can be `up` again under
 the new one without a new check.
@@ -2981,12 +2982,12 @@ is refused and fails to log in, and looks for each in every line.
 
 ## Health and readiness
 
-|                    | `GET /health`                         | `GET /ready`                                        |
-| ------------------ | ------------------------------------- | --------------------------------------------------- |
-| Asks               | nothing                               | `SELECT 1` on Postgres, `PING` on Redis             |
-| 200 means          | the process answers                   | and it can do its job                               |
-| Otherwise          | no answer at all                      | 503, with the failed dependency named               |
-| For                | whatever restarts a dead process      | whatever decides to send traffic, or to tell someone |
+|           | `GET /health`                    | `GET /ready`                                         | `GET /ready/pipeline`                                  |
+| --------- | -------------------------------- | ---------------------------------------------------- | ------------------------------------------------------ |
+| Asks      | nothing                          | `SELECT 1` on Postgres, `PING` on Redis              | every organization's monitors, both Redis URLs         |
+| 200 means | the process answers              | and it can do its job                                | and Pulse is doing its work: checks claimed and run    |
+| Otherwise | no answer at all                 | 503, with the failed dependency named                | 503 `degraded`; which part, only with the metrics token |
+| For       | whatever restarts a dead process | whatever decides to send traffic                     | whatever tells someone                                 |
 
 ```bash
 $ curl -s localhost:8100/ready
@@ -3007,6 +3008,62 @@ A dependency that hangs must not hang `/ready`. Each check gives up after
 paused container, 4 s for a stopped one (the name lookup is slow to fail), 8 s
 with both stopped. The reason for a failure is in the log, with its traceback and
 the request id, and not in the response: `/ready` is public.
+
+### Is Pulse doing its work: `/ready/pipeline`
+
+`/ready` stays 200 with `scheduler` or `worker` stopped: the API can still serve, and
+a load balancer must not drop it for that. `/ready/pipeline` answers whether Pulse is
+monitoring ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)). Poll it from
+outside Pulse and alert on 503.
+
+| Signal | Fails when | Usually means |
+| --- | --- | --- |
+| `scheduler` | a monitor has been due for more than 60 s, in any organization | `scheduler` or `beat` stopped: nothing claims due monitors |
+| `checking` | checks were queued more than 120 s ago and none has ended since | `worker` stopped or stuck: checks are queued and not run |
+| `redis` | the broker's or the cache's Redis (`CELERY_BROKER_URL`, `PULSE_REDIS_URL`) does not answer a `PING` within `PULSE_DEPENDENCY_TIMEOUT_S` | Redis is down or unreachable |
+
+The thresholds are constants: each follows from the 10 s tick or a check's 75 s time
+limit. `checking` reads the worker's own record (two Redis keys, below), never the
+monitors: a check that ends with a result, an error or killed at its time limit is
+progress, so no organization's targets or settings can fail it. How many monitors are
+past their freshness limit is in the logged reason. With no monitor, both are `ok`.
+The record, in the cache's Redis (`PULSE_REDIS_URL`), each key kept a day:
+`pipeline:checks:waiting` (when checks were queued with none ended since) and
+`pipeline:checks:finished` (when one last ended).
+
+```bash
+$ curl -s -w ' [%{http_code}]\n' localhost:8100/ready/pipeline
+{"status":"ok"} [200]
+$ grep '^PULSE_METRICS_TOKEN=' .env | sed 's/^PULSE_METRICS_TOKEN=/Authorization: Bearer /' | curl -s -H @- localhost:8100/ready/pipeline
+{"status":"ok","signals":{"scheduler":"ok","checking":"ok","redis":"ok"}}
+```
+
+- **Without the token** the body is only `{"status": "ok"}` or
+  `{"status": "degraded"}`. A wrong or malformed token gets exactly that too, never a
+  401: a poller must not read "unauthorized" as "down".
+- **With `Authorization: Bearer <PULSE_METRICS_TOKEN>`** the body adds `signals`,
+  each `ok` or `failed`. Blank (the default), nobody sees them. The reason of a
+  failure is only in the API's log.
+- Every answer is `Cache-Control: no-store`. It is public and never rate limited, like
+  `/ready`.
+- Each API process computes the signals at most every 10 s and answers from them in
+  between, whoever asks. A computation gives each signal `PULSE_DEPENDENCY_TIMEOUT_S`
+  (2 s): a signal that cannot finish, or fails to compute, is `failed`, never a 500.
+  Measured: under 0.1 s on 5 organizations of 20 monitors; about 8 s with Redis
+  stopped, as the name of a stopped container is slow to fail. A poller's timeout of
+  15 s covers it.
+
+Measured on a development stack (5 organizations, 100 monitors checked every 60 s,
+polled every 10 s):
+
+| Stopped | Failed | `/ready/pipeline` | `/ready` |
+| --- | --- | --- | --- |
+| `scheduler`, 2.7 minutes | 110 s after the stop (the drill's monitors fall due once a minute, together) | 503, `scheduler` failed; `checking` and `redis` `ok` throughout | 200 |
+| `worker`, 3.4 minutes | 141 s after the stop: its last queued checks waited 147 s | 503, `checking` failed; the others `ok` | 200 |
+| `redis`, 54 s | at the first poll, 8 s after the stop | 503, `redis` failed, and `checking` with it: it reads Redis | 503 |
+
+Each came back `ok` at the first poll after the restart. A change of a signal is a
+WARNING in the API's log, with its reason (_DEBUGGING.md_).
 
 Each Pulse container has a Docker health check, shown in `docker compose ps` and
 waited for by `up --wait` and `depends_on`
@@ -3307,7 +3364,8 @@ All settings come from environment variables in `.env` (never committed).
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames Django will serve. Include `api` if Pulse monitors itself. |
 | `WEB_CONCURRENCY`      | gunicorn worker processes in `api`. Defaults to `2`.                  |
 | `PULSE_LOG_LEVEL`      | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, for every process. Defaults to `INFO`. |
-| `PULSE_DEPENDENCY_TIMEOUT_S` | Seconds to wait for Postgres (any connection) or Redis (the `/ready` ping) before calling it unreachable. 1–10, default `2`. |
+| `PULSE_DEPENDENCY_TIMEOUT_S` | Seconds to wait for Postgres (any connection) or Redis (the `/ready` ping) before calling it unreachable, and each signal's budget in `/ready/pipeline`. 1–10, default `2`. |
+| `PULSE_METRICS_TOKEN` | Shows which signal failed in `/ready/pipeline` to `Authorization: Bearer <it>`. Blank (the default): to nobody. At least 32 characters (`pulse.E041`); generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. |
 | `POSTGRES_DB`          | Database name.                                                        |
 | `POSTGRES_USER`        | Database user.                                                        |
 | `POSTGRES_PASSWORD`    | Database password.                                                    |
