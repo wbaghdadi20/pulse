@@ -741,14 +741,40 @@ and `total: ok <n>, failing <n>`. Reads only.
 | What it shows | What happened | What to do |
 | --- | --- | --- |
 | `failing` above 0 everywhere, after a restore | the dump was sealed with another key | put that key in `.env` as `PULSE_SECRETS_KEY`, or as `PULSE_SECRETS_KEY_PREVIOUS` with the new one current, `make up`, then `make reencrypt-secrets OPERATOR=<your name>` (docs/RESTORE.md, _Before you start_) |
-| `failing` above 0 after a key change | `PULSE_SECRETS_KEY_PREVIOUS` was blanked before `make reencrypt-secrets` reported `remaining under another key: 0` | set the old key as `PULSE_SECRETS_KEY_PREVIOUS` again, `make up`, `make reencrypt-secrets OPERATOR=<your name>` |
+| `failing` above 0 after a key change, every line one of the rows kept with the keys at a restore's B8 exit | expected: no key opens those rows, and the key change's step 4 blanked `PULSE_SECRETS_KEY_PREVIOUS` by B3's test (docs/RESTORE.md, B8, _When `remaining` never reaches 0_) | nothing; don't set the replaced key again, it opens none of them (after a leak it would reopen what it seals). They stay counted until the purge reaches destinations (ADR 0059, part 2) |
+| `failing` above 0 after a key change, on a row not kept at a B8 exit | `PULSE_SECRETS_KEY_PREVIOUS` was blanked before `make reencrypt-secrets` reported `remaining under another key: 0` | set the old key as `PULSE_SECRETS_KEY_PREVIOUS` again, `make up`, `make reencrypt-secrets OPERATOR=<your name>` |
 | `failing` on a few rows, and no copy of their key exists | those secrets are lost | enter those destinations again; a webhook's receiver gets its new secret |
+| `public: failing accounts.MfaFactor <id>` after `make restore-tenant` | an account the restore brought back came with its second factor, sealed with the key of the dump's time (docs/adr/0029-backups.md, amended 2026-12-15) | docs/RESTORE.md, B8: that key (the plan's key id names it; with two ids, each in turn) as `PULSE_SECRETS_KEY_PREVIOUS`, `make up`, then `make reencrypt-secrets OPERATOR=<your name>`; with no copy of it, the person's recovery codes still log in, and once acksession has checked it is them, `make mfa-reset EMAIL=<their email> OPERATOR=<your name>` |
 | api, worker, deliveries, scheduler and beat stop at start with `pulse.E026` or `pulse.E027` | a key in `.env` is not a Fernet key exactly as base64 writes it (cut short, quoted, or with a space, a dot or a line break in it or around it) | the 44 characters as generated, unquoted, nothing else on the line |
 | api, worker, deliveries, scheduler and beat stop at start with `pulse.E033` | `.env.example`'s development key (or another published placeholder) with `DJANGO_DEBUG` off | generate a key of your own (README, _The secrets key_) |
 
 `make reencrypt-secrets` names each row no key opens in an ERROR line of its output
 (`no configured key opens notifications.Destination <id> in organization <public
-id>`) and fails; the other rows are moved all the same.
+id>`) and fails; the other rows are moved all the same. After a restore of one
+organization (docs/RESTORE.md, B8), each line names a row the restore brought back
+under a key `.env` does not hold: `accounts.MfaFactor <id> in organization public`
+is a restored account's second factor, and `notifications.Destination <id> in
+organization <public id>` a destination of the restored organization. Both come
+from the dump, so they usually share the dump's key: set it as
+`PULSE_SECRETS_KEY_PREVIOUS` (B8, steps 1 to 3). A dump made during a key change
+can hold the restored organization's destinations under the other key of that
+time, which the plan does not name: B8's query (_When `remaining` never reaches
+0_) names it, and B8's steps 1 to 3 with it move them; with no copy of it, they
+are handled as any destination whose key is lost. With no copy of a key: a Slack
+destination is given its URL again (`PATCH`), which seals it with the current key;
+a webhook, which keeps its secret, is deleted and created again; a factor's owner
+logs in with a recovery code until, once acksession has checked it is them,
+`make mfa-reset` deletes the factor. Then `make reencrypt-secrets` again: B8 blanks
+`PULSE_SECRETS_KEY_PREVIOUS` only once it prints `remaining under another key: 0`.
+
+Rows stay counted for good only for a destination of the restored organization
+that is deleted and whose key nobody kept: one already deleted in the dump, or a
+webhook deleted and created again because its key was lost. Nothing removes a
+deleted destination until the purge reaches destinations (ADR 0059, part 2), a
+known limit (ADR 0056). B8's _When `remaining` never reaches 0_ says when B is
+done then and what that costs: `PULSE_SECRETS_KEY_PREVIOUS` stays set,
+`make restore-check` of every later dump fails on those rows, and a later key
+change's step 4 goes by B3's test instead of waiting for 0.
 
 ## An owner or admin gets 403 mfa_required
 

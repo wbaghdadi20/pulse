@@ -501,3 +501,39 @@ Each dump is copied off-site, encrypted, by the `backup` service when
 `PULSE_BACKUP_OFFSITE_REPOSITORY` is set in `.env.backup`, and `health` fails when
 that copy fails or goes stale: [ADR 0052](0052-offsite-backups.md). `make
 backup-export` and `make backup-import` stay, for a copy by hand.
+
+## Amended 2026-12-15: second factors
+
+"A second factor for owners and admins" ([ADR 0056](0056-mfa.md), D10) adds two
+shared tables that belong to an account: `mfa_factors` (its TOTP secret, sealed with
+`PULSE_SECRETS_KEY`) and `mfa_recovery_codes` (their SHA-256).
+
+| An account a restore of one organization brings back | Gives | Costs |
+| --- | --- | --- |
+| **With its factor and recovery codes as the dump had them, under new ids** | a restored owner or admin is as protected as before, and logs in with the same app | the factor opens only with the `PULSE_SECRETS_KEY` of the dump's time (or that key as `PULSE_SECRETS_KEY_PREVIOUS`); without it, the recovery codes (hashes, not sealed) still log the person in, and a new factor takes `make mfa-reset`. A factor removed or codes used between the dump and the account's loss come back |
+| Without them | `backup.py` unchanged | the restored owner or admin sets up a factor again, an enrolment only as strong as the password |
+
+`backup.py` names them `ACCOUNT_TABLES`. They come back only for the accounts the
+restore adds, in the same transaction, after the accounts; an account still in the
+database keeps its own factor, or stays without one. Only a confirmed factor comes
+back: one still waiting for its first code grants nothing, and the person starts
+that enrolment again. Their ids are taken anew: nothing refers to them,
+and an id may have been handed out since the dump. The plan says which accounts
+come back with their factor and names the key that sealed them by its key id
+(ADR 0046); after `make migrate`, `make check-secrets` says whether this
+installation opens them (docs/RESTORE.md, B8). The plan, the operator event and the
+undo's record count the same factors. The undo needs nothing of its own: deleting an
+account it added deletes its factor and codes (`ON DELETE CASCADE`, which
+`tests/orgs/test_backup_shared_tables.py` now checks).
+
+A dump made before ADR 0056 has neither table. The restore treats them as empty
+and goes on, unlike a shared table whose columns differ: their absence changes
+nothing the restore reads, and the accounts come back as before, without a factor.
+A dump whose `mfa_*` tables have other columns is refused, as for any shared table.
+
+### When to revisit
+
+- **A third table of an account's own** (a second factor of another kind, such as
+  WebAuthn): add it to `ACCOUNT_TABLES`; the shared-table test fails until then.
+- **The secrets key moves to a key management service** (ADR 0046): the plan's
+  line about the dump-time key changes with it.

@@ -99,7 +99,7 @@ SQL constant the diff changes, grep for its name to find the calls in other file
 | A route, tenant or public | The route tests in `pulse-django`, "Add or change an endpoint", step 6 |
 | A task | The task tests in `pulse-celery`, "Add a task", step 8 |
 | A tenant column holding a public id | Its checker in `tests/conftest.py`, asserted `== []` after the tests that write it |
-| A shared table holding a user or organization | Restored in `backup/backup.py` or listed as left out (`tests/orgs/test_backup_shared_tables.py`) |
+| A shared table holding a user or organization | Restored in `backup/backup.py` (`SHARED_TABLES`; an account's own rows, such as its second factor, in `ACCOUNT_TABLES`, which come back only with an account the restore adds) or listed as left out (`tests/orgs/test_backup_shared_tables.py`) |
 | A cache entry or Redis key | Written in `acme`, read in `globex`, nothing found (`redis_db` for Redis) |
 | A migration of a tenant app | Forward and back in a schema (`pulse-data`); `tests/orgs/test_schemas.py` then covers the clone |
 

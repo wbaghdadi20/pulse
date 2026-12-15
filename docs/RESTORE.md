@@ -13,7 +13,7 @@ There are two ways back, each one list of steps to follow in order: **A** puts t
 whole database back, **B** brings back one organization alone while every other
 one keeps its data. **After a lost host**, the steps before A start on a new
 machine from the off-site copy. Every command is a make target, but B7's log search and API
-call, run in the repository's root folder on the machine Pulse runs on. Each step says how to undo it.
+call and B8's key id, run in the repository's root folder on the machine Pulse runs on. Each step says how to undo it.
 
 ## Before you start
 
@@ -56,7 +56,9 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
   Put that key in `.env`, and `PULSE_SECRETS_KEY_PREVIOUS` too if a key change was
   under way when the dump was made, from where it is kept apart from the dumps,
   before A7 starts Pulse. A4 opens every secret of the dump with it: `failing`
-  above 0 means `.env` holds another key. B runs beside Pulse, whose key opens an
+  above 0 means `.env` holds another key, unless the failing rows are only those
+  an earlier B8 left at its exit (B8, _When `remaining` never reaches 0_), which no
+  key opens. B runs beside Pulse, whose key opens an
   organization's restored secrets if the key has not changed since the dump; after
   a change, run `make reencrypt-secrets` with the old key as
   `PULSE_SECRETS_KEY_PREVIOUS` once B is done. Without the right key Pulse
@@ -263,7 +265,10 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    `<public id>: ok <n>, failing <n>` per organization and a total), and drops
    the database whatever that answered. If the restore fails, choose another dump;
    if only secrets fail, put the dump's key in `.env` (_Before you start_) and run
-   it again. Undo: nothing changed.
+   it again. When the only failing lines are the rows an earlier B8 left at its
+   exit (B8, _When `remaining` never reaches 0_; their list is kept with the keys),
+   the key is right: those rows fail in every dump made since, and no key opens
+   them. Undo: nothing changed.
 6. **A5. `make restore FILE=<dump>`.** Renames Pulse's database to
    `pulse_before_restore`, restores the dump into a new database, `pulse_restoring`,
    moves its sequences `ID_GAP` ahead, and only then renames it to `pulse`. Says
@@ -392,8 +397,13 @@ dump.
    dump has it (slug, name, public id, id), the destination database, the schema to
    restore (`org_<id>`), what the shared tables get, and every conflict. When the
    organization's row comes back, the plan lists each membership with its email and
-   role, and says which accounts come back with the dump's password: someone who
-   left or was removed after the dump gets access again. A conflict refuses the
+   role, and says which accounts come back with the dump's password, and with their
+   second factor when they had one: someone who left or was removed after the dump
+   gets access again. A line `second factors` then names the key that sealed them,
+   by its key id (`sealed with key 3f9a0c1e`; two ids when the dump was made during a
+   key change), and says that each opens only while `PULSE_SECRETS_KEY` or
+   `PULSE_SECRETS_KEY_PREVIOUS` is that key; B8 checks it. A
+   factor still waiting for its first code does not come back. A conflict refuses the
    restore, and nothing is overwritten:
    - the schema exists in Pulse's database;
    - a row of `organizations` has the organization's id or public id, but is
@@ -404,10 +414,25 @@ dump.
      membership.
 
    It is also refused when the dump holds no organization with that public id, or
-   comes from a version of Pulse whose shared tables differ (restore it whole).
+   comes from a version of Pulse whose shared tables differ (restore it whole). A
+   dump from before second factors has no `mfa_*` tables: it restores, and its
+   accounts come back without a factor.
    A refused plan has no way through here: find out with the people concerned
    whether the other organization or account is the one to keep; otherwise A brings
-   every organization back to the dump. Undo: nothing changed.
+   every organization back to the dump.
+   Before B4, `PULSE_SECRETS_KEY_PREVIOUS` in `.env` is blank. If it holds a key, a
+   key change is under way: finish it first (README, _The secrets key_, steps 3
+   and 4), and start no other until B8 is done or has taken its exit (_When
+   `remaining` never reaches 0_, in B8). Left until after B4, it might never
+   finish: the secrets B4 brings back under a key `.env` does not hold keep
+   `remaining under another key` above 0.
+
+   A key change or an earlier B8 left at that exit is finished when
+   `make reencrypt-secrets OPERATOR=<your name>` prints no lock-wait line and its
+   `remaining under another key` equals its number of ERROR lines: the key in
+   `PULSE_SECRETS_KEY_PREVIOUS` then opens none of the rows still counted, and
+   B8's step 1 may replace it. Undo: none needed: that run
+   only reseals with the installation's key, as B8's step 3 does.
 5. **B4. `make restore-tenant FILE=<dump> ORG_ID=<public id> CONFIRM=yes OPERATOR=<your name>`.**
    Prints the plan again and applies it, in one transaction, while Pulse runs:
    checks the conflicts again, creates the schema, restores it from the dump with
@@ -417,12 +442,14 @@ dump.
    login (without `OPERATOR`, the login alone). If the
    organization's row is gone too, the row comes back with its public id, its
    memberships, and those of its members' accounts that are missing, all with their
-   ids; an account that comes back has no sessions and no account events, and logs
-   in again. Its pending invites do not come back: the owner and admins invite
-   again. An organization deleted when the dump was made comes back deleted, with
-   the same `purge_after`; if the account that deleted it is in neither the dump
-   nor Pulse's database, who deleted it is left empty
-   ([ADR 0061](adr/0061-deleted-organizations.md)). If the row is still there, the shared tables are left as they are: a member
+   ids; an account that comes back has its second factor and recovery codes as the
+   dump had them (under new ids), but no sessions and no account events, and logs
+   in again, with a code when it had a factor. Its pending invites do not come
+   back: the owner and admins invite again. An organization deleted when the dump
+   was made comes back deleted, with the same `purge_after`; if the account that
+   deleted it is in neither the dump nor Pulse's database, who deleted it is left
+   empty ([ADR 0061](adr/0061-deleted-organizations.md)). If the row is still
+   there, the shared tables are left as they are: a member
    removed since stays removed, and a membership deleted along with the schema does
    not come back. Rows already there are never changed: an account that changed its
    password since keeps the new one. Signups wait for its last moments (Pulse's
@@ -432,7 +459,8 @@ dump.
    Undo: `make restore-tenant-undo ORG_ID=<public id>` prints what it drops;
    with `CONFIRM=yes OPERATOR=<your name>` it writes `organization.restore_undone` to
    the operator log and drops the schema, with everything Pulse wrote to it since
-   B4, and deletes the shared rows B4 added, nothing else; an account that joined
+   B4, and deletes the shared rows B4 added (an account's factor and codes go with
+   it), nothing else; an account that joined
    another organization since is kept. Refused if the schema or the organization is
    no longer the one B4 restored, or if someone joined the organization since B4.
    A B4 stopped before its end leaves nothing to undo, and the undo says so; if a
@@ -467,8 +495,12 @@ dump.
    created: a revocation from before is not there (`make up` after a release, for
    one), and the organization's owner is asked instead. Then, as the owner or an
    admin of the organization, with their access token in `TOKEN` (from
-   `POST /login`) and the organization's slug in place of `acme`, revoke each key
-   again, its `api_key_id` in place of `9`:
+   `POST /login`, then `POST /login/mfa` with their code) and the organization's
+   slug in place of `acme`, revoke each key again, its `api_key_id` in place of `9`.
+   If that person's account came back in B4 and the code from their app answers 503
+   "The second factor cannot be checked right now.", their factor is sealed with a
+   key this installation does not hold: they log in with one of their recovery codes
+   instead, and B8 puts the key back afterwards.
 
    ```bash
    curl -i -X DELETE http://localhost:8100/t/acme/api-keys/9/ -H "Authorization: Bearer $TOKEN"
@@ -478,6 +510,121 @@ dump.
    next request. `GET /t/acme/api-keys/?revoked=true` shows its `revoked_at`.
    Undo: none, and none needed: the key had been revoked before the restore; a
    key revoked by mistake is replaced with a new one.
+9. **B8. `make check-secrets`.** Only when B3's plan printed a `second factors`
+   line. Opens every secret Pulse keeps with `.env`'s keys, the restored second
+   factors among them, and changes nothing. `total: ok <n>, failing 0`: every
+   restored factor opens, and B is done. A line `public: failing
+   accounts.MfaFactor <id>` names a restored factor no key of this installation
+   opens: a code from its owner's app answers 503 "The second factor cannot be
+   checked right now." every time, and their recovery codes still log them in (they
+   are kept as hashes, not sealed). Undo: nothing changed.
+
+   The plan names the key that sealed them by its key id, the first 8 hex
+   characters of the key's SHA-256 ([ADR 0046](adr/0046-destinations.md)); a dump
+   made during a key change can name two (`sealed with key 3f9a0c1e, 7b2d9e40`). To
+   find which of the keys kept apart from the dumps each one is, on the host, for
+   each key:
+
+   ```bash
+   python3 -c "import getpass, hashlib; print(hashlib.sha256(getpass.getpass('key: ').encode()).hexdigest()[:8])"
+   ```
+
+   `getpass` asks for the key without showing it or keeping it in the shell's
+   history, and `hashlib.sha256(...).hexdigest()[:8]` prints its key id, as Pulse
+   computes it. On the host, in the checkout, no key change is under way (B3) and
+   `.env`'s `PULSE_SECRETS_KEY` stays as it is through every step. Steps 1
+   to 3 run once for each key id the plan names, one id after the other, with that
+   id's key:
+
+   1. **In `.env`, set `PULSE_SECRETS_KEY_PREVIOUS` to that key.** Undo: set it
+      back to what it held before this step.
+   2. **`make up`.** Restarts `api`, `worker`, `deliveries`, `scheduler` and `beat`
+      with both keys: the factors sealed with that key open, and their owners'
+      codes log in. Undo: the undo of step 1, then `make up`.
+   3. **`make reencrypt-secrets OPERATOR=<your name>`.** Seals every secret that
+      key opens again with `.env`'s own key, the restored factors and the restored
+      organization's destinations among them, writes a `secrets.reencrypted` entry
+      to the operator log for each batch, and prints `remaining under another key:
+      <n>`. Run it again until its output has no line `a lock wait over <n> ms
+      ended re-encryption`: a row a lock kept waiting is still under that key. Each
+      secret no configured key opens is named in an ERROR line, `no configured key
+      opens accounts.MfaFactor <id> in organization public` or `no configured key
+      opens notifications.Destination <id> in organization <public id>`, and the
+      command fails; while another key id waits its turn, its factors are among
+      them. Undo: none needed: every secret it moved now opens with the
+      installation's own key, as the rest already did, and its value is unchanged.
+   4. **Only when the last id's step 3 printed `remaining under another key: 0`:
+      blank `PULSE_SECRETS_KEY_PREVIOUS` in `.env`, then `make up`.** No restored
+      secret needs the dump's keys any more. Above 0, stop here and leave
+      `PULSE_SECRETS_KEY_PREVIOUS` as it is: each ERROR line of step 3 names a
+      secret still under a key `.env` does not hold, and DEBUGGING.md, _A secret
+      does not open_, says what each means and what to do; then step 3 again, and
+      this step once it prints 0, or the exit below when it never can. Undo: set
+      it to the last id's key again, then
+      `make up`.
+   5. **`make check-secrets`.** Prints `total: ok <n>, failing 0`. Undo: nothing
+      changed.
+
+   **When `remaining` never reaches 0.** Rows stay counted for good only for a
+   destination of the restored organization that is deleted and whose key nobody
+   kept: one already deleted in the dump, or a webhook deleted and created again
+   because its key was lost (DEBUGGING.md, _A secret does not open_). Nothing
+   removes a deleted destination until the purge reaches destinations
+   ([ADR 0059](adr/0059-purge.md), part 2), a known limit
+   ([ADR 0056](adr/0056-mfa.md)). A dump made during a key change can hold the
+   restored organization's destinations under the other key of that time, which
+   the plan does not name: the query below names it, and steps 1 to 3 with it
+   move them; with no copy of it, they are handled as any destination whose key is
+   lost. The secrets commands do not print a row's key id; the database does. On
+   the host, in the checkout the stack runs from:
+
+   ```bash
+   make psql
+   ```
+
+   then, in `psql`, with the restored organization's public id (the first line
+   puts the session in its schema; both only read):
+
+   ```sql
+   SELECT format('SET search_path TO %I', schema_name) FROM organizations WHERE public_id = '<public id>' \gexec
+   SELECT id, type, key_id, deleted_at FROM destinations WHERE key_id <> '' ORDER BY key_id, id;
+   ```
+
+   Each row's `key_id` names the key that sealed it: compare it with the plan's
+   ids and with the one-liner's for each key kept apart. `deleted_at` is set on a
+   deleted one. `\q` leaves `psql`. Undo: nothing changed.
+
+   B is then done once step 5 names no `accounts.MfaFactor` row: each restored
+   account logs in with a code from its app, and one whose factor's key nobody
+   kept has had `make mfa-reset` (below). Keep step 5's list of failing rows with
+   the keys. Skip step 4 and leave `PULSE_SECRETS_KEY_PREVIOUS` as it is. When it
+   holds the dump's key, step 3 moved every row that key opens, so it opens none
+   of the rows still counted, and Pulse runs with it as with any previous key.
+   What that costs, until the purge reaches destinations (it deletes or empties a
+   deleted destination after its `purge_after`, and the secrets commands skip an
+   emptied one; dumps made before it still hold the rows):
+   - `.env` holds the dump's key beside the installation's, so it also opens the
+     dumps sealed with that key: keep `.env` as that key is kept;
+   - every `make check-secrets` lists those rows as failing, and every
+     `make reencrypt-secrets` names them in ERROR lines and fails;
+   - every dump made since holds those rows, so `make restore-check` (A4) fails on
+     them whatever key `.env` holds: the kept list tells them from a wrong key;
+   - a later key change still runs (README, _The secrets key_): its step 1 puts
+     the installation's key in `PULSE_SECRETS_KEY_PREVIOUS` in place of the
+     dump's, which loses nothing, and its step 3 moves every secret that opens.
+     It stops at the same rows and never prints 0, so its step 4 goes by B3's
+     test instead: once a step 3 run prints no lock-wait line and its
+     `remaining under another key` equals its ERROR lines, the key it replaced
+     opens none of those rows; blank `PULSE_SECRETS_KEY_PREVIOUS`, then
+     `make up`. After a leak, don't wait: until it is blank, Pulse still opens
+     what the leaked key seals. Undo: set it to the replaced key again, then
+     `make up`.
+
+   Without any copy of a key, the people whose factors it sealed log in with a
+   recovery code. A new factor then takes
+   `make mfa-reset EMAIL=<their email> OPERATOR=<your name>`, only once acksession
+   has checked it is them (README, _Resetting someone's second factor_). Undo: none;
+   the person sets up a new factor.
 
 ## To do at handover
 
