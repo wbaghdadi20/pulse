@@ -10,6 +10,9 @@ from rest_framework import serializers
 from rest_framework.fields import empty
 
 from core import ssrf
+from notifications import log as delivery_log
+from notifications.models import Delivery, Destination
+from notifications.strategies import ConfirmedBy
 from orgs.policy import MAX_MAINTENANCE
 from orgs.serializers import MemberSerializer
 from teams.serializers import TeamSummarySerializer
@@ -18,6 +21,7 @@ from . import breakdown, targets, thresholds
 from .models import (
     EXPECTABLE_CODES,
     MAX_EXPECTED_CODES,
+    Alert,
     Check,
     CheckOutcome,
     Incident,
@@ -1133,3 +1137,144 @@ class MonitorAfterPageSerializer(serializers.Serializer[Any]):
         allow_null=True, help_text="null on the last page. Follow it until then."
     )
     results = MonitorSerializer(many=True)
+
+
+# --- a monitor's alerts (docs/adr/0063) ------------------------------------------------
+
+
+class AlertDestinationSerializer(serializers.ModelSerializer[Destination]):
+    """Which destination, never where it points: every member reads alerts."""
+
+    layer = serializers.CharField(
+        source="scope",
+        read_only=True,
+        help_text="`organization`: it receives the organization's alerts.",
+    )
+
+    class Meta:
+        model = Destination
+        fields = ["name", "layer"]
+        read_only_fields: list[Any] = fields
+
+
+class AlertDeliverySerializer(serializers.ModelSerializer[Delivery]):
+    """What became of the alert at one destination. The owner and admins read the
+    whole delivery at /t/<slug>/deliveries/<id>/."""
+
+    destination = AlertDestinationSerializer(read_only=True)
+    reason = serializers.CharField(
+        read_only=True,
+        help_text="Why it was not sent, a code; blank unless `failed`, `expired` or "
+        "`skipped`. Values may be added.",
+    )
+    confirmed_by = serializers.SerializerMethodField(
+        help_text="Who accepted it, once `sent`: `receiver` (the webhook or Slack) "
+        "or `relay` (the mail relay; whether the mailbox got it is never known). "
+        "null otherwise."
+    )
+    next_attempt_at = serializers.SerializerMethodField(
+        help_text="While `pending`: when it is tried next. null otherwise."
+    )
+
+    class Meta:
+        model = Delivery
+        fields = [
+            "id",
+            "destination",
+            "status",
+            "reason",
+            "attempts",
+            "last_status_code",
+            "last_error",
+            "sent_at",
+            "confirmed_by",
+            "next_attempt_at",
+        ]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            "status": {
+                "help_text": "`pending`, `sending`, `sent`, `failed`, `expired` (not "
+                "sent in time) or `skipped` (cancelled)."
+            },
+            "last_error": {
+                "help_text": "The last attempt's error: a code or a status, never an "
+                "address."
+            },
+        }
+
+    @extend_schema_field(
+        serializers.ChoiceField(
+            choices=[by.value for by in ConfirmedBy], allow_null=True
+        )
+    )
+    def get_confirmed_by(self, delivery: Delivery) -> str | None:
+        return delivery_log.confirmed_by(delivery)
+
+    def get_next_attempt_at(self, delivery: Delivery) -> datetime | None:
+        return delivery_log.next_attempt_at(delivery)
+
+
+class AlertSerializer(serializers.ModelSerializer[Alert]):
+    """One incident event, and what became of it at each destination."""
+
+    incident_id = serializers.IntegerField(
+        read_only=True, help_text="The incident it is an event of."
+    )
+    routed = serializers.SerializerMethodField(
+        help_text="Whether it was sent anywhere: true when it has deliveries; false "
+        "when no destination was told (not a failure); null for an alert from "
+        "before deliveries, sent to the server's webhook."
+    )
+    fallback_used = serializers.SerializerMethodField(
+        help_text="Whether a fallback destination was used. Always false: fallback "
+        "routes are not built yet."
+    )
+    deliveries = serializers.SerializerMethodField(
+        help_text="One per destination told, oldest first."
+    )
+
+    class Meta:
+        model = Alert
+        fields = [
+            "id",
+            "incident_id",
+            "kind",
+            "created_at",
+            "routed",
+            "fallback_used",
+            "deliveries",
+        ]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            "kind": {
+                "help_text": "`opened`, `resolved`, or `closed` (its monitor was "
+                "deleted while the incident was open)."
+            },
+        }
+
+    def get_routed(self, alert: Alert) -> bool | None:
+        if alert.notification is None:
+            return None
+        return bool(alert.notification.deliveries.all())
+
+    def get_fallback_used(self, alert: Alert) -> bool:
+        return False
+
+    @extend_schema_field(AlertDeliverySerializer(many=True))
+    def get_deliveries(self, alert: Alert) -> list[dict[str, Any]]:
+        if alert.notification is None:
+            return []
+        return cast(
+            list[dict[str, Any]],
+            AlertDeliverySerializer(
+                alert.notification.deliveries.all(), many=True
+            ).data,
+        )
+
+
+# core.pagination.BeforeIdPagination.
+class AlertPageSerializer(serializers.Serializer[Any]):
+    next = serializers.URLField(
+        allow_null=True, help_text="null on the last page. Follow it until then."
+    )
+    results = AlertSerializer(many=True)

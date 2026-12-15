@@ -45,3 +45,9 @@ class OpenIncidents(ConflictError):
             count=count,
         )
         self.count = count
+
+
+class DeliveryNotFound(NotFoundError):
+    def __init__(self, pk: int) -> None:
+        super().__init__(f"Delivery {pk} not found.")
+        self.pk = pk

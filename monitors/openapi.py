@@ -23,6 +23,7 @@ from .serializers import (
     PER_DAY,
     TEAM_FILTER,
     UPTIME_WINDOWS_DAYS,
+    AlertPageSerializer,
     BreakdownSerializer,
     CheckResultSerializer,
     DeletedMonitorPageSerializer,
@@ -1360,6 +1361,94 @@ reliability_report = extend_schema(
                         },
                         "target": None,
                     },
+                ],
+            },
+        )
+    ],
+)
+
+
+monitors_alerts = extend_schema(
+    operation_id="monitors_alerts_list",
+    summary="A monitor's alerts",
+    description=(
+        "Each incident event of the monitor, newest first: whether it was routed, "
+        "and what became of it at each destination told (sent, by whom, why not, "
+        "when it is tried next). Destinations are named, never where they point; "
+        "the owner and admins read a whole delivery at "
+        "`/t/<slug>/deliveries/<id>/`. Every member and key that reads the monitor "
+        "reads its alerts. A deleted monitor's are not listed until it is restored. "
+        "Pages: `?before=<last id>&limit=`; follow `next` until it is null."
+    ),
+    tags=["monitors"],
+    parameters=[
+        *MONITOR_PARAMETERS,
+        OpenApiParameter(
+            "before",
+            {"type": "integer", "minimum": 1},
+            description="The page after this alert id, from `next`; none for the "
+            "newest.",
+        ),
+        openapi.limit_parameter("Alerts"),
+    ],
+    responses={
+        200: AlertPageSerializer,
+        400: openapi.field_errors(
+            "`before` is not an id.",
+            bad_before={
+                "before": ["Must be the id of the last row seen, from `next`."]
+            },
+        ),
+        **MONITOR_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "Sent to one, waiting at the other",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "next": None,
+                "results": [
+                    {
+                        "id": 31,
+                        "incident_id": 17,
+                        "kind": "opened",
+                        "created_at": "2026-12-14T03:12:00Z",
+                        "routed": True,
+                        "fallback_used": False,
+                        "deliveries": [
+                            {
+                                "id": 41,
+                                "destination": {
+                                    "name": "On-call",
+                                    "layer": "organization",
+                                },
+                                "status": "sent",
+                                "reason": "",
+                                "attempts": 1,
+                                "last_status_code": 200,
+                                "last_error": "",
+                                "sent_at": "2026-12-14T03:12:01Z",
+                                "confirmed_by": "receiver",
+                                "next_attempt_at": None,
+                            },
+                            {
+                                "id": 42,
+                                "destination": {
+                                    "name": "Ops mailbox",
+                                    "layer": "organization",
+                                },
+                                "status": "pending",
+                                "reason": "",
+                                "attempts": 1,
+                                "last_status_code": 421,
+                                "last_error": "421",
+                                "sent_at": None,
+                                "confirmed_by": None,
+                                "next_attempt_at": "2026-12-14T03:12:31Z",
+                            },
+                        ],
+                    }
                 ],
             },
         )

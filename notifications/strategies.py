@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
+from enum import StrEnum
 from typing import Protocol
 
 import httpx
@@ -44,6 +45,14 @@ SLACK_REFUSALS = frozenset({400, 403, 404, 410})
 # Slack names its refusal in a short body, read up to this many bytes.
 SLACK_WORD = re.compile(r"[a-z_]{1,64}")
 SLACK_WORD_BYTES = 64
+
+
+class ConfirmedBy(StrEnum):
+    """Who said yes to a sent attempt: the receiver itself, or only a mail relay that
+    took the message on (a mailbox's own answer is never known)."""
+
+    RECEIVER = "receiver"
+    RELAY = "relay"
 
 
 @dataclass(frozen=True)
@@ -80,6 +89,7 @@ class Checked:
 
 class Strategy(Protocol):
     fields: frozenset[str]
+    confirmed_by: ConfirmedBy
     # Whether a change keeps part of the old credentials (a webhook's secret), so
     # they must be opened first.
     keeps_previous: bool
@@ -114,6 +124,7 @@ def fingerprint(url: str) -> str:
 
 class Webhook:
     fields = frozenset({"url"})
+    confirmed_by = ConfirmedBy.RECEIVER
     keeps_previous = True
 
     def validate(
@@ -250,6 +261,7 @@ def retry_after(value: str | None, now: datetime | None = None) -> timedelta | N
 
 class Slack:
     fields = frozenset({"url"})
+    confirmed_by = ConfirmedBy.RECEIVER
     keeps_previous = False
 
     def validate(
@@ -331,6 +343,7 @@ def slack_word(response: httpx.Response) -> str:
 
 class Email:
     fields = frozenset({"to"})
+    confirmed_by = ConfirmedBy.RELAY
     keeps_previous = False
 
     def validate(

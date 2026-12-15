@@ -19,13 +19,14 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.pagination import AfterIdPagination, DefaultPagination
+from core.pagination import AfterIdPagination, BeforeIdPagination, DefaultPagination
 from core.views import PublicAPIView, get_only
 from orgs.permissions import current_actor
 
 from . import openapi, services, status_page
 from .serializers import (
     PER_DAY,
+    AlertSerializer,
     BreakdownQuerySerializer,
     DeletedMonitorSerializer,
     IncidentSerializer,
@@ -243,6 +244,18 @@ class MonitorIncidentListView(APIView):
         return Response(
             IncidentSerializer(incident).data, status=status.HTTP_201_CREATED
         )
+
+
+class MonitorAlertListView(APIView):
+    """/monitors/<pk>/alerts/ : its alerts, newest first, and what became of each."""
+
+    @openapi.monitors_alerts
+    def get(self, request: Request, pk: int) -> Response:
+        paginator = BeforeIdPagination()
+        page = paginator.paginate_queryset(
+            services.alerts_of(pk, current_actor(request)), request, view=self
+        )
+        return paginator.get_paginated_response(AlertSerializer(page, many=True).data)
 
 
 class StatusPageView(PublicAPIView):

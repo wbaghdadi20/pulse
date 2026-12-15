@@ -1,5 +1,5 @@
-"""Destinations are the owner's and the admins': the role's 403 comes before any lookup or body, and every answer is
-no-store."""
+"""Destinations and their deliveries are the owner's and the admins': the role's 403 comes before any lookup or
+body, and every answer is no-store."""
 
 from typing import Any
 
@@ -10,15 +10,18 @@ from rest_framework.response import Response
 from accounts import services as accounts
 from accounts.authentication import current_access
 from accounts.permissions import RecentPassword
-from core.pagination import AfterIdPagination
+from core.pagination import AfterIdPagination, BeforeIdPagination
 from orgs.permissions import current_actor
 from orgs.policy import Action
 from orgs.views import ActionsByMethod
 
-from . import openapi, services
+from . import log, openapi, services
 from .serializers import (
     ConfirmSerializer,
     DeletedDestinationSerializer,
+    DeliveryDetailSerializer,
+    DeliveryFilterSerializer,
+    DeliverySerializer,
     DestinationChangeSerializer,
     DestinationCreateSerializer,
     DestinationSerializer,
@@ -153,3 +156,36 @@ class DestinationRestoreView(ActionsByMethod):
     def post(self, request: Request, pk: int) -> Response:
         restored = services.restore_destination(current_actor(request), pk)
         return Response(DestinationSerializer(restored).data, headers=NO_STORE)
+
+
+class DeliveryListView(ActionsByMethod):
+    """/t/<slug>/deliveries/ : every delivery, newest first; the role's 403 comes
+    before the query string is read."""
+
+    actions = {"GET": MANAGE, "HEAD": MANAGE}
+
+    @openapi.deliveries_list
+    def get(self, request: Request) -> Response:
+        # From a QueryDict, DRF reads an empty value as none.
+        query = DeliveryFilterSerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        paginator = BeforeIdPagination()
+        page = paginator.paginate_queryset(
+            log.list_deliveries(query.validated_data), request, view=self
+        )
+        response = paginator.get_paginated_response(
+            DeliverySerializer(page, many=True).data
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class DeliveryDetailView(ActionsByMethod):
+    """/t/<slug>/deliveries/<pk>/ : one delivery, its attempts and its cycles."""
+
+    actions = {"GET": MANAGE, "HEAD": MANAGE}
+
+    @openapi.deliveries_retrieve
+    def get(self, request: Request, pk: int) -> Response:
+        delivery = log.delivery_by_id(pk)
+        return Response(DeliveryDetailSerializer(delivery).data, headers=NO_STORE)
