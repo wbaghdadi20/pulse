@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 from monitors import latency, retention, status_page, tasks, uptime
 from monitors.models import Check, CheckHour, Monitor
 from monitors.serializers import UPTIME_WINDOWS_DAYS
-from tests.conftest import create_monitor
+from tests.conftest import create_monitor, mark_deleted
 
 pytestmark = pytest.mark.django_db
 
@@ -691,6 +691,23 @@ def test_the_task_sums_up_then_deletes(acme):
     with acme:
         assert CheckHour.objects.count() == 2  # the hour from 100 days ago is gone
         assert Check.objects.count() == 1
+
+
+@pytest.mark.starts_in_public
+def test_the_task_leaves_a_deleted_organization_as_it_is(acme, globex):
+    """Restored, it is summed up from where it stopped (docs/adr/0061)."""
+    long_ago = timezone.now() - timedelta(days=100)
+    for org in (acme, globex):
+        with org:
+            add_check(create_monitor(None), long_ago)
+    mark_deleted(acme)
+
+    tasks.roll_up_checks()
+
+    with acme:
+        assert Check.objects.count() == 1
+    with globex:
+        assert not Check.objects.exists()
 
 
 def test_uptime_over_30_days_outlives_the_raw_checks(api, monitor):
