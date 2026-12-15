@@ -83,7 +83,11 @@ class OrganizationTask(TenantTask):  # type: ignore[misc]
     # Celery's Django task class queues these with Django's on_commit, which would
     # queue from wherever the connection is at commit.
     def delay_on_commit(self, *args: Any, **kwargs: Any) -> None:
-        tenancy.on_commit(lambda: self.delay(*args, **kwargs))
+        tenancy.on_commit(
+            lambda: self.delay(*args, **kwargs), name=f"{self.name}.delay"
+        )
 
     def apply_async_on_commit(self, *args: Any, **kwargs: Any) -> None:
-        tenancy.on_commit(lambda: self.apply_async(*args, **kwargs))
+        tenancy.on_commit(
+            lambda: self.apply_async(*args, **kwargs), name=f"{self.name}.apply_async"
+        )
