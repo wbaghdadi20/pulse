@@ -1391,6 +1391,53 @@ row each finds, so at most 3 passwords are checked. Issuing, ending and spending
 take the person's row first and the proof's after: one lock order, no deadlock
 ([ADR 0016](docs/adr/0016-rate-limiting.md), amended 2026-12-10).
 
+### Login with a second factor
+
+For an account with a confirmed factor ([ADR 0056](docs/adr/0056-mfa.md)) the right
+password gives no tokens, but a challenge for the second step:
+
+```mermaid
+sequenceDiagram
+    actor Person
+    participant S as accounts.services
+    participant Ch as accounts.challenge
+    participant M as accounts.mfa
+    participant Ca as Redis db 0, cache
+    participant C as Redis db 1, counters
+    participant DB as Postgres
+
+    Person->>S: POST /login, email and password (the ordinary checks and counts)
+    S->>DB: a confirmed factor for the account?
+    S->>Ch: issue(user, the claimed recovery proof, if any)
+    Ch->>Ca: SET mfa-challenge:sha256(challenge) = user, HMAC of the password hash, proof, 300 s
+    S-->>Person: 401 mfa_code_required with the challenge, Cache-Control no-store
+    Person->>S: POST /login/mfa, challenge and code (MfaCodeThrottle per address first)
+    S->>Ch: pending(challenge)
+    alt unknown or expired
+        S-->>Person: 401 mfa_challenge_expired, uncounted
+    else live
+        S->>M: count_attempt(user): INCR mfa-code:user for the hour, fail-closed
+        S->>DB: one transaction: lock the user's row; same password hash and still a factor?
+        alt no
+            S-->>Person: 401 mfa_challenge_expired, the count given back
+        else yes
+            S->>M: spend(code): UPDATE last_step WHERE last_step < step, or a recovery code's used_at WHERE NULL
+            alt not accepted
+                S->>DB: after the rollback, INSERT mfa_code_failed
+                S-->>Person: 401 invalid_mfa_code; the challenge still works until it expires
+            else accepted
+                S->>Ch: DEL the challenge: only one request gets 1
+                S->>DB: the session with mfa_at = now(), its refresh token, login (and recovery_login, mfa_recovery_code_used)
+                S-->>Person: 200, tokens with mfa_time, Cache-Control no-store
+            end
+        end
+    end
+```
+
+Two right codes sent with one challenge at once wait on the person's row lock; the
+second finds the challenge gone and rolls back, its code unspent. A password
+changed between the steps, or the factor reset, makes the challenge dead.
+
 ### Refresh: `POST /token/refresh`
 
 ```mermaid
