@@ -6,7 +6,7 @@ deploy account, in the checkout's directory, unless a step says otherwise.
 
 ## What Pulse ships and tests
 
-Pulse ships two images per release, `pulse` (api, worker, deliveries and beat) and
+Pulse ships two images per release, `pulse` (api, worker, deliveries, scheduler and beat) and
 `pulse-backup` (the backup service), and the Compose files that run them. What it
 tests is Docker Compose on one Linux host with those images: CI's `compose` job
 starts that stack on every pull request, with the shipped TLS proxy, the memory
@@ -21,6 +21,7 @@ What runs on the host, from `compose.yaml` and `compose.release.yaml`:
 | `api` | `pulse` | `PULSE_API_MEMORY`, 512m | `pulse_default`, `pulse_edge`; `127.0.0.1:8100` on the host |
 | `worker` | `pulse` | `PULSE_WORKER_MEMORY`, 960m; `PULSE_WORKER_CONCURRENCY`, 4 | `pulse_default` |
 | `deliveries` | `pulse` | `PULSE_DELIVERIES_MEMORY`, 768m; 4 processes | `pulse_default` |
+| `scheduler` | `pulse` | `PULSE_SCHEDULER_MEMORY`, 256m; 1 process | `pulse_default` |
 | `beat` | `pulse` | `PULSE_BEAT_MEMORY`, 192m | `pulse_default` |
 | `backup` | `pulse-backup` | `PULSE_BACKUP_MEMORY`, 128m | `pulse_default` |
 | `redis` | `redis`, by digest | `PULSE_REDIS_MEMORY`, 128m | `pulse_default` |
@@ -151,7 +152,7 @@ copies out of the container (then `--cacert caddy-root.crt`).
 
 A release migrates first and changes the code after: the version that runs keeps
 serving and checking while the new version's `migrate_all` moves every schema, and
-only then are `api`, `worker`, `beat` and `backup` replaced. Every release's migrations work
+only then are `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup` replaced. Every release's migrations work
 with the version before it ([ADR 0041](adr/0041-releases-that-stay-compatible.md));
 CI's `compat` job runs the previous release on the new schema to prove it. A
 release whose migration cannot work that way says so in its preflight, and runs as
@@ -169,7 +170,7 @@ again, not by going on to v0.4.0.
 A release withdrawn after a rollback (_Rolling back_) is not one to install: the
 release after it is proven against the one that runs.
 
-`compose.release.yaml` replaces the `build:` of `api`, `worker`, `beat` and `backup`
+`compose.release.yaml` replaces the `build:` of `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`
 with the published images, `ghcr.io/wbaghdadi20/pulse:<tag>` and
 `ghcr.io/wbaghdadi20/pulse-backup:<tag>`: nothing of Pulse's is built on the host,
 and `--build` builds nothing. `PULSE_REGISTRY` in `.env` names another registry
@@ -216,9 +217,9 @@ development build under `runserver`.
    there: _A planned stop_). Nothing to undo.
 5. `make up`: `migrate_all` in a one-off container of the new image migrates
    `public`, the template and every organization while the running version serves
-   them, then `up -d --build --wait` replaces `api`, `worker`, `beat` and `backup`
+   them, then `up -d --build --wait` replaces `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`
    with the new images, one by one, and waits for each to be healthy. Undo: _Rolling back_.
-6. `make deployed`: for `api`, `worker`, `beat` and `backup`, the image each runs
+6. `make deployed`: for `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`, the image each runs
    and its digest in the registry
    (`api: ghcr.io/wbaghdadi20/pulse:v0.3.0 ghcr.io/wbaghdadi20/pulse@sha256:…`).
    Each digest must be the one the release notes list under _Images_ for that
@@ -268,10 +269,10 @@ or when it is more than one release ahead, signups answer 503 and the api logs
 `organization not created` with the reason, until `migrate_all` finishes it
 ([ADR 0041](adr/0041-releases-that-stay-compatible.md)).
 
-If `make up` fails after migrating because `api`, `worker` or `beat` exited, a
+If `make up` fails after migrating because `api`, `worker`, `deliveries`, `scheduler` or `beat` exited, a
 setting in `.env` is probably out of its bounds: read the message with
-`docker compose -f compose.yaml -f compose.release.yaml logs {api|worker|beat}`
-(one of the three), fix `.env`, and run `make up` again (README, _Troubleshooting_); or
+`docker compose -f compose.yaml -f compose.release.yaml logs {api|worker|deliveries|scheduler|beat}`
+(one of the five), fix `.env`, and run `make up` again (README, _Troubleshooting_); or
 roll back.
 
 A database's first version with organizations, a new one included, takes other
@@ -324,8 +325,11 @@ The version before runs on the newer schema, so going back is running it again.
    `echo 'PULSE_BACKUP_VERSION=<the newer release>' >> .env`: the backup image to
    run is the one of the release that migrated the database, and the newer
    release's migrations stay. Undo: `sed -i '/^PULSE_BACKUP_VERSION=/d' .env`.
-2. `make up`: replaces `api`, `worker`, `beat` and `backup` with the previous
-   images. Data
+2. `make up`: replaces `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup` with the previous
+   images. Back to v0.2.0, from before the `scheduler` container, the
+   checkout's `compose.yaml` still starts it with the previous image:
+   that release's beat queues the tick on the default queue, so `worker` runs it and
+   `scheduler` waits, idle. Data
    the newer version wrote stays, and the previous version reads what it knows of
    it. Signups keep working: a template a newer release migrated is cloned with
    its records ([ADR 0026](adr/0026-schema-per-tenant.md), amended
@@ -370,7 +374,7 @@ _Running one_:
 
 ```bash
 export PULSE_VERSION=v0.2.0
-docker compose -f compose.yaml -f compose.release.yaml pull api worker beat backup
+docker compose -f compose.yaml -f compose.release.yaml pull api worker deliveries scheduler beat backup
 docker compose -f compose.yaml -f compose.release.yaml down
 docker compose -f compose.yaml -f compose.release.yaml run --rm api python manage.py migrate_all
 docker compose -f compose.yaml -f compose.release.yaml up -d --build --wait

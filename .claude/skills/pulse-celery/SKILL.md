@@ -2,7 +2,7 @@
 name: pulse-celery
 description: How Pulse writes background work - a task that runs in the schema it was queued from, ids not objects, queueing after commit, at-least-once effects made idempotent, retries with backoff, hard time limits and the grace period they need, beat entries run per organization, and Redis keys, locks and caches that carry the schema. Use when adding or changing a Celery task, a beat entry, a retry, a cache entry, a Redis lock or key ("add a task", "periodic job", "queue after commit", "retry", "Redis lock", "cache key"). Not for row locks, select_for_update or deadlocks (pulse-data), the schema model itself (pulse-tenancy) or test fixtures (pulse-testing).
 metadata:
-  sources: [config/celery.py, orgs/worker.py, monitors/tasks.py, monitors/locks.py, monitors/alerting.py, monitors/clients.py, compose.yaml, tests/test_project_files.py, tests/orgs/test_task_schemas.py, docs/adr/0005-scheduling.md, docs/adr/0006-alert-delivery.md, docs/adr/0008-one-check-per-interval.md, docs/adr/0021-early-ack-and-grace-period.md, apikeys/tasks.py, core/tasks.py, core/mail.py]
+  sources: [config/celery.py, orgs/worker.py, monitors/tasks.py, monitors/locks.py, monitors/alerting.py, monitors/clients.py, compose.yaml, tests/test_project_files.py, tests/orgs/test_task_schemas.py, docs/adr/0005-scheduling.md, docs/adr/0058-readiness-and-pipeline-health.md, docs/adr/0006-alert-delivery.md, docs/adr/0008-one-check-per-interval.md, docs/adr/0021-early-ack-and-grace-period.md, apikeys/tasks.py, core/tasks.py, core/mail.py]
   verified-at: f5cd26535af94633da1f29b2d7b8abb033a26f76
 ---
 
@@ -55,6 +55,13 @@ that schema. Called directly (in a test or a service), a task runs in place. No 
 3. The entry in `CELERY_BEAT_SCHEDULE` (`config/settings.py`, UTC), with a comment saying why that time.
 4. Tests marked `starts_in_public`, with two organizations: one failing does not stop the other.
 5. README "Scheduled checks and alerts" or "Data retention" says what it does and how to run it by hand.
+
+Queues (`CELERY_TASK_ROUTES`): the tick, `monitors.tasks.enqueue_due_checks`, goes to `scheduler`, taken only by the
+`scheduler` container (one process; ADR 0058); `notifications.tasks.*` to `deliveries` (ADR 0054); every other task
+to the default queue, which `worker` takes. A
+message's queue follows its own task's route, never the queue of the task that sent it. A task on a new queue needs
+the container that consumes it, in every list that names Pulse's services (`tests/test_project_files.py`, the
+Makefile, docs/DEPLOY.md, CI's `compose` job), or its messages wait in Redis with nothing taking them.
 
 The daily ones, in UTC: `accounts.tasks.delete_ended_sessions` (03:00), `delete_old_account_events` (03:05) and
 `delete_old_recovery_proofs` (03:10) in public, then `apikeys.tasks.delete_ended_keys` (03:15) in each organization,

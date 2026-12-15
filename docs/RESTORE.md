@@ -98,7 +98,7 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
   command line. A5 needs Pulse stopped and keeps the old database; neither it nor
   A6 asks. A6 empties Redis's task queue, cache and locks: right after A5 they
   belong to after the dump; at any other time it throws away tasks waiting to run,
-  and leaves `api`, `worker` and `beat` stopped.
+  and leaves `api`, `worker`, `deliveries`, `scheduler` and `beat` stopped.
 - **Names.** The databases are named after `POSTGRES_DB` (`pulse` here):
   `pulse_before_restore`, `pulse_restoring`, `pulse_restore_check`.
 - **Waiting.** A make target that starts while a dump is being written prints
@@ -148,7 +148,7 @@ new machine with Docker, the commands typed in the repository's folder:
 
    **On a rehearsal machine, A3 to A6 only.** A4 is the proof: the dump restores,
    every table is there, and production's key opens its secrets. Stop after A6:
-   A7's `make up` would start `worker` and `beat` with production's `.env`, and
+   A7's `make up` would start `worker`, `deliveries`, `scheduler` and `beat` with production's `.env`, and
    send every alert to production's receiver, signed with production's secret,
    mail through production's relay, and check every customer's monitor from this
    machine. To see Pulse run on the restored data too (A7 to A10, B), first take
@@ -276,7 +276,7 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    Undo: `make restore-undo` prints what it drops; `make restore-undo CONFIRM=yes`
    drops the restored database, with everything Pulse wrote to it since, and
    renames `pulse_before_restore` back.
-7. **A6. `make restore-clear-redis`.** Stops `api`, `worker` and `beat` (already
+7. **A6. `make restore-clear-redis`.** Stops `api`, `worker`, `deliveries`, `scheduler` and `beat` (already
    stopped after A1), then empties the two Redis databases `.env` names: the task
    queue (`CELERY_BROKER_URL`, database 0) and the cache (`PULSE_REDIS_URL`,
    database 1), which holds the cached status pages, the rate limit counters and
@@ -284,7 +284,7 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    queued after the dump (a check, an alert's delivery) would run against the
    restored data, and a status page cached after the dump would be served for it.
    It starts Redis (and Postgres) if they are not running, and leaves `api`,
-   `worker` and `beat` stopped. A release from before backups (in `PULSE_VERSION`
+   `worker`, `deliveries`, `scheduler` and `beat` stopped. A release from before backups (in `PULSE_VERSION`
    after A0) has no `flush_redis`: run this step alone with a release that has it,
    `make restore-clear-redis PULSE_VERSION=<that release>`. Redis keeps
    its data in the `redisdata` volume in every stack, development included

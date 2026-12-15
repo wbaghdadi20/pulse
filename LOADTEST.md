@@ -30,7 +30,7 @@ uptime endpoint went from about 185 ms to about 100 ms.
 | --- | --- |
 | Machine | AMD Ryzen 7 9700X (8 cores, 16 threads), 23 GB, Docker 29.9 in WSL2 |
 | Pulse | the `runtime` image from the `Dockerfile`, gunicorn 26.2 with 4 sync workers, `DJANGO_DEBUG=false` |
-| Services | `api`, `postgres` (16, default settings, `shared_buffers` 128 MB) and `redis`. `worker` and `beat` are stopped, so nothing writes while a test runs |
+| Services | `api`, `postgres` (16, default settings, `shared_buffers` 128 MB) and `redis`. `worker`, `deliveries`, `scheduler` and `beat` are stopped, so nothing writes while a test runs |
 | Load | Locust 2.47, on the same machine, `-u 50 -r 5 -t 2m` against `http://localhost:8100` |
 
 **The data.** A separate database, `pulse_loadtest`, filled by `loadtest/seed.py`:
@@ -86,7 +86,7 @@ the commands it runs.
 make loadtest-up
 ```
 
-It stops `worker` and `beat` and replaces `api` with the runtime image under
+It stops `worker`, `deliveries`, `scheduler` and `beat` and replaces `api` with the runtime image under
 gunicorn, on the database `pulse_loadtest`. **From now until step 6, Pulse runs
 no checks and sends no alerts.**
 
@@ -133,7 +133,7 @@ make explain DB=pulse_loadtest ORG=loadtest MONITOR=123 DAYS=30
 its id (for example `org_2`): the target reads it from `organizations` first.
 
 **6. Always last: back to development.** This undoes step 1: `api` is the
-development server again, and `worker` and `beat` start.
+development server again, and `worker`, `deliveries`, `scheduler` and `beat` start.
 
 ```bash
 make loadtest-down
@@ -168,10 +168,11 @@ How to read them:
   are running and healthy (`--wait`). `--build` builds the image first.
 
 **1. Stop what would write to the database during a test.** `worker` runs the
-checks and `beat` schedules them. Skip this if they are not running.
+checks, `scheduler` claims them and `beat` schedules them. Skip this if they are
+not running.
 
 ```bash
-docker compose stop worker beat
+docker compose stop worker deliveries scheduler beat
 ```
 
 **2. Start Pulse as it is tested.** This rebuilds `api` as the `runtime` image and
@@ -266,7 +267,7 @@ docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d pulse_loadtest'
 
 **10. Back to the development stack.** Without `-f`, `compose.override.yaml`
 applies again: `api` is rebuilt as the development image and replaced, and
-`worker` and `beat` start. The load-test database stays where it is.
+`worker`, `deliveries`, `scheduler` and `beat` start. The load-test database stays where it is.
 
 ```bash
 docker compose up -d --build --wait

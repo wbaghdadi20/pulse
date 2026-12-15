@@ -1,6 +1,6 @@
 # 5. Celery with Redis, one beat tick that queues what is due
 
-- Status: accepted, due-detection superseded in D7, amended 2026-11-20 (Tenancy, "Organizations and their schemas")
+- Status: accepted, due-detection superseded in D7, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-12-15 (the tick on its own queue, ADR 0058)
 - Date: 2026-11-10 (D6)
 
 ## Context
@@ -55,3 +55,14 @@ started within 10 s of being queued expires, since the next one is already queue
 the task's hard time limit is 60 s.
 
 When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
+
+## Amended 2026-12-15 (Readiness and pipeline health)
+
+The tick has a queue of its own, `scheduler`, consumed by a container of its own with
+one process ([ADR 0058](0058-readiness-and-pipeline-health.md)). `worker` consumes the
+default queue only: the checks, alerts, roll-ups and daily deletions. Beat is
+unchanged and still the only clock. So a stopped `scheduler` stops the ticks while
+queued checks still run, and a stopped `worker` stops the checks while the ticks still
+claim: the two can be told apart.
+
+When to revisit: as [ADR 0058](0058-readiness-and-pipeline-health.md) says; this amendment makes no choice of its own.
