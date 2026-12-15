@@ -479,3 +479,25 @@ rewritten.
 **When to revisit.** Operators ask why a failing check is `tls` when the
 service's certificate is valid (a middlebox cutting handshakes): split
 `SSLEOFError` out under `error`.
+
+## Amended 2026-12-14: the outcome `invalid`, read before it is written
+
+**What changed.** `CheckOutcome` gains `invalid`: a check that judged nothing,
+because its connection failed while Pulse's own path to that network failed too
+([ADR 0057](0057-pulse-side-network-failures.md)). `ck_check_outcome` allows it.
+This release only reads it: no code writes it until the next one (ADR 0057, "Two
+releases").
+
+- `verdict.passed` is `outcome in (up, degraded)`. It was `outcome != down`, which
+  would read `invalid` as a pass.
+- The incident rules read judged checks only: an invalid check neither counts as a
+  failure nor breaks a run of them.
+- Uptime, coverage, the hourly roll-up and the breakdown leave it out; the roll-up
+  counts it in `check_hours.invalid_checks`, every other column counting judged
+  checks only, and the breakdown shows it under `outcomes.invalid`.
+
+**What a client sees.** One more value in `outcome` and one more key in the
+breakdown's `outcomes`. `checks` in the uptime and the breakdown is the number of
+judged checks.
+
+**When to revisit.** As ADR 0057.

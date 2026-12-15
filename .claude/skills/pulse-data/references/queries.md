@@ -21,6 +21,9 @@ large tables, in every organization's schema. Everything else is small.
    it into a join that scans every check), hours from `generate_series` and a running `max() OVER` of the newest
    hour with a check; one row per monitor and day comes back. The roll-up's boundary inside it is
    `retention.newest_hour()`, the queryset `rolled_up_until()` reads too: one definition, no extra query.
+   Only judged checks count: `Window.checks` and coverage leave `invalid` ones out (`outcome <> 'invalid'`, still
+   answered from the index; an hourly row is a result only with `checks > 0`), the roll-up counts them in
+   `invalid_checks` alone, and the breakdown reads `Window.every_check` to show them apart (ADR 0057).
 6. **Idempotent upserts** use `INSERT ... ON CONFLICT (...) DO UPDATE` on a unique constraint (`retention.hourly`).
 7. **Many rows at once**: `core.db.delete_at_once(qs)` (one DELETE, database cascades, no signals), `QuerySet.update`
    with `F`/`Case` (no signals, no `save()`). Never `delete_at_once` on monitors.
