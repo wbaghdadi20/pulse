@@ -44,7 +44,9 @@ applied migration, and never add to that list to make a new migration pass.
    `policy.require` for an `Actor`): a role changed since the request's own check is caught. A new service that locks more than
    one row follows this order, or its ADR says why it cannot deadlock. Deleting a monitor locks the monitor, then
    its open incidents, then the monitor's `opened` alerts (the alert rows only, `of=("self",)`), each in id order, with no organization or team lock; deleting a
-   team locks its deleted monitors after the team row; restoring one locks only its row (ADR 0048).
+   team locks its deleted monitors after the team row; restoring one locks only its row (ADR 0048). Deliveries
+   (ADR 0054): the organization's claim lock (`pg_advisory_xact_lock(CLAIM_LOCK, id)`), then the destination row
+   (`FOR SHARE` to claim or record, `FOR NO KEY UPDATE` to change or delete it), then delivery rows, then attempt rows.
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
    blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the
    organization row). Claims use `skip_locked=True`, so workers never wait on each other.

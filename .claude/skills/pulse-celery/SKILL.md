@@ -25,17 +25,21 @@ that schema. Called directly (in a test or a service), a task runs in place. No 
    check (`send_alert` stops unless `pending`), `ON CONFLICT DO UPDATE` (the roll-up) or a Redis lock (`run_check`).
 4. **A hard `time_limit`** sized to the work. A limit above `CHECK_TIME_LIMIT_S` raises the worker's
    `stop_grace_period` in `compose.yaml` in the same PR, with `tests/test_project_files.py` comparing the two. No soft
-   limit on a task that uses `in_each_organization`: it would catch the exception.
+   limit on a task that uses `in_each_organization`: it would catch the exception. `notifications.tasks` run in the
+   `deliveries` container instead (the queue `deliveries`, `CELERY_TASK_ROUTES`): its `stop_grace_period` is compared
+   with `notifications.deliveries.TIME_LIMIT_S` at its largest.
 5. **`expires`** when a later message replaces this one (`run_check` with `expires=interval_s`, beat's tick 10 s).
 6. **Retries** only when the receiver fails; a monitored site being down is never a task failure. Copy `send_alert`:
    `bind=True` and `max_retries`; count the attempt in the row before the side effect (`F("attempts") + 1`, only
    while the row is `pending`: a deletion may have skipped it, ADR 0048), then
    `raise self.retry(exc=exc, countdown=alerting.retry_delay(n)) from exc` (exponential, with jitter). A retry keeps
-   the headers, so it stays in its organization. No retry on a domain error or a missing row.
+   the headers, so it stays in its organization. No retry on a domain error or a missing row. Deliveries to
+   destinations do not retry the task: each attempt is claimed under a lease in Postgres and a new message is
+   queued for the next one (`notifications/deliveries.py`, ADR 0054).
 7. **A setting it reads** gets a bound in `core/system_checks.py`; worker and beat refuse to start on a bad value.
 8. **Tests**, the one list of what a task needs (how to write each: `pulse-testing` recipes, "A task"): its name in
-   the list in `tests/orgs/test_task_schemas.py::test_every_task_is_checked` (every `monitors.` and `apikeys.` task; a
-   new app's tasks add its prefix there and import its `tasks` module, as `apikeys.tasks` is); where and from which
+   the list in `tests/orgs/test_task_schemas.py::test_every_task_is_checked` (every `monitors.`, `apikeys.` and `notifications.`
+   task; a new app's tasks add its prefix there and import its `tasks` module, as `apikeys.tasks` is); where and from which
    schema it is queued; a run as the worker in globex that changes only globex.
 9. **Messages cross releases** (ADR 0041): during a release the new worker runs what the old beat queued, and after a
    rollback the old worker runs the new ones. A task's name and arguments stay accepted for one release: a new

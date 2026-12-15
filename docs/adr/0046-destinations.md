@@ -239,12 +239,11 @@ rows are listed or found.
 
 ## Not done here
 
-- **Sending** (the next ticket, delivery per destination). Its rule, set now: a
+- **Sending**: built by ADR 0054 (amended below). Its rule, set here: a
   destination's request goes only through `core.outbound` (`outbound.client()`
   and `judged_request`), never through a client of its own, so every alert is
   judged at send time against the destination allow list, follows no redirect and
-  ignores proxy settings, as checks do. Until then alerts still go to
-  `PULSE_WEBHOOK_URL`, and nothing reads `destinations`.
+  ignores proxy settings, as checks do.
 - Purging rows past `purge_after`; rotating a webhook's secret; the personal and
   monitor layers; caps per organization. Each has its ticket.
 
@@ -293,3 +292,14 @@ rows are listed or found.
   action than managing every destination, once routes limit what one receives.
 - Re-encryption takes longer than a maintenance window (a batch count or a run
   time in its output): run it per organization, or in the background.
+
+## Amended 2026-12-14: sending ([ADR 0054](0054-delivery-per-destination.md))
+
+- Each strategy also sends: `send(destination, credentials, message, delivery, *,
+  timeout)` returns an `Outcome` (sent, final or temporary, with a reason code).
+  Webhooks send through `core.outbound` as set above; Slack and email follow.
+- A new URL or address, or a delete, answers 409 `open_incidents` with `count`
+  while the destination has open incidents, unless the request carries
+  `?confirm=true`: their endings would go to the new address, or nowhere.
+- Deleting a destination, or setting it `inactive`, skips its pending deliveries
+  in the same transaction; restoring or reactivating it brings none back.

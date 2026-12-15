@@ -204,6 +204,7 @@ Designs decided and not built yet, each with its ADRs: [docs/design/](docs/desig
 | `flaky`    | test target (FastAPI); profile `demo`, development only | http://localhost:8200 |
 | `redis`    | Celery's queue (db 0), status page cache, check locks and rate limit counters (db 1); kept in the `redisdata` volume | not published |
 | `worker`   | Celery worker: runs the scheduled checks and sends alerts | no port |
+| `deliveries` | Celery worker on the queue `deliveries`: sends each delivery to its destination (_Alert destinations_) | no port |
 | `beat`     | Celery beat: the clock that queues due checks every 10 s  | no port |
 | `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
 | `mailpit`  | catches every mail Pulse sends (_Sending mail_); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
@@ -218,7 +219,7 @@ when it is asked for. `.env.example` asks for it (`COMPOSE_PROFILES=demo`), and 
 `make` target of the development stack, whatever `.env` says. A production `.env`
 never has it, so a production host neither builds nor starts them.
 
-Every Pulse service (`api`, `worker`, `beat`, `redis`, `postgres`, `backup`) has
+Every Pulse service (`api`, `worker`, `deliveries`, `beat`, `redis`, `postgres`, `backup`) has
 `restart: unless-stopped`: Docker starts it again after a crash or a reboot, and
 leaves it stopped after `docker compose stop` or `make down` (_Health and readiness_).
 
@@ -231,9 +232,9 @@ name, without the braces. `<...>` is something you fill in.
 | ---------------------------------------------------- | ------------------------------------------------ |
 | `docker compose up --build -d --wait --wait-timeout 180` | Build and start everything in the background, and return once every service is healthy; fail if one is not within 180 s |
 | `docker compose ps`                                  | Show running services and their health           |
-| `docker compose logs -f {api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run |
-| `docker compose exec {api\|worker\|beat} python manage.py <command>` | Run a Django management command inside a running container. The three run the same code, so any of them works |
-| `docker compose restart {api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Stop and start one service              |
+| `docker compose logs -f {api\|worker\|deliveries\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run. `deliveries`: each attempt to a destination |
+| `docker compose exec {api\|worker\|deliveries\|beat} python manage.py <command>` | Run a Django management command inside a running container. The four run the same code, so any of them works |
+| `docker compose restart {api\|worker\|deliveries\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Stop and start one service              |
 | `docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'` | Open `psql` on Pulse's database (`\q` leaves) |
 | `docker compose -f shop/compose.yaml {stop\|start} {shop\|shop-db\|shop-redis}` | Stop or start one part of the `shop` target, a separate Compose project |
 | `docker compose down`                                | Stop everything (database data is kept)          |
@@ -1119,8 +1120,9 @@ The same monitor list with `$KEY` now answers 401.
 Where an organization's alerts will go: its webhooks, Slack channels and
 mailboxes ([ADR 0046](docs/adr/0046-destinations.md)). The owner and admins list,
 make, change, delete and restore them; a member gets `403` on every route, the
-lists too, and so does every API key (`key_not_allowed`). Alerts are not sent to
-them yet: until delivery per destination is built, they still go to
+lists too, and so does every API key (`key_not_allowed`). Pulse can send to a
+webhook destination (_Sending to a destination_, below), but nothing makes a
+notification yet: until alerts go through destinations, they still go to
 `PULSE_WEBHOOK_URL` (_Alerts_).
 
 - **A recent password** is needed to make, restore or delete one, to give one a
@@ -1148,13 +1150,49 @@ them yet: until delivery per destination is built, they still go to
 - **Changing one.** `PATCH /t/<slug>/destinations/<id>/` with any of `name`,
   `status` (`active` or `inactive`) and the type's `url` or `to`. A new `url` or
   `to` needs a recent password; a webhook keeps its secret. `type` never
-  changes: delete it and make another.
-- **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
+  changes: delete it and make another. While the destination has open incidents
+  (it was told one opened and not yet that it ended), a new `url` or `to` also
+  needs `?confirm=true`: without it the answer is `409`
+  `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2}`,
+  since their endings would go to the new address. Setting `status` to
+  `inactive` skips what it was still to be sent; `active` again sends none of it.
+- **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
+  `?confirm=true` while it has open incidents (the same `409`); what it was still
+  to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
   with its `purge_after`, 7 days later (`PULSE_GRACE_DAYS`), and
   `POST /t/<slug>/destinations/<id>/restore/` brings it back as it was until then;
   `409` when a live one took its name meanwhile.
 - Names are unique among an organization's live destinations (`409`). Every
   change is in the audit log, without the URL or the secret.
+
+#### Sending to a destination
+
+Each notification (an incident opened, say) becomes one delivery per destination,
+sent and retried on its own by the `deliveries` container
+([ADR 0054](docs/adr/0054-delivery-per-destination.md)); one slow receiver never
+holds back another.
+
+- **What a webhook receives.** A `POST` of the JSON body, with `Content-Type:
+  application/json`, `webhook-id: <the delivery's id>` and `X-Pulse-Signature:
+  <hex HMAC-SHA256 of the raw body with the destination's secret>`. Check the
+  signature over the bytes received, before parsing them.
+- **At least once.** A receiver may get the same delivery twice (a worker
+  stopped after sending, before recording); every repeat has the same
+  `webhook-id`. Keep the ids you have handled and drop repeats.
+- **Answers.** 2xx is sent. A redirect, 400, 405, 410, 413, 415 and 422 fail it at
+  once: retrying would not change them. Anything else (401, 403, 404, 429, 5xx, no
+  answer within `PULSE_DELIVERY_TIMEOUT_S`) is retried for
+  `PULSE_DELIVERY_RETRY_MINUTES` from the first attempt, waiting 15 s, then
+  doubling up to 5 minutes, with jitter; a `Retry-After` longer than that is
+  waited for, up to 60 minutes. The body of an answer is never read.
+- **Order and pace.** One incident's notifications reach a destination in order:
+  its ending waits for its opening. One delivery at a time per destination, two at
+  a time per organization, 600 attempts an hour per organization.
+- **Not sent.** A delivery older than `PULSE_DELIVERY_MAX_AGE_HOURS` is `expired`; one
+  whose destination was deleted or switched off is `skipped`; one whose URL now
+  resolves to a private address, or whose secrets no configured key opens, fails
+  with nothing sent. DEBUGGING.md, _An alert did not reach a destination_, reads
+  why.
 
 ### The expected status
 
@@ -1535,6 +1573,7 @@ Monitor, team, invite, member and API key paths are under `/t/<slug>/`.
 | `PUT /monitors/<id>/team/`                    | yes            | it sets the monitor's team; the same team again writes nothing                                                                                                             |
 | `POST /teams/<id>/members/`                   | yes, in effect | the person is in the team after the first call; a second answers 409 and changes nothing, even with another role (`PATCH` changes a role)                                  |
 | `PATCH /teams/<id>/members/<membership id>/`  | yes            | it sets the role; the same role again changes nothing                                                                                                                      |
+| `PATCH /destinations/<id>/`, `?confirm=true` too | yes          | it sets fields; the same values again write nothing, and `?confirm=true` only lets a new address through while incidents are open |
 | `DELETE /teams/<id>/members/<membership id>/` | yes            | after the first call they are out of the team; a second answers 404 and changes nothing                                                                                    |
 | `POST /api-keys/`                             | no             | each call makes a new key, and each works until revoked or expired: after a lost answer, revoke the extra one, found by its name in the list                               |
 | `DELETE /api-keys/<id>/`                      | yes            | after the first call the key is revoked; a second answers 204 and changes nothing: `revoked_at` keeps the first time                                                       |
@@ -2069,14 +2108,23 @@ page shows `maintenance` while it lasts
 
 ### catcher: the alert inbox
 
-`catcher/` is a tiny FastAPI app standing in for Slack or PagerDuty. `POST /webhook`
-verifies the signature and stores the alert; `GET /` (http://localhost:8400/) lists
-everything received, newest first. An `organization_id` and `alert_id` pair it has
+`catcher/` is a tiny FastAPI app standing in for a customer's receiver. It keeps
+one inbox per webhook destination: `PUT /inboxes/<name>` with
+`{"secrets": ["<the destination's whsec_ secret>"]}` registers one, and the
+destination's URL is `http://catcher:8000/hooks/<name>`. A delivery signed with
+another secret is answered 401, one to an unknown inbox 404, and a `webhook-id`
+already stored 200 `{"stored": false, "duplicate": true}`.
+`POST /inboxes/<name>/answer` with `{"status": 503}` makes the inbox answer that
+after verifying, to watch retries; `{"status": 200}` puts it back. Inboxes and
+the ids they have seen are kept in the `catcher-data` volume.
+
+Until alerts go through destinations, `POST /webhook` verifies the signature with
+`PULSE_WEBHOOK_SECRET` and stores the alert; `GET /` (http://localhost:8400/)
+lists everything received, newest first, and `GET /?inbox=<name>` one inbox's. An `organization_id` and `alert_id` pair it has
 already stored is answered 200 and not stored again: the temporary rule above. A
 payload whose `organization_id` is not a string that reads as a UUID (not `17`,
 `"acme"` or `true`), or whose `alert_id` is not an integer (`1`; not `1.0`, `"1"` or
-`true`), is stored every time. Memory only: restarting it empties the inbox and
-forgets the pairs.
+`true`), is stored every time.
 
 ### Watch it work
 
@@ -3029,6 +3077,9 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_WEBHOOK_SECRET` | Shared with the catcher; alerts are HMAC-signed with it. Required.    |
 | `PULSE_ALERT_MAX_ATTEMPTS` | Delivery attempts per alert before it is marked failed. 1–10, default `5`. |
 | `PULSE_WEBHOOK_TIMEOUT_S` | Seconds one delivery attempt may take. 1–30, default `5`. |
+| `PULSE_DELIVERY_TIMEOUT_S` | Seconds each step of one attempt to a destination may take (connecting, sending, reading the answer); a stalled attempt is stopped after twice this plus 5 s. 1–30, default `5` (`pulse.E028`). |
+| `PULSE_DELIVERY_RETRY_MINUTES` | Minutes a delivery that keeps failing is retried, from its first attempt. 5–360, default `30` (`pulse.E029`); at most the age limit below (`pulse.E036`). |
+| `PULSE_DELIVERY_MAX_AGE_HOURS` | Hours after its event that a delivery may still be sent; older ones are `expired`. 1–168, default `48` (`pulse.E030`). |
 | `PULSE_REDIS_URL`      | Redis for the cache and the check locks. Defaults to `redis://redis:6379/1`, a different database from the broker's. |
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |
 | `PULSE_GRACE_DAYS` | Days a deleted monitor or destination can be restored. 1–90, default `7`. Stored on the monitor or destination when it is deleted: changing it never shortens or extends what was already deleted. |
@@ -3068,7 +3119,7 @@ What each one does on the host: [docs/DEPLOY.md](docs/DEPLOY.md),
 | `PULSE_VERSION` | The released tag the host runs. Required on a production host; without it the make targets run the development stack. |
 | `PULSE_REGISTRY` | Where the images are pulled from, without a trailing `/`. Default `ghcr.io/wbaghdadi20`. |
 | `PULSE_BACKUP_VERSION` | The `pulse-backup` tag, when it must differ from `PULSE_VERSION`: only to roll back to v0.2.0, which published none. Unset by default. |
-| `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY`, `PULSE_PROXY_MEMORY` | The memory a container may use before it is killed and restarted, in Docker's units (`512m`, `1g`). Defaults `512m`, `960m`, `192m`, `128m`, `128m`, `128m`. Postgres has none. |
+| `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY`, `PULSE_PROXY_MEMORY` | The memory a container may use before it is killed and restarted, in Docker's units (`512m`, `1g`). Defaults `512m`, `960m`, `768m`, `192m`, `128m`, `128m`, `128m`. Postgres has none. |
 | `PULSE_WORKER_CONCURRENCY` | Checks and alerts the worker runs at once. Default `4`. Raise `PULSE_WORKER_MEMORY` with it. |
 | `PULSE_DOMAIN` | The host name the shipped proxy serves and gets a certificate for. Required with `COMPOSE_PROFILES=proxy`; the proxy stops at start without it. |
 | `PULSE_PROXY_TLS` | Where the shipped proxy's certificate comes from: `acme` (Let's Encrypt; public DNS and port 80 needed) or `internal` (Caddy's own authority, not trusted by browsers: staging). Required with `COMPOSE_PROFILES=proxy`, no default. |

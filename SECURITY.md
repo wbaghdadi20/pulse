@@ -571,12 +571,30 @@ same guard when it is made and whenever it changes, against its own allow list,
 production), never monitors' list: a host a monitor may check is not thereby one
 that may receive an organization's alerts. A URL with a user or password, another
 scheme, or over 2048 characters is refused before any lookup; a Slack URL must
-start with `PULSE_SLACK_WEBHOOK_BASE`. Sending will go through `core.outbound`
-only, judged again at each send ([ADR 0046](docs/adr/0046-destinations.md), _Not
-done here_). `tests/notifications/test_destinations.py`: `postgres`, loopback,
-link-local, `10.0.0.1`, `[::1]`, `api` (on monitors' list), another scheme, a
-user and password and a name that does not resolve are refused on create and on
-change; `catcher` passes only through the destination list.
+start with `PULSE_SLACK_WEBHOOK_BASE`. `tests/notifications/test_destinations.py`:
+`postgres`, loopback, link-local, `10.0.0.1`, `[::1]`, `api` (on monitors' list),
+another scheme, a user and password and a name that does not resolve are refused
+on create and on change; `catcher` passes only through the destination list.
+
+**Sending to a destination** ([ADR 0054](docs/adr/0054-delivery-per-destination.md))
+goes through `core.outbound` only: `judged_request` with `outbound.client()` (no
+redirects, proxies or cookies) and the destination allow list, so the address is
+judged again at every attempt, and the request goes to the judged address with
+the name in `Host` and SNI. An address judged private now ends the delivery
+`failed` (`blocked_address`) with nothing sent; a redirect is never followed and
+ends it (`redirect_refused`); the answer's body is never read. Attempts run in the
+`deliveries` container, which is not on `pulse-targets`. The URL and the secret are
+unsealed in that worker for one attempt and never logged or stored elsewhere:
+deliveries and attempts keep codes and the shown host only. Credentials no key
+opens (a restore under another `PULSE_SECRETS_KEY`) end the delivery `failed`
+(`cannot_decrypt`) at once: nothing sent, nothing retried. No answer can leave a
+delivery `sending`: a `Retry-After` Pulse cannot read is ignored, and any fault while
+sending ends it `failed` (`send_failed`), its log line naming the exception's type
+and never its text.
+`tests/notifications/test_deliveries.py`: the judged address with the name in
+`Host` and SNI, a name that now resolves to a private address, a redirect,
+credentials no key opens, a `Retry-After` of Unicode digits or too long, a send
+that raises, and no URL or body in a reason or log line.
 
 **The test.** `tests/monitors/test_ssrf.py`: monitors for `postgres:5432`,
 `redis:6379`, `169.254.169.254` and `127.0.0.1` are rejected, the allow-listed
@@ -1498,7 +1516,10 @@ password typed in the last 5 minutes, so a stolen session alone cannot add a
 receiver of every alert, nor revive one an admin switched off after a leak (the
 owner's decision, 2026-12-14, ADR 0046). The switch-on is checked again under the
 row's lock, so one switched off meanwhile is not revived without it
-(`tests/notifications/test_destination_races.py`).
+(`tests/notifications/test_destination_races.py`). While the destination has open
+incidents, a new URL or address and a delete also need `?confirm=true` (409
+`open_incidents` otherwise), since its endings would go to the new address or
+nowhere.
 
 ### In a restore
 
@@ -1623,6 +1644,8 @@ A restore must not hand an organization's data or access to someone else
 | Reset mail shares the installation's mail minute with alerts | only accounts get mail, 3 an hour each by default: requests for 20 accounts from 12 client addresses fill the default 60 a minute, and alerts wait for the next minute ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)) |
 | Whoever reads the account's mailbox can reset its password | for 30 minutes after each request, as with any mailed link; the notice mail tells the owner, and every session ends so they notice too |
 | Reset requests are counted in fixed windows | up to twice `PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR` (6 by default) for an email across an hour's edge, and twice the address limit across a minute's |
+| A captured webhook request can be replayed | the signature covers the body only: `webhook-id` and the time it was sent are not signed, so someone who captured one request can send it again under a new `webhook-id`, and dropping repeats by that id does not catch it. Signed time and ids come with "Signed time and payload version" ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Not done here_) |
+| A receiver may get one notification twice | delivery is at least once: a worker killed after sending and before recording, or a lease taken over, sends again with the same `webhook-id`, by which receivers drop repeats ([ADR 0054](docs/adr/0054-delivery-per-destination.md)) |
 | One installation key opens every organization's sealed secrets | whoever holds `PULSE_SECRETS_KEY` and a dump reads every webhook URL, webhook secret and Slack URL; a key per organization comes with a key management service ([ADR 0046](docs/adr/0046-destinations.md), _When to revisit_) |
 | Losing every copy of `PULSE_SECRETS_KEY` loses the destinations' secrets | Pulse starts with a new key, but each webhook and Slack destination is entered again, and webhook receivers get new secrets (README, _The secrets key_) |
 | A destination's URL fingerprint is 32 bits of an unsalted SHA-256 | it tells two URLs apart; it does not hide a URL that can be guessed, whose host is shown anyway |
