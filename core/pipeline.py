@@ -162,6 +162,13 @@ def ping(url: str) -> None:
         client.close()
 
 
+UNREACHED = {
+    "webhook": "reached no receiver",
+    "slack": "could not reach Slack",
+    "email": "failed at the relay",
+}
+
+
 def delivering() -> Verdict:
     """Alerts leave: no organization has overdue deliveries while nothing is
     attempted there, and no kind of destination fails for a cause no organization
@@ -197,32 +204,24 @@ def delivering() -> Verdict:
     return OK
 
 
-UNREACHED = {
-    "webhook": "reached no receiver",
-    "slack": "could not reach Slack",
-    "email": "failed at the relay",
-}
-
 # What notifications.strategies records for a failure no organization can produce:
-# no answer from the network (webhook, Slack), or from the operator's relay; the
-# relay refusing service or Pulse's login (RFC 5321 421, RFC 4954 454 and 53x).
-# An answer from a receiver or from Slack, and a refused recipient, never count.
+# no answer from the network (webhook, Slack), or the operator's relay down or
+# refusing before it has the recipient.
 NOT_REACHED = ["name_not_resolved", "timeout", "connection_refused", "connection_error"]
-RELAY_DOWN = ["relay_unavailable", "unreadable_reply"]
-RELAY_REFUSES_SERVICE = [421, 454, 530, 534, 535, 538]
+RELAY_DOWN = ["relay_unavailable", "unreadable_reply", "relay_refused"]
+# Where the transport is the installation's, not a receiver an organization runs.
+SHARED_TRANSPORTS = ["email", "slack"]
 
-# One statement per organization. Overdue: a pending delivery due 5 minutes ago that
-# waits for no earlier one of its order (ADR 0054), or a lease that expired 5 minutes
-# ago; unserved when no attempt started there since. Then, per kind of destination,
-# the attempts of the last 15 minutes: failed for a cause above, and sent.
+# One statement per organization. Overdue, to a shared transport: a pending delivery
+# due 5 minutes ago that waits for no earlier one of its order (ADR 0054), or a lease
+# that expired 5 minutes ago; unserved when no attempt started there since. Then, per
+# kind of destination, the attempts of the last 15 minutes: failed for a cause above,
+# and sent.
 DELIVERIES_HERE = """
 WITH recent AS (
     SELECT t.type, a.outcome,
            CASE t.type
-               WHEN 'email' THEN
-                   (a.outcome = 'error' AND a.error = ANY(%(relay_down)s))
-                   OR (a.outcome = 'rejected'
-                       AND a.status_code = ANY(%(relay_refuses)s))
+               WHEN 'email' THEN a.error = ANY(%(relay_down)s)
                ELSE a.outcome = 'error' AND a.error = ANY(%(not_reached)s)
            END AS failed
     FROM delivery_attempts a
@@ -240,17 +239,22 @@ kinds AS (
 SELECT
     EXISTS (
         SELECT 1 FROM deliveries d
-        WHERE (
-            d.status = 'pending'
-            AND d.next_attempt_at <= %(late)s
-            AND NOT EXISTS (
-                SELECT 1 FROM deliveries e
-                WHERE e.destination_id = d.destination_id
-                  AND e.ordering_key = d.ordering_key
-                  AND e.sequence < d.sequence
-                  AND e.status IN ('pending', 'sending')
+        JOIN destinations t ON t.id = d.destination_id
+        WHERE t.type = ANY(%(shared)s)
+          AND (
+            (
+                d.status = 'pending'
+                AND d.next_attempt_at <= %(late)s
+                AND NOT EXISTS (
+                    SELECT 1 FROM deliveries e
+                    WHERE e.destination_id = d.destination_id
+                      AND e.ordering_key = d.ordering_key
+                      AND e.sequence < d.sequence
+                      AND e.status IN ('pending', 'sending')
+                )
             )
-        ) OR (d.status = 'sending' AND d.lease_expires_at <= %(late)s)
+            OR (d.status = 'sending' AND d.lease_expires_at <= %(late)s)
+          )
     )
     AND NOT EXISTS (SELECT 1 FROM delivery_attempts a WHERE a.started_at > %(late)s),
     k.type, k.failed, k.sent
@@ -268,7 +272,7 @@ def _deliveries_here(now: datetime) -> tuple[bool, list[tuple[str, int, int]]]:
                 "since": now - FAILURE_WINDOW,
                 "not_reached": NOT_REACHED,
                 "relay_down": RELAY_DOWN,
-                "relay_refuses": RELAY_REFUSES_SERVICE,
+                "shared": SHARED_TRANSPORTS,
             },
         )
         rows = cursor.fetchall()

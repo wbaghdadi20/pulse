@@ -9,7 +9,8 @@ import httpx
 import pytest
 from django.core import mail as django_mail
 
-from core import mail
+from core import mail, pipeline
+from core.db import database_clock
 from core.models import OutgoingMail
 from notifications import deliveries, services
 from notifications.models import (
@@ -385,6 +386,36 @@ def test_a_mail_limit_waits_for_its_slot(mailbox, clock, send, monkeypatch):
     assert delivery.next_attempt_at >= clock.now + timedelta(minutes=20)
     (attempt,) = attempts_of(delivery)
     assert attempt.error == "rate_limited"
+
+
+@pytest.mark.parametrize(
+    "script, counted",
+    [
+        ({"answers": {"RCPT": "454 4.7.1 Relay access denied"}}, False),
+        ({"answers": {"RCPT": "421 4.7.0 Try again later"}}, False),
+        ({"holds": "RCPT"}, False),
+        ({"answers": {"MAIL": "454 4.7.1 Sender not allowed"}}, True),
+        ({"greeting": "421 4.3.2 Service not available"}, True),
+    ],
+)
+def test_only_a_relay_failing_before_it_has_the_recipient_degrades_pulse(
+    mail_on, send, relay, settings, script, counted
+):
+    """Five deliveries refused at RCPT, an organization's address, leave
+    /ready/pipeline's `delivering` ok; refused at MAIL or the greeting, Pulse's own
+    sender or the relay itself, they fail it (ADR 0058)."""
+    settings.PULSE_DELIVERY_TIMEOUT_S = 1
+    for n in range(5):
+        relay(**script)
+        to = Destination.objects.create(
+            scope=Scope.ORGANIZATION,
+            name=f"Ops mail {n}",
+            type=DestinationType.EMAIL,
+            config={"to": f"ops{n}@acme.test"},
+        )
+        send(only(worded([to], dedup_key=f"report:{n}", occurred_at=database_clock())))
+
+    assert pipeline.delivering().ok is not counted
 
 
 def test_a_recipient_refused_for_good_ends_at_once_without_any_address(

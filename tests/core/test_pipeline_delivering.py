@@ -27,6 +27,8 @@ from notifications.models import (
 from tests.conftest import create_destination
 
 KEYS = (f"report:{n}" for n in itertools.count())
+# Overdue work counts only where the transport is the installation's (ADR 0058).
+SHARED = DestinationType.SLACK
 
 
 @pytest.fixture(autouse=True)
@@ -118,9 +120,10 @@ def answered(to: Destination, times: int, code: int) -> None:
 # --- work nobody serves -----------------------------------------------------------
 
 
+@pytest.mark.parametrize("kind", [DestinationType.SLACK, DestinationType.EMAIL])
 @pytest.mark.django_db
-def test_a_delivery_due_6_minutes_with_no_attempt_since_fails():
-    delivery(destination(), due_ago_min=6)
+def test_a_delivery_due_6_minutes_with_no_attempt_since_fails(kind):
+    delivery(destination(kind), due_ago_min=6)
 
     verdict = delivering()
 
@@ -132,7 +135,7 @@ def test_a_delivery_due_6_minutes_with_no_attempt_since_fails():
 
 @pytest.mark.django_db
 def test_a_delivery_due_4_minutes_is_not_overdue_yet():
-    delivery(destination(), due_ago_min=4)
+    delivery(destination(SHARED), due_ago_min=4)
 
     assert delivering().ok
 
@@ -140,7 +143,7 @@ def test_a_delivery_due_4_minutes_is_not_overdue_yet():
 @pytest.mark.django_db
 def test_a_delivery_waiting_for_an_earlier_one_of_its_order_is_not_overdue():
     """The earlier one retries later: its follower waits, however long ago it was due."""
-    to = destination()
+    to = destination(SHARED)
     delivery(to, due_ago_min=-10, sequence=1)
     delivery(to, due_ago_min=20, sequence=2)
 
@@ -150,7 +153,7 @@ def test_a_delivery_waiting_for_an_earlier_one_of_its_order_is_not_overdue():
 @pytest.mark.django_db
 def test_due_deliveries_to_a_busy_destination_are_served_while_attempts_start():
     """One attempt at a time per destination: the queue behind a hanging receiver."""
-    to = destination()
+    to = destination(SHARED)
     for n in range(10):
         delivery(to, due_ago_min=6, ordering_key=f"incident:{n}")
     attempt(to, None, ago_min=1)
@@ -160,7 +163,7 @@ def test_due_deliveries_to_a_busy_destination_are_served_while_attempts_start():
 
 @pytest.mark.django_db
 def test_an_attempt_more_than_5_minutes_ago_does_not_serve_overdue_work():
-    to = destination()
+    to = destination(SHARED)
     delivery(to, due_ago_min=6)
     attempt(to, AttemptOutcome.SENT, ago_min=6)
 
@@ -171,7 +174,7 @@ def test_an_attempt_more_than_5_minutes_ago_does_not_serve_overdue_work():
 def test_a_lease_expired_6_minutes_ago_with_no_attempt_since_fails():
     """Its process died, and no message came to take it over."""
     delivery(
-        destination(),
+        destination(SHARED),
         due_ago_min=10,
         status=DeliveryStatus.SENDING,
         lease_token=uuid.uuid4(),
@@ -183,7 +186,7 @@ def test_a_lease_expired_6_minutes_ago_with_no_attempt_since_fails():
 
 @pytest.mark.django_db
 def test_a_lease_still_running_or_just_expired_is_not_overdue():
-    to = destination()
+    to = destination(SHARED)
     for expired_ago in (-1, 4):
         delivery(
             to,
@@ -199,14 +202,14 @@ def test_a_lease_still_running_or_just_expired_is_not_overdue():
 
 @pytest.mark.django_db
 def test_a_delivery_rate_limited_until_later_is_not_overdue():
-    delivery(destination(), due_ago_min=-30, last_error="rate_limited")
+    delivery(destination(SHARED), due_ago_min=-30, last_error="rate_limited")
 
     assert delivering().ok
 
 
 @pytest.mark.django_db
 def test_ended_deliveries_are_never_overdue():
-    to = destination()
+    to = destination(SHARED)
     delivery(to, due_ago_min=60, ordering_key=next(KEYS), **sent())
     for status in (
         DeliveryStatus.FAILED,
@@ -225,6 +228,24 @@ def test_ended_deliveries_are_never_overdue():
 
 
 @pytest.mark.django_db
+def test_a_webhook_overdue_or_stuck_past_its_lease_never_fails_it():
+    """A receiver that trickles bytes is killed at the hard limit and leaves its row
+    sending (ADR 0054): one organization's receiver, so never the installation's."""
+    to = destination(DestinationType.WEBHOOK)
+    delivery(to, due_ago_min=60)
+    delivery(
+        to,
+        due_ago_min=60,
+        ordering_key=next(KEYS),
+        status=DeliveryStatus.SENDING,
+        lease_token=uuid.uuid4(),
+        lease_expires_at=database_clock() - timedelta(minutes=30),
+    )
+
+    assert delivering().ok
+
+
+@pytest.mark.django_db
 def test_no_delivery_is_ok():
     assert delivering().ok
 
@@ -232,8 +253,8 @@ def test_no_delivery_is_ok():
 @pytest.mark.django_db
 def test_overdue_work_in_another_organization_fails(globex):
     with globex:
-        delivery(destination(), due_ago_min=6)
-    attempt(destination(), AttemptOutcome.SENT, ago_min=1)
+        delivery(destination(SHARED), due_ago_min=6)
+    attempt(destination(SHARED), AttemptOutcome.SENT, ago_min=1)
 
     verdict = delivering()
 
@@ -330,13 +351,27 @@ def test_answers_from_slack_never_count(code):
     [
         {"outcome": AttemptOutcome.ERROR, "error": "relay_unavailable"},
         {"outcome": AttemptOutcome.ERROR, "error": "unreadable_reply"},
-        {"outcome": AttemptOutcome.REJECTED, "status_code": 421, "error": "421"},
-        {"outcome": AttemptOutcome.REJECTED, "status_code": 535, "error": "535"},
-        {"outcome": AttemptOutcome.REJECTED, "status_code": 454, "error": "454"},
+        {
+            "outcome": AttemptOutcome.REJECTED,
+            "status_code": 421,
+            "error": "relay_refused",
+        },
+        {
+            "outcome": AttemptOutcome.REJECTED,
+            "status_code": 535,
+            "error": "relay_refused",
+        },
+        {
+            "outcome": AttemptOutcome.REJECTED,
+            "status_code": 553,
+            "error": "relay_refused",
+        },
     ],
 )
 @pytest.mark.django_db
 def test_the_relay_down_or_refusing_pulse_fails_email(failure):
+    """Before RCPT the relay has no value an organization chose: Pulse's login, its
+    sender, the connection."""
     to = destination(DestinationType.EMAIL)
     for _ in range(5):
         attempt(to, **failure)
@@ -351,15 +386,25 @@ def test_the_relay_down_or_refusing_pulse_fails_email(failure):
     "failure",
     [
         {"outcome": AttemptOutcome.REJECTED, "status_code": 550, "error": "550 no"},
-        {"outcome": AttemptOutcome.REJECTED, "status_code": 450, "error": "450"},
-        {"outcome": AttemptOutcome.REJECTED, "status_code": 552, "error": "552 full"},
+        {
+            "outcome": AttemptOutcome.REJECTED,
+            "status_code": 454,
+            "error": "recipient_refused",
+        },
+        {
+            "outcome": AttemptOutcome.REJECTED,
+            "status_code": 421,
+            "error": "recipient_refused",
+        },
+        {"outcome": AttemptOutcome.ERROR, "error": "recipient_unanswered"},
         {"outcome": AttemptOutcome.ERROR, "error": "rate_limited"},
         {"outcome": AttemptOutcome.ERROR, "error": "mail_off"},
     ],
 )
 @pytest.mark.django_db
 def test_a_refused_recipient_or_a_limit_never_counts(failure):
-    """The address is an organization's to choose; the limits are Pulse's own."""
+    """From RCPT on, the address is the organization's choice, whatever the code; the
+    limits are Pulse's own."""
     for _ in range(3):
         to = destination(DestinationType.EMAIL)
         for _ in range(2):
@@ -435,7 +480,7 @@ def test_each_failure_counted_is_one_the_senders_record():
 @pytest.mark.django_db
 def test_delivering_is_listed_with_the_other_signals(monkeypatch):
     monkeypatch.setattr(pipeline, "ping", lambda url: None)
-    delivery(destination(), due_ago_min=6)
+    delivery(destination(SHARED), due_ago_min=6)
 
     assert pipeline.verdicts() == {
         "scheduler": True,

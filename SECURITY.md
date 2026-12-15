@@ -132,9 +132,12 @@ credentials at all.
   past, and `checking` reads the worker's record of the check tasks it ends, never
   monitors' freshness, so neither slow targets nor a shorter interval let a member
   turn every installation's answer `degraded` (`tests/monitors/test_progress.py`).
-  `delivering` counts only failures no organization produces (the relay, Slack, or
-  receivers unreachable in 3 organizations), so a member's own receivers answering 500
-  or refusing connections never fail it (`tests/core/test_pipeline_delivering.py`). Each
+  `delivering` counts only failures no organization produces (the relay before it has
+  the recipient, Slack, or receivers unreachable in 3 organizations) and overdue work
+  only to email and Slack, so a member's own receivers answering 500, refusing
+  connections or trickling their answer, and a relay refusing a member's address, never
+  fail it (`tests/core/test_pipeline_delivering.py`,
+  `tests/notifications/test_channels.py`). Each
   organization is read in a transaction of its own, so no lock outlives its visit.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
@@ -1727,6 +1730,7 @@ A restore must not hand an organization's data or access to someone else
 | The API's docs are public | anyone can list every route, its fields and its errors, as the repository already shows; building the schema costs CPU, bounded by the rate limit ([ADR 0028](docs/adr/0028-api-documentation.md)) |
 | `/ready` is public | anyone can learn that Postgres or Redis is down, and each call opens a connection to both. The reason for a failure is logged, not returned |
 | `/ready/pipeline` is public | anyone can learn that Pulse is not monitoring right now, the moment an attacker would like to know. Which part stopped needs the metrics token. Each API process reads the database at most every 10 s for it, whoever calls. The time an uncached answer takes grows with the number of organizations, one query each per signal, so a caller can roughly estimate how many there are ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)) |
+| One person with 3 organizations can fail `delivering` | its webhook rule takes 3 organizations for 3 actors: with `PULSE_SIGNUP=open`, or a customer holding 3 organizations, webhooks to a closed port in each fail it on an installation where no webhook was sent in 15 minutes. Signup is closed by default; revisit when it is opened ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md), Known limits) |
 | One organization can starve others' checks while `/ready/pipeline` stays `ok` | a member's monitors, as many as they like, at 10 s intervals against targets that answer slowly, can fill every worker process up to a check's 75 s time limit; other organizations' checks then wait or expire unrun, and their monitors turn `unknown`. `checking` sees the checks end, so it stays `ok`: the status pages show it, the signal does not. No limit on monitors per organization exists yet ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md), _When to revisit_) |
 | Audit entries and operator events can be changed or deleted by anyone with database access, and are kept without end | the log is as trustworthy as the database's access; emails and monitor URLs in it stay until the organization is deleted (operator events: for good). An append-only trigger and retention are ticket 60's ([ADR 0044](docs/adr/0044-audit-log.md)) |
 | Nobody reads audit entries through the API | an operator reads them with SQL (`make psql`) and operator events with `make operator-log`, until ticket 60 serves them with their visibility rules |
