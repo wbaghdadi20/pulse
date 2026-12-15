@@ -185,7 +185,9 @@ class Pulse:
 def alert_reaches_the_catcher(
     pulse: Pulse, state: dict[str, Any], catcher: str, catcher_checked: str
 ) -> None:
-    """Skipped where the release has no destinations (the route answers 404)."""
+    """Skipped where the release has no destinations: the route answers its owner
+    404. Logged in afresh: making a destination needs a recent password."""
+    pulse.log_in(OWNER)
     destination = state.get("destination")
     try:
         if destination is None:
