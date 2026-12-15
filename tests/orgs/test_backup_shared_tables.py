@@ -47,7 +47,7 @@ NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
 # again (docs/adr/0029, amended for invites). Its outgoing mail records stay where
 # they are: they say what the installation sent, kept 30 days (docs/adr/0045).
 # A restored account comes back without its second factor until the restore carries
-# it (docs/adr/0056, D10): its owner sets one up again, or the operator resets it.
+# it (docs/adr/0056, D10): its owner sets one up again.
 # Undoing the restore deletes the organization and the account with SQL, and the
 # database deletes or empties these rows' references with them.
 LEFT_OUT: set[type[models.Model]] = {
