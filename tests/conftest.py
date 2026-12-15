@@ -852,6 +852,12 @@ def no_retired_settings(settings) -> None:
 
 
 @pytest.fixture(autouse=True)
+def slack_is_slack(settings) -> None:
+    """Development's .env points Slack at the catcher; tests expect Slack's own base."""
+    settings.PULSE_SLACK_WEBHOOK_BASE = "https://hooks.slack.com/services/"
+
+
+@pytest.fixture(autouse=True)
 def mail_off(settings) -> None:
     """Every test starts with mail off and the production template's other mail
     settings, whatever .env says: tests run with DEBUG false, where the development
