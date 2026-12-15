@@ -500,7 +500,7 @@ flowchart TB
         incidentrules["<b>monitors/incident_rules.py</b><br/>The incident rules' I/O: the window and the<br/>open incidents read again, the latest checks,<br/>decide once per kind (around maintenance<br/>windows too), then open or resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; teams_of a person;<br/>create_team, change_team; under the<br/>organization's lock, then the team's row:<br/>delete_team, add_team_member,<br/>change_team_member, remove_team_member"]
         ssrf["<b>core/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address against the caller's<br/>allow list, return the one to call"]
-        outbound["<b>core/outbound.py</b><br/>[httpx]<br/>client: no keep-alive, redirects, proxies<br/>or cookies; judged_request: judge, then<br/>connect to that address (Host, SNI);<br/>read_within: the body under a deadline"]
+        outbound["<b>core/outbound.py</b><br/>[httpx]<br/>client: no keep-alive, redirects, proxies<br/>or cookies; judged_request: judge, then<br/>connect to that address (Host, SNI);<br/>read_within: the body under a deadline,<br/>up to 1 MiB decompressed"]
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most eight<br/>queries from public monitors, each up,<br/>degraded, maintenance, down or unknown,<br/>with its coverage; cache it,<br/>invalidate it"]
         thresholds["<b>monitors/thresholds.py</b><br/>degraded_latency: the slow-response<br/>threshold, the monitor's or else its team's"]
         uptime["<b>monitors/uptime.py</b><br/>The uptime, maintenance share<br/>and p95 aggregates; coverage, the hours<br/>with a fresh result (one statement);<br/>Window: where the last 7, 30 or 90 days are read from"]
@@ -2450,7 +2450,7 @@ table after them lists every record.
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
 | [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis |
 | [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes; amended: a window that ends by itself shows `maintenance` up to one TTL longer |
-| [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037) |
+| [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037); amended: a body is read up to 1 MiB, decompressed |
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset |
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor |
 | [0013](docs/adr/0013-authentication.md) | Email accounts, a signed token per request, and no Django admin; amended: the token names a session |
@@ -2463,7 +2463,7 @@ table after them lists every record.
 | [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image; amended: the `compat` job, and rolling back is running the previous tag (ADR 0041); amended: the release after a bad one takes the number _Which number_ gives |
 | [0021](docs/adr/0021-early-ack-and-grace-period.md) | Tasks are acknowledged when taken; stopping waits for them instead |
 | [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index; amended: the index carries the outcome and the maintenance mark, swapped concurrently (ADR 0037) |
-| [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code |
+| [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code; amended: a body over 1 MiB fails (ADR 0010) |
 | [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; amended: an hour counts outcomes and checks run during maintenance (ADR 0037); amended: each deletion is one statement; amended: an hour keeps status codes, causes and the latencies of correct answers (ADR 0038) |
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed; amended: `degraded` amber and `maintenance` blue, and a first line that counts each state (ADR 0038) |
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034); amended: a template up to one release ahead of the code, and fully migrated, is cloned with its migration records (ADR 0041) |
