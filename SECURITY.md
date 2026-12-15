@@ -120,9 +120,22 @@ credentials at all.
   so none can be told from another. A revoked key answers 401 from its next
   request, in every process: each request looks the key up
   (`tests/apikeys/test_key_races.py` revokes it on another connection).
+- **`/ready/pipeline` tells anyone only `ok` or `degraded`** (ADR 0058): no signal,
+  host, organization, count, reason or time. Which signal failed is shown only to
+  `Authorization: Bearer <PULSE_METRICS_TOKEN>`, compared in constant time; a missing,
+  malformed or wrong token gets the same status, body and headers as none (no 401,
+  so nothing tells a guess apart), and every answer is `Cache-Control: no-store`, so
+  no proxy hands a detailed answer to someone else. Each API process computes it at
+  most every 10 s whoever calls, so a flood costs a cache read
+  (`tests/core/test_pipeline.py`). No value an organization can write moves a
+  signal: a shorter interval makes a monitor due now at the earliest, never in the
+  past, and `checking` reads the worker's record of the check tasks it ends, never
+  monitors' freshness, so neither slow targets nor a shorter interval let a member
+  turn every installation's answer `degraded` (`tests/monitors/test_progress.py`). Each
+  organization is read in a transaction of its own, so no lock outlives its visit.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
-  `/t/<slug>/status`, `/signup`, `/login`, `/token/refresh` (the refresh token is
+  `/ready/pipeline`, `/t/<slug>/status`, `/signup`, `/login`, `/token/refresh` (the refresh token is
   its credential). `/t/<slug>/status/live` is a plain Django view, public too, and
   so are the API's docs, `/schema` and `/docs` (_The API documentation_ below).
 - A missing, malformed, expired or forged token, one whose session ended, or one
@@ -656,7 +669,7 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   api: `compose.yaml` publishes it on the host's loopback (`127.0.0.1:8100`), which
   holds only on Docker Engine 28.3.3 or later, and nothing but the proxy may join
   Pulse's networks (README, _Behind a TLS proxy_).
-- `/health`, `/ready` and `/t/<slug>/status` are not limited.
+- `/health`, `/ready`, `/ready/pipeline` and `/t/<slug>/status` are not limited.
 - `/password-reset` (only while mail is on) counts the address against
   `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` in a scope of its own, then the email, 3 an
   hour, known or not (an HMAC of the email names the counter, as for wrong
@@ -1278,6 +1291,12 @@ On a production host `.env` holds every secret: it is the deploy account's, mode
 (`chmod 600 .env`). A copy of its secrets lives in the operator's password manager,
 off the host (docs/DEPLOY.md, _First deployment_).
 
+`PULSE_METRICS_TOKEN`, optional, lets its holder see which part of Pulse failed in
+`/ready/pipeline`, and nothing else (no data, no write). At least 32 characters or
+blank (`pulse.E041`, whose message never prints it); it is never logged. Rotating it:
+a new value in `.env`, `make up`, then the new value in the poller; between the two,
+the poller sees only `ok` or `degraded`.
+
 ### In the audit log
 
 Audit entries (`audit_events`, in each organization's schema) and operator events
@@ -1674,6 +1693,8 @@ A restore must not hand an organization's data or access to someone else
 | `api` is allow-listed in development, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. See [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | The API's docs are public | anyone can list every route, its fields and its errors, as the repository already shows; building the schema costs CPU, bounded by the rate limit ([ADR 0028](docs/adr/0028-api-documentation.md)) |
 | `/ready` is public | anyone can learn that Postgres or Redis is down, and each call opens a connection to both. The reason for a failure is logged, not returned |
+| `/ready/pipeline` is public | anyone can learn that Pulse is not monitoring right now, the moment an attacker would like to know. Which part stopped needs the metrics token. Each API process reads the database at most every 10 s for it, whoever calls. The time an uncached answer takes grows with the number of organizations, one query each per signal, so a caller can roughly estimate how many there are ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)) |
+| One organization can starve others' checks while `/ready/pipeline` stays `ok` | a member's monitors, as many as they like, at 10 s intervals against targets that answer slowly, can fill every worker process up to a check's 75 s time limit; other organizations' checks then wait or expire unrun, and their monitors turn `unknown`. `checking` sees the checks end, so it stays `ok`: the status pages show it, the signal does not. No limit on monitors per organization exists yet ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md), _When to revisit_) |
 | Audit entries and operator events can be changed or deleted by anyone with database access, and are kept without end | the log is as trustworthy as the database's access; emails and monitor URLs in it stay until the organization is deleted (operator events: for good). An append-only trigger and retention are ticket 60's ([ADR 0044](docs/adr/0044-audit-log.md)) |
 | Nobody reads audit entries through the API | an operator reads them with SQL (`make psql`) and operator events with `make operator-log`, until ticket 60 serves them with their visibility rules |
 | A whole-database restore rewinds the operator log to the dump | the events written after the dump are lost with the database; `restore-tenant` and its undo write their own event ([ADR 0029](docs/adr/0029-backups.md), amended 2026-12-10) |
