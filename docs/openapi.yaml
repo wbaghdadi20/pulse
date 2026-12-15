@@ -25,7 +25,9 @@ info:
     4. A valid token of someone who is not a member of the organization: `404`.
 
     The 404s of rows 1 and 4 are the same answer, status, body and headers: an
-    organization you are not in cannot be told from one that does not exist.
+    organization you are not in cannot be told from one that does not exist. A
+    deleted organization answers as a slug that does not exist, every URL, to
+    everyone: row 1.
 
     Inside an organization every member reads everything: every monitor and every
     team. What you may change depends on your role in the organization (`owner`,

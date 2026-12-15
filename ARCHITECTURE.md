@@ -2308,7 +2308,11 @@ A deleted organization keeps its row, its schema and its memberships. It is left
 out of `Organization.objects.active()`, so of routing, `lookup.serving` and every
 loop over organizations (beat's tick, the roll-up, the key cleanup); each of its
 tasks stops where it starts, whenever it was queued; `migrate_all` still migrates
-it, and skips one whose schema is gone. It holds its slug.
+it, and skips one whose schema is gone. It holds its slug. Every request under
+its slug answers as an unknown slug, in every process, though each keeps the slug
+cached: the membership join, an API key's `serving()`, the status page's marker
+and the exception handler's rule for 401, 405 and 429 each tell it (ADR 0061,
+Part 2).
 
 ## Decisions
 
@@ -2545,6 +2549,8 @@ request.
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
 | p95 over 30 and 90 days is read from latency buckets | within 5% of the real one, and the window starts at the top of an hour | accepted: ADR 0024 |
 | The previous release does not know deleted organizations | while a release rolls, and after a rollback to a release before ADR 0061, its processes serve, check and alert for a deleted organization | accepted: README, _Releases_ |
+| A 401, 405, 429, refused CSRF token or slashless 404 under a cached slug reads its organization's row | one primary-key read of `organizations` on those failures (two for a wrong API key), to answer the unknown slug's 404 (a member's, a key's and a cached status request read nothing more) | accepted: ADR 0061, Part 2 |
+| Redis failing at a deletion's commit | the status page's marker is not set: a page cached before the deletion is served until it expires (`PULSE_STATUS_CACHE_SECONDS`); every other path answers 404 | accepted: ADR 0061, Part 2 |
 | Incidents ended by the previous release have no `closed_reason` | during a roll or after a rollback; every answer reads them `recovered`, the only way that release ends one | the next release's contract step: backfill again, then a constraint (ADR 0048) |
 | Under the previous release, deleted monitors are listed as live | during a roll or after a rollback: listed, a public one on the status page, a DELETE erases it, no restore; none is claimed (`NEVER_DUE`), but a check now, an incident opened by hand or an interval change still checks one, and an incident opened that way never gets a closing alert; a previous-release worker can send an `opened` the deletion just skipped | accepted: ADR 0048 |
 | A check in flight at a deletion can be saved after it | one more check row in the history; no incident opens or ends | accepted: ADR 0048 |
