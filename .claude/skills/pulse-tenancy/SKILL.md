@@ -79,7 +79,9 @@ SQL constant the diff changes, grep for its name to find the calls in other file
 7. **Identity (ADR 0033).** The integer id stays in the database and in schema names; clients see `public_id` as
    `organization_id`, next to the slug. Slug, public id and schema name never change. Lookups by slug or public id
    live only in `orgs/lookup.py`: `routable` (URLs, active only), `slug_is_held` (signup), `find` (operators, any
-   state), `serving` (the active organization of a schema, read fresh, for an API key's request).
+   state), `serving` (the active organization of a schema, read fresh, for an API key's request). "Active" is
+   `Organization.objects.active()`: not deleted (ADR 0061). Code that must see every organization (operators, the
+   checkers in `tests/conftest.py`, `migrate_all`) uses `any_state()`.
 8. **The template must not be behind the code, nor hold migrations the code was not proven against, nor be half
    migrated** (`check_template`, reading `public.schema_releases` through `orgs.releases`: the code's release must be
    the template's `newest_release` or `base_release`); otherwise every signup is 503.

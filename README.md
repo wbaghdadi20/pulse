@@ -4118,6 +4118,15 @@ closing alert ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)).
 Unapplying `0027` is not part of a rollback: its way back refuses while a deleted
 monitor shares its name with another, and the deleted one is renamed first.
 
+Rolling back the release that brought deleted organizations (`orgs.0013`,
+[ADR 0061](docs/adr/0061-deleted-organizations.md)): the previous version does
+not know the columns, so it serves, checks and alerts for a deleted organization
+as if it were active, and its owner cannot restore it there. The rows stay
+deleted; once this release runs again, they are left out again. The same holds
+while a release rolls: do not delete an organization until the new release
+serves alone. Unapplying `0013` is not part of a rollback: its way back drops the
+columns, and every deleted organization becomes active for good.
+
 ### First install, or upgrading from v0.1.0
 
 [docs/DEPLOY.md](docs/DEPLOY.md#first-install-or-upgrading-from-v010), _First install, or upgrading from v0.1.0_.
