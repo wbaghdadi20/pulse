@@ -324,6 +324,40 @@ class CheckHour(models.Model):
         return f"{self.monitor_id} @ {self.hour:%Y-%m-%d %H}h: {self.checks} checks"
 
 
+class MonitorTeamPeriod(models.Model):
+    """Which team a monitor was in, from `since` until `until` (open while it still
+    is). Written only by the trigger of migration 0030, on every write of
+    monitors.team_id, whatever the code that writes it (docs/adr/0055)."""
+
+    # No foreign keys: a period outlives its monitor's purge and its team's deletion.
+    monitor_id = models.BigIntegerField()
+    team_id = models.BigIntegerField(null=True)  # null: the organization's own
+    since = models.DateTimeField()
+    until = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = "monitor_team_periods"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["monitor_id"],
+                condition=Q(until__isnull=True),
+                name="uq_monitor_team_open",
+            ),
+            models.CheckConstraint(
+                condition=Q(until__isnull=True) | Q(until__gte=F("since")),
+                name="ck_monitor_team_period",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["monitor_id", "since"], name="team_periods_monitor_since_idx"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.monitor_id} in {self.team_id} from {self.since:%Y-%m-%d %H:%M}"
+
+
 class IncidentKind(models.TextChoices):
     AVAILABILITY = "availability"  # down checks in a row
     LATENCY = "latency"  # degraded checks in a row

@@ -28,6 +28,19 @@ CATALOG = {
                column_default
         FROM information_schema.columns WHERE table_schema = %(schema)s
     """,
+    "triggers": """
+        SELECT cls.relname, trg.tgname,
+               replace(pg_get_triggerdef(trg.oid), %(schema)s || '.', '')
+        FROM pg_trigger trg
+        JOIN pg_class cls ON cls.oid = trg.tgrelid
+        JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+        WHERE ns.nspname = %(schema)s AND NOT trg.tgisinternal
+    """,
+    "functions": """
+        SELECT pro.proname, replace(pg_get_functiondef(pro.oid), %(schema)s || '.', '')
+        FROM pg_proc pro JOIN pg_namespace ns ON ns.oid = pro.pronamespace
+        WHERE ns.nspname = %(schema)s
+    """,
 }
 
 
@@ -70,6 +83,8 @@ def test_a_new_organizations_schema_matches_the_template():
         "audit_events_subject_at_idx",
         "audit_events_target_at_idx",
     } <= indexes
+    triggers = {name for _, name, _ in cloned["triggers"]}
+    assert {"monitor_team_created", "monitor_team_changed"} <= triggers
 
 
 def test_the_clone_itself_keeps_the_templates_names(monkeypatch):
