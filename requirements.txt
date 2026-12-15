@@ -33,6 +33,7 @@ psycopg==3.3.9
 psycopg-binary==3.3.9
 pycparser==3.12
 PyJWT==2.15.1
+pyotp==2.12.5
 python-dateutil==2.9.0.post0
 python-json-logger==4.2.0
 PyYAML==6.0.4
