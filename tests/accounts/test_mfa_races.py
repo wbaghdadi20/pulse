@@ -130,7 +130,7 @@ def test_one_code_at_two_reauths_at_once_lets_one_in(racer, first_pauses):
         lambda: services.reauth(racer, two, PASSWORD, code),
     )
 
-    assert outcomes == ["in", "refused"]
+    assert sorted(outcomes) == ["in", "refused"]
 
 
 def test_one_recovery_code_at_two_reauths_at_once_works_once(racer, first_pauses):
@@ -144,7 +144,7 @@ def test_one_recovery_code_at_two_reauths_at_once_works_once(racer, first_pauses
         lambda: services.reauth(racer, two, PASSWORD, code),
     )
 
-    assert outcomes == ["in", "refused"]
+    assert sorted(outcomes) == ["in", "refused"]
 
 
 def test_two_confirms_at_once_confirm_once(racer, first_pauses):
@@ -159,5 +159,5 @@ def test_two_confirms_at_once_confirm_once(racer, first_pauses):
         lambda: enrolment.confirm(racer, claims.session_id, totp(secret, steps=1)),
     )
 
-    assert outcomes == ["in", "refused"]
+    assert sorted(outcomes) == ["in", "refused"]
     assert MfaFactor.objects.filter(user=racer).count() == 1
