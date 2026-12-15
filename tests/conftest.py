@@ -31,7 +31,7 @@ import celery
 import httpx
 import jwt
 import psycopg
-import pyotp
+import pyotp  # noqa: TID251
 import pytest
 import redis
 from cryptography.fernet import Fernet
@@ -742,8 +742,8 @@ def enrol(user: User, secret: str = MFA_SECRET) -> MfaFactor:
         user=user,
         secret_ciphertext=sealed.token,
         key_id=sealed.key_id,
-        # The database's clock, as the session's mfa_at: in a test's transaction
-        # both are its start, so a session proven in the same test is proven.
+        # The database's clock, as the session's mfa_at it is compared with: a
+        # session proven after this statement is proven.
         confirmed_at=Now(),
         created_at=timezone.now(),
     )
