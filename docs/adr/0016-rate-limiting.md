@@ -2,7 +2,8 @@
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"),
   2026-11-27 (Password check, guessing limits, activity), 2026-12-01 (Review
-  follow-ups) and 2026-12-10 (Operator-issued recovery); a change accepted
+  follow-ups), 2026-12-10 (Operator-issued recovery) and 2026-12-15 (A second
+  factor's codes); a change accepted
   2026-12-02 (limits read through one function, and API keys counted per key and
   per organization, ADR 0039), built 2026-12-10 ("API keys for scripts")
 - Date: 2026-11-12 (D8)
@@ -350,3 +351,27 @@ Issuing and ending a recovery proof now also write an operator event
 operator's name, the host login and the proof's id, never the proof: the act is
 on record after the proof's row is deleted 30 days after its end. Ending every
 session writes `sessions.ended` ([ADR 0044](0044-audit-log.md)).
+
+## Amended 2026-12-15 (A second factor's codes)
+
+An account with a second factor ([ADR 0056](0056-mfa.md)) logs in in two steps,
+and its codes are guessed where its password was. Two counts are added; the
+per-address and per-email counts of `/login` are unchanged.
+
+| Counting codes | Gives | Costs |
+| --- | --- | --- |
+| **Per account, an hour, by every route that checks one (`/login/mfa`, `/reauth`, `/me/mfa/confirm`), fail-closed: `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR`, 10** | a code of a million values gets at most 240 guesses a day, however many addresses send them | someone holding the password can keep the owner from proving a factor for the hour (ADR 0056, D5) |
+| Per account, a minute, as passwords | the same shape as the per-email count | 14,400 guesses a day: one chance in about 70 |
+| Per challenge only | a new login resets nothing an attacker cannot reset | each `/login` with the password gives new guesses |
+
+- `/login/mfa` and `/me/mfa/confirm` are also counted per address
+  (`MfaCodeThrottle`, the `auth` limit, apart from `/login`'s), and both answer 503
+  when Redis cannot count: no code is ever checked uncounted.
+- A code is counted before it is checked and a right one gives its count back, as
+  a password is; a step that has nothing to check (a dead challenge, no factor
+  waiting) is not counted.
+- `/login` itself keeps answering 500 without Redis, as this ADR decided; for an
+  account with a factor it answers 503 when the challenge cannot be stored.
+
+When to revisit: as ADR 0056, and when `mfa_code_failed` events from many
+addresses on one account show the hourly count being used to keep its owner out.

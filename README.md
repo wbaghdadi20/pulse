@@ -553,6 +553,12 @@ admins will need one for the actions only they take.
   `POST /me/mfa` again before confirming gives a new secret; once confirmed, it
   answers 409 `mfa_already_enrolled`. The session that confirmed counts as having
   proven the factor.
+- **Logging in.** Once a factor is set up, `POST /login` with the right password
+  answers 401 `{"detail", "code": "mfa_code_required", "challenge"}`. Send
+  `POST /login/mfa` with `{"challenge": ..., "code": ...}` within 5 minutes for the
+  tokens. A wrong code answers 401 `invalid_mfa_code` and the challenge still
+  works; 401 `mfa_challenge_expired` means log in again. A password reset keeps the
+  factor.
 - **A recent code.** Once a factor is set up, every action that needs a recent
   password (above) needs a code typed for the same token in the same 5 minutes:
   `POST /reauth` with `{"password": ..., "code": ...}`, where `code` is the app's 6
@@ -566,7 +572,8 @@ admins will need one for the actions only they take.
   organization cannot: 409 `mfa_required_for_role`.
 - **Wrong codes** are counted per account, by every route together:
   `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR` (10) an hour, then 429 until the hour ends,
-  even for the right code. Without Redis, `/me/mfa/confirm` answers 503.
+  even for the right code. Without Redis, `/me/mfa/confirm` and `/login/mfa`
+  answer 503.
 
 **A minimal request**, with `$TOKEN` from _Quick start_ and the organization
 `my-team`:
@@ -3850,7 +3857,11 @@ page is http://127.0.0.1:8025 (_Development_).
   `login_failed` with their addresses. On `/reauth`, a 429 is either 5 attempts
   from this address this minute (with `/login` and `/signup`), or 10 wrong
   passwords on this session (`reauth_failed` in the activity).
-- **403 `invalid_mfa_code`** on `/reauth`: not a code the account's second factor
+- **401 `mfa_code_required`** on `/login`: the password was right and the account
+  has a second factor: send the answer's `challenge` and a code to `/login/mfa`.
+  **401 `mfa_challenge_expired`** there: the challenge is older than 5 minutes,
+  used, or the password or factor changed since: log in again.
+- **401 or 403 `invalid_mfa_code`** on `/login/mfa` or `/reauth`: not a code the account's second factor
   accepts now, or one used already (a code works once, a recovery code too). Check
   the phone's clock: a code more than 30 s early or late is refused. Each is an
   `mfa_code_failed` in `GET /me/activity`, and ten in an hour answer 429.

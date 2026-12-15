@@ -51,6 +51,17 @@ credentials at all.
   signed with `PULSE_JWT_SECRET`, valid for `PULSE_JWT_TTL_SECONDS`, 15 minutes by
   default), and a refresh token. `accounts.authentication.JWTAuthentication` reads
   the access token from `Authorization: Bearer <token>`.
+- **A login with a second factor** ([ADR 0056](docs/adr/0056-mfa.md)): for an
+  account that has one, the right password answers 401 `mfa_code_required` with a
+  challenge, and only `POST /login/mfa` with it and a code answers tokens. The
+  challenge is 256 random bits, kept in Redis under its sha256 for 5 minutes with
+  an HMAC of the password hash (`DJANGO_SECRET_KEY`), and works once: a password
+  changed or the factor reset between the steps makes it dead
+  (`mfa_challenge_expired`). It is issued only after the right password, so it
+  tells nothing a right password does not. Wrong codes are counted per account
+  for the hour across every route (section 4); the challenge survives a wrong code
+  until it expires. A recovery proof sent at the first step is spent by the
+  second.
 - **Tokens can be revoked.** Each access token names its session (`sid`), and
   every request checks in Postgres that the session is neither revoked nor past
   its end, in the query that already loads the user: an ended session's token
@@ -709,8 +720,9 @@ together: `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE`, default 10. Wrong passwords o
 - An email without an account is counted and refused the same way, so the 429
   does not tell who has an account.
 - The counter's key is an HMAC of the email with `DJANGO_SECRET_KEY`: Redis holds
-  no email, and a guessed email cannot be confirmed against a copy of it. It is
-  the key's only use (_Secrets_, _Rotating DJANGO_SECRET_KEY_).
+  no email, and a guessed email cannot be confirmed against a copy of it. The
+  key's only other use is a login's password mark (_Secrets_, _Rotating
+  DJANGO_SECRET_KEY_).
 - **Slow down, never lock**: nothing outlives the minute, so the owner gets in a
   minute after the failures stop. As long as someone keeps failing on the email,
   every login on it waits, the owner's too; the owner's open sessions keep
@@ -1048,6 +1060,11 @@ the copy, on /t/acme/monitors/: 200
 of 15 minutes and a refresh token that works once
 ([ADR 0030](docs/adr/0030-sessions.md)):
 
+- For an account with a second factor, the password alone gives no tokens (section
+  1), and a stolen access token counts as a recent code only for 5 minutes after
+  the code typed for it; a refreshed one never. The session stays proven for its
+  life, so its refresh token is still worth stealing ([ADR 0056](docs/adr/0056-mfa.md)).
+
 - Each access token names its session (`sid`), and every request checks that the
   session is open, in the query that already loads the user.
 - A refresh token sent a second time ends its session, whoever sent it first: of
@@ -1372,20 +1389,23 @@ Undo before step 4: the old value in `.env`, then `make up`.
 
 ### Rotating DJANGO_SECRET_KEY
 
-`DJANGO_SECRET_KEY` keys one thing: the HMACs that name an email's
-wrong-password count and its password-reset count in Redis (section 4). Nothing handed out or stored is signed
+`DJANGO_SECRET_KEY` keys two things: the HMACs that name an email's
+wrong-password count and its password-reset count in Redis (section 4), and the
+HMAC of the password hash a login's second step is checked against (section 1,
+_A login with a second factor_). Nothing handed out or stored is signed
 with it: no sessions, messages or admin are installed, access tokens use
 `PULSE_JWT_SECRET`, refresh tokens and invite tokens are stored as hashes, alerts
 use `PULSE_WEBHOOK_SECRET`. So rotating it logs no one out and breaks no token,
 refresh token, invite, reset link or alert; the per-email counts start again, the
-wrong-password ones live a minute and the reset ones an hour. `tests/accounts/test_secret_key_rotation.py` holds both, and fails the day
+wrong-password ones live a minute and the reset ones an hour, and a login waiting
+for its code (5 minutes at most) answers `mfa_challenge_expired`: log in again. `tests/accounts/test_secret_key_rotation.py` holds both, and fails the day
 something new uses the key (then this section changes, with
 `SECRET_KEY_FALLBACKS`).
 
 | Key in `.env` | Protects | Changing it | Steps |
 | --- | --- | --- | --- |
 | `PULSE_JWT_SECRET` | access tokens' signature | every access token fails; refresh tokens keep working | section 8, _After a leaked `PULSE_JWT_SECRET`_ |
-| `DJANGO_SECRET_KEY` | the Redis keys of the per-email wrong-password and password-reset counts | the counts start again; nothing else | below |
+| `DJANGO_SECRET_KEY` | the Redis keys of the per-email wrong-password and password-reset counts; the password mark of a login waiting for its code | the counts start again; such a login starts again; nothing else | below |
 | `PULSE_SECRETS_KEY` | every webhook URL, webhook secret and Slack URL kept in the database, and in every dump | with the old key in `PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` moves them all, nothing stops working. Dumps taken before still open with the old key, so after a leak the destinations' URLs and secrets are replaced at their source too | README, _The secrets key_ |
 | `PULSE_WEBHOOK_SECRET` | alerts' `X-Pulse-Signature` | one secret, no overlap: the receiver at `PULSE_WEBHOOK_URL` rejects alerts signed with the new value until it has it, so change both together. In development the catcher (profile `demo`) gets the same `.env` value through compose, so `make up` changes both sides | change it in `.env`, then `make up` |
 
