@@ -379,8 +379,8 @@ took 2.2 s for 7 days, 4.7 s for 30 and 12 s for 90 on a development laptop.
 ### Decision
 
 The options marked chosen. The report is read-only (`monitors/reliability.py`),
-answers in a fixed number of queries (nine with a team and days not stored yet),
-and reads nothing from
+answers in a fixed number of queries (ten with a team and days not stored yet,
+since [ADR 0059](0059-purge.md) added the purged monitors' query), and reads nothing from
 another schema: its statements are unqualified and its values parameters. Who may
 read it: every member and every API key, as every monitor (ADR 0036). It holds
 monitor and team names, counts and causes, no address, contact or incident cause.
@@ -398,6 +398,9 @@ Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a development laptop
   `PULSE_DAILY_ROLLUP_DAYS` can meet this.
 - A team deleted since keeps its rows: it is listed with `name` null and counts
   in the organization, but `team=<its id>` answers 400.
+- A purged monitor keeps its days, its team periods and a summary of each
+  incident, so its figures stay; it is listed with `name` null, and a note says
+  why ([ADR 0059](0059-purge.md), amended 2026-12-15).
 - In the hours after the upgrade, while the roll-up stores 400 days oldest first,
   a period that ends near today answers 503; older months answer as they are
   stored.
