@@ -28,6 +28,7 @@ class Action(StrEnum):
     MONITOR_MOVED = "monitor.moved"
     MONITOR_DELETED = "monitor.deleted"
     MONITOR_RESTORED = "monitor.restored"
+    MONITOR_PURGED = "monitor.purged"
     MONITOR_CONTACT_SET = "monitor.contact_set"
     MONITOR_CONTACT_CLEARED = "monitor.contact_cleared"
     INCIDENT_OPENED = "incident.opened"

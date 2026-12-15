@@ -109,7 +109,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset send-test-email logs psql explain status rollup \
+.PHONY: help up down deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset send-test-email logs psql explain status rollup purge purge-dry-run \
 	backup backups backup-export backup-import \
 	backup-offsite-init backups-offsite backup-offsite-fetch backup-offsite-check backup-offsite-unlock \
 	restore-check restore restore-undo restore-done \
@@ -236,6 +236,12 @@ status: ## Print the state of each monitor on an organization's status page: mak
 
 rollup: ## Run the hourly roll-up of checks now
 	$(DEV) exec worker celery -A config call monitors.tasks.roll_up_checks
+
+purge: ## Purge now what was deleted and is past its purge_after, as the daily job does, and print the summary. No undo: restore from a backup
+	$(STACK) exec worker python manage.py purge
+
+purge-dry-run: ## What the purge would do now, one line per object; reads only, takes no lock
+	$(STACK) exec worker python manage.py purge_dry_run
 
 backup: ## One dump of the whole database now, into the backups volume
 	$(BACKUP) dump

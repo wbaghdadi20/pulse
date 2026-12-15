@@ -275,6 +275,7 @@ def test_every_task_is_checked():
         "monitors.tasks.send_alert",
         "notifications.tasks.send_delivery",
         "notifications.tasks.sweep_deliveries",
+        "orgs.tasks.purge_deleted",
         "orgs.tasks.send_invite_mail",
     ]
     assert all(isinstance(task, OrganizationTask) for task in ours.values())

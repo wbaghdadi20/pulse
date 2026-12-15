@@ -4,8 +4,13 @@ from celery import Task, shared_task
 
 from core.mail import MAIL_SOFT_TIME_LIMIT_S, MAIL_TIME_LIMIT_S
 
-from . import invite_mail
+from . import invite_mail, purge
 from .invite_mail import INVITE_MAIL_DELAYS_S
+
+# One transaction per object; a kill rolls back the one in progress and the next
+# run takes it again. Hard only: a soft limit's exception would be caught per
+# object.
+PURGE_TIME_LIMIT_S = 3600
 
 
 @shared_task(
@@ -20,3 +25,12 @@ def send_invite_mail(self: Task[Any, Any], invite_id: int, mail_round: int) -> N
     wait = invite_mail.attempt(invite_id, mail_round, self.request.retries)
     if wait is not None:
         raise self.retry(countdown=wait)
+
+
+@shared_task(time_limit=PURGE_TIME_LIMIT_S)
+def purge_deleted() -> None:
+    """What was deleted and is past its purge_after, in every organization. Beat
+    calls this daily; `manage.py purge` runs it now."""
+    summary = purge.run()
+    if summary.failed:
+        raise RuntimeError(f"purge failed for {'; '.join(summary.failed)}")

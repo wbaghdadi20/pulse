@@ -424,6 +424,9 @@ CELERY_TASK_TENANT_CACHE_SECONDS = 60
 # Days a deleted monitor or destination can be restored, stored on it when it is
 # deleted.
 PULSE_GRACE_DAYS = env_int("PULSE_GRACE_DAYS", default=7)
+# The daily purge of what is past its grace period (orgs/purge.py, docs/adr/0059).
+# Off: it says what it would remove and removes nothing.
+PULSE_PURGE_ENABLED = env_bool("PULSE_PURGE_ENABLED", default=True)
 # Read by nothing since alerts go to destinations; set, they make a start warn.
 PULSE_RETIRED_SETTINGS = [
     name
@@ -551,5 +554,9 @@ CELERY_BEAT_SCHEDULE = {
     "delete-expired-password-resets": {
         "task": "accounts.tasks.delete_expired_password_resets",
         "schedule": crontab(hour="3", minute="25"),
+    },
+    "purge-deleted": {
+        "task": "orgs.tasks.purge_deleted",
+        "schedule": crontab(hour="3", minute="30"),
     },
 }

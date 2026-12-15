@@ -407,6 +407,22 @@ def test_development_mail_to_the_catcher_is_no_warning(mail_on):
     assert pulse_messages() == []
 
 
+def test_the_purge_off_outside_development_is_a_warning(mail_on):
+    mail_on.PULSE_PURGE_ENABLED = False
+    (warning,) = pulse_messages()
+
+    assert warning.id == "pulse.W004"
+    assert isinstance(warning, Warning)
+    assert "PULSE_PURGE_ENABLED=false" in warning.msg
+
+
+@pytest.mark.parametrize(("debug", "enabled"), [(True, False), (False, True)])
+def test_the_purge_on_or_off_in_development_is_no_warning(mail_on, debug, enabled):
+    mail_on.DEBUG = debug
+    mail_on.PULSE_PURGE_ENABLED = enabled
+    assert pulse_messages() == []
+
+
 @pytest.mark.parametrize(
     "value",
     [
