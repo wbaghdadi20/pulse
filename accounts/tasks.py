@@ -4,7 +4,7 @@ from celery import Task, shared_task
 
 from core.mail import MAIL_SOFT_TIME_LIMIT_S, MAIL_TIME_LIMIT_S
 
-from . import password_reset, recovery, services
+from . import mailing, password_reset, recovery, services
 
 
 @shared_task
@@ -45,7 +45,7 @@ def send_password_reset(self: Task[Any, Any], user_id: int | None) -> None:
     bind=True,
     soft_time_limit=MAIL_SOFT_TIME_LIMIT_S,
     time_limit=MAIL_TIME_LIMIT_S,
-    max_retries=len(password_reset.NOTICE_MAIL_DELAYS_S),
+    max_retries=len(mailing.NOTICE_MAIL_DELAYS_S),
 )
 def send_password_notice(self: Task[Any, Any], user_id: int) -> None:
     wait = password_reset.send_notice(user_id, self.request.retries)

@@ -6,38 +6,27 @@ import hashlib
 import logging
 import secrets
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 from django.db import connection, transaction
 from django.utils.crypto import salted_hmac
 
 from core import ratelimit
 from core.db import database_clock, delete_at_once
-from core.mail import (
-    MAIL_TIMEOUT_S,
-    MailOff,
-    MailRateLimited,
-    MailRefused,
-    MailUnavailable,
-    link,
-    mail_on,
-    retry_delay,
-    send,
-)
+from core.mail import link, mail_on
 from core.models import MailKind
 from orgs import tenancy
 
-from . import passwords
+from . import mailing, passwords
 from .errors import InvalidResetToken, PasswordResetOff, WeakPassword
+from .mailing import NOTICE_MAIL_DELAYS_S
 from .models import AccountEvent, PasswordReset, User
 from .services import lock_person, record_event
 
 RESET_MAIL_DELAYS_S = (30, 60, 120)
-NOTICE_MAIL_DELAYS_S = (30, 60, 120, 240, 480, 900)
 HOUR_S = 3600
 EXPIRED_RESET_KEPT = timedelta(days=1)
 
@@ -127,7 +116,14 @@ def send_link(user_id: int | None, attempt: int = 0) -> float | None:
         '/password-reset/confirm with "token" (the part of the link after '
         '"token=") and your new "password".\n'
     )
-    wait = _attempt(minted.email, RESET_SUBJECT, body, MailKind.PASSWORD_RESET, attempt)
+    wait = mailing.attempt(
+        minted.email,
+        RESET_SUBJECT,
+        body,
+        MailKind.PASSWORD_RESET,
+        attempt,
+        RESET_MAIL_DELAYS_S,
+    )
     if wait == 0:
         log.info("password reset mailed", extra={"user_id": user_id})
         return None
@@ -158,27 +154,6 @@ def _mint(user_id: int) -> Minted | None:
             },
         )
     return Minted(user.email, token)
-
-
-def _attempt(
-    to: str, subject: str, body: str, kind: MailKind, attempt: int
-) -> float | None:
-    """0 when the relay took it; seconds until a retry; None when no retry is left
-    (or the relay refused the address for good, or mail is off)."""
-    delays: Sequence[float] = (
-        RESET_MAIL_DELAYS_S if kind == MailKind.PASSWORD_RESET else NOTICE_MAIL_DELAYS_S
-    )
-    try:
-        send(to, subject, body, kind=kind, organization=None, timeout=MAIL_TIMEOUT_S)
-    except MailOff:
-        return None
-    except MailRefused as exc:
-        return None if exc.permanent else retry_delay(attempt, delays)
-    except MailRateLimited as exc:
-        return retry_delay(attempt, delays, exc.retry_after)
-    except MailUnavailable, SoftTimeLimitExceeded:
-        return retry_delay(attempt, delays)
-    return 0
 
 
 def confirm(token: str, password: str, address: str | None = None) -> None:
@@ -267,7 +242,14 @@ def send_notice(user_id: int, attempt: int = 0) -> float | None:
         f"{at:%Y-%m-%d %H:%M} UTC, and every session of the account was ended.\n\n"
         "If it was not you, contact whoever runs Pulse for you.\n"
     )
-    wait = _attempt(email, NOTICE_SUBJECT, body, MailKind.ACCOUNT_NOTICE, attempt)
+    wait = mailing.attempt(
+        email,
+        NOTICE_SUBJECT,
+        body,
+        MailKind.ACCOUNT_NOTICE,
+        attempt,
+        NOTICE_MAIL_DELAYS_S,
+    )
     if wait == 0:
         log.info("password notice mailed", extra={"user_id": user_id})
         return None
