@@ -244,8 +244,9 @@ def _due_by_the_new_interval(monitor: Monitor) -> None:
 def _with_window_start(
     changes: dict[str, Any], monitor: Monitor | None
 ) -> dict[str, Any]:
-    """An end given while no window is open starts one now; a new end for an open
-    window keeps its start, unless none was ever stored."""
+    """An end given while no window is open starts one now, on the database clock
+    an incident opens on (verdict.opened_before_window compares the two); a new end
+    for an open window keeps its start, unless none was ever stored."""
     if changes.get("maintenance_until") is None:
         return changes
     if (
@@ -254,7 +255,7 @@ def _with_window_start(
         and monitor.maintenance_started_at is not None
     ):
         return changes
-    return {**changes, "maintenance_started_at": timezone.now()}
+    return {**changes, "maintenance_started_at": database_clock()}
 
 
 def _require_to_change(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> None:
