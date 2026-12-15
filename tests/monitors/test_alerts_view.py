@@ -10,13 +10,18 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from core import mail
 from monitors import alerting
 from monitors.models import Alert, Incident, Monitor
 from orgs.models import Membership
 from tests.conftest import client_with_key, create_api_key, create_monitor
 from tests.notifications import conftest as deliveries
 from tests.notifications.conftest import START, webhook
-from tests.notifications.test_channels import SLACK_HOST, slack_destination
+from tests.notifications.test_channels import (
+    SLACK_HOST,
+    email_destination,
+    slack_destination,
+)
 from tests.notifications.test_destinations import client_of, person
 
 pytestmark = pytest.mark.django_db
@@ -24,6 +29,7 @@ pytestmark = pytest.mark.django_db
 clock = deliveries.clock
 receiver = deliveries.receiver
 send = deliveries.send
+mail_on = deliveries.mail_on
 
 HOST = "hooks.acme.test"
 
@@ -158,6 +164,34 @@ def test_a_member_and_a_key_read_it_and_see_names_only(monitor, clock):
         assert HOST not in str(item)
 
 
+def test_a_mail_refused_for_good_shows_only_its_code(
+    api, monitor, clock, send, mail_on, monkeypatch
+):
+    """The relay's words can name the mailbox: they stay in the owner's and admins'
+    log."""
+
+    def refused(*args: Any, **kwargs: Any) -> None:
+        raise mail.MailRefused(
+            550, "Recipient oncall not found by SMTP address lookup", permanent=True
+        )
+
+    monkeypatch.setattr(mail, "send", refused)
+    email_destination("oncall@acme.test")
+    alert = opened(incident_of(monitor))
+    assert alert.notification is not None
+    (delivery,) = alert.notification.deliveries.all()
+    send(delivery)
+    member = client_of(person("member@acme.test", Membership.Role.MEMBER))
+
+    for client in (member, api):
+        (item,) = alerts(client, monitor)["results"]
+        (shown,) = item["deliveries"]
+        assert (shown["reason"], shown["last_error"]) == ("email_rejected", "550")
+        assert "oncall" not in str(item)
+    logged = api.get(f"/deliveries/{delivery.pk}/").json()
+    assert logged["last_error"].startswith("550 Recipient")
+
+
 def test_a_deleted_monitor_is_404(api, monitor):
     Monitor.objects.filter(pk=monitor.pk).update(
         deleted_at=timezone.now(), purge_after=timezone.now()
@@ -175,22 +209,21 @@ def test_another_organizations_monitor_is_404(api, acme, globex):
     assert api.get(f"/monitors/{theirs.pk}/alerts/").status_code == 404
 
 
-@pytest.mark.parametrize("count", [1, 30])
-def test_the_queries_do_not_grow_with_the_alerts(api, monitor, clock, count):
+def queries(client, monitor: Monitor) -> int:
+    with CaptureQueriesContext(connection) as read:
+        alerts(client, monitor, limit=100)
+    return len(read.captured_queries)
+
+
+def test_thirty_alerts_read_as_many_queries_as_one(api, monitor, clock):
+    """Every query is counted: a destination or notification read per row would
+    show here."""
     webhook("On-call", HOST)
-    webhook("Other", "other.acme.test")
-    for n in range(count):
+    slack_destination("#ops")
+    opened(incident_of(monitor, "cause 0"))
+    one = queries(api, monitor)
+    for n in range(1, 30):
         opened(incident_of(monitor, f"cause {n}"))
 
-    with CaptureQueriesContext(connection) as read:
-        alerts(api, monitor, limit=100)
-
-    reads = [
-        q["sql"]
-        for q in read.captured_queries
-        if any(
-            t in q["sql"]
-            for t in ('FROM "monitors"', 'FROM "alerts"', 'FROM "deliveries"')
-        )
-    ]
-    assert len(reads) == 3
+    assert len(alerts(api, monitor, limit=100)["results"]) == 30
+    assert queries(api, monitor) == one
