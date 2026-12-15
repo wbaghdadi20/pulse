@@ -69,6 +69,7 @@ from orgs.models import DeleteReason, Membership, Organization
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
 from teams.models import Team, TeamMember, TeamRole
 from tests import loopback
+from tests.after_commit_guard import after_commit_guard  # noqa: F401  (autouse)
 
 # Property tests: a fast everyday profile, a thorough one for CI.
 # Select with HYPOTHESIS_PROFILE=ci pytest

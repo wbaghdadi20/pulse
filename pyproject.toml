@@ -41,6 +41,7 @@ pythonpath = ["."]
 django_find_project = false
 markers = [
     "starts_in_public: the test starts in public, as a worker and manage.py do, not in acme",
+    "after_commit_may_fail: work after a commit may fail in the test (tests/after_commit_guard.py)",
 ]
 filterwarnings = [
     # STATIC_ROOT, /static, is filled by collectstatic in the image only.
