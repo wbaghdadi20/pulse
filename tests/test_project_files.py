@@ -372,7 +372,10 @@ def test_the_proxy_runs_only_in_its_profile_with_its_config_and_certificates():
 
     assert proxy["profiles"] == ["proxy"]
     # IPv4 only: an IPv6 client would reach Caddy as the gateway's address.
-    assert proxy["ports"] == ["0.0.0.0:80:80", "0.0.0.0:443:443"]
+    assert proxy["ports"] == [
+        "0.0.0.0:${PULSE_PROXY_HTTP_PORT:-80}:80",
+        "0.0.0.0:${PULSE_PROXY_HTTPS_PORT:-443}:443",
+    ]
     assert proxy["volumes"] == [
         "./deploy/Caddyfile:/etc/caddy/Caddyfile:ro",
         "caddydata:/data",
@@ -426,6 +429,8 @@ PRODUCTION_ONLY = {
     "PULSE_REGISTRY",
     "PULSE_DOMAIN",
     "PULSE_PROXY_TLS",
+    "PULSE_PROXY_HTTP_PORT",
+    "PULSE_PROXY_HTTPS_PORT",
     "PULSE_API_MEMORY",
     "PULSE_WORKER_MEMORY",
     "PULSE_DELIVERIES_MEMORY",
@@ -478,6 +483,9 @@ def test_the_production_template_is_a_production_one():
     template = (ROOT / ".env.production.example").read_text()
     assert re.search(r"^# COMPOSE_PROFILES=proxy$", template, re.M)
     assert production["PULSE_DOMAIN"] == production["PULSE_PROXY_TLS"] == ""
+    # ACME and Caddy's HTTP-to-HTTPS redirect assume the standard ports.
+    assert production["PULSE_PROXY_HTTP_PORT"] == "80"
+    assert production["PULSE_PROXY_HTTPS_PORT"] == "443"
     # Mail in clear is for the development catcher only (pulse.E021).
     assert production["PULSE_EMAIL_SECURITY"] in {"starttls", "tls"}
     assert production["PULSE_EMAIL_HOST"] != "mailpit"
