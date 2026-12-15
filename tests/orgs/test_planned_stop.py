@@ -100,7 +100,7 @@ def test_migrate_all_refuses_while_another_session_is_connected_and_moves_nothin
     assert str(error.value).splitlines() == [
         "migrate_all changed nothing: this version needs a planned stop (README, "
         "Releases, A planned stop), and api from 10.0.0.5, a client from 10.0.0.6 "
-        "connected to this database. Stop api, worker and beat first:",
+        "connected to this database. Stop api, worker, deliveries, scheduler and beat first:",
         f"  monitors.9999_not_written: {REASON}",
     ]
     assert schemas_migrated == []

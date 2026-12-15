@@ -401,8 +401,12 @@ PULSE_DELIVERY_TIMEOUT_S = env_int("PULSE_DELIVERY_TIMEOUT_S", default=5)
 PULSE_DELIVERY_RETRY_MINUTES = env_int("PULSE_DELIVERY_RETRY_MINUTES", default=30)
 PULSE_DELIVERY_MAX_AGE_HOURS = env_int("PULSE_DELIVERY_MAX_AGE_HOURS", default=48)
 # Deliveries have a queue and a container of their own (compose.yaml `deliveries`),
-# so checks never hold the processes alerts need.
-CELERY_TASK_ROUTES = {"notifications.tasks.*": {"queue": "deliveries"}}
+# so checks never hold the processes alerts need. So has the tick (`scheduler`,
+# docs/adr/0058).
+CELERY_TASK_ROUTES = {
+    "notifications.tasks.*": {"queue": "deliveries"},
+    "monitors.tasks.enqueue_due_checks": {"queue": "scheduler"},
+}
 
 # Outgoing mail, through one SMTP relay (core/mail.py, docs/adr/0045). A blank host
 # turns mail off.

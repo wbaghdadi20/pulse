@@ -208,7 +208,7 @@ def planned_stop_message(due: list[PlannedStop], others: list[str]) -> str:
         first = (
             "migrate_all changed nothing: this version needs a planned stop (README, "
             f"Releases, A planned stop), and {', '.join(others)} connected to this "
-            "database. Stop api, worker and beat first:"
+            "database. Stop api, worker, deliveries, scheduler and beat first:"
         )
     else:
         first = (

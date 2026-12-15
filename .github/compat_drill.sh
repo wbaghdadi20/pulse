@@ -17,9 +17,12 @@
 # Phases, each ended by .github/compat_smoke.py:
 #   1. seed on <base>: the previous release migrates the empty database and runs
 #   2. old code on the new schema: this commit's migrate_all runs while it serves
-#   3. new code: this commit's api, worker and beat replace it
+#   3. new code: this commit's api, worker, scheduler and beat replace it
 #   4. rolled back: the previous release's migrate_all (it applies nothing), then its
-#      api, worker and beat again
+#      api, worker, scheduler and beat again
+#
+# Both images get a scheduler, as compose.yaml runs one: a release that routes the
+# tick to the queue `scheduler` needs it; on one that does not, it waits idle.
 # A migration registered as a planned stop (migrate_all.PLANNED_STOPS) skips the two
 # old-code phases after the seed: the release then stops everything first.
 set -euo pipefail
@@ -46,13 +49,13 @@ fi
 
 stop() {
   # The worker's grace period is the image's (ADR 0032): docker stop must wait for it.
-  docker stop --time 80 compat-worker >/dev/null 2>&1 || true
-  docker rm --force compat-api compat-worker compat-beat >/dev/null 2>&1 || true
+  docker stop --time 80 compat-worker compat-scheduler >/dev/null 2>&1 || true
+  docker rm --force compat-api compat-worker compat-scheduler compat-beat >/dev/null 2>&1 || true
 }
 finish() {
   status=$?
   if [ "$status" -ne 0 ]; then
-    for container in compat-api compat-worker compat-beat; do
+    for container in compat-api compat-worker compat-scheduler compat-beat; do
       echo "== logs of $container"
       docker logs "$container" 2>&1 | tail -n 100 || true
     done
@@ -66,6 +69,7 @@ trap finish EXIT
 start() {
   $run --detach --name compat-api "${serve[@]}" "$1" >/dev/null
   $run --detach --name compat-worker "$1" celery -A config --quiet worker --concurrency 2 >/dev/null
+  $run --detach --name compat-scheduler "$1" celery -A config --quiet worker -Q scheduler --concurrency 1 >/dev/null
   $run --detach --name compat-beat "$1" celery -A config --quiet beat --schedule /tmp/celerybeat-schedule >/dev/null
   curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 "$url/ready" >/dev/null
 }
