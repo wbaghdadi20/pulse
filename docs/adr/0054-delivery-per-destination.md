@@ -342,7 +342,9 @@ and the alert points at it (`alerts.notification_id`):
 `PULSE_WEBHOOK_TIMEOUT_S`, `monitors.clients.webhook_client` and the catcher's
 `/webhook` go. Settings no longer read warn at start while `.env` sets them
 (`pulse.W002` names `PULSE_DELIVERY_TIMEOUT_S`, `pulse.W003`
-`PULSE_DELIVERY_RETRY_MINUTES`). `PULSE_WEBHOOK_URL` is shown too, as information
+`PULSE_DELIVERY_RETRY_MINUTES`), and so fail `make deploy-check`: the upgrade
+removes them first, which a rollback allows, since v0.2.0 reads both with a default
+of 5. `PULSE_WEBHOOK_URL` is shown too, as information
 (`pulse.I001`): it no longer sends anything, and an installation that still sets it
 is one whose organizations may have no destination yet. Not a warning: the upgrade
 note asks to keep the line for a rollback, and `make deploy-check` fails on any
