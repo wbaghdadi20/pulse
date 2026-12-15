@@ -103,6 +103,20 @@ def test_confirms_with_no_factor_waiting_cost_the_account_nothing(
     assert reauth(carol, totp()).status_code == 200
 
 
+def test_a_confirm_with_no_factor_waiting_answers_404_even_at_the_limit(
+    carol, clock, settings
+):
+    """Nothing waiting is decided before the count: a full count is not touched."""
+    settings.PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR = 2
+    for _ in range(2):
+        assert reauth(carol, totp(steps=5)).status_code == 403
+    holder = client_with(token_for(carol, factor="enrolled"))
+
+    answer = holder.post("/me/mfa/confirm", {"code": "000000"}, format="json")
+
+    assert answer.status_code == 404
+
+
 def test_a_right_code_gives_its_count_back(carol, clock, settings):
     settings.PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR = 2
     assert reauth(carol, totp(steps=5)).status_code == 403
