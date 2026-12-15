@@ -1,5 +1,5 @@
-"""One code sent twice at the same moment, and two confirms at once, each on its own
-connection and thread, so what they write is committed: no test transaction here,
+"""One code sent twice at the same moment, two confirms at once, and an old
+factor's proof during a replacement, each on its own connection and thread, so what they write is committed: no test transaction here,
 and the fixture deletes the account (docs/adr/0056-mfa.md, races)."""
 
 import threading
@@ -12,19 +12,28 @@ from django.db import connection
 from django.utils import timezone
 
 from accounts import challenge, enrolment, mfa, services, tasks, tokens
+from accounts.authentication import Access
 from accounts.errors import (
     ChallengeExpired,
     InvalidLoginCode,
     InvalidMfaCode,
     NoSecondFactor,
+    ReauthRequired,
     WrongConfirmationCode,
 )
-from accounts.models import MfaFactor, MfaRecoveryCode, User
+from accounts.models import MfaFactor, MfaRecoveryCode, Session, User
+from orgs.policy import SecondFactor
 from tests.conftest import enrol, on_test_database, totp
 
 EMAIL = "mfa-racer@example.com"
 PASSWORD = "a long passphrase only the racer knows"
-REFUSED = (InvalidLoginCode, InvalidMfaCode, NoSecondFactor, WrongConfirmationCode)
+REFUSED = (
+    InvalidLoginCode,
+    InvalidMfaCode,
+    NoSecondFactor,
+    ReauthRequired,
+    WrongConfirmationCode,
+)
 
 
 @pytest.fixture
@@ -88,9 +97,12 @@ def joined(*threads: threading.Thread) -> None:
     assert not any(thread.is_alive() for thread in threads), "a request never ended"
 
 
-def wait_for_a_lock_wait() -> None:
-    """Until another connection waits on a row lock in this database."""
+def wait_for_a_lock_wait(second: threading.Thread) -> None:
+    """Until another connection waits on a row lock in this database, or the second
+    ended without waiting: then the outcomes say what that cost."""
     for _ in range(200):
+        if not second.is_alive():
+            return
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT count(*) FROM pg_stat_activity"
@@ -112,7 +124,7 @@ def race(
     one = in_thread(first, outcomes)
     assert done.wait(10)
     two = in_thread(second, outcomes)
-    wait_for_a_lock_wait()
+    wait_for_a_lock_wait(two)
     go.set()
     joined(one, two)
     return outcomes
@@ -122,9 +134,13 @@ def claims_of(user: User) -> tokens.Claims:
     return tokens.verify(services.start_session(user).access_token)
 
 
+def proven_access(user: User) -> Access:
+    claims = tokens.verify(services.start_session(user, proven=True).access_token)
+    return Access(claims, None, SecondFactor.PROVEN)
+
+
 def test_one_code_at_two_reauths_at_once_lets_one_in(racer, first_pauses):
-    """/reauth takes no person lock: the second's conditional UPDATE of the
-    factor's last_step waits for the first's, then finds the step used."""
+    """The second waits for the person's lock, then finds the step used."""
     enrol(racer)
     code = totp()
     one, two = claims_of(racer), claims_of(racer)
@@ -156,12 +172,12 @@ def test_two_confirms_at_once_confirm_once(racer, first_pauses):
     """The second, with the next step's code, waits for the person's lock, then
     finds no factor waiting."""
     secret = mfa.new_pending_factor(racer.pk, racer.email, timezone.now()).secret
-    claims = claims_of(racer)
+    access = Access(claims_of(racer), None, SecondFactor.NOT_ENROLLED)
 
     outcomes = race(
         first_pauses(mfa, "confirm_pending"),
-        lambda: enrolment.confirm(racer, claims.session_id, totp(secret)),
-        lambda: enrolment.confirm(racer, claims.session_id, totp(secret, steps=1)),
+        lambda: enrolment.confirm(racer, access, totp(secret)),
+        lambda: enrolment.confirm(racer, access, totp(secret, steps=1)),
     )
 
     assert sorted(outcomes) == ["in", "refused"]
@@ -187,8 +203,7 @@ def test_one_code_at_two_logins_at_once_lets_one_in(racer, first_pauses):
 
 
 def test_one_code_at_a_login_and_a_reauth_at_once_lets_one_in(racer, first_pauses):
-    """/reauth takes no person lock: the conditional UPDATE of the factor's
-    last_step waits for the login's, then finds the step used."""
+    """The reauth waits for the person's lock, then finds the step used."""
     factor = enrol(racer)
     code = totp()
     claims = claims_of(racer)
@@ -220,3 +235,72 @@ def test_one_challenge_with_two_right_codes_at_once_lets_one_in(racer, first_pau
     assert (
         MfaRecoveryCode.objects.filter(user=racer, used_at__isnull=True).count() == 10
     )
+
+
+def test_an_old_recovery_code_during_a_replacement_proves_nothing(racer, first_pauses):
+    """The reauth waits for the person's lock until the replacement commits, then
+    finds its code gone: no session is proven by the old factor's code after the
+    new one was confirmed."""
+    enrol(racer)
+    old_code = mfa.normalized(mfa.new_recovery_codes(racer.pk, timezone.now())[0])
+    replacing, other = proven_access(racer), claims_of(racer)
+    secret = mfa.new_pending_factor(racer.pk, racer.email, timezone.now()).secret
+
+    outcomes = race(
+        first_pauses(mfa, "confirm_pending"),
+        lambda: enrolment.confirm(racer, replacing, totp(secret)),
+        lambda: services.reauth(racer, other, PASSWORD, old_code),
+    )
+
+    assert sorted(outcomes) == ["in", "refused"]
+    session = mfa.with_second_factor(Session.objects.filter(pk=other.session_id))
+    assert mfa.state_of(session.get()) is SecondFactor.NOT_PROVEN
+
+
+@pytest.fixture
+def replacement(racer) -> tuple[Access, str, list[list[str]]]:
+    """A replacement waiting to be confirmed by a proven session (its access, the new
+    secret, and where the confirm puts its recovery codes)."""
+    enrol(racer)
+    replacing = proven_access(racer)
+    secret = mfa.new_pending_factor(racer.pk, racer.email, timezone.now()).secret
+    return replacing, secret, []
+
+
+def test_new_recovery_codes_from_a_session_the_replacement_unproves_are_refused(
+    racer, first_pauses, replacement
+):
+    """The other session was proven by the old factor when its request was let in;
+    under the person's lock, after the confirm commits, it is not."""
+    replacing, secret, confirmed = replacement
+    other = proven_access(racer)
+
+    outcomes = race(
+        first_pauses(mfa, "confirm_pending"),
+        lambda: confirmed.append(enrolment.confirm(racer, replacing, totp(secret))),
+        lambda: enrolment.replace_recovery_codes(racer, other),
+    )
+
+    assert sorted(outcomes) == ["in", "refused"]
+    [codes] = confirmed
+    assert mfa.spend(racer.pk, mfa.normalized(codes[0])) is mfa.Used.RECOVERY_CODE
+
+
+def test_removing_the_factor_from_a_session_the_replacement_unproves_is_refused(
+    racer, first_pauses, replacement
+):
+    replacing, secret, _ = replacement
+    other = proven_access(racer)
+
+    outcomes = race(
+        first_pauses(mfa, "confirm_pending"),
+        lambda: enrolment.confirm(racer, replacing, totp(secret)),
+        lambda: enrolment.remove(racer, other),
+    )
+
+    assert sorted(outcomes) == ["in", "refused"]
+    assert mfa.is_enrolled(racer.pk)
+    session = mfa.with_second_factor(
+        Session.objects.filter(pk=replacing.claims.session_id, revoked_at__isnull=True)
+    )
+    assert mfa.state_of(session.get()) is SecondFactor.PROVEN

@@ -16,40 +16,40 @@ from orgs.operator_log import OperatorAction
 from orgs.policy import role_needs_second_factor
 
 from . import mfa, mfa_notices, recovery
+from .authentication import Access
 from .errors import (
-    MfaAlreadyEnrolled,
     MfaRequiredForRole,
     NoSecondFactor,
+    ReauthRequired,
     SessionEnded,
     WrongConfirmationCode,
 )
 from .models import AccountEvent, Session, User, session_is_open
-from .services import lock_person, record_event
+from .services import lock_person, record_event, require_recent_password_under_lock
 
 log = logging.getLogger(__name__)
 
 
 def start(user: User, now: datetime | None = None) -> mfa.Enrolment:
-    """A new secret waiting for its first code, in place of any waiting one. An
-    account with a confirmed factor keeps it: 409."""
+    """A new secret waiting for its first code, in place of any waiting one. A
+    confirmed factor stays and works until the new one is confirmed."""
     now = now or timezone.now()
     with transaction.atomic():
         lock_person(user.pk)
-        if mfa.is_enrolled(user.pk):
-            raise MfaAlreadyEnrolled
         return mfa.new_pending_factor(user.pk, user.email, now)
 
 
 def confirm(
     user: User,
-    session_id: uuid.UUID,
+    access: Access,
     code: str,
     address: str | None = None,
     now: datetime | None = None,
 ) -> list[str]:
-    """The waiting factor confirmed by a code from its app: ten recovery codes in
-    place of any old ones, and this session proven. A wrong code is counted and
-    recorded, and confirms nothing."""
+    """The waiting factor confirmed by a code from its app, in place of any confirmed
+    one: ten recovery codes in place of any old ones, and this session proven. A
+    replacement needs a recent password and code of the factor it replaces, as
+    starting it did. A wrong code is counted and recorded, and confirms nothing."""
     now = now or timezone.now()
     # Counted only where there is a code to check: a token alone must not spend
     # the account's count.
@@ -63,15 +63,19 @@ def confirm(
             pending = mfa.pending_factor(user.pk).first()
             if pending is None:
                 raise NoSecondFactor
+            replacing = mfa.is_enrolled(user.pk)
+            if replacing:
+                require_recent_password_under_lock(access, now)
+            done = (
+                AccountEvent.Action.MFA_REPLACED
+                if replacing
+                else AccountEvent.Action.MFA_ENROLLED
+            )
             if mfa.confirm_pending(pending, code):
                 codes = mfa.new_recovery_codes(user.pk, now)
-                _prove(user.pk, session_id, now)
-                mfa_notices.queue(
-                    record_event(
-                        user.pk, AccountEvent.Action.MFA_ENROLLED, address, now
-                    )
-                )
-    except NoSecondFactor:
+                _prove(user.pk, access.claims.session_id, now)
+                mfa_notices.queue(record_event(user.pk, done, address, now))
+    except NoSecondFactor, ReauthRequired:
         mfa.not_a_failure(attempt)
         raise
     if codes is None:
@@ -83,7 +87,7 @@ def confirm(
 
 def remove(
     user: User,
-    session_id: uuid.UUID,
+    access: Access,
     address: str | None = None,
     now: datetime | None = None,
 ) -> None:
@@ -95,6 +99,7 @@ def remove(
         lock_person(user.pk)
         if not mfa.is_enrolled(user.pk):
             raise NoSecondFactor
+        require_recent_password_under_lock(access, now)
         # Read without locking the memberships: a promotion committing meanwhile
         # leaves an admin without a factor, whom the policy then refuses.
         if any(role_needs_second_factor(role) for role in roles_held_by(user)):
@@ -103,6 +108,7 @@ def remove(
         open_sessions = Session.objects.filter(
             user_id=user.pk, revoked_at__isnull=True, expires_at__gt=now
         )
+        session_id = access.claims.session_id
         open_sessions.exclude(pk=session_id).update(revoked_at=now)
         open_sessions.filter(pk=session_id).update(mfa_at=None)
         mfa_notices.queue(
@@ -149,7 +155,10 @@ def reset_by_operator(
 
 
 def replace_recovery_codes(
-    user: User, address: str | None = None, now: datetime | None = None
+    user: User,
+    access: Access,
+    address: str | None = None,
+    now: datetime | None = None,
 ) -> list[str]:
     """Ten new recovery codes; the old ones stop working."""
     now = now or timezone.now()
@@ -157,6 +166,7 @@ def replace_recovery_codes(
         lock_person(user.pk)
         if not mfa.is_enrolled(user.pk):
             raise NoSecondFactor
+        require_recent_password_under_lock(access, now)
         codes = mfa.new_recovery_codes(user.pk, now)
         record_event(
             user.pk, AccountEvent.Action.MFA_RECOVERY_CODES_REPLACED, address, now

@@ -123,9 +123,9 @@ ERRORS = {
     "me_sessions_list": {"401", "429"},
     "me_sessions_destroy": {"401", "403", "404", "429"},
     "me_activity_list": {"401", "429"},
-    "me_mfa_create": {"401", "403", "409", "429"},
+    "me_mfa_create": {"401", "403", "429"},
     "me_mfa_destroy": {"401", "403", "404", "409", "429"},
-    "me_mfa_confirm": {"400", "401", "404", "429", "503"},
+    "me_mfa_confirm": {"400", "401", "403", "404", "429", "503"},
     "me_mfa_recovery_codes": {"401", "403", "404", "429"},
     "me_organizations_list": {"401", "429"},
     "me_organizations_restore": {"401", "403", "404", "429"},
@@ -363,7 +363,7 @@ def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
 
 
 # Their 409 says which rule with a `code`, as a 403 does.
-CODED_CONFLICTS = {"me_mfa_create", "me_mfa_destroy"}
+CODED_CONFLICTS = {"me_mfa_destroy"}
 # Their 401 says what to do next with a `code`; /login's only for a second factor.
 CODED_401 = {"login_mfa"}
 

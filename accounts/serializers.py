@@ -334,6 +334,8 @@ class AccountEventSerializer(serializers.ModelSerializer[AccountEvent]):
                 "`recovery_login` (a login with that proof, after its `login`), "
                 "`password_reset` (a new password set with a mailed link: every "
                 "session ended), `mfa_enrolled` (a second factor set up), "
+                "`mfa_replaced` (it moved to a new phone: the old one and its "
+                "recovery codes stopped working), "
                 "`mfa_removed` (it was removed: every other session ended), "
                 "`mfa_code_required` (the right password on `/login`: a code is "
                 "next), `mfa_code_failed` (a wrong code), `mfa_recovery_code_used`, "

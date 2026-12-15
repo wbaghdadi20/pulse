@@ -194,6 +194,11 @@ def test_a_refused_change_queues_nothing(
             "A second factor was set up for your Pulse account",
         ),
         (
+            AccountEvent.Action.MFA_REPLACED,
+            "[Pulse] The second factor of your account moved to a new app",
+            "The second factor of your Pulse account moved to a new authenticator app",
+        ),
+        (
             AccountEvent.Action.MFA_REMOVED,
             "[Pulse] The second factor of your account was removed",
             "The second factor of your Pulse account was removed",
@@ -230,7 +235,7 @@ def test_a_notice_holds_no_secret_code_or_link(mail_on, bob):
         tasks.send_mfa_notice(event(bob, action).pk)
 
     bodies = "\n".join(str(m.body) + m.subject for m in django_mail.outbox)
-    assert len(django_mail.outbox) == 4
+    assert len(django_mail.outbox) == len(mfa_notices.NOTICES)
     assert MFA_SECRET not in bodies
     assert not any(code in bodies for code in codes)
     assert "http" not in bodies and "otpauth" not in bodies

@@ -84,14 +84,6 @@ class SignupClosed(ForbiddenError):
         super().__init__("Sign-up is closed: join with an invitation.", "signup_closed")
 
 
-class MfaAlreadyEnrolled(ConflictError):
-    def __init__(self) -> None:
-        super().__init__(
-            "A second factor is already set up for this account.",
-            code="mfa_already_enrolled",
-        )
-
-
 class MfaRequiredForRole(ConflictError):
     """Owners and admins keep their second factor: the operator's reset is the only
     way to remove it (docs/adr/0056)."""

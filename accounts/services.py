@@ -6,7 +6,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from django.conf import settings
@@ -464,6 +464,8 @@ def reauth(
     used: mfa.Used | None = None
     with transaction.atomic():
         if code_attempt is not None and code is not None:
+            # A replacement confirming meanwhile deletes the codes this spends.
+            lock_person(user.pk)
             used = mfa.spend(user.pk, code)
         if code_attempt is None or used is not None:
             # An ending that committed since the token was checked wins: no token.
@@ -502,8 +504,9 @@ def reauth(
 
 def password_is_recent(access: Access, now: datetime | None = None) -> bool:
     """A password typed for this access token in the last 5 minutes, at a login or
-    /reauth; for an account with a second factor, a code typed for it in the same 5
-    minutes too (docs/adr/0056). Never for a refresh's token."""
+    /reauth; for an account with a second factor, a code of that factor typed for it
+    in the same 5 minutes too: a code of a factor since replaced counts for nothing
+    (docs/adr/0056). Never for a refresh's token."""
     claims = access.claims
     if claims.via != "password":
         return False
@@ -514,7 +517,8 @@ def password_is_recent(access: Access, now: datetime | None = None) -> bool:
     if access.factor is SecondFactor.NOT_ENROLLED:
         return True
     return (
-        claims.mfa_time is not None
+        access.factor is SecondFactor.PROVEN
+        and claims.mfa_time is not None
         and at - claims.mfa_time <= RECENT_PASSWORD.total_seconds()
     )
 
@@ -522,6 +526,24 @@ def password_is_recent(access: Access, now: datetime | None = None) -> bool:
 def require_recent_password(access: Access) -> None:
     if not password_is_recent(access):
         raise ReauthRequired
+
+
+def require_recent_password_under_lock(
+    access: Access, now: datetime | None = None
+) -> None:
+    """require_recent_password() on the session's proof read again. The caller holds
+    the person's lock: a factor confirmed after the request was let in counts, as
+    the factor the caller then changes."""
+    now = now or timezone.now()
+    session = mfa.with_second_factor(
+        Session.objects.filter(
+            session_is_open(access.claims.session_id, now),
+            user_id=access.claims.user_id,
+        )
+    ).first()
+    if session is None:
+        raise SessionEnded
+    require_recent_password(replace(access, factor=mfa.state_of(session)))
 
 
 def activity(user_id: int) -> QuerySet[AccountEvent]:

@@ -18,6 +18,12 @@ NOTICES: dict[AccountEvent.Action, tuple[str, str]] = {
         "[Pulse] A second factor was set up for your account",
         "A second factor was set up for your Pulse account, with new recovery codes",
     ),
+    AccountEvent.Action.MFA_REPLACED: (
+        "[Pulse] The second factor of your account moved to a new app",
+        "The second factor of your Pulse account moved to a new authenticator app, "
+        "with new recovery codes; the old app's codes and the old recovery codes "
+        "work no more, and its other sessions confirm with a code again",
+    ),
     AccountEvent.Action.MFA_REMOVED: (
         "[Pulse] The second factor of your account was removed",
         "The second factor of your Pulse account was removed, with its recovery "

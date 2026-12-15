@@ -284,7 +284,7 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     # No caller has a second factor: removing one and new codes find none.
     ("my-mfa", "delete"): Case(409, public=True, unenrolled=404),
     ("my-mfa", "options"): Case(200, public=True),
-    ("my-mfa", "post"): Case(409, public=True, unenrolled=201),
+    ("my-mfa", "post"): Case(201, public=True),
     ("my-mfa-confirm", "post"): Case(400, {"code": "not a code"}, public=True),
     ("my-mfa-confirm", "options"): Case(200, public=True),
     ("my-mfa-recovery-codes", "post"): Case(200, public=True, unenrolled=404),

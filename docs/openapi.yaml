@@ -1201,10 +1201,10 @@ paths:
                   summary: reauth required
           description: 'This action needs your password typed in the last 5 minutes:
             at a login, or with `POST /reauth`, which answers a token that does. Once
-            you have set up a second factor, a code typed for that token in the same
-            5 minutes too: send it with the password to `POST /reauth`. A token from
-            `POST /token/refresh` never does. Confirm, then send the action again
-            with the new token.'
+            you have set up a second factor, a code of it typed for that token in
+            the same 5 minutes too (one of a factor since replaced counts for nothing):
+            send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token.'
         '429':
           headers:
             Retry-After:
@@ -1355,10 +1355,10 @@ paths:
                   summary: reauth required
           description: 'This action needs your password typed in the last 5 minutes:
             at a login, or with `POST /reauth`, which answers a token that does. Once
-            you have set up a second factor, a code typed for that token in the same
-            5 minutes too: send it with the password to `POST /reauth`. A token from
-            `POST /token/refresh` never does. Confirm, then send the action again
-            with the new token.'
+            you have set up a second factor, a code of it typed for that token in
+            the same 5 minutes too (one of a factor since replaced counts for nothing):
+            send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token.'
         '404':
           content:
             application/json:
@@ -1491,10 +1491,10 @@ paths:
       description: |-
         A second factor is a TOTP authenticator app, with ten single-use recovery codes for when the phone is not at hand. Owners and admins need one for the actions only they take; anyone may set one up.
 
-        Answers a new TOTP secret, and the same as an `otpauth://` URI to show as a QR code: shown this once. Add it to your app, then send the code the app shows to `POST /me/mfa/confirm`; until then nothing changes. Asked again before confirming, it answers a new secret and the first stops working. Once one is confirmed, 409 `mfa_already_enrolled`. No request body.
+        Answers a new TOTP secret, and the same as an `otpauth://` URI to show as a QR code: shown this once. Add it to your app, then send the code the app shows to `POST /me/mfa/confirm`; until then nothing changes. Asked again before confirming, it answers a new secret and the first stops working. With a factor already confirmed, this starts its replacement (a new phone): the old factor and its recovery codes keep working until the new one is confirmed. No request body.
 
-        Needs your password typed in the last 5 minutes: right after `POST /login`, or confirm it with `POST /reauth`.
-      summary: 'Set up a second factor: a new secret for your authenticator app'
+        Needs your password typed in the last 5 minutes: right after `POST /login`, or confirm it with `POST /reauth`; with a factor, also a code from it or a recovery code, in the same `POST /reauth`.
+      summary: 'Set up or replace your second factor: a new secret for your app'
       tags:
       - accounts
       security:
@@ -1550,22 +1550,10 @@ paths:
                   summary: reauth required
           description: 'This action needs your password typed in the last 5 minutes:
             at a login, or with `POST /reauth`, which answers a token that does. Once
-            you have set up a second factor, a code typed for that token in the same
-            5 minutes too: send it with the password to `POST /reauth`. A token from
-            `POST /token/refresh` never does. Confirm, then send the action again
-            with the new token.'
-        '409':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CodedError'
-              examples:
-                MfaAlreadyEnrolled:
-                  value:
-                    detail: A second factor is already set up for this account.
-                    code: mfa_already_enrolled
-                  summary: mfa already enrolled
-          description: This account already has a confirmed second factor.
+            you have set up a second factor, a code of it typed for that token in
+            the same 5 minutes too (one of a factor since replaced counts for nothing):
+            send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token.'
         '429':
           headers:
             Retry-After:
@@ -1588,7 +1576,7 @@ paths:
       description: |-
         Deletes your second factor and its recovery codes, and ends every other session of yours: one that proved the factor is not trusted any more. This session goes on, no longer proven. No request body.
 
-        Owners and admins keep theirs: 409 `mfa_required_for_role` while you hold either role in any organization. A lost phone is reset by the server's operator after checking it is you.
+        Owners and admins keep theirs: 409 `mfa_required_for_role` while you hold either role in any organization: `POST /me/mfa` moves it to a new phone. A phone lost with every recovery code is reset by the server's operator after checking it is you.
 
         Needs your password and a code typed in the last 5 minutes: confirm both with `POST /reauth`.
       summary: Remove your second factor
@@ -1633,10 +1621,10 @@ paths:
                   summary: reauth required
           description: 'This action needs your password typed in the last 5 minutes:
             at a login, or with `POST /reauth`, which answers a token that does. Once
-            you have set up a second factor, a code typed for that token in the same
-            5 minutes too: send it with the password to `POST /reauth`. A token from
-            `POST /token/refresh` never does. Confirm, then send the action again
-            with the new token.'
+            you have set up a second factor, a code of it typed for that token in
+            the same 5 minutes too (one of a factor since replaced counts for nothing):
+            send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token.'
         '404':
           content:
             application/json:
@@ -1682,7 +1670,7 @@ paths:
     post:
       operationId: me_mfa_confirm
       description: |-
-        Confirms the secret `POST /me/mfa` answered with the code your app shows for it, and answers ten recovery codes: shown this once. This session is then proven: the actions only owners and admins take work from it. Actions that need a recent password then also need a recent code: confirm both with `POST /reauth`.
+        Confirms the secret `POST /me/mfa` answered with the code your app shows for it, and answers ten recovery codes: shown this once. A factor confirmed before is replaced: it and its recovery codes stop working, the account is mailed, and its other sessions confirm with a code of the new one before acting as an owner or admin or taking an action that needs a recent password. Confirming a replacement needs what starting it did: your password and a code of the old factor or a recovery code, typed in the last 5 minutes. This session is then proven: the actions only owners and admins take work from it. Actions that need a recent password then also need a recent code: confirm both with `POST /reauth`.
 
         A wrong code confirms nothing and is an `mfa_code_failed` account event. Codes are counted per account for the hour, with those of every other route, and per address.
       summary: 'Confirm your second factor: its first code'
@@ -1765,6 +1753,23 @@ paths:
                   summary: bad token
           description: No token, an invalid or expired one, or one whose session has
             ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+          description: 'This action needs your password typed in the last 5 minutes:
+            at a login, or with `POST /reauth`, which answers a token that does. Once
+            you have set up a second factor, a code of it typed for that token in
+            the same 5 minutes too (one of a factor since replaced counts for nothing):
+            send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token.'
         '404':
           content:
             application/json:
@@ -1888,10 +1893,10 @@ paths:
                   summary: reauth required
           description: 'This action needs your password typed in the last 5 minutes:
             at a login, or with `POST /reauth`, which answers a token that does. Once
-            you have set up a second factor, a code typed for that token in the same
-            5 minutes too: send it with the password to `POST /reauth`. A token from
-            `POST /token/refresh` never does. Confirm, then send the action again
-            with the new token.'
+            you have set up a second factor, a code of it typed for that token in
+            the same 5 minutes too (one of a factor since replaced counts for nothing):
+            send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token.'
         '404':
           content:
             application/json:
@@ -2072,13 +2077,13 @@ paths:
                   summary: mfa enrollment required
           description: '`reauth_required`: This action needs your password typed in
             the last 5 minutes: at a login, or with `POST /reauth`, which answers
-            a token that does. Once you have set up a second factor, a code typed
-            for that token in the same 5 minutes too: send it with the password to
-            `POST /reauth`. A token from `POST /token/refresh` never does. Confirm,
-            then send the action again with the new token. An owner or admin acts
-            only from a session that proved their second factor: `mfa_required` until
-            it does (`POST /reauth` with a code), `mfa_enrollment_required` while
-            they have none (`POST /me/mfa`).'
+            a token that does. Once you have set up a second factor, a code of it
+            typed for that token in the same 5 minutes too (one of a factor since
+            replaced counts for nothing): send it with the password to `POST /reauth`.
+            A token from `POST /token/refresh` never does. Confirm, then send the
+            action again with the new token. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -2427,12 +2432,13 @@ paths:
             confirming the password would not help. `reauth_required`: This action
             needs your password typed in the last 5 minutes: at a login, or with `POST
             /reauth`, which answers a token that does. Once you have set up a second
-            factor, a code typed for that token in the same 5 minutes too: send it
-            with the password to `POST /reauth`. A token from `POST /token/refresh`
-            never does. Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this. An owner or admin acts only from a session
-            that proved their second factor: `mfa_required` until it does (`POST /reauth`
-            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+            factor, a code of it typed for that token in the same 5 minutes too (one
+            of a factor since replaced counts for nothing): send it with the password
+            to `POST /reauth`. A token from `POST /token/refresh` never does. Confirm,
+            then send the action again with the new token. `key_not_allowed`: an API
+            key never does this. An owner or admin acts only from a session that proved
+            their second factor: `mfa_required` until it does (`POST /reauth` with
+            a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -2787,12 +2793,13 @@ paths:
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
             which answers a token that does. Once you have set up a second factor,
-            a code typed for that token in the same 5 minutes too: send it with the
-            password to `POST /reauth`. A token from `POST /token/refresh` never does.
-            Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this. An owner or admin acts only from a session
-            that proved their second factor: `mfa_required` until it does (`POST /reauth`
-            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+            a code of it typed for that token in the same 5 minutes too (one of a
+            factor since replaced counts for nothing): send it with the password to
+            `POST /reauth`. A token from `POST /token/refresh` never does. Confirm,
+            then send the action again with the new token. `key_not_allowed`: an API
+            key never does this. An owner or admin acts only from a session that proved
+            their second factor: `mfa_required` until it does (`POST /reauth` with
+            a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -3108,12 +3115,13 @@ paths:
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
             which answers a token that does. Once you have set up a second factor,
-            a code typed for that token in the same 5 minutes too: send it with the
-            password to `POST /reauth`. A token from `POST /token/refresh` never does.
-            Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this. An owner or admin acts only from a session
-            that proved their second factor: `mfa_required` until it does (`POST /reauth`
-            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+            a code of it typed for that token in the same 5 minutes too (one of a
+            factor since replaced counts for nothing): send it with the password to
+            `POST /reauth`. A token from `POST /token/refresh` never does. Confirm,
+            then send the action again with the new token. `key_not_allowed`: an API
+            key never does this. An owner or admin acts only from a session that proved
+            their second factor: `mfa_required` until it does (`POST /reauth` with
+            a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -3504,12 +3512,13 @@ paths:
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
             which answers a token that does. Once you have set up a second factor,
-            a code typed for that token in the same 5 minutes too: send it with the
-            password to `POST /reauth`. A token from `POST /token/refresh` never does.
-            Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this. An owner or admin acts only from a session
-            that proved their second factor: `mfa_required` until it does (`POST /reauth`
-            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+            a code of it typed for that token in the same 5 minutes too (one of a
+            factor since replaced counts for nothing): send it with the password to
+            `POST /reauth`. A token from `POST /token/refresh` never does. Confirm,
+            then send the action again with the new token. `key_not_allowed`: an API
+            key never does this. An owner or admin acts only from a session that proved
+            their second factor: `mfa_required` until it does (`POST /reauth` with
+            a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -3690,12 +3699,13 @@ paths:
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
             which answers a token that does. Once you have set up a second factor,
-            a code typed for that token in the same 5 minutes too: send it with the
-            password to `POST /reauth`. A token from `POST /token/refresh` never does.
-            Confirm, then send the action again with the new token. `key_not_allowed`:
-            an API key never does this. An owner or admin acts only from a session
-            that proved their second factor: `mfa_required` until it does (`POST /reauth`
-            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+            a code of it typed for that token in the same 5 minutes too (one of a
+            factor since replaced counts for nothing): send it with the password to
+            `POST /reauth`. A token from `POST /token/refresh` never does. Confirm,
+            then send the action again with the new token. `key_not_allowed`: an API
+            key never does this. An owner or admin acts only from a session that proved
+            their second factor: `mfa_required` until it does (`POST /reauth` with
+            a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -9845,8 +9855,9 @@ paths:
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
             or with `POST /reauth`, which answers a token that does. Once you have
-            set up a second factor, a code typed for that token in the same 5 minutes
-            too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            set up a second factor, a code of it typed for that token in the same
+            5 minutes too (one of a factor since replaced counts for nothing): send
+            it with the password to `POST /reauth`. A token from `POST /token/refresh`
             never does. Confirm, then send the action again with the new token. `key_not_allowed`:
             an API key never does this. An owner or admin acts only from a session
             that proved their second factor: `mfa_required` until it does (`POST /reauth`
@@ -10436,8 +10447,9 @@ paths:
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
             or with `POST /reauth`, which answers a token that does. Once you have
-            set up a second factor, a code typed for that token in the same 5 minutes
-            too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            set up a second factor, a code of it typed for that token in the same
+            5 minutes too (one of a factor since replaced counts for nothing): send
+            it with the password to `POST /reauth`. A token from `POST /token/refresh`
             never does. Confirm, then send the action again with the new token. `key_not_allowed`:
             an API key never does this. An owner or admin acts only from a session
             that proved their second factor: `mfa_required` until it does (`POST /reauth`
@@ -10635,8 +10647,9 @@ paths:
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
             or with `POST /reauth`, which answers a token that does. Once you have
-            set up a second factor, a code typed for that token in the same 5 minutes
-            too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            set up a second factor, a code of it typed for that token in the same
+            5 minutes too (one of a factor since replaced counts for nothing): send
+            it with the password to `POST /reauth`. A token from `POST /token/refresh`
             never does. Confirm, then send the action again with the new token. `key_not_allowed`:
             an API key never does this. An owner or admin acts only from a session
             that proved their second factor: `mfa_required` until it does (`POST /reauth`
@@ -10826,8 +10839,9 @@ paths:
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
             or with `POST /reauth`, which answers a token that does. Once you have
-            set up a second factor, a code typed for that token in the same 5 minutes
-            too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            set up a second factor, a code of it typed for that token in the same
+            5 minutes too (one of a factor since replaced counts for nothing): send
+            it with the password to `POST /reauth`. A token from `POST /token/refresh`
             never does. Confirm, then send the action again with the new token. `key_not_allowed`:
             an API key never does this. An owner or admin acts only from a session
             that proved their second factor: `mfa_required` until it does (`POST /reauth`
@@ -11417,11 +11431,12 @@ components:
             (the server''s operator gave someone a recovery proof for your email),
             `recovery_login` (a login with that proof, after its `login`), `password_reset`
             (a new password set with a mailed link: every session ended), `mfa_enrolled`
-            (a second factor set up), `mfa_removed` (it was removed: every other session
-            ended), `mfa_code_required` (the right password on `/login`: a code is
-            next), `mfa_code_failed` (a wrong code), `mfa_recovery_code_used`, `mfa_recovery_codes_replaced`
-            or `mfa_reset_by_operator` (the server''s operator removed your second
-            factor: every session ended).'
+            (a second factor set up), `mfa_replaced` (it moved to a new phone: the
+            old one and its recovery codes stopped working), `mfa_removed` (it was
+            removed: every other session ended), `mfa_code_required` (the right password
+            on `/login`: a code is next), `mfa_code_failed` (a wrong code), `mfa_recovery_code_used`,
+            `mfa_recovery_codes_replaced` or `mfa_reset_by_operator` (the server''s
+            operator removed your second factor: every session ended).'
         address:
           type: string
           readOnly: true
@@ -11479,6 +11494,7 @@ components:
       - recovery_login
       - password_reset
       - mfa_enrolled
+      - mfa_replaced
       - mfa_removed
       - mfa_code_failed
       - mfa_recovery_code_used
