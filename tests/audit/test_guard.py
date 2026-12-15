@@ -189,6 +189,7 @@ EXEMPT: dict[str, str] = {
     "accounts.mfa.with_second_factor": READS,
     "accounts.mfa.is_enrolled": READS,
     "accounts.mfa.confirmed_factor": READS,
+    "accounts.mfa.confirmed_factor_id": READS,
     "accounts.mfa.pending_factor": READS,
     "accounts.mfa.new_pending_factor": ACCOUNT,
     "accounts.mfa.confirm_pending": ACCOUNT,

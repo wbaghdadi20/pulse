@@ -379,8 +379,8 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
             elif status == "401" and operation["operationId"] in CODED_401:
                 assert set(body["properties"]) == {"detail", "code"}, where
             elif status == "401" and operation["operationId"] == "login":
-                shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
-                assert shapes == [{"detail"}, {"detail", "code", "challenge"}], where
+                assert set(body["properties"]) == {"detail", "code", "challenge"}
+                assert body["required"] == ["detail"], where
             elif status == "429" and path.startswith("/t/{slug}/"):
                 shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
                 assert shapes == [{"detail"}, {"detail", "limit"}], where

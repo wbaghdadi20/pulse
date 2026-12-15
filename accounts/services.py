@@ -159,10 +159,15 @@ def login(
         raise InvalidCredentials
     if attempt is not None:
         _not_a_failure(attempt)
-    if mfa.is_enrolled(user.pk):
-        raise MfaCodeRequired(
-            challenge.issue(user, claim.proof_id if claim is not None else None)
+    factor_id = mfa.confirmed_factor_id(user.pk)
+    if factor_id is not None:
+        token = challenge.issue(
+            user, factor_id, claim.proof_id if claim is not None else None
         )
+        record_event(
+            user.pk, AccountEvent.Action.MFA_CODE_REQUIRED, address, timezone.now()
+        )
+        raise MfaCodeRequired(token)
     if claim is not None:
         try:
             return start_session(user, label, address, proof=claim)
@@ -178,8 +183,8 @@ def login_with_code(
 ) -> Issued:
     """The second step of a login: the challenge /login answered and a code
     (normalized). A dead challenge (unknown, used, expired, made before a password
-    change or before the factor was reset) answers one way, uncounted; a wrong code
-    leaves it usable until it expires."""
+    change or for a factor since removed or replaced) answers one way, uncounted; a
+    wrong code leaves it usable until it expires."""
     now = timezone.now()
     pending = challenge.pending(token)
     if pending is None:
@@ -193,7 +198,7 @@ def login_with_code(
             if (
                 user is None
                 or challenge.password_mark(user) != pending.password_mark
-                or not mfa.is_enrolled(user.pk)
+                or mfa.confirmed_factor_id(user.pk) != pending.factor_id
             ):
                 raise ChallengeExpired
             used = mfa.spend(user.pk, code)

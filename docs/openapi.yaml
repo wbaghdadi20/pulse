@@ -588,7 +588,8 @@ paths:
                     code: mfa_challenge_expired
                   summary: expired
           description: 'A wrong code, or a challenge that no longer works: used, older
-            than 5 minutes, or made before the password or the second factor changed.'
+            than 5 minutes, or made before the password changed or the second factor
+            was removed or replaced.'
         '429':
           headers:
             Retry-After:
@@ -9980,7 +9981,8 @@ components:
             `recovery_login` (a login with that proof, after its `login`), `password_reset`
             (a new password set with a mailed link: every session ended), `mfa_enrolled`
             (a second factor set up), `mfa_removed` (it was removed: every other session
-            ended), `mfa_code_failed` (a wrong code), `mfa_recovery_code_used`, `mfa_recovery_codes_replaced`
+            ended), `mfa_code_required` (the right password on `/login`: a code is
+            next), `mfa_code_failed` (a wrong code), `mfa_recovery_code_used`, `mfa_recovery_codes_replaced`
             or `mfa_reset_by_operator` (the server''s operator removed your second
             factor: every session ended).'
         address:
@@ -10045,6 +10047,7 @@ components:
       - mfa_recovery_code_used
       - mfa_recovery_codes_replaced
       - mfa_reset_by_operator
+      - mfa_code_required
       type: string
     AdminOrMemberEnum:
       enum:
@@ -11349,23 +11352,6 @@ components:
       required:
       - detail
       - limit
-    LoginChallenge:
-      type: object
-      description: 'The right password of an account with a second factor: its code
-        is next.'
-      properties:
-        detail:
-          type: string
-        code:
-          type: string
-          description: '`mfa_code_required`.'
-        challenge:
-          type: string
-          description: Send it to `POST /login/mfa` with a code, within 5 minutes.
-      required:
-      - challenge
-      - code
-      - detail
     LoginCodeRequest:
       type: object
       description: 'The second step of a login: the challenge /login answered, and
@@ -11388,9 +11374,21 @@ components:
       - challenge
       - code
     LoginRefused:
-      anyOf:
-      - $ref: '#/components/schemas/Error'
-      - $ref: '#/components/schemas/LoginChallenge'
+      type: object
+      description: A login refused, or waiting for its second factor's code.
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+          description: '`mfa_code_required` when the password was right and the account
+            has a second factor; absent otherwise.'
+        challenge:
+          type: string
+          description: 'With `mfa_code_required`: send it to `POST /login/mfa` with
+            a code, within 5 minutes.'
+      required:
+      - detail
     LoginRequest:
       type: object
       description: |-

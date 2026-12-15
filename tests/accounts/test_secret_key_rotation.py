@@ -1,5 +1,7 @@
-"""DJANGO_SECRET_KEY keys only the per-email wrong-password count: rotating it logs no
-one out and restarts the counts (SECURITY.md, Rotating DJANGO_SECRET_KEY)."""
+"""DJANGO_SECRET_KEY keys the per-email wrong-password count, the password-reset
+count and a login's password mark: rotating it logs no one out, restarts the counts
+and ends the logins waiting for their code (SECURITY.md, Rotating
+DJANGO_SECRET_KEY)."""
 
 import re
 import tomllib
@@ -8,9 +10,10 @@ from pathlib import Path
 import pytest
 from django.conf import settings as django_settings
 
+from accounts.models import User
 from tests.accounts.conftest import PASSWORD
 from tests.accounts.test_guessing_limit import log_in, wrong_logins
-from tests.conftest import TenantClient
+from tests.conftest import TenantClient, enrol, totp
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 ROTATED = "rotated-test-key-not-a-secret"
@@ -40,6 +43,26 @@ def test_a_new_secret_key_restarts_the_wrong_password_count(settings):
     settings.SECRET_KEY = ROTATED
 
     assert wrong_logins("bob@example.com", 1, first=20) == [401]
+
+
+@pytest.mark.django_db
+def test_a_new_secret_key_ends_the_logins_waiting_for_their_code(settings):
+    carol = User.objects.create_user("carol@example.com", PASSWORD)
+    enrol(carol)
+    client = TenantClient()
+    started = client.post(
+        "/login", {"email": carol.email, "password": PASSWORD}, format="json"
+    ).json()
+
+    settings.SECRET_KEY = ROTATED
+    response = client.post(
+        "/login/mfa", {"challenge": started["challenge"], "code": totp()}, format="json"
+    )
+
+    assert (response.status_code, response.json()["code"]) == (
+        401,
+        "mfa_challenge_expired",
+    )
 
 
 # What would make a rotation log people out or break what was handed out.

@@ -36,6 +36,8 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
     """Map domain errors to HTTP errors in one place, then let DRF build the response."""
     # Added to the body DRF builds: a value it would turn into a string.
     extra: dict[str, Any] = {}
+    # An answer for this caller only, a login's challenge: never kept by a cache.
+    private = False
     if isinstance(exc, LimitReached):
         extra = {"code": "limit_reached", "limit": exc.limit, "value": exc.value}
         exc = Conflict(str(exc))
@@ -48,6 +50,7 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
     elif isinstance(exc, AuthenticationError):
         if exc.code is not None:
             extra = {"code": exc.code, **exc.answer}
+        private = bool(exc.answer)
         exc = exceptions.AuthenticationFailed(str(exc))
         # DRF sets WWW-Authenticate only on its own 401s, before this handler runs.
         if "view" in context:
@@ -67,8 +70,7 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
     response = drf_exception_handler(exc, context)
     if response is not None:
         response.data.update(extra)
-        if extra.keys() - {"code", "limit", "value"}:
-            # It carries something for this caller only, a login's challenge.
+        if private:
             response["Cache-Control"] = "no-store"
     if response is not None and response.status_code == 404 and "view" in context:
         # DRF would add Allow from the view's methods: a non-member's 404 would then

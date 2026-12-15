@@ -151,7 +151,8 @@ def answer_fields_required(
 ) -> dict[str, Any]:
     """POSTPROCESSING_HOOKS: every field of a model that answers refer to is
     required, since Pulse always sends it (null when it has no value).
-    drf-spectacular leaves out the ones with a model default."""
+    drf-spectacular leaves out the ones with a model default. A component that
+    lists fields an answer may leave out (SOMETIMES_ABSENT) keeps them optional."""
     schemas = result.get("components", {}).get("schemas", {})
     answers = [
         answer
@@ -161,8 +162,16 @@ def answer_fields_required(
     ]
     for name in _referred_to(answers, schemas):
         if "properties" in schemas[name]:
-            schemas[name]["required"] = sorted(schemas[name]["properties"])
+            absent = set(schemas[name].pop(SOMETIMES_ABSENT, []))
+            schemas[name]["required"] = sorted(
+                set(schemas[name]["properties"]) - absent
+            )
     return result
+
+
+# An extension a serializer sets with extend_schema_serializer(extensions=...): the
+# fields some of its answers leave out.
+SOMETIMES_ABSENT = "x-sometimes-absent"
 
 
 def _referred_to(nodes: Any, schemas: dict[str, Any]) -> set[str]:

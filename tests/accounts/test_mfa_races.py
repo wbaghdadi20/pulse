@@ -169,9 +169,12 @@ def test_two_confirms_at_once_confirm_once(racer, first_pauses):
 
 def test_one_code_at_two_logins_at_once_lets_one_in(racer, first_pauses):
     """The second waits for the person's lock, then finds the step used."""
-    enrol(racer)
+    factor = enrol(racer)
     code = totp()
-    one, two = challenge.issue(racer, None), challenge.issue(racer, None)
+    one, two = (
+        challenge.issue(racer, factor.pk, None),
+        challenge.issue(racer, factor.pk, None),
+    )
 
     outcomes = race(
         first_pauses(mfa, "spend"),
@@ -185,13 +188,13 @@ def test_one_code_at_two_logins_at_once_lets_one_in(racer, first_pauses):
 def test_one_code_at_a_login_and_a_reauth_at_once_lets_one_in(racer, first_pauses):
     """/reauth takes no person lock: the conditional UPDATE of the factor's
     last_step waits for the login's, then finds the step used."""
-    enrol(racer)
+    factor = enrol(racer)
     code = totp()
     claims = claims_of(racer)
 
     outcomes = race(
         first_pauses(mfa, "spend"),
-        lambda: services.login_with_code(challenge.issue(racer, None), code),
+        lambda: services.login_with_code(challenge.issue(racer, factor.pk, None), code),
         lambda: services.reauth(racer, claims, PASSWORD, code),
     )
 
@@ -202,9 +205,9 @@ def test_one_challenge_with_two_right_codes_at_once_lets_one_in(racer, first_pau
     """Both read the challenge before either spends it; the second waits for the
     person's lock, spends its own code, then finds the challenge spent: it rolls
     back, and its recovery code stays unused."""
-    enrol(racer)
+    factor = enrol(racer)
     recovery_code = mfa.normalized(mfa.new_recovery_codes(racer.pk, timezone.now())[0])
-    token = challenge.issue(racer, None)
+    token = challenge.issue(racer, factor.pk, None)
 
     outcomes = race(
         first_pauses(mfa, "spend"),
