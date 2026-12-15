@@ -8,6 +8,10 @@ short, and it is the only place a role is compared.
 - **Organization actions known from the method alone** (the organization's people): in the view, with
   `ActionsByMethod.actions = {"POST": Action.X}` or `permission_classes = [*defaults, Allows(Action.X)]`. They answer
   403 before the body is read.
+- **An action that narrows once the body or the object is read** (an admin's invite is the owner's): list the method
+  in `ActionsByMethod.narrowed`, so the view checks the role alone (`RoleAllows`, `policy.require_role`), and the
+  service requires the narrower action in full (`members.role_again`, then `policy.require`): a refusal on role never
+  asks for a second factor first.
 - **Sensitive actions**: `sensitive(Allows(Action.X))` adds `RecentPassword` (403 `reauth_required`). A need known
   only from the body goes to the service (`recent_password=` on `orgs.invites.create_invite`).
 - **Team actions**: in the service, after the object is loaded and the body validated:
@@ -18,8 +22,16 @@ short, and it is the only place a role is compared.
   `MEMBER_MAINTENANCE_LIMIT`); `create_monitor` adds `SET_CONTACT` when `contact_id` names anyone but the caller, and both contact
   services add `NAME_CONTACT_BY_ID` (owner, admin) when an id names someone else: the answer would show their email.
 - **What concerns oneself** is decided by `Actor.membership_id`, never by a role: leaving a team, stepping down as a
-  monitor's contact (`monitors.services.clear_contact`). Guard `membership_id is not None`: a key is nobody.
-- **People changes** check again under the organization row lock (`orgs.members.require_again`).
+  monitor's contact (`monitors.services.clear_contact`). Guard `membership_id is not None`: a key is nobody. It still
+  calls `policy.require_own_change(actor)`: an owner or admin needs their proven factor there too.
+- **The second factor** (ADR 0056) is part of the same check: an `Actor` of a person carries `factor`
+  (`SecondFactor`), and `allows`/`require` refuse an owner or admin from an unproven session (403 `mfa_required`, or
+  `mfa_enrollment_required` with none), after the role and before `reauth_required`. Never check `factor` outside
+  `orgs.policy`. `Actor.of(membership, factor)` takes it; a view passes `orgs.permissions.current_factor(request)`,
+  a service taking a `Membership` takes `factor=` and keeps it when it reads the caller again; a command acting for
+  people with no session says which state it assumes.
+- **People changes** check again under the organization row lock (`orgs.members.require_again(caller, action,
+  factor)`).
 - **System paths** (the scheduled check, incidents opened by `evaluate_incidents`) take no actor.
 - **API keys** (ADR 0039): `current_actor(request)` gives `Actor.of_key` for a key, whose `membership_id` is None:
   don't assume it is set wherever new code takes an `Actor`. `current_membership(request)` raises `KeyNotAllowed`
@@ -31,7 +43,8 @@ short, and it is the only place a role is compared.
 
 ## Adding an action
 
-1. `Action`, `SCOPE` and the right role sets in `orgs/policy.py`.
+1. `Action`, `SCOPE` and the right role sets in `orgs/policy.py`; in `MFA_ACTIONS` too when no team role holds it
+   (`tests/orgs/test_mfa_policy.py` fails an action in neither).
 2. The same in the second, hand-written copy of the table in `tests/orgs/test_policy.py`.
 3. Whether a key may do it: in `KEY_NEVER` (people, keys, ownership, anything that needs a recent password) or in the test's
    written-out "keys may" set (`tests/orgs/test_policy.py`); a new action in neither fails that test.

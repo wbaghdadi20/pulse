@@ -483,7 +483,7 @@ flowchart TB
         orgservices["<b>orgs/services.py</b><br/>create_organization: slug checked and not<br/>held, the id taken first, a schema named after<br/>the id cloned from the template; active_tenants.<br/>orgs/lookup.py: every lookup by slug or public id"]
         orgmembers["<b>orgs/members.py</b><br/>active_membership (the session joined),<br/>memberships_of, add_member,<br/>require_active_member, active_member_with_email;<br/>members_of, lock_organization, read_again<br/>and require_again (the role read again<br/>after the lock), change_role, log_change"]
         orginvites["<b>orgs/invites.py</b><br/>create, list, revoke and resend invites;<br/>queue_mail; claim (a token's invite, once,<br/>under the organization's lock), join, accept_invite"]
-        policy["<b>orgs/policy.py</b><br/>The role table in two scopes: Action,<br/>its Scope, Actor, allows, require.<br/>A member's team roles read once,<br/>when an action first needs them.<br/>Keys: Actor.of_key, KEY_RULES, KEY_NEVER"]
+        policy["<b>orgs/policy.py</b><br/>The role table in two scopes: Action,<br/>its Scope, Actor, allows, require.<br/>A member's team roles read once,<br/>when an action first needs them.<br/>Keys: Actor.of_key, KEY_RULES, KEY_NEVER.<br/>An owner or admin: a proven second factor"]
         limits["<b>orgs/limits.py</b><br/>limits_of(organization): an organization's<br/>limits, defaults in code; require_below<br/>raises LimitReached"]
         keyservices["<b>apikeys/services.py</b><br/>create_key (under the organization's lock,<br/>the team's row, at most 50 not revoked),<br/>list_keys, revoke_key, delete_ended_keys;<br/>usable_key: failures per address,<br/>last_used_at at most once a minute"]
         keyformat["<b>apikeys/keys.py</b><br/>[Pure function]<br/>generate, checksum (CRC32 in base62),<br/>is_well_formed, prefix_of, hash_of"]
@@ -752,7 +752,7 @@ flowchart TB
     end
 
     subgraph domain ["Domain: no HTTP in, no Celery in"]
-        policy["<b>orgs/policy.py</b><br/>The role table in two scopes, organization<br/>and team; Actor, allows, require.<br/>RoleNotAllowed is a 403. Every<br/>monitor write is checked by it"]
+        policy["<b>orgs/policy.py</b><br/>The role table in two scopes, organization<br/>and team; Actor, allows, require.<br/>RoleNotAllowed is a 403, then the<br/>second factor's for an owner or admin.<br/>Every monitor write is checked by it"]
         members["<b>orgs/members.py</b><br/>Memberships: active_membership,<br/>require_active_member,<br/>active_member_with_email"]
         teamservices["<b>teams/services.py</b><br/>Teams; adding a member by email,<br/>changing a role, removing, leaving"]
         services["<b>monitors/services.py</b><br/>Every write service checks its action"]
@@ -1868,10 +1868,10 @@ sequenceDiagram
     participant DB as Postgres
 
     Alice->>V: POST /t/acme/invites/ email dan, role member
-    Note over V: Allows(INVITE_MEMBER), then the body validated
-    V->>I: create_invite(caller, email, role, recent_password)
+    Note over V: RoleAllows(INVITE_MEMBER): the role alone, then the body validated
+    V->>I: create_invite(caller, email, role, recent_password, factor)
     I->>DB: SELECT organization FOR UPDATE
-    I->>M: require_again: the caller's membership read again, INVITE_MEMBER checked
+    I->>M: require_again: the caller's membership read again, INVITE_MEMBER (INVITE_ADMIN for an admin) checked, then the second factor of an owner or admin
     I->>DB: is the email an active member here? no: INSERT the invite with the token's sha256
     alt mail off
         V-->>Alice: 201 with the token, once, Cache-Control no-store
@@ -1951,7 +1951,7 @@ sequenceDiagram
     participant DB as Postgres
 
     Alice->>V: POST /t/acme/ownership/ membership_id bob
-    Note over V: Allows(TRANSFER_OWNERSHIP): 403 role_not_allowed, then RecentPassword: 403 reauth_required, then the body: 400
+    Note over V: Allows(TRANSFER_OWNERSHIP): 403 role_not_allowed, then mfa_enrollment_required or mfa_required, then RecentPassword: 403 reauth_required, then the body: 400
     V->>M: transfer_ownership(caller, bob)
     M->>DB: SELECT organization FOR UPDATE
     M->>M: require_again: Alice's membership read again, TRANSFER_OWNERSHIP checked: 403 if she is no longer the owner

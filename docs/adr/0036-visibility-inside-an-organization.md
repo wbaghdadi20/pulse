@@ -6,7 +6,8 @@
   every monitor, and every change is held to its action). Amended twice on
   2026-12-03: the changes to teams and moving monitors follow the same order of
   answers; putting someone in a team answers the role's 403 before the 400 of an
-  email that is no member's.
+  email that is no member's. Amended 2026-12-15: the second factor's 403 in the
+  order of answers (below).
   Who reads what is question Q2 of the design, decided on
   2026-12-02: everyone in the organization reads everything in it. How a change
   is held to its action is an engineering choice.
@@ -507,3 +508,18 @@ member.
 **When to revisit**: the member list opened to every member, or a client that must
 name contacts by id under a lead's role (a key used for provisioning). Then (b) or
 (c) is decided again.
+
+## Amended 2026-12-15: the second factor's 403 in the order of answers
+
+An owner or admin whose session has not proven their second factor is refused with
+403 `mfa_required` or `mfa_enrollment_required` where the role's 403 would come,
+after it ([ADR 0035](0035-roles-in-two-scopes.md), amended the same day): after the
+404 and the 400 on monitors and teams; first, before the body, on the
+organization's people, keys and destinations. The invite routes are the exception:
+their action is known only from the body or the invite (an admin's invite is the
+owner's), so the role alone is checked before the body, and the factor's 403 comes
+after the body's 400 and the invite's 404, with the role of that invite
+([ADR 0056](0056-mfa.md), D7). On an action that also needs a
+recent password, it comes before `reauth_required`. Reads every member makes are
+unchanged; the people, keys and destinations an owner or admin alone reads are
+refused to them too until the session is proven.
