@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from orgs import lookup, slugs
+from orgs import lookup, services, slugs
+from tests.conftest import mark_deleted, mark_restored
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 # filter(slug=...), .get(name=n, public_id=...), exclude(organization__slug__in=...)
@@ -26,6 +27,30 @@ def test_a_url_leads_to_an_organization_by_its_slug(acme, globex):
 @pytest.mark.parametrize("slug", ["public", "nosuch"])
 def test_no_url_leads_to_the_public_row_or_an_unknown_slug(db, slug):
     assert lookup.routable(slug) is None
+
+
+def test_a_deleted_organization_is_neither_routed_nor_served(acme, globex):
+    mark_deleted(acme)
+
+    assert lookup.routable("acme") is None
+    assert lookup.serving(acme.schema_name) is None
+    assert services.active_tenants() == [globex]
+    assert lookup.routable("globex") == globex
+
+
+def test_a_deleted_organization_is_still_found_and_holds_its_slug(acme):
+    mark_deleted(acme)
+
+    assert lookup.find(slug="acme") == acme
+    assert lookup.find(public_id=acme.public_id) == acme
+    assert lookup.slug_is_held("acme")
+
+
+def test_a_restored_organization_is_routed_and_served_again(acme):
+    mark_restored(mark_deleted(acme))
+
+    assert lookup.routable("acme") == acme
+    assert lookup.serving(acme.schema_name) == acme
 
 
 @pytest.mark.parametrize("slug", sorted(slugs.RESERVED))

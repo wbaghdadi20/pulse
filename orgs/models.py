@@ -20,6 +20,7 @@ from .slugs import MAX_LENGTH, validate_slug
 from .tenancy import PUBLIC_SCHEMA
 
 NAME_MAX_LENGTH = 100
+DELETED_BY_FOREIGN_KEY = "fk_organization_deleted_by"
 
 
 class OrganizationQuerySet(models.QuerySet["Organization"]):
@@ -28,9 +29,20 @@ class OrganizationQuerySet(models.QuerySet["Organization"]):
         return self.exclude(schema_name=PUBLIC_SCHEMA)
 
     def active(self) -> OrganizationQuerySet:
-        """The organizations that can be served: all of them until organizations can
-        be deleted."""
-        return self.any_state()
+        """The organizations that can be served: not deleted."""
+        return self.any_state().filter(deleted_at__isnull=True)
+
+    def restorable(self) -> OrganizationQuerySet:
+        """Deleted, and their grace period not over on the database's clock when the
+        statement runs."""
+        return self.any_state().filter(
+            deleted_at__isnull=False, purge_after__gt=ClockTimestamp()
+        )
+
+
+class DeleteReason(models.TextChoices):
+    DELETED = "deleted"
+    LAST_MEMBER_LEFT = "last_member_left"
 
 
 class Organization(TenantMixin):  # type: ignore[misc]
@@ -40,6 +52,24 @@ class Organization(TenantMixin):  # type: ignore[misc]
     slug = models.CharField(max_length=MAX_LENGTH, validators=[validate_slug])
     public_id = models.UUIDField(default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
+    # Set together by a deletion, cleared together by a restore (docs/adr/0061).
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    purge_after = models.DateTimeField(null=True, blank=True)
+    # ON DELETE SET NULL is the database's (DELETED_BY_FOREIGN_KEY, in orgs 0013):
+    # Django refuses either kind here, as memberships reference this model with
+    # Python's CASCADE and invites with the database's (check fields.E323).
+    deleted_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        related_name="+",
+        db_index=False,
+    )
+    delete_reason = models.CharField(  # noqa: DJ001
+        max_length=16, null=True, blank=True, choices=DeleteReason.choices
+    )
 
     # orgs.template.clone_into creates the schema, so that its error is the one
     # raised, not the library's cleanup failing after it.
@@ -67,6 +97,19 @@ class Organization(TenantMixin):  # type: ignore[misc]
                     )
                 ),
                 name="ck_organization_schema_name_is_id",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(deleted_at__isnull=True, purge_after__isnull=True)
+                | models.Q(deleted_at__isnull=False, purge_after__isnull=False),
+                name="ck_organization_deleted",
+            ),
+            # Null on a deleted row too: the purge may clear it.
+            models.CheckConstraint(
+                condition=models.Q(delete_reason__isnull=True)
+                | models.Q(
+                    delete_reason__in=DeleteReason.values, deleted_at__isnull=False
+                ),
+                name="ck_organization_delete_reason",
             ),
         ]
 
