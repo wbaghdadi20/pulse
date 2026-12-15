@@ -19,7 +19,13 @@ from monitors import breakdown, retention, services
 from monitors.models import Check, CheckHour, Monitor
 from orgs.models import Membership
 from teams.models import TeamRole
-from tests.conftest import client_for, create_monitor, create_team, membership_of
+from tests.conftest import (
+    FakeTransport,
+    client_for,
+    create_monitor,
+    create_team,
+    membership_of,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -524,7 +530,7 @@ def test_a_503_back_soon_is_named_service_unavailable_and_back_soon_is_nowhere(
     api, monitor, monkeypatch
 ):
     target = httpx.Client(
-        transport=httpx.MockTransport(
+        transport=FakeTransport(
             lambda request: httpx.Response(
                 503, extensions={"reason_phrase": b"Back Soon"}
             )

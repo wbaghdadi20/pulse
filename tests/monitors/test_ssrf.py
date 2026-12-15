@@ -19,7 +19,7 @@ from core import outbound, ssrf
 from monitors import services
 from monitors.checks import probe
 from monitors.models import Check, Monitor
-from tests.conftest import MONITOR_PAYLOAD, FakeDNS
+from tests.conftest import MONITOR_PAYLOAD, FakeDNS, FakeTransport
 
 DOCKER = "172.18.0.3"  # what a Compose service name resolves to
 METADATA = "169.254.169.254"  # hands out the server's credentials on AWS and GCP
@@ -300,7 +300,7 @@ class Target:
 
     @property
     def client(self) -> httpx.Client:
-        return httpx.Client(transport=httpx.MockTransport(self.handle), trust_env=False)
+        return httpx.Client(transport=FakeTransport(self.handle), trust_env=False)
 
 
 def monitor_for(url: str) -> Monitor:
