@@ -604,6 +604,32 @@ address replaced, the recipient's ASCII form included (`tests/core/test_mail_smt
 credentials no key opens, a `Retry-After` of Unicode digits or too long, a send
 that raises, and no URL or body in a reason or log line.
 
+**Reference targets.** After a check fails to connect, Pulse connects to its
+scope's reference targets ([ADR 0057](docs/adr/0057-pulse-side-network-failures.md)):
+`PULSE_CONNECTIVITY_TARGETS` and `PULSE_PRIVATE_CONNECTIVITY_TARGETS`, the
+operator's configuration, which no API call can change or read. A probe resolves
+a reference, opens a TCP connection to its first address, sends nothing and
+closes it; no answer is read. A public reference whose addresses are not all
+global is ignored with one WARNING, never connected to. So is a private one with
+an address that is global, link-local (169.254/16, where most cloud metadata
+services sit, and fe80::/10), another metadata service's (100.100.100.200,
+fd00:ec2::254) or an IPv6 form that stands for an IPv4 address elsewhere (NAT64
+64:ff9b::/96 and 64:ff9b:1::/48, so not 169.254.169.254 written as
+`64:ff9b::a9fe:a9fe`; 6to4 2002::/16; Teredo 2001::/32; IPv4-compatible ::/96; SIIT
+::ffff:0:0:0/96); an IPv4-mapped address is judged as its IPv4 address. A mistyped reference cannot point Pulse at a metadata
+service, and can only fall back to judging checks as before. References are never added to
+`PULSE_ALLOWED_PRIVATE_HOSTS`, so they open nothing to monitors. A customer can
+make Pulse probe, by pointing a monitor at a host that refuses connections, but
+not choose what it probes, and at most once per 30 s per scope and process (a
+worker's, or an api process's through "check now") whatever the number of
+monitors. Whether a check is `invalid` shows a customer
+that every reference of its scope failed at that moment, nothing about which they
+are. The log line names the scope and the error, never the monitor's URL or
+address; `monitors.last_address`, used only to pick the scope of a name that no
+longer resolves, is never audited, shown or logged. `tests/core/test_connectivity.py`
+(the class rule, the cache, the bound on hanging references) and
+`tests/monitors/test_network_references.py` (what is never `invalid`, the log line).
+
 **The test.** `tests/monitors/test_ssrf.py`: monitors for `postgres:5432`,
 `redis:6379`, `169.254.169.254` and `127.0.0.1` are rejected, the allow-listed
 targets are created and checked, a host that turns internal after creation is not
@@ -1663,6 +1689,8 @@ A restore must not hand an organization's data or access to someone else
 | One installation key opens every organization's sealed secrets | whoever holds `PULSE_SECRETS_KEY` and a dump reads every webhook URL, webhook secret and Slack URL; a key per organization comes with a key management service ([ADR 0046](docs/adr/0046-destinations.md), _When to revisit_) |
 | Losing every copy of `PULSE_SECRETS_KEY` loses the destinations' secrets | Pulse starts with a new key, but each webhook and Slack destination is entered again, and webhook receivers get new secrets (README, _The secrets key_) |
 | A destination's URL fingerprint is 32 bits of an unsalted SHA-256 | it tells two URLs apart; it does not hide a URL that can be guessed, whose host is shown anyway |
+| An outage during a failure of Pulse's network is not alerted | while every reference of a scope fails, that scope's failed checks are `invalid` and open no incident: an outage then shows as `unknown`, not `down`. A customer cannot make the references fail; whoever controls the path to them (the host's network, its resolver) can, and already controls every check. A reference that goes down while Pulse's network works does the same until it answers, so references should be rarely down ([ADR 0057](docs/adr/0057-pulse-side-network-failures.md)) |
+| A reference's host learns when Pulse's checks fail | each probe is a TCP connection from Pulse's address, at most twice a minute per scope and process (worker or api), only after a check fails to connect: the reference's operator sees that Pulse runs and roughly when its checks fail, nothing about which monitors |
 | GitHub enforces no check on `main` | a pull request with a red or unfinished `ci`, or with no review, can be merged; only the rule in [AGENTS.md](AGENTS.md), _Git and pull requests_, stops it. Branch protection needs a paid plan or a public repository ([ADR 0020](docs/adr/0020-ci-and-releases.md), amended 2026-12-07) |
 
 ## Account lockout

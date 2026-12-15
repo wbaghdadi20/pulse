@@ -2130,6 +2130,50 @@ expected status. A public monitor's window is visible to anyone: its status
 page shows `maintenance` while it lasts
 ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)).
 
+### Pulse-side network failures
+
+When Pulse's own network fails (its resolver, its uplink, a firewall in front of
+the worker), every check in that network fails to connect at once. Without help,
+each opens an incident and every client is alerted to an outage that is Pulse's.
+Reference targets let Pulse tell some of these apart
+([ADR 0057](docs/adr/0057-pulse-side-network-failures.md)).
+
+The operator lists up to 3 references per scope: `PULSE_CONNECTIVITY_TARGETS` for
+the public internet, `PULSE_PRIVATE_CONNECTIVITY_TARGETS` for private networks. A
+check's scope is the class of the address it connected to; a name that no longer
+resolves keeps the scope of the monitor's last address. When a check fails to
+make its TCP connection (`dns`, or `timeout`, `connection_refused` or `error`
+before TCP connected), Pulse connects to its scope's references. If one answers, the check is `down` as
+before. If every one fails too, the check is `invalid`: it is saved with what was
+seen (`latest_check` shows it, `ok` false), but it opens, resolves and closes no
+incident, sends no alert, does not count in uptime or coverage, and does not
+refresh the monitor: a monitor with only invalid checks turns `unknown` at its
+freshness limit. Its worker logs `monitor <id>: invalid, cause=pulse_network
+scope=<scope> error=<error_type>`, and one WARNING when a scope's references stop
+or start answering again.
+
+A failing reference is evidence, not proof. One location cannot always tell where
+a connection failure lies: `invalid` means Pulse could not judge the service at
+that moment, never that it found the cause. An answer (any status, any assertion),
+`blocked`, an unreadable URL, `tls`, and anything once TCP connected (a service
+that accepts the connection and then stalls or resets the TLS handshake, or never
+answers) are never `invalid`: the connection proves Pulse's path works.
+
+| Case | What Pulse shows |
+|---|---|
+| A reference is down while Pulse's network works | its scope's failed checks are `invalid`; real outages there show as `unknown`, not `down`, until the reference answers |
+| A private reference host is in maintenance | the same, for that scope only; references should be rarely down |
+| The references answer, but another path fails | checks are `down`, as today: a false incident is possible |
+| DNS fails while direct connections work | references are probed by name, so they fail too: `invalid` |
+| No reference is configured | judged as today |
+
+The cost is bounded: references are probed only after a check fails to connect,
+at most once per 30 s per scope and process (a worker's, or an api process's
+through "check now"), and a probe adds at most 6 s to that check: "check now"
+stays within gunicorn's 60 s when it probes, since a probe follows only a failed
+TCP connect (at most `timeout_s`, 30 s) or lookup. TCP and the TLS handshake share
+one `timeout_s`.
+
 ### catcher: the alert inbox
 
 `catcher/` is a tiny FastAPI app standing in for a customer's receiver. It keeps
@@ -2949,7 +2993,7 @@ sleep 5; time docker compose stop worker
 
 | `stop_grace_period` | `stop` took | Exit code     | The check                      | Its lock                |
 | ------------------- | ----------- | ------------- | ------------------------------ | ----------------------- |
-| 80 s (the setting)  | 16.8 s      | 0             | finished and saved, 20,005 ms  | released                |
+| 80 s (the setting then; 90 s now) | 16.8 s      | 0             | finished and saved, 20,005 ms  | released                |
 | 5 s                 | 5.4 s       | 137 (SIGKILL) | no row                         | left, 79 s still to run |
 
 With 80 s, the worker's log, reduced to time and message (`worker: Warm shutdown`
@@ -2969,8 +3013,9 @@ monitor logged `monitor 8 is already being checked, skipping`, and the monitor
 went unchecked until the lock expired.
 
 So the grace period has to be longer than the longest task. Celery kills a
-`run_check` at 75 s (`CHECK_TIME_LIMIT_S`: twice the largest `timeout_s`, plus a
-margin), which makes 80 s enough whatever a target does. `api` gets 35 s, because
+`run_check` at 81 s (`CHECK_TIME_LIMIT_S`: twice the largest `timeout_s`, plus
+the 6 s a probe of the references may take, plus a margin), which makes 90 s
+enough whatever a target does. `api` gets 35 s, because
 gunicorn waits up to 30 s for requests in flight. `tests/test_project_files.py`
 fails if either number drops below what it has to exceed.
 
@@ -3003,7 +3048,7 @@ acknowledges a message when a worker takes it, before running it, so the broker
 considers a killed task done and never delivers it again:
 
 - a `run_check` that was running is lost. The next interval's check replaces it,
-  after the dead check's lock has expired (up to 90 s);
+  after the dead check's lock has expired (up to 96 s);
 - a `send_alert` that was running leaves its alert `pending`, and nobody is told.
 
 `task_acks_late` would acknowledge after the task returns instead. A killed
@@ -3170,6 +3215,8 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` | Comma-separated hostnames on private addresses that alert destinations may point at (`catcher` in development). Default: none, and empty in production (`.env.production.example`). A separate list from monitors': a host monitors may check is not thereby allowed to receive alerts. A name here is trusted whatever it resolves to, so never list `api`, `postgres` or `redis` ([SECURITY.md](SECURITY.md), _3_). |
 | `PULSE_SLACK_WEBHOOK_BASE` | What every Slack destination URL must start with. Default `https://hooks.slack.com/services/`; an `http(s)` URL with a host and a final `/`, or every process stops at start (`pulse.E035`). |
 | `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api` in development). Default: none. Empty in production (`.env.production.example`): every organization shares this list, so a client could probe whatever is on it ([SECURITY.md](SECURITY.md), _3_). |
+| `PULSE_CONNECTIVITY_TARGETS` | Up to 3 comma-separated `host:port` references for the public internet (`[addr]:port` for IPv6), each resolving to public addresses only. After a check on a public address fails to make its connection, Pulse connects to them (3 s to resolve, 3 s to connect, nothing sent, the answer kept 30 s per process); if every one fails too, the check is `invalid` (_Pulse-side network failures_). Default: none, judged as before; in production a warning at start says so. Never added to an allow list. A value that is not `host:port`, a fourth, or a duplicate stops the start (`pulse.E039`). |
+| `PULSE_PRIVATE_CONNECTIVITY_TARGETS` | The same for private networks: hosts inside the network they stand for, resolving to private addresses only: never link-local, a cloud metadata service's (100.100.100.200, fd00:ec2::254) or an IPv6 form of an IPv4 address elsewhere (NAT64, 6to4, Teredo, IPv4-compatible, SIIT). Used for checks on private addresses (those in `PULSE_ALLOWED_PRIVATE_HOSTS`). Default: none. |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
 | `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together. 1–60, default `5`. |
 | `PULSE_WRONG_KEY_LIMIT_PER_MINUTE` | Well-formed API keys a minute from one address that are no usable key (unknown, revoked, expired). Over it, every key from that address, a valid one too, gets 429 until the next minute. 1–60, default `10`. |
@@ -3691,6 +3738,13 @@ page is http://127.0.0.1:8025 (_Development_).
   server and Pulse share no TLS version. The check is `down`. It is usually the
   service's failure; a proxy or firewall on the path that cuts handshakes gives
   `tls` too, so check the certificate first, then the path.
+- **A monitor reports `invalid`**: it failed to connect while every reference of
+  its scope failed too (_Pulse-side network failures_). The worker's log has a
+  WARNING `connectivity: <scope> references unreachable` at the time. Check
+  Pulse's own network first: from the worker, `docker compose exec worker python
+  -c "import socket; socket.create_connection(('1.1.1.1', 53), 3)"` (`exec worker`
+  runs it in the worker container; the address and port are one of your
+  references). If the worker's network works, the references were badly chosen.
 - **`denied` when pulling `ghcr.io/wbaghdadi20/pulse` or `pulse-backup`**: both
   packages are public (_Releases_), so the name is wrong (`PULSE_REGISTRY`, or
   `pulse-backup` for v0.2.0, which published none: docs/DEPLOY.md, _Running one_), or
@@ -4113,6 +4167,7 @@ rest:
 | API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field, unless the version allows it. Then `.github/compat_removals.py`, whatever the version: fails an operation removed without a `deprecated` notice and an `x-sunset` that has passed (a path parameter renamed is the same operation) |
 | New migrations keep the previous release working (script) | `check-migrations.py --since <tag>`: in each migration the tag lacks, a drop, a rename, a removed `uq_` constraint or a `NOT NULL` column without a database default fails unless marked `# contract:` |
 | Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, teams, monitors, check now, uptime, status page, a scheduled check). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
+| The baseline reads what this code writes | `python .github/compat_needs.py <tag>`: last, so the steps above still report while it is red: fails while the tag lacks a file this code's writes need on a rollback, listed with the reason (today the readers of the outcome `invalid`, ADR 0057, "Two releases") |
 
 To run the drill on a machine, build both images, write an env file whose database
 is empty, and run

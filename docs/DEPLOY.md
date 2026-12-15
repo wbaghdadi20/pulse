@@ -349,7 +349,10 @@ The version before runs on the newer schema, so going back is running it again.
 
    (`v0.3.0` stands for the newer release, after `#` the date and why.) Open a pull
    request from it; once merged, every pull request is compared with the release
-   before. Undo: a pull request that removes the line.
+   before. Undo: a pull request that removes the line. If `compat` then fails on
+   "The baseline reads what this code writes" (`<tag> lacks ...`), `main` holds code
+   whose readers came with the withdrawn release: revert that code on `main` before
+   the next release, as the message's ADR says.
 
 One release back at a time, newest first: a release's schema is promised to work
 with the release before it, not older ones. A second rollback in a row leaves the

@@ -1,6 +1,6 @@
 # 21. Tasks are acknowledged when taken; stopping waits for them instead
 
-- Status: accepted
+- Status: accepted, amended 2026-12-14 (the worker's grace period, [0057](0057-pulse-side-network-failures.md))
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -67,3 +67,10 @@ Measured with `flaky` answering after 20 s, stopping the worker 5 s into a check
   better repair than late acknowledgement: it also covers the broker being down
   when the alert was committed, which late acknowledgement does not, and it does
   not wait an hour. Not built (ADR 0006).
+
+## Amended 2026-12-14: the worker's grace period is 90 s ([ADR 0057](0057-pulse-side-network-failures.md))
+
+`CHECK_TIME_LIMIT_S` grew to 81 s (a check that fails to connect may wait 6 s for
+its scope's reference targets), so the worker's `stop_grace_period` is 90 s (was
+80 s), still above it. The measurements above were taken with 80 s and stand: the
+stop returns when the running checks are done, not after the grace period.
