@@ -888,7 +888,12 @@ the statements of `orgs/services.py` and `orgs/template.py`. Coverage
 (`monitors/uptime.py`, `COVERAGE`) formats two queries the ORM compiled into its
 text: the monitors' query and `retention.newest_hour()`'s, whose values stay
 parameters; every value it adds is a `%s` parameter, and its tables are
-unqualified (the connection's schema).
+unqualified (the connection's schema). Its hours are now composed once
+(`uptime.JUDGED_HOURS`) and shared with the daily figures (`monitors/daily.py`,
+`DAILY`, and the roll-up's `INSERT ... SELECT` of it), built the same way: the
+ORM's monitors query inlined with its own parameters, the days and times as `%s`
+parameters, the outcomes and the bucket formula module constants, no value from a
+request.
 The trigger function of the team history (`monitor_team_history()`, ADR 0055)
 builds its two statements with `format('%I.monitor_team_periods',
 TG_TABLE_SCHEMA)`: the only identifier is the schema of the row being written,

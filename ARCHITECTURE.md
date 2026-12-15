@@ -491,6 +491,7 @@ flowchart TB
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most eight<br/>queries from public monitors, each up,<br/>degraded, maintenance, down or unknown,<br/>with its coverage; cache it,<br/>invalidate it"]
         thresholds["<b>monitors/thresholds.py</b><br/>degraded_latency: the slow-response<br/>threshold, the monitor's or else its team's"]
         uptime["<b>monitors/uptime.py</b><br/>The uptime, maintenance share<br/>and p95 aggregates; coverage, the hours<br/>with a fresh result (one statement);<br/>Window: where the last 7, 30 or 90 days are read from"]
+        rollup["<b>monitors/rollup.py, retention.py, daily.py</b><br/>The hourly job, one transaction per organization:<br/>hours, then complete days, summed up;<br/>then checks, hours and days deleted.<br/>daily.figures: a day's figures per monitor<br/>and team (one statement, the report's too)"]
         breakdown["<b>monitors/breakdown.py</b><br/>A monitor's checks by outcome, status<br/>class and code, and cause, over the<br/>window uptime reads; per UTC day"]
         verdict["<b>monitors/verdict.py</b><br/>[Pure function]<br/>judge: up, degraded or down, and the cause;<br/>during_maintenance: the check's mark"]
         incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide: open, resolve or nothing"]
@@ -504,7 +505,7 @@ flowchart TB
     subgraph infra ["Infrastructure"]
         accmodels["<b>accounts/models.py</b><br/>[Django ORM, argon2]<br/>User: email and password hash;<br/>Session, RefreshToken, AccountEvent,<br/>RecoveryProof"]
         orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization (objects.active(): those<br/>that can be served), Membership, Invite,<br/>in public"]
-        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, Incident<br/>(availability or latency), Alert,<br/>in each organization's schema"]
+        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, CheckDay,<br/>MonitorTeamPeriod, Incident<br/>(availability or latency), Alert,<br/>in each organization's schema"]
         teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team (with its slow-response default),<br/>TeamMember (a membership id and a role),<br/>in each organization's schema"]
         keymodels["<b>apikeys/models.py</b><br/>[Django ORM]<br/>ApiKey: prefix, sha256, a team or none,<br/>a role, its creator's membership id;<br/>in each organization's schema"]
         clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>webhook_client, redis_client"]
@@ -635,6 +636,10 @@ flowchart TB
     tasks -- "ended keys, in each organization" --> keyservices
     tasks --> alerting
     tasks --> locks
+    tasks -- "roll_up_checks" --> rollup
+    rollup -- "the judged hours" --> uptime
+    rollup --> models
+    rollup --> db
     services --> checks
     services --> thresholds
     services --> verdict
@@ -805,6 +810,7 @@ erDiagram
     MONITOR ||--o{ CHECK : "is checked by"
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
     MONITOR ||--o{ MONITOR_TEAM_PERIOD : "was in teams, by id"
+    MONITOR ||--o{ CHECK_DAY : "is summed up daily in, by id"
     MONITOR ||--o{ INCIDENT : "has"
     INCIDENT ||--o{ ALERT : "produces"
 
@@ -1019,6 +1025,18 @@ erDiagram
         jsonb error_counts "error_type to count"
         int invalid_checks "in no other column, which count judged checks"
     }
+    CHECK_DAY {
+        bigint id PK
+        bigint monitor_id "no foreign key: outlives the purge"
+        bigint team_id "nullable: organization level; no foreign key"
+        date day "UTC"
+        int checks "and the other counts of CHECK_HOUR"
+        int invalid_checks "no result"
+        smallint hours_counted "alive, outside maintenance"
+        smallint hours_maintenance
+        smallint hours_covered
+        jsonb latency_buckets "and the other jsonb counts of CHECK_HOUR"
+    }
     MONITOR_TEAM_PERIOD {
         bigint id PK
         bigint monitor_id "no foreign key: outlives the purge"
@@ -1077,6 +1095,7 @@ erDiagram
 | `checks`    | `ck_check_outcome` check `up`, `degraded`, `down` or `invalid`; `ck_check_status_code` check null or 100 to 999 | no writer stores another outcome, or a code no answer can carry |
 | `check_hours` | `uq_check_hour_monitor_hour` unique `(monitor_id, hour)`                   | summing an hour up twice replaces its row; also the index behind a monitor's hours |
 | `check_hours` | index on `(hour)`                                                          | "how far has the roll-up got": the newest hour |
+| `check_days` | `uq_check_day` unique `(monitor_id, day, team_id)`, nulls not distinct; `check_days_day_idx` on `(day)` | a day is stored once, however often the roll-up runs or races (`ON CONFLICT DO NOTHING`); a report's period, and "how far has the daily roll-up got" (ADR 0055) |
 | `monitor_team_periods` | `uq_monitor_team_open` unique `(monitor_id)` where `until IS NULL`; `ck_monitor_team_period` check `until` null or `>= since`; `team_periods_monitor_since_idx` on `(monitor_id, since)`; triggers `monitor_team_created` and `monitor_team_changed` on `monitors` | one current team per monitor, whoever writes `monitors.team_id` (the previous release and a psql prompt included); "which team was it in at this moment" (ADR 0055) |
 | `incidents` | `uq_one_open_incident_per_kind` unique `(monitor_id, kind)` where `resolved_at IS NULL` | at most one open incident per monitor and kind |
 | `incidents` | `ck_incident_kind` check `availability` or `latency`                         | no writer stores a kind no rule judges          |
@@ -1115,7 +1134,10 @@ changes, the function `monitor_team_history()` closes the open period and opens
 the next at one `clock_timestamp()`. Periods reference nothing, so they outlive
 the monitor's purge and the team's deletion; history before the migration that
 added them starts from each monitor's team then
-([ADR 0055](docs/adr/0055-reliability-reporting.md)).
+([ADR 0055](docs/adr/0055-reliability-reporting.md)). Each monitor's complete UTC
+days are summed up once into `check_days`, a row per team it was in that day, and
+never changed: they reference nothing either, and are kept
+`PULSE_DAILY_ROLLUP_DAYS` days (400), with the team periods that ended within them.
 
 An audit entry (`audit_events`, in the organization's schema) copies who acted (a
 `users` id and email, or `key:<prefix>`, or `system`), their organization and team
@@ -1992,6 +2014,36 @@ serves both rules. The webhook that `send_alert` delivers carries
 (team default)". The status page now shows this monitor `degraded`; two fast
 answers in a row resolve the incident.
 
+### The hourly roll-up and the daily figures (ADR 0055)
+
+At ten past every hour, in each organization, in one transaction that waits at
+most 1 s for a lock:
+
+```mermaid
+sequenceDiagram
+    participant B as beat
+    participant W as worker
+    participant DB as Postgres, org_17
+
+    B->>W: roll_up_checks, from public
+    W->>DB: BEGIN; lock_timeout 1 s
+    W->>DB: INSERT INTO check_hours, every settled hour not summed up yet
+    W->>DB: newest check_days.day, then the oldest monitor alive since
+    W->>DB: INSERT INTO check_days, the next complete days (31 at most), ON CONFLICT DO NOTHING
+    W->>DB: DELETE checks kept long enough, check_hours past 91 days
+    W->>DB: DELETE check_days and ended team periods past PULSE_DAILY_ROLLUP_DAYS
+    W->>DB: COMMIT
+    Note over W: one log line: hours and days summed up, checks, hours and days deleted
+```
+
+A day's row comes from one statement (`monitors/daily.py`): each hour the monitor
+was alive in, judged by the same SQL as the uptime endpoint's coverage
+(`uptime.JUDGED_HOURS`), given to the team the monitor was in when the hour began,
+with the counts of `check_hours` before the roll-up's end and of raw checks after.
+The report runs the same statement for the days not stored yet, so a day reads the
+same before and after it is stored. A lock not granted skips the whole run; the
+next one catches up.
+
 ## State machines
 
 ### Incident, per monitor and kind
@@ -2345,7 +2397,7 @@ table after them lists every record.
 | [0052](docs/adr/0052-offsite-backups.md) | Accepted, built: each dump copied off-site with restic to any remote repository the operator chooses (Pulse picks no provider), encrypted before it leaves; secrets in `.env.backup`, read by `backup` alone; `restic check` after each upload, 35 days kept from the newest; `health` fails on a failed or late copy (interval + 2 h), and 39 publishes `.offsite`'s fields; RPO 1 h and RTO 4 h proposed; restore from the copy on a fresh host |
 | [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); a tag on a commit `main` lacks refused by the release's own check (a guard against mistakes, not writers); `pulse-backup` published beside `pulse`; digests in the release notes, compared on the host with `make deployed`; what Pulse ships and tests is Compose on one Linux host with the release images, the platform being the operator's; `compose.release.yaml` as the production overlay (memory limits, worker concurrency, api and worker off `pulse-targets`); Caddy as an optional TLS proxy, off by default, on a network of its own with the api, IPv4 only; `.env` mode 600; a weekly scan of what production runs; `docs/DEPLOY.md`. The timed drill is a step at handover |
 | [0054](docs/adr/0054-delivery-per-destination.md) | Accepted, built in parts (Slack and email sending, and alerts through destinations, follow): notifications, deliveries per destination and one row per attempt in each organization; a claim in one short transaction (the organization's advisory lock, the destination `FOR SHARE`, the delivery `FOR NO KEY UPDATE`) and a lease of 2T + 10 s; the attempt outside any transaction, recorded only under its lease; a 30-minute retry window with capped backoff and `Retry-After`; order per destination and incident; one attempt at a time per destination, two per organization, 600 an hour; the queue and the container `deliveries`; reasons as codes; 409 `open_incidents` before a destination's address changes or it is deleted |
-| [0055](docs/adr/0055-reliability-reporting.md) | Accepted, part 1 built (team history; daily figures and the report follow): which team a monitor was in and when, in `monitor_team_periods`, written by a trigger on `monitors` after an INSERT and after a change of `team_id`, so every writer is covered, the previous release included; no foreign keys, so the history outlives the purge and a team's deletion; backfilled from each monitor's current team since its creation |
+| [0055](docs/adr/0055-reliability-reporting.md) | Accepted, parts 1 and 2 built (the report follows): which team a monitor was in and when, in `monitor_team_periods`, written by a trigger on `monitors` after an INSERT and after a change of `team_id`, so every writer is covered, the previous release included; each monitor's complete UTC days summed up once into `check_days` by the hourly job (a row per team, hours given to the team at the hour's start, coverage judged by the uptime endpoint's SQL), never changed, kept `PULSE_DAILY_ROLLUP_DAYS` (400); no foreign keys, so both outlive the purge and a team's deletion |
 | [0056](docs/adr/0056-mfa.md) | Accepted, to be built in parts: a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
 
@@ -2370,6 +2422,11 @@ request.
 | Deleted monitors are kept past `purge_after` | rows stay, unlisted, until the purge is built; deletion is not erasure (a URL with a token stays, SECURITY.md) | ticket 48 (the purge) |
 | A `closed` alert can arrive before an `opened` attempt in flight at the deletion | one receiver and no per-destination order yet; a skipped alert keeps no reason | ticket 33 (destinations and deliveries), ADR 0048 |
 | A monitor whose team was deleted comes back at organization level | restorable by the owner and admins only | accepted: ADR 0048 |
+| A day is stored once and never again | a check saved for a stored day after it was stored (none in normal operation) is not in its figures | accepted: ADR 0055 |
+| Checks are given to a team by the hour | a monitor moved at 14:30 counts that hour in the team it left | accepted: ADR 0055 |
+| A monitor deleted then restored | days stored while it was deleted have no row for it; on days not stored yet at the restore, its hours in between count as without checks | accepted: ADR 0055 |
+| The first daily roll-up after the upgrade | days whose hourly rows were already gone (older than 91 days) are stored as days without checks; 400 days take 13 hourly runs, the report computing the days not stored yet meanwhile | accepted: ADR 0055 |
+| The daily roll-up runs in the hourly job's transaction | 31 days of 500 monitors took 5 s on a development laptop | ADR 0055, "When to revisit": more than 10 s a run |
 | A monitor's team history starts at the migration that added it | a monitor moved before the upgrade counts its earlier time in its current team | accepted: ADR 0055 |
 | The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |

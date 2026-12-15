@@ -1592,7 +1592,8 @@ organization's schema, `org_` and the organization's integer id (for example
 `org_17`), holds
 its `teams` and `team_members` (who is in which team, as `lead` or `member`), its
 `monitors` (each in at most one team; `team_id` empty: the organization's own),
-`checks` (one row per check result), `check_hours`, `incidents`
+`checks` (one row per check result), `check_hours`, `check_days` (each monitor's
+daily figures, _Data retention_), `incidents`
 (one row per outage; `resolved_at` is empty while it's open), `alerts` and
 `monitor_team_periods` (which team each monitor was in, and when: written by a
 trigger on `monitors` whenever a monitor is created or its team changes, whoever
@@ -2473,6 +2474,28 @@ more than the longest window the status page and the uptime endpoint read, so ne
 table grows with time. Each of the two deletions is one `DELETE`: no row passes
 through the worker, and a week of checks of 500 monitors goes in under a second.
 
+Each complete day is then summed up once more, into one row of `check_days`
+per monitor and team: the same counts and jsonb counts as the hours, the
+`invalid_checks` that were no result, and the day's clock hours the monitor was
+alive in, judged as the uptime endpoint judges them (`hours_counted`,
+`hours_maintenance`, `hours_covered`: an hour with no check is counted and not
+covered, never left out). A monitor moved during a day has one row per team, each
+hour going to the team it was in when the hour began (`monitor_team_periods`).
+Days and months are UTC for every organization (the owner's decision,
+2026-12-15): a team in UTC-8 sees a month that starts at 16:00 local time. A day
+is stored once its last hour has settled, about ten past midnight UTC, and is
+never changed again: deleting the monitor's checks and hours later, or the
+monitor, leaves it as it was. These rows hold ids, counts, status codes and cause
+names, nothing else, and are kept `PULSE_DAILY_ROLLUP_DAYS` days (default 400:
+the current month and the 12 before it); so are the team periods that ended within
+them, and a monitor's current period whatever its age. The reliability report
+reads them ([ADR 0055](docs/adr/0055-reliability-reporting.md)).
+
+The first run after the upgrade starts `PULSE_DAILY_ROLLUP_DAYS` days back, at the
+first day a monitor existed if later, and stores 31 days per run, so 400 days take
+13 hourly runs. Days whose hourly rows were already gone are stored as days without
+checks. 31 days of 500 monitors took 5 s on a development laptop.
+
 Beat queues the job at ten past every hour (`monitors.tasks.roll_up_checks`), and
 a worker runs it. To see what it did, search the worker's log for its one line
 per run:
@@ -2482,7 +2505,7 @@ docker compose logs worker | grep "rolled up"
 ```
 
 It prints lines such as
-`rolled up 72 monitor hours, deleted 0 checks and 0 old hours`.
+`rolled up 72 monitor hours and 3 monitor days, deleted 0 checks, 0 old hours and 0 old days`.
 
 Each organization is rolled up in one transaction that waits at most 1 s for a
 lock (`ROLL_UP_LOCK_TIMEOUT_MS`). An organization whose table a migration holds is
@@ -3066,6 +3089,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_FAIL_THRESHOLD` | Failed checks in a row before an incident opens. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `3`. |
 | `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |
 | `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365 and at least both thresholds, default `7`. |
+| `PULSE_DAILY_ROLLUP_DAYS` | Days each monitor's daily figures (`check_days`) are kept: the reliability report reads no older period. 92–3660 (below 92, a day could go before the hourly rows it is summed from), default `400`, the current month and the 12 before it. Lowering it deletes the older days at the next hourly run; raising it keeps more from then on, never brings back what was deleted. Each day costs one row per monitor (200,000 rows for 500 monitors at 400 days). |
 | `PULSE_BACKUP_INTERVAL_HOURS` | Hours between dumps, counted from 02:00 UTC (_Backups_). 1–168, default `24`. Up to this much data can be lost. With a number that divides 24 the dumps are at the same hours every day. `1` in `.env.production.example`, the proposed RPO (ADR 0052). Read by `backup` only, which refuses to start, naming it, outside the range. |
 | `PULSE_BACKUP_KEEP_DAYS` | Days of dumps kept. 1–365, default `7`. After each dump, those older than the newest dump at least this many days older than it are removed, so one that old always stays: with daily dumps, 8. Read by `backup` only. |
 | `PULSE_SIGNUP` | `closed` (default): `POST /signup` works only with an invitation, and the operator creates each organization (_Onboarding a customer organization_); without one it answers 403 `signup_closed`. `open`: anyone who reaches `/signup` creates an account and an organization, with no email verification, bounded only by `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` ([SECURITY.md](SECURITY.md), _1_). Which one an installation runs is the operator's choice; any other value stops api, worker and beat at start (pulse.E024). |
