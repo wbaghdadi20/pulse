@@ -661,6 +661,9 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
         "api_keys",
         "audit_events",
         "destinations",
+        "notifications",
+        "deliveries",
+        "delivery_attempts",
     }
 
 
