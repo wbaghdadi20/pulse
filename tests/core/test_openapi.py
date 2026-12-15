@@ -70,6 +70,7 @@ OPERATIONS = {
     ("get", "/t/{slug}/monitors/{id}/uptime/"): "monitors_uptime",
     ("get", "/t/{slug}/monitors/{id}/breakdown/"): "monitors_breakdown",
     ("post", "/t/{slug}/monitors/{id}/incidents/"): "monitors_incidents_create",
+    ("get", "/t/{slug}/reliability/"): "reliability_report",
     ("get", "/t/{slug}/status"): "status_retrieve",
     ("get", "/t/{slug}/teams/"): "teams_list",
     ("post", "/t/{slug}/teams/"): "teams_create",
@@ -133,6 +134,7 @@ ERRORS = {
     "monitors_uptime": {"400", "401", "404", "429"},
     "monitors_breakdown": {"400", "401", "404", "429"},
     "monitors_incidents_create": {"400", "401", "403", "404", "409", "429"},
+    "reliability_report": {"400", "401", "404", "429", "503"},
     "status_retrieve": {"404"},
     "teams_list": {"401", "404", "429"},
     "teams_create": {"400", "401", "403", "404", "409", "429"},
@@ -582,8 +584,11 @@ def test_the_examples_hold_made_up_values_only():
 
 
 def fields(schema: dict[str, Any], node: dict[str, Any]) -> Any:
-    """The documented shape: {field: its shape}, a list's item shape, or None."""
+    """The documented shape: {field: its shape}, a list's item shape, or None. A
+    nullable object is an allOf of its one schema."""
     node = resolve(schema, node)
+    if len(node.get("allOf", [])) == 1:
+        node = resolve(schema, node["allOf"][0])
     if "properties" in node:
         return {name: fields(schema, sub) for name, sub in node["properties"].items()}
     if node.get("type") == "array":

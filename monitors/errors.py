@@ -1,4 +1,9 @@
-from core.errors import ConflictError, InvalidInputError, NotFoundError
+from core.errors import (
+    ConflictError,
+    InvalidInputError,
+    NotFoundError,
+    UnavailableError,
+)
 
 
 class MonitorNotFound(NotFoundError):
@@ -33,3 +38,15 @@ class IncidentAlreadyOpen(ConflictError):
         super().__init__(f"Monitor {monitor_id} already has an open {kind} incident.")
         self.monitor_id = monitor_id
         self.kind = kind
+
+
+class DaysNotStoredYet(UnavailableError):
+    """More days of a report's period than reliability.LIVE_DAYS are not stored
+    yet: after the upgrade, or after the hourly job stopped."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Some days of this period are not stored yet: the hourly roll-up stores "
+            "31 a run. Try again after the next run.",
+            900,
+        )

@@ -59,6 +59,8 @@ MAX_RAW_CHECK_DAYS = 365
 # (retention.HOURS_KEPT, 91 days); a test holds the two together.
 MIN_DAILY_ROLLUP_DAYS = 92
 MAX_DAILY_ROLLUP_DAYS = 3660
+# Below half, a monitor that missed every other hour would not be flagged.
+MIN_LOW_COVERAGE_PERCENT = 50
 # A signup waiting longer than gunicorn's 30 s worker timeout is killed anyway.
 MIN_SIGNUP_LOCK_TIMEOUT_MS = 100
 MAX_SIGNUP_LOCK_TIMEOUT_MS = 30_000
@@ -223,6 +225,14 @@ def check_bounded_settings(
         id="pulse.E037",
         hint="Set it in .env. Days each monitor's daily figures are kept; the "
         "reliability report reads no period older.",
+    )
+    errors += _in_range(
+        "PULSE_LOW_COVERAGE_PERCENT",
+        MIN_LOW_COVERAGE_PERCENT,
+        100,
+        id="pulse.E040",
+        hint="Set it in .env. The reliability report flags coverage below this "
+        "percent.",
     )
     errors += _in_range(
         "PULSE_SIGNUP_LOCK_TIMEOUT_MS",

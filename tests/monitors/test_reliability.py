@@ -1,0 +1,872 @@
+"""The reliability report (monitors/reliability.py, docs/adr/0055) over a set of
+daily rows and incidents whose every figure is computed by hand below: November
+2026 for five monitors in ERP, Web and no team, one of them moved, one deleted."""
+
+from datetime import UTC, date, datetime, timedelta
+from fractions import Fraction
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from core.db import database_clock
+from core.errors import InvalidInputError
+from monitors import daily, incident_rules, latency, reliability, retention, services
+from monitors.errors import DaysNotStoredYet
+from monitors.models import (
+    Check,
+    CheckDay,
+    CheckHour,
+    Incident,
+    Monitor,
+    MonitorTeamPeriod,
+)
+from monitors.reliability import NOTES, percent_text
+from teams.errors import UnknownTeam
+from teams.models import Team
+from tests.conftest import create_monitor, create_team
+from tests.core.test_openapi import documented, generate, shape
+from tests.monitors.test_daily_figures import alive_from, checks_every_minute, moved
+
+pytestmark = pytest.mark.django_db
+
+NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+OCTOBER = datetime(2026, 10, 1, tzinfo=UTC)
+NOV_1 = date(2026, 11, 1)
+NOV_2 = date(2026, 11, 2)
+
+
+def at(day: int, hour: int, minute: int = 0, second: int = 0) -> datetime:
+    return datetime(2026, 11, day, hour, minute, second, tzinfo=UTC)
+
+
+def day_row(monitor: Monitor, day: date, team: Any = None, **counts: Any) -> None:
+    CheckDay.objects.create(
+        monitor_id=monitor.pk,
+        day=day,
+        team_id=team.pk if team else None,
+        **{
+            "checks": 0,
+            "failures": 0,
+            "degraded": 0,
+            "maintenance_checks": 0,
+            "maintenance_failures": 0,
+            "maintenance_degraded": 0,
+            "hours_counted": 24,
+            "hours_maintenance": 0,
+            "hours_covered": 24,
+            **counts,
+        },
+    )
+
+
+def all_rolled_until(day: date) -> None:
+    """A row of another monitor: every day up to `day` counts as stored."""
+    CheckDay.objects.create(
+        monitor_id=999_999,
+        day=day,
+        checks=0,
+        failures=0,
+        degraded=0,
+        maintenance_checks=0,
+        maintenance_failures=0,
+        maintenance_degraded=0,
+        hours_counted=0,
+        hours_maintenance=0,
+        hours_covered=0,
+    )
+
+
+def incident(
+    monitor: Monitor,
+    kind: str,
+    opened: datetime,
+    resolved: datetime | None,
+    closed_reason: str | None = None,
+) -> None:
+    Incident.objects.create(
+        monitor=monitor,
+        kind=kind,
+        opened_at=opened,
+        resolved_at=resolved,
+        closed_reason=closed_reason,
+    )
+
+
+def kind(**figures: Any) -> dict[str, Any]:
+    return {
+        "count": 0,
+        "open": 0,
+        "recovered": 0,
+        "closed_by_deletion": 0,
+        "total_seconds": 0,
+        "longest_seconds": 0,
+        "mean_seconds_to_resolve": None,
+        **figures,
+    }
+
+
+NONE = kind()
+TWO_HOURS = 7200
+
+
+def p95(bucket: int) -> int:
+    return round(latency.value_of(bucket))
+
+
+@pytest.fixture
+def november() -> dict[str, Any]:
+    """Five monitors, alive since October:
+    - erp-api (ERP, 30 s): two days, 240 down and 120 degraded of 5,760; an outage
+      of 2 h, and a slow spell from 31 October 22:00 to 1 November 02:00.
+    - erp-batch (ERP, 5 min): one day with an hour of maintenance and 3 hours
+      without checks; an outage open from 30 November 23:00.
+    - shop (Web): deleted on 2 November at 10:00; an outage of 2 h, and a slow spell
+      closed by the deletion.
+    - payroll: ERP, then Web from 2 November 14:00; an outage of 1 h in ERP, a slow
+      spell of 1 h in Web from 14:00:01.
+    - intranet (no team): one day all in maintenance."""
+    erp, web = create_team("ERP"), create_team("Web")
+    m = {
+        "erp-api": create_monitor(name="erp-api", team=erp, interval_s=30),
+        "erp-batch": create_monitor(name="erp-batch", team=erp, interval_s=300),
+        "shop": create_monitor(name="shop", team=web, interval_s=300),
+        "payroll": create_monitor(name="payroll", team=erp, interval_s=300),
+        "intranet": create_monitor(name="intranet", interval_s=300),
+    }
+    for monitor in m.values():
+        alive_from(monitor, OCTOBER)
+    moved(m["payroll"], web.pk, at(2, 14))
+    Monitor.all_objects.filter(pk=m["shop"].pk).update(
+        deleted_at=at(2, 10), purge_after=at(9, 10)
+    )
+
+    api = m["erp-api"]
+    day_row(api, NOV_1, erp, checks=2880, failures=240, degraded=100,
+            latency_buckets={"48": 2640, "60": 240},
+            error_counts={"timeout": 200, "connection": 40})  # fmt: skip
+    day_row(api, NOV_2, erp, checks=2880, degraded=20, latency_buckets={"48": 2880})
+    day_row(m["erp-batch"], NOV_1, erp, checks=288, failures=2,
+            maintenance_checks=12, maintenance_failures=2, hours_counted=23,
+            hours_maintenance=1, hours_covered=20, latency_buckets={"40": 288})  # fmt: skip
+    day_row(m["shop"], NOV_1, web, checks=288, failures=24,
+            latency_buckets={"50": 288}, error_counts={"wrong_status": 24})  # fmt: skip
+    day_row(m["shop"], NOV_2, web, checks=120, hours_counted=10, hours_covered=10,
+            latency_buckets={"50": 120})  # fmt: skip
+    day_row(m["payroll"], NOV_1, erp, checks=288, failures=12,
+            latency_buckets={"45": 288}, error_counts={"timeout": 12})  # fmt: skip
+    day_row(m["payroll"], NOV_2, erp, checks=168, hours_counted=14,
+            hours_covered=14, latency_buckets={"45": 168})  # fmt: skip
+    day_row(m["payroll"], NOV_2, web, checks=120, hours_counted=10,
+            hours_covered=10, latency_buckets={"45": 120})  # fmt: skip
+    day_row(m["intranet"], NOV_1, None, checks=288, maintenance_checks=288,
+            hours_counted=0, hours_maintenance=24, hours_covered=0,
+            latency_buckets={"40": 288})  # fmt: skip
+    all_rolled_until(date(2026, 12, 9))
+
+    incident(api, "availability", at(1, 3), at(1, 5))
+    incident(api, "latency", datetime(2026, 10, 31, 22, tzinfo=UTC), at(1, 2))
+    incident(m["erp-batch"], "availability", at(30, 23), None)
+    incident(m["shop"], "availability", at(1, 20), at(1, 22))
+    incident(m["shop"], "latency", at(2, 9), at(2, 10), "monitor_deleted")
+    incident(m["payroll"], "availability", at(1, 6), at(1, 7))
+    incident(m["payroll"], "latency", at(2, 14, 0, 1), at(2, 15, 0, 1))
+    return {"monitors": m, "erp": erp, "web": web}
+
+
+def november_report(team: Any = None) -> dict[str, Any]:
+    return services.get_reliability(month="2026-11", team=team, now=NOW)
+
+
+def by_name(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {each["name"]: each for each in answer["monitors"]}
+
+
+# --- every figure of the set ----------------------------------------------------
+
+
+def test_the_period_is_the_utc_month(november):
+    assert november_report()["period"] == {
+        "from": datetime(2026, 11, 1, tzinfo=UTC),
+        "to": datetime(2026, 12, 1, tzinfo=UTC),
+        "days": None,
+        "month": "2026-11",
+    }
+
+
+def test_each_monitor_over_its_whole_period(november):
+    m, erp, web = november["monitors"], november["erp"], november["web"]
+
+    monitors = november_report()["monitors"]
+
+    assert [each["name"] for each in monitors] == [
+        "erp-api", "erp-batch", "intranet", "payroll", "shop",
+    ]  # fmt: skip
+    assert monitors == [
+        {
+            "id": m["erp-api"].pk,
+            "name": "erp-api",
+            "team": erp.pk,
+            "deleted_at": None,
+            "availability_ratio": float(Fraction(5520, 5760)),
+            "availability_percent": "95.83",
+            "judged_checks": 5760,
+            "down_checks": 240,
+            "invalid_checks": 0,
+            "slow_percent": 2.17,  # 120 of 5,520
+            "maintenance_percent": 0.0,
+            "coverage_percent": 100.0,
+            "low_coverage": False,
+            "hours_without_checks": 0,
+            "checks": 5760,
+            "p95_latency_ms": p95(48),  # 5,520 of 5,760 in it: 95.8%
+            "top_errors": [
+                {"error_type": "timeout", "checks": 200},
+                {"error_type": "connection", "checks": 40},
+            ],
+            "incidents": {
+                "availability": kind(
+                    count=1,
+                    recovered=1,
+                    total_seconds=TWO_HOURS,
+                    longest_seconds=TWO_HOURS,
+                    mean_seconds_to_resolve=TWO_HOURS,
+                ),  # fmt: skip
+                # 2 h of it in November; 4 h in the mean, resolved in November.
+                "latency": kind(
+                    count=1,
+                    recovered=1,
+                    total_seconds=TWO_HOURS,
+                    longest_seconds=TWO_HOURS,
+                    mean_seconds_to_resolve=4 * 3600,
+                ),  # fmt: skip
+            },
+        },
+        {
+            "id": m["erp-batch"].pk,
+            "name": "erp-batch",
+            "team": erp.pk,
+            "deleted_at": None,
+            "availability_ratio": 1.0,  # both down checks were in maintenance
+            "availability_percent": "100.00",
+            "judged_checks": 276,
+            "down_checks": 0,
+            "invalid_checks": 0,
+            "slow_percent": 0.0,
+            "maintenance_percent": 4.16,  # 1 of 24 hours
+            "coverage_percent": 86.95,  # 20 of 23
+            "low_coverage": True,
+            "hours_without_checks": 3,
+            "checks": 288,
+            "p95_latency_ms": p95(40),
+            "top_errors": [],
+            "incidents": {
+                # Open at the month's end: 1 h in November, no time to resolve.
+                "availability": kind(
+                    count=1, open=1, total_seconds=3600, longest_seconds=3600
+                ),  # fmt: skip
+                "latency": NONE,
+            },
+        },
+        {
+            "id": m["intranet"].pk,
+            "name": "intranet",
+            "team": None,
+            "deleted_at": None,
+            "availability_ratio": None,
+            "availability_percent": None,
+            "judged_checks": 0,
+            "down_checks": 0,
+            "invalid_checks": 0,
+            "slow_percent": None,
+            "maintenance_percent": 100.0,
+            "coverage_percent": None,
+            "low_coverage": True,
+            "hours_without_checks": 0,
+            "checks": 288,
+            "p95_latency_ms": p95(40),
+            "top_errors": [],
+            "incidents": {"availability": NONE, "latency": NONE},
+        },
+        {
+            "id": m["payroll"].pk,
+            "name": "payroll",
+            "team": web.pk,
+            "deleted_at": None,
+            "availability_ratio": float(Fraction(564, 576)),
+            "availability_percent": "97.91",
+            "judged_checks": 576,
+            "down_checks": 12,
+            "invalid_checks": 0,
+            "slow_percent": 0.0,
+            "maintenance_percent": 0.0,
+            "coverage_percent": 100.0,
+            "low_coverage": False,
+            "hours_without_checks": 0,
+            "checks": 576,
+            "p95_latency_ms": p95(45),
+            "top_errors": [{"error_type": "timeout", "checks": 12}],
+            "incidents": {
+                "availability": kind(
+                    count=1,
+                    recovered=1,
+                    total_seconds=3600,
+                    longest_seconds=3600,
+                    mean_seconds_to_resolve=3600,
+                ),  # fmt: skip
+                "latency": kind(
+                    count=1,
+                    recovered=1,
+                    total_seconds=3600,
+                    longest_seconds=3600,
+                    mean_seconds_to_resolve=3600,
+                ),  # fmt: skip
+            },
+        },
+        {
+            "id": m["shop"].pk,
+            "name": "shop",
+            "team": web.pk,
+            "deleted_at": at(2, 10),
+            "availability_ratio": float(Fraction(384, 408)),
+            "availability_percent": "94.11",
+            "judged_checks": 408,
+            "down_checks": 24,
+            "invalid_checks": 0,
+            "slow_percent": 0.0,
+            "maintenance_percent": 0.0,
+            "coverage_percent": 100.0,
+            "low_coverage": False,
+            "hours_without_checks": 0,
+            "checks": 408,
+            "p95_latency_ms": p95(50),
+            "top_errors": [{"error_type": "wrong_status", "checks": 24}],
+            "incidents": {
+                "availability": kind(
+                    count=1,
+                    recovered=1,
+                    total_seconds=TWO_HOURS,
+                    longest_seconds=TWO_HOURS,
+                    mean_seconds_to_resolve=TWO_HOURS,
+                ),  # fmt: skip
+                # Ended by the deletion: in no time to resolve.
+                "latency": kind(
+                    count=1,
+                    closed_by_deletion=1,
+                    total_seconds=3600,
+                    longest_seconds=3600,
+                ),  # fmt: skip
+            },
+        },
+    ]
+
+
+def test_each_team_from_its_monitors_time_in_it(november):
+    m, erp, web = november["monitors"], november["erp"], november["web"]
+    erp_mean = (Fraction(5520, 5760) + 1 + Fraction(444, 456)) / 3
+
+    teams = november_report()["teams"]
+
+    assert teams == [
+        {
+            "id": erp.pk,
+            "name": "ERP",
+            # erp-api, erp-batch, and payroll's 38 hours in ERP (444 of 456 up).
+            "monitors": 3,
+            "availability_ratio": float(erp_mean),
+            "availability_percent": "97.73",
+            "worst_monitor": {
+                "id": m["erp-api"].pk,
+                "name": "erp-api",
+                "availability_ratio": float(Fraction(5520, 5760)),
+                "availability_percent": "95.83",
+            },
+            "slow_percent": 0.72,  # (120/5,520 + 0 + 0) / 3
+            "maintenance_percent": 0.9,  # 1 of 110 monitor-hours
+            "coverage_percent": 97.24,  # 106 of 109
+            "low_coverage": False,
+            "incidents": {
+                "availability": kind(
+                    count=3,
+                    open=1,
+                    recovered=2,
+                    total_seconds=TWO_HOURS + 3600 + 3600,
+                    longest_seconds=TWO_HOURS,
+                    mean_seconds_to_resolve=5400,
+                ),  # fmt: skip
+                "latency": kind(
+                    count=1,
+                    recovered=1,
+                    total_seconds=TWO_HOURS,
+                    longest_seconds=TWO_HOURS,
+                    mean_seconds_to_resolve=4 * 3600,
+                ),  # fmt: skip
+            },
+        },
+        {
+            "id": web.pk,
+            "name": "Web",
+            # shop, and payroll's 10 hours in Web.
+            "monitors": 2,
+            "availability_ratio": float((Fraction(384, 408) + 1) / 2),
+            "availability_percent": "97.05",
+            "worst_monitor": {
+                "id": m["shop"].pk,
+                "name": "shop",
+                "availability_ratio": float(Fraction(384, 408)),
+                "availability_percent": "94.11",
+            },
+            "slow_percent": 0.0,
+            "maintenance_percent": 0.0,
+            "coverage_percent": 100.0,
+            "low_coverage": False,
+            "incidents": {
+                "availability": kind(
+                    count=1,
+                    recovered=1,
+                    total_seconds=TWO_HOURS,
+                    longest_seconds=TWO_HOURS,
+                    mean_seconds_to_resolve=TWO_HOURS,
+                ),  # fmt: skip
+                # payroll's opened a second after its move: Web's.
+                "latency": kind(
+                    count=2,
+                    recovered=1,
+                    closed_by_deletion=1,
+                    total_seconds=7200,
+                    longest_seconds=3600,
+                    mean_seconds_to_resolve=3600,
+                ),  # fmt: skip
+            },
+        },
+    ]
+
+
+def test_the_organization_as_the_mean_of_its_monitors(november):
+    m = november["monitors"]
+    ratios = [Fraction(5520, 5760), Fraction(1), Fraction(384, 408), Fraction(564, 576)]
+
+    answer = november_report()
+
+    assert answer["organization"] == {
+        "monitors": 5,
+        # intranet had no judged check: in no mean.
+        "availability_ratio": float(sum(ratios) / 4),
+        "availability_percent": "96.96",
+        "worst_monitor": {
+            "id": m["shop"].pk,
+            "name": "shop",
+            "availability_ratio": float(Fraction(384, 408)),
+            "availability_percent": "94.11",
+        },
+        "slow_percent": 0.54,  # (120/5,520) / 4
+        "maintenance_percent": 14.04,  # 25 of 178 monitor-hours
+        "coverage_percent": 98.03,  # 150 of 153
+        "low_coverage": False,
+        "incidents": {
+            "availability": kind(
+                count=4,
+                open=1,
+                recovered=3,
+                total_seconds=TWO_HOURS + 3600 + TWO_HOURS + 3600,
+                longest_seconds=TWO_HOURS,
+                mean_seconds_to_resolve=6000,
+            ),  # fmt: skip
+            "latency": kind(
+                count=3,
+                recovered=2,
+                closed_by_deletion=1,
+                total_seconds=TWO_HOURS + 3600 + 3600,
+                longest_seconds=TWO_HOURS,
+                mean_seconds_to_resolve=9000,
+            ),  # fmt: skip
+        },
+    }
+    assert answer["monitors_without_team"] == 1
+
+
+def test_the_notes_state_the_rules_then_each_low_coverage(november):
+    notes = november_report()["notes"]
+
+    assert notes[: len(NOTES)] == NOTES
+    assert notes[len(NOTES) :] == [
+        "Monitor erp-batch: coverage is below 90%, or it had no hour outside "
+        "maintenance.",
+        "Monitor intranet: coverage is below 90%, or it had no hour outside "
+        "maintenance.",
+        "1 of the monitors were in no team for some or all of the period: they "
+        "count in the organization's figures only.",
+    ]
+
+
+def test_the_answer_is_shaped_as_documented(november, api, monkeypatch):
+    monkeypatch.setattr(services, "timezone", SimpleNamespace(now=lambda: NOW))
+
+    answer = api.get("/reliability/?month=2026-11")
+
+    assert answer.status_code == 200
+    assert shape(answer.json()) == documented(
+        generate(), "get", "/t/{slug}/reliability/", "200"
+    )
+
+
+# --- one team, or none ------------------------------------------------------------
+
+
+def test_a_teams_report_holds_its_part_only(november):
+    m, erp = november["monitors"], november["erp"]
+
+    answer = november_report(team=erp.pk)
+
+    assert [each["id"] for each in answer["teams"]] == [erp.pk]
+    assert answer["organization"] == {
+        **{k: v for k, v in answer["teams"][0].items() if k not in ("id", "name")}
+    }
+    payroll = by_name(answer)["payroll"]
+    assert (payroll["team"], payroll["judged_checks"], payroll["down_checks"]) == (
+        erp.pk,
+        456,
+        12,
+    )
+    assert payroll["incidents"]["latency"] == NONE, "opened in Web"
+    assert set(by_name(answer)) == {"erp-api", "erp-batch", "payroll"}
+    assert answer["monitors_without_team"] == 0
+    assert m["shop"].pk not in [each["id"] for each in answer["monitors"]]
+
+
+def test_the_part_in_no_team(november):
+    answer = services.get_reliability(month="2026-11", team="none", now=NOW)
+
+    assert set(by_name(answer)) == {"intranet"}
+    assert answer["teams"] == []
+    assert answer["monitors_without_team"] == 1
+    assert by_name(answer)["intranet"]["team"] is None
+
+
+# --- the past stays put -----------------------------------------------------------
+
+
+def test_a_team_deleted_since_keeps_its_part_without_a_name(november):
+    erp = november["erp"]
+    for monitor in Monitor.objects.filter(team=erp):
+        moved(monitor, None, NOW - timedelta(days=1))
+    Team.objects.filter(pk=erp.pk).delete()
+
+    answer = november_report()
+
+    (gone,) = [each for each in answer["teams"] if each["id"] == erp.pk]
+    assert gone["name"] is None
+    assert gone["monitors"] == 3
+    assert by_name(answer)["erp-api"]["team"] == erp.pk
+    assert answer["organization"]["monitors"] == 5
+    with pytest.raises(UnknownTeam):
+        november_report(team=erp.pk)
+
+
+def test_deleting_a_monitor_later_changes_none_of_the_periods_figures(november):
+    before = november_report()
+
+    Monitor.all_objects.filter(pk=november["monitors"]["erp-api"].pk).update(
+        deleted_at=NOW, purge_after=NOW + timedelta(days=7)
+    )
+
+    after = november_report()
+    assert after["organization"] == before["organization"]
+    assert after["teams"] == before["teams"]
+    assert by_name(after)["erp-api"]["deleted_at"] == NOW
+
+
+def test_moving_a_monitor_later_changes_neither_teams_past(november):
+    erp, web = november["erp"], november["web"]
+    before = {team: november_report(team=team.pk) for team in (erp, web)}
+
+    moved(november["monitors"]["erp-api"], web.pk, NOW - timedelta(days=2))
+
+    assert {team: november_report(team=team.pk) for team in (erp, web)} == before
+
+
+def test_a_month_read_from_stored_days_only_equals_it_computed_from_its_hours(
+    monkeypatch,
+):
+    """August is over 91 days back: its hourly rows would be gone. Computed while
+    they exist, then stored and the checks and hours deleted: the same answer."""
+    monitor = alive_from(
+        create_monitor(name="erp-api", interval_s=60),
+        datetime(2026, 8, 1, tzinfo=UTC),
+    )
+    august_3 = datetime(2026, 8, 3, tzinfo=UTC)
+    checks_every_minute(
+        monitor, range(24), day=(august_3 - datetime(2026, 11, 3, tzinfo=UTC)).days
+    )
+    Check.objects.filter(
+        monitor=monitor, checked_at__lt=august_3 + timedelta(hours=1)
+    ).update(outcome="down", status_code=500, error_type="wrong_status")
+    retention.roll_up(NOW)
+    monkeypatch.setattr(reliability, "LIVE_DAYS", 31)
+    computed = services.get_reliability(month="2026-08", now=NOW)
+
+    assert daily.roll_up_days(NOW) == 31
+    Check.objects.all().delete()
+    CheckHour.objects.all().delete()
+
+    assert services.get_reliability(month="2026-08", now=NOW) == computed
+    (figures,) = computed["monitors"]
+    assert (figures["judged_checks"], figures["down_checks"]) == (1440, 60)
+    # The creation hour, uncovered, is not counted (ADR 0047).
+    assert figures["hours_without_checks"] == 31 * 24 - 1 - 24
+
+
+# --- display -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("up", "of", "shown"),
+    [
+        (9_999, 10_000, "99.99"),
+        (99_999, 100_000, "99.99+"),
+        (9_999_999, 10_000_000, "99.99+"),
+        (10_000, 10_000, "100.00"),
+        (9_962, 10_000, "99.62"),
+        (2, 3, "66.66"),
+    ],
+)
+def test_availability_is_floored_and_never_shows_100_with_a_down_check(up, of, shown):
+    assert percent_text(Fraction(up, of)) == shown
+
+
+def test_a_ratio_beyond_a_doubles_precision_still_says_99_99_plus(november):
+    ratio = Fraction(10**17 - 1, 10**17)
+
+    assert float(ratio) == 1.0
+    assert percent_text(ratio) == "99.99+"
+
+
+def test_coverage_below_the_setting_flags_the_monitor_its_team_and_the_organization(
+    settings,
+):
+    settings.PULSE_LOW_COVERAGE_PERCENT = 90
+    erp = create_team("ERP")
+    monitor = create_monitor(name="erp-api", team=erp)
+    day_row(monitor, NOV_1, erp, checks=1000, hours_counted=20, hours_covered=17)
+    all_rolled_until(date(2026, 12, 9))
+
+    answer = november_report()
+
+    assert answer["monitors"][0]["coverage_percent"] == 85.0
+    assert answer["monitors"][0]["low_coverage"] is True
+    assert answer["teams"][0]["low_coverage"] is True
+    assert answer["organization"]["low_coverage"] is True
+    assert (
+        "Team ERP: coverage is below 90%, or it had no monitor-hour to judge."
+        in answer["notes"]
+    )
+    assert (
+        "Monitor erp-api: coverage is below 90%, or it had no hour outside "
+        "maintenance." in answer["notes"]
+    )
+
+
+def test_an_incident_still_open_counts_to_now():
+    monitor = create_monitor()
+    incident(monitor, "availability", NOW - timedelta(hours=3), None)
+
+    answer = services.get_reliability(days=7, now=NOW)
+
+    assert answer["organization"]["incidents"]["availability"] == kind(
+        count=1, open=1, total_seconds=3 * 3600, longest_seconds=3 * 3600
+    )
+
+
+def test_an_organization_without_monitors_answers_nulls_and_zeros():
+    answer = services.get_reliability(days=30, now=NOW)
+
+    assert answer["organization"] == {
+        "monitors": 0,
+        "availability_ratio": None,
+        "availability_percent": None,
+        "worst_monitor": None,
+        "slow_percent": None,
+        "maintenance_percent": None,
+        "coverage_percent": None,
+        "low_coverage": True,
+        "incidents": {"availability": NONE, "latency": NONE},
+    }
+    assert (answer["teams"], answer["monitors"], answer["monitors_without_team"]) == (
+        [],
+        [],
+        0,
+    )
+
+
+# --- the period ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("days", [7, 30, 90])
+def test_days_are_whole_utc_days_up_to_now(days):
+    answer = services.get_reliability(days=days, now=NOW)
+
+    assert answer["period"] == {
+        "from": datetime(2026, 12, 10, tzinfo=UTC) - timedelta(days=days - 1),
+        "to": NOW,
+        "days": days,
+        "month": None,
+    }
+
+
+def test_the_current_month_runs_to_now():
+    assert services.get_reliability(month="2026-12", now=NOW)["period"] == {
+        "from": datetime(2026, 12, 1, tzinfo=UTC),
+        "to": NOW,
+        "days": None,
+        "month": "2026-12",
+    }
+
+
+@pytest.mark.parametrize("month", ["2025-11", "2027-01", "11-2026", "2026-13", ""])
+def test_a_month_outside_the_last_twelve_is_refused(month):
+    with pytest.raises(InvalidInputError) as refused:
+        services.get_reliability(month=month, now=NOW)
+
+    assert (refused.value.field, refused.value.messages) == (
+        "month",
+        ["Give a month from 2025-12 to 2026-12, as YYYY-MM."],
+    )
+
+
+def test_a_month_older_than_the_figures_kept_is_refused(settings):
+    settings.PULSE_DAILY_ROLLUP_DAYS = 120
+
+    with pytest.raises(InvalidInputError) as refused:
+        services.get_reliability(month="2026-08", now=NOW)
+
+    assert refused.value.messages == [
+        "Figures are kept 120 days: give a month from 2026-09 to 2026-12."
+    ]
+    assert services.get_reliability(month="2026-09", now=NOW)["period"]["month"]
+
+
+# --- what it costs --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how_many", [1, 50])
+def test_the_queries_do_not_grow_with_monitors(how_many):
+    """Stored days and computed ones in one period."""
+    erp = create_team("ERP")
+    for n in range(how_many):
+        monitor = alive_from(
+            create_monitor(name=f"m{n}", team=erp), datetime(2026, 12, 1, tzinfo=UTC)
+        )
+        day_row(monitor, date(2026, 12, 5), erp, checks=10, latency_buckets={"48": 10},
+                error_counts={"timeout": 1})  # fmt: skip
+        incident(monitor, "availability", NOW - timedelta(hours=1), None)
+    all_rolled_until(date(2026, 12, 8))
+
+    with CaptureQueriesContext(connection) as queries:
+        services.get_reliability(days=7, team=erp.pk, now=NOW)
+
+    # the team, the newest stored day, stored sums, stored counts, the oldest
+    # monitor, computed days, incidents, monitors, teams
+    assert len(queries) == 9
+
+
+# --- a monitor's team, and incidents, at the edges of a move ---------------------------
+
+
+def test_a_move_in_the_last_hour_leaves_the_monitor_in_the_team_its_rows_are_in():
+    """Hours go to the team at the hour's start: moved at 23:30 on the month's last
+    day, all of November is ERP's, and so is the monitor's team in the answer."""
+    erp, web = create_team("ERP"), create_team("Web")
+    monitor = alive_from(create_monitor(name="erp-api", team=erp), OCTOBER)
+    moved(monitor, web.pk, at(30, 23, 30))
+    day_row(monitor, date(2026, 11, 30), erp, checks=288)
+    all_rolled_until(date(2026, 12, 9))
+
+    answer = november_report()
+
+    assert answer["monitors"][0]["team"] == erp.pk
+    assert [each["id"] for each in answer["teams"]] == [erp.pk]
+
+
+def test_an_incident_opened_in_a_team_the_monitor_left_still_counts_for_it():
+    erp, web = create_team("ERP"), create_team("Web")
+    monitor = alive_from(create_monitor(name="erp-api", team=erp), OCTOBER)
+    incident(monitor, "availability", datetime(2026, 12, 1, tzinfo=UTC), None)
+    moved(monitor, web.pk, datetime(2026, 12, 2, tzinfo=UTC))
+    for day in range(4, 10):
+        day_row(monitor, date(2026, 12, day), web, checks=288)
+    all_rolled_until(date(2026, 12, 9))
+    still_open = kind(count=1, open=1, total_seconds=7 * 86400 - 12 * 3600,
+                      longest_seconds=7 * 86400 - 12 * 3600)  # fmt: skip
+
+    whole = services.get_reliability(days=7, now=NOW)
+    erps = services.get_reliability(days=7, team=erp.pk, now=NOW)
+
+    (left,) = [each for each in whole["teams"] if each["id"] == erp.pk]
+    assert (left["monitors"], left["availability_ratio"]) == (0, None)
+    assert left["incidents"]["availability"] == still_open
+    assert erps["monitors"] == []
+    assert erps["organization"] == {
+        k: v for k, v in erps["teams"][0].items() if k not in ("id", "name")
+    }
+    assert erps["organization"]["incidents"]["availability"] == still_open
+
+
+def test_an_incident_is_opened_on_the_database_clock_whatever_the_workers(
+    monkeypatch,
+):
+    """A worker whose clock is a minute behind the database's opens an incident right
+    after a move: it still goes to the team the monitor was moved to."""
+    erp, web = create_team("ERP"), create_team("Web")
+    monitor = create_monitor(name="erp-api", team=erp)
+    Monitor.objects.filter(pk=monitor.pk).update(team=web)
+    behind = timezone.now() - timedelta(minutes=1)
+    monkeypatch.setattr(timezone, "now", lambda: behind)
+
+    opened = incident_rules.open_incident_for(monitor, kind="availability")
+
+    moved_at = MonitorTeamPeriod.objects.get(monitor_id=monitor.pk, team_id=web.pk)
+    assert opened.opened_at >= moved_at.since
+    answer = services.get_reliability(days=7, team=web.pk, now=database_clock())
+    assert answer["organization"]["incidents"]["availability"]["count"] == 1
+
+
+# --- days not stored yet ----------------------------------------------------------------
+
+
+def lagging(stored_until: date) -> Monitor:
+    monitor = alive_from(create_monitor(name="erp-api"), OCTOBER)
+    all_rolled_until(stored_until)
+    return monitor
+
+
+@pytest.mark.parametrize(("stored_until", "computed"), [(date(2026, 12, 7), 3)])
+def test_up_to_three_days_not_stored_yet_are_computed(stored_until, computed):
+    lagging(stored_until)
+
+    answer = services.get_reliability(days=7, now=NOW)
+
+    assert (NOW.date() - stored_until).days == computed
+    assert answer["monitors"][0]["name"] == "erp-api"
+
+
+def test_more_days_not_stored_yet_are_a_503_until_the_roll_up_stores_them():
+    lagging(date(2026, 12, 6))
+
+    with pytest.raises(DaysNotStoredYet) as refused:
+        services.get_reliability(days=7, now=NOW)
+
+    assert refused.value.retry_after == 900
+    stored = services.get_reliability(month="2026-11", now=NOW)
+    assert stored["period"]["month"] == "2026-11"
+
+
+def test_days_before_the_first_monitor_cost_nothing_and_are_never_refused():
+    """A new organization has no day stored yet: only its monitors' days count."""
+    alive_from(create_monitor(name="erp-api"), NOW - timedelta(hours=30))
+
+    answer = services.get_reliability(days=90, now=NOW)
+
+    assert answer["monitors"][0]["name"] == "erp-api"

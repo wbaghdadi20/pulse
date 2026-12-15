@@ -11,6 +11,7 @@ from .views import (
     MonitorRestoreView,
     MonitorTeamView,
     MonitorUptimeView,
+    ReliabilityView,
     StatusPageView,
     status_live,
 )
@@ -50,4 +51,5 @@ urlpatterns = [
         MonitorIncidentListView.as_view(),
         name="monitor-incidents",
     ),
+    path("reliability/", ReliabilityView.as_view(), name="reliability"),
 ]
