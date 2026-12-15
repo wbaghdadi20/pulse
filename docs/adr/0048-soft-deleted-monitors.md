@@ -4,6 +4,8 @@
   built 2026-12-14 (soft deletion: a deleted monitor is hidden, no longer
   checked, keeps its history until `purge_after`, and closes its open
   incidents). Part 3 built 2026-12-14 (the deleted list and restore).
+  Amended 2026-12-15: the purge removes a monitor past `purge_after`
+  ([ADR 0059](0059-purge.md)).
   The ticket's product rules (deletion keeps everything for a grace period, frees
   the name at once, closes open incidents as "closed because the monitor was
   deleted", never as recovered, and tells the receiver once) were accepted by the
@@ -263,14 +265,13 @@ already reads every monitor.
   that was in flight at the deletion; a skipped alert keeps no reason; a lost
   `send_alert` message leaves the "closed" alert pending. Since ticket 34, a lost
   delivery message is queued again by the sweep ([ADR 0062](0062-unsent-deliveries.md)).
-- Until ticket 48 (the purge): deleted monitors past `purge_after` stay in the
-  database, unlisted. Deletion is not erasure: a URL that held a token stays in
-  the database and in backups (SECURITY.md).
+- A deleted monitor stays in the database until the daily purge after its
+  `purge_after`, and in backups after that ([ADR 0059](0059-purge.md)): a URL that
+  held a token is rotated, not deleted (SECURITY.md).
 - A monitor whose team was deleted comes back at organization level.
 
 ### When to revisit
 
-- Ticket 48 built: rows past `purge_after` are removed.
 - A second soft-deleted kind reusing the managers (organizations, ticket 45, amend
   this record then).
 - A customer asks for a grace period per organization.
@@ -358,8 +359,9 @@ workers ignore `restored_at` and judge a monitor restored then on the old window
   restored by this release is judged by the previous release's workers, during a
   roll or after a rollback, on the window without the restore boundary: failures
   from before the deletion can open its next incident.
-- After `purge_after` the monitor cannot be restored even though its rows stay
-  until the purge (ticket 48) is built: the promise is the grace period.
+- After `purge_after` the monitor cannot be restored, even while the purge waits
+  for its days or deliveries ([ADR 0059](0059-purge.md)): the promise is the grace
+  period.
 
 ### When to revisit
 

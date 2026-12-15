@@ -486,6 +486,34 @@ organization just before the restore committed (up to
 `PULSE_STATUS_CACHE_SECONDS`, 15 s by default). It clears itself within those
 times; nothing else is wrong.
 
+## A deleted monitor is not purged
+
+A monitor deleted more than `PULSE_GRACE_DAYS` ago is still in the database. The
+purge runs at 03:30 UTC and leaves a monitor for a later run, with a line saying
+why, while its last days are not stored yet or a delivery about it is still to be
+sent ([ADR 0059](docs/adr/0059-purge.md)). What the last runs said, on the host,
+in the checkout the stack runs from:
+
+```bash
+docker compose logs worker | grep "purge"
+```
+
+- `purge: purge off; ...`: `PULSE_PURGE_ENABLED=false` in `.env` (every start
+  warns `pulse.W004`).
+- `purge of monitor 12 in acme (<public id>) waits: daily figures not stored
+  yet`: the hourly roll-up has not stored the day of its deletion. Its own line
+  comes every hour (`docker compose logs worker | grep "rolled up"`); if it
+  stopped, `docker compose ps` shows whether `worker` or `beat` is down.
+- `purge of monitor 12 in acme (<public id>) waits: deliveries in flight`: a
+  notification about it is still `pending` or `sending`; it is purged once that
+  delivery is sent, fails or expires (`PULSE_DELIVERY_MAX_AGE_HOURS`, _An alert
+  did not reach a destination_).
+- `purge failed for monitor 12 in acme (<public id>)` with a traceback just
+  before it: that monitor's transaction rolled back; the others were purged.
+
+To see what the next run would do, without changing anything: `make
+purge-dry-run`. To run it now: `make purge` (README, _The purge_).
+
 ## Mail is not arriving
 
 Pulse hands each message to one SMTP relay and records what the relay said

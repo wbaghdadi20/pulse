@@ -287,6 +287,8 @@ the released images, and leave `shop` alone.
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query over raw checks (`monitors/uptime.py`) in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. Over 7 days it is the whole uptime query; over 30 and 90, once the hourly roll-up has reached into the window, the API reads the hourly sums and runs this query only on the checks since (_Data retention_). On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
 | `make status` | Prints the state (`up`, `degraded`, `maintenance`, `down` or `unknown`) and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
 | `make rollup` | Queues the hourly roll-up of checks now (_Data retention_) |
+| `make purge-dry-run` | `manage.py purge_dry_run` in the running `worker` container: one line per object past its `purge_after`, what the purge would do and the rows it would remove. Reads only, takes no lock (_The purge_) |
+| `make purge` | `manage.py purge` in the running `worker` container: purges now what is past its `purge_after`, as the night's run does, and prints the summary. No undo: restore from a backup ([docs/RESTORE.md](docs/RESTORE.md)). Run twice, the second purges nothing more |
 | `make backup` | One dump of the whole database now, into the `backups` volume (_Backups_) |
 | `make backups` | Lists the dumps, oldest first, with their time and size |
 | `make backup-export DIR=<folder>` | Copies the dumps the folder lacks into it, each mode 0600 and owned by the folder's owner: the folder a copy elsewhere is made from |
@@ -1877,8 +1879,9 @@ admin or the owner), answers 204. The monitor is not erased:
 - Its checks, hourly rows, incidents and alerts stay, with the monitor, until its
   `purge_after`: `deleted_at` plus `PULSE_GRACE_DAYS` days (default 7), stored when
   it is deleted, so changing the setting later changes nothing already deleted.
-  Until then it can be restored (_Restoring a deleted monitor_). Removing what is
-  past `purge_after` is not built yet; until then those rows stay, unlisted.
+  Until then it can be restored (_Restoring a deleted monitor_). The night after,
+  the purge removes it for good, keeping its daily figures for the reliability
+  report (_The purge_).
 - Its name is free at once: `POST /monitors/` with the same name answers 201.
 - An incident open at that moment ends as `closed_reason: monitor_deleted`, never
   `recovered`: the outage did not end, monitoring did. `resolved_at` is the
@@ -1887,7 +1890,7 @@ admin or the owner), answers 204. The monitor is not erased:
 - A second `DELETE` answers 404.
 
 Deleting a monitor is not a way to remove a secret from its URL: the URL stays in
-the database and in backups until the purge. Rotate the token
+the database until the purge, and in backups after it. Rotate the token
 ([SECURITY.md](SECURITY.md), "In a monitor's URL"). How deletion works, and what
 the previous release does while a release rolls:
 [ADR 0048](docs/adr/0048-soft-deleted-monitors.md).
@@ -2988,6 +2991,55 @@ docker compose exec {api|worker|beat} celery -A config call apikeys.tasks.delete
 
 Run twice, the second deletes nothing.
 
+### The purge
+
+A deleted monitor is kept until its `purge_after` (_Deleting a monitor_); then
+the purge removes it for good: its checks, hourly rows, incidents, alerts, and the
+notifications about it with their deliveries and attempts. Its daily figures stay,
+with its id, team and times (`purged_monitors`) and the kind, times and ending of
+each incident (`incident_summaries`), so the reliability report for any period it
+lived in gives the same figures, with `name` null. Its name, URL, assertions,
+contact and incident causes are not kept; the audit log still has them until
+audit retention (ticket 60). What it keeps and why:
+[ADR 0059](docs/adr/0059-purge.md).
+
+Beat queues it every day at 03:30 UTC (`orgs.tasks.purge_deleted`), and a worker
+runs it in each organization, one monitor per transaction, on the database's
+clock. A monitor waits for a later run, with a line saying why, while its last
+days are not stored by the hourly roll-up yet, or while a delivery about it is
+still to be sent. A monitor that fails is left as it was, the others go on, and
+the task fails at the end, naming it. One line per monitor purged or waiting, and
+one summary per run, in the worker's log:
+
+```bash
+docker compose logs worker | grep "purge"
+```
+
+It prints lines such as `purged monitor 12 in acme (<public id>): alerts 2,
+attempts 2, deliveries 2, notifications 2, incidents 1, checks 1440, hours 168`
+and `purge: purged monitor 1; waiting 0; failed 0; 35 ms`.
+
+What it would do now, one line per monitor past its `purge_after`, with no lock
+and no write, typed in the checkout on the host:
+
+```bash
+make purge-dry-run
+```
+
+To run it now, as the night's run does, and print its summary (no undo but a
+backup: [docs/RESTORE.md](docs/RESTORE.md)):
+
+```bash
+make purge
+```
+
+Run twice, or twice at once, the second purges nothing more.
+`PULSE_PURGE_ENABLED=false` (_Configuration_) switches it off without a release:
+it then logs `purge off: monitor 12 in acme (<public id>) left as it is` for each,
+removes nothing, and every start warns (`pulse.W004`) until it is on again. Purged
+rows stay in the dumps until `PULSE_BACKUP_KEEP_DAYS` and the off-site retention
+remove them.
+
 ### Invites
 
 Invites are not deleted: a used, revoked or expired one stays in `invites`, with
@@ -3650,6 +3702,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_REDIS_URL`      | Redis for the cache and the check locks. Defaults to `redis://redis:6379/1`, a different database from the broker's. |
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |
 | `PULSE_GRACE_DAYS` | Days a deleted monitor, destination or organization can be restored. 1–90, default `7`. Stored on what is deleted, as `purge_after`: changing it never shortens or extends what was already deleted. |
+| `PULSE_PURGE_ENABLED` | The daily purge of what is past its grace period (_The purge_). `true` (default) or `false`: off, it logs what it would remove and removes nothing, and every start warns (`pulse.W004`) outside development. |
 | `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
 | `PULSE_SECRETS_KEY`    | Seals the secrets Pulse keeps in the database: a webhook's or Slack destination's URL and a webhook's signing secret. Required, a Fernet key (32 bytes in URL-safe base64); a process with a malformed one stops at start (`pulse.E026`), and with `DJANGO_DEBUG` off one with a placeholder key published in this repository, such as `.env.example`'s (`pulse.E033`). Kept apart from the dumps: without it a restored database's destinations cannot be read (_The secrets key_). |
 | `PULSE_SECRETS_KEY_PREVIOUS` | The key before a change, only to open what it sealed, until `make reencrypt-secrets` reports none remaining. Blank by default; set and not a Fernet key, it stops every process at start (`pulse.E027`). |

@@ -363,6 +363,10 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
     one to keep: after this there is no going back.
     Undo: none.
 
+A dump taken before a purge brings back, as deleted, what the purge had removed
+since. The next night's purge removes it again, past its `purge_after` as before
+(README, _The purge_); `make purge-dry-run` lists it.
+
 ## B. One organization
 
 After an organization's schema was dropped by mistake, with or without its row in
