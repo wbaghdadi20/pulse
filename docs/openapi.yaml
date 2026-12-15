@@ -6421,14 +6421,10 @@ paths:
   /t/{slug}/reliability/:
     get:
       operationId: reliability_report
-      description: Availability, slowness, maintenance, coverage and incidents for
-        each monitor, each team and the organization, over the last 7, 30 or 90 UTC
-        days (`days`, 30 unless given; today counts up to now) or a UTC calendar month
-        (`month`, the current one or one of the 12 before it). Any member and any
-        API key reads it. Availability counts checks; a team's and the organization's
-        is the mean of their monitors'. Time without checks is never counted as up,
-        maintenance is left out and shown, and a monitor's past stays with the team
-        it was in then. `notes` says each rule in a sentence, and names each low coverage.
+      description: |-
+        Availability, slowness, maintenance, coverage and incidents for each monitor, each team and the organization, over the last 7, 30 or 90 UTC days (`days`, 30 unless given; today counts up to now) or a UTC calendar month (`month`, the current one or one of the 12 before it). Any member and any API key reads it. Availability counts checks; a team's and the organization's is the mean of their monitors'. Time without checks is never counted as up, maintenance is left out and shown, and a monitor's past stays with the team it was in then. `notes` says each rule in a sentence, and names each low coverage.
+
+        A team or a monitor with an availability target has `target`: whether it was met, and how much of its error budget, the share of judged checks the target allows down, was used. No verdict below the coverage line or with no judged check (`reason`: `insufficient_coverage`). The target set now judges every period. A monitor is judged by its own target only, never its team's. Information, not a contractual SLA.
       summary: The reliability report
       parameters:
       - in: path
@@ -6520,6 +6516,14 @@ paths:
                     - 'A monitor''s past stays with the team it was in then: checks
                       by the hour, incidents by the moment they opened.'
                     - Days and months are UTC.
+                    - A target is met when availability is at or above it; below the
+                      coverage line, or with no judged check, there is no verdict.
+                    - 'Targets are the ones set now: changing one changes the verdict
+                      of past periods.'
+                    - A monitor's budget minutes are the down share of its observed
+                      minutes, not incident time; a team's budget is a share of its
+                      mean availability.
+                    - A missed target is information, not a contractual SLA.
                     organization:
                       monitors: 2
                       availability_ratio: 0.9861111111111112
@@ -6582,6 +6586,12 @@ paths:
                           total_seconds: 0
                           longest_seconds: 0
                           mean_seconds_to_resolve: null
+                      target:
+                        availability_target: '98.500'
+                        met: true
+                        reason: null
+                        budget_used_percent: 92.6
+                        budget_percent_left: 7.4
                     monitors_without_team: 0
                     monitors:
                     - id: 5
@@ -6622,6 +6632,15 @@ paths:
                           total_seconds: 0
                           longest_seconds: 0
                           mean_seconds_to_resolve: null
+                      target:
+                        availability_target: '99.500'
+                        met: false
+                        reason: null
+                        budget_used_percent: 555.56
+                        budget_percent_left: -455.56
+                        budget_minutes: 216.0
+                        down_minutes: 1200.0
+                        unobserved_minutes: 0
                     - id: 6
                       name: erp-batch
                       team: 3
@@ -6656,6 +6675,7 @@ paths:
                           total_seconds: 0
                           longest_seconds: 0
                           mean_seconds_to_resolve: null
+                      target: null
                   summary: ERP in November
           description: ''
         '400':
@@ -12406,6 +12426,10 @@ components:
       - ok
       - unavailable
       type: string
+    ReasonEnum:
+      enum:
+      - insufficient_coverage
+      type: string
     ReauthRequest:
       type: object
       description: |-
@@ -12628,6 +12652,12 @@ components:
           description: Its three most frequent causes, most first.
         incidents:
           $ref: '#/components/schemas/IncidentFigures'
+        target:
+          allOf:
+          - $ref: '#/components/schemas/ReliabilityMonitorTarget'
+          nullable: true
+          description: 'Its own target judged on its figures here; never its team''s.
+            null: it has none.'
       required:
       - availability_percent
       - availability_ratio
@@ -12645,8 +12675,68 @@ components:
       - name
       - p95_latency_ms
       - slow_percent
+      - target
       - team
       - top_errors
+    ReliabilityMonitorTarget:
+      type: object
+      description: As a team's, with the budget in minutes of the hours it was observed.
+      properties:
+        availability_target:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          description: The target, in percent.
+        met:
+          type: boolean
+          nullable: true
+          description: 'Whether the exact availability ratio is at or above the target.
+            null: no verdict, see `reason`.'
+        reason:
+          allOf:
+          - $ref: '#/components/schemas/ReasonEnum'
+          nullable: true
+          description: 'Why there is no verdict: `low_coverage` is true, or there
+            was no judged check. null when `met` is given.'
+        budget_used_percent:
+          type: number
+          format: double
+          nullable: true
+          description: 'The share of judged checks down, as a percent of the share
+            the target allows (100 − target): above 100 when overspent. Rounded up
+            to two decimals. null with no judged check.'
+        budget_percent_left:
+          type: number
+          format: double
+          nullable: true
+          description: '100 − `budget_used_percent`: negative when overspent. null
+            with no judged check.'
+        budget_minutes:
+          type: number
+          format: double
+          nullable: true
+          description: 'The minutes the target allows down: (100 − target)% of the
+            observed minutes (hours with a recent result, outside maintenance, × 60).
+            Rounded down to two decimals. null with no judged check.'
+        down_minutes:
+          type: number
+          format: double
+          nullable: true
+          description: The share of judged checks down, times the observed minutes;
+            not incident time. Rounded up to two decimals. null with no judged check.
+        unobserved_minutes:
+          type: integer
+          description: '`hours_without_checks` × 60: time with no recent result, outside
+            the budget and never counted as up.'
+      required:
+      - availability_target
+      - budget_minutes
+      - budget_percent_left
+      - budget_used_percent
+      - down_minutes
+      - met
+      - reason
+      - unobserved_minutes
     ReliabilityPeriod:
       type: object
       properties:
@@ -12722,6 +12812,12 @@ components:
           type: string
           nullable: true
           description: null for a team deleted since.
+        target:
+          allOf:
+          - $ref: '#/components/schemas/ReliabilityTeamTarget'
+          nullable: true
+          description: 'Its target judged on its mean availability, percents only.
+            null: the team has no target, or was deleted since.'
       required:
       - availability_percent
       - availability_ratio
@@ -12733,7 +12829,49 @@ components:
       - monitors
       - name
       - slow_percent
+      - target
       - worst_monitor
+    ReliabilityTeamTarget:
+      type: object
+      description: |-
+        Its availability target judged over the period, with the target set now
+        (docs/adr/0060). Information, not a contractual SLA.
+      properties:
+        availability_target:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          description: The target, in percent.
+        met:
+          type: boolean
+          nullable: true
+          description: 'Whether the exact availability ratio is at or above the target.
+            null: no verdict, see `reason`.'
+        reason:
+          allOf:
+          - $ref: '#/components/schemas/ReasonEnum'
+          nullable: true
+          description: 'Why there is no verdict: `low_coverage` is true, or there
+            was no judged check. null when `met` is given.'
+        budget_used_percent:
+          type: number
+          format: double
+          nullable: true
+          description: 'The share of judged checks down, as a percent of the share
+            the target allows (100 − target): above 100 when overspent. Rounded up
+            to two decimals. null with no judged check.'
+        budget_percent_left:
+          type: number
+          format: double
+          nullable: true
+          description: '100 − `budget_used_percent`: negative when overspent. null
+            with no judged check.'
+      required:
+      - availability_target
+      - budget_percent_left
+      - budget_used_percent
+      - met
+      - reason
     RoleChangeRequest:
       type: object
       description: |-
