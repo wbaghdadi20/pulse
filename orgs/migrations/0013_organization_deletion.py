@@ -38,11 +38,13 @@ class Migration(migrations.Migration):
             ),
         ),
         # The model cannot say ON DELETE SET NULL here (orgs/models.py): an account
-        # deleted by Django or in SQL empties the column. Every value is null now, so
-        # the check of existing rows finds nothing.
+        # deleted by Django or in SQL empties the column. Checked at commit, as
+        # Django's own: restore-tenant inserts organizations before users. Every
+        # value is null now, so the check of existing rows finds nothing.
         migrations.RunSQL(
             sql="ALTER TABLE organizations ADD CONSTRAINT fk_organization_deleted_by"
-            " FOREIGN KEY (deleted_by_id) REFERENCES users (id) ON DELETE SET NULL",
+            " FOREIGN KEY (deleted_by_id) REFERENCES users (id) ON DELETE SET NULL"
+            " DEFERRABLE INITIALLY DEFERRED",
             reverse_sql="ALTER TABLE organizations"
             " DROP CONSTRAINT fk_organization_deleted_by",
         ),

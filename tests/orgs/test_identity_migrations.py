@@ -24,6 +24,9 @@ SLUGS = ["acme", "acme-eu", "globex"]
 
 
 def migrate(target: tuple[str, str]) -> None:
+    # The rows' deferred foreign key checks, still pending, would refuse ALTER TABLE.
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
     executor = MigrationExecutor(connection)
     executor.migrate([target])
 
