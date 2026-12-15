@@ -502,8 +502,10 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   `refresh_reused` (a refresh token sent twice, which ended its session),
   `reauth` and `reauth_failed` (a wrong password on `/reauth`, from one of your
   sessions), `recovery_issued` (the operator issued a recovery proof for your
-  email), `recovery_login` (a login with it, right after its `login`) and
-  `password_reset` (a new password set with a mailed link), each with
+  email), `recovery_login` (a login with it, right after its `login`),
+  `password_reset` (a new password set with a mailed link), and for a second
+  factor `mfa_enrolled`, `mfa_removed`, `mfa_code_failed` (a wrong code),
+  `mfa_recovery_code_used` and `mfa_recovery_codes_replaced`, each with
   the address and the request id, whichever organization
   you were in. An email without an account records nothing. Events are kept 90
   days. Any token of yours can read it, so someone holding a stolen session sees
@@ -538,6 +540,34 @@ password follows the rules of sign-up. Every session of the account then ends, o
 every device, and a mail says the password changed. At most 3 requests an hour for
 one email (`PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR`); over that the answer is still 202 and no mail goes
 ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)).
+
+**A second factor** ([ADR 0056](docs/adr/0056-mfa.md)). Anyone may add an
+authenticator app (TOTP: 30-second codes of 6 digits) to their account; owners and
+admins will need one for the actions only they take.
+
+- **Setting it up.** `POST /me/mfa` (with a recent password) answers
+  `{"secret", "otpauth_uri"}` once: show the URI as a QR code, or type the secret
+  into the app. Then `POST /me/mfa/confirm` with `{"code": "<the 6 digits the app
+  shows>"}` answers `{"recovery_codes": [...]}`: ten codes, shown once, each
+  working once in place of the app. Keep them where the phone is not. Asking
+  `POST /me/mfa` again before confirming gives a new secret; once confirmed, it
+  answers 409 `mfa_already_enrolled`. The session that confirmed counts as having
+  proven the factor.
+- **A recent code.** Once a factor is set up, every action that needs a recent
+  password (above) needs a code typed for the same token in the same 5 minutes:
+  `POST /reauth` with `{"password": ..., "code": ...}`, where `code` is the app's 6
+  digits or a recovery code (its dashes, spaces and case do not matter). Without
+  `code` the answer is 400 on `code`; a wrong one is 403 `invalid_mfa_code`. A
+  right code also proves the factor for the session.
+- **New recovery codes.** `POST /me/mfa/recovery-codes` (recent password and code)
+  answers ten new ones; the old ones stop working.
+- **Removing it.** `DELETE /me/mfa` (recent password and code) deletes the factor
+  and its codes and ends every other session of yours. An owner or admin of any
+  organization cannot: 409 `mfa_required_for_role`.
+- **Wrong codes** are counted per account, by every route together:
+  `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR` (10) an hour, then 429 until the hour ends,
+  even for the right code. Without Redis, `/me/mfa/confirm` answers 503.
+
 **A minimal request**, with `$TOKEN` from _Quick start_ and the organization
 `my-team`:
 
@@ -3245,6 +3275,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
 | `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together. 1–60, default `5`. |
 | `PULSE_WRONG_KEY_LIMIT_PER_MINUTE` | Well-formed API keys a minute from one address that are no usable key (unknown, revoked, expired). Over it, every key from that address, a valid one too, gets 429 until the next minute. 1–60, default `10`. |
+| `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR` | Wrong second-factor codes an hour for one account, on every route that checks one (`/reauth`, `/me/mfa/confirm`), from every address together. Over it, even the right code waits for the next hour (ADR 0056). 1–60, default `10` (`pulse.E038`). |
 | `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE` | Wrong passwords a minute on `/login` for one email, from every address together, and on `/reauth` for one session. Over it, even the right password waits for the next minute. 1–60, default `10`. |
 | `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. `1` behind one TLS proxy; `2` with a load balancer or CDN in front of that proxy (_Behind a TLS proxy_). |
 | `PULSE_HTTPS`          | `true` only behind a TLS proxy that sets `X-Forwarded-Proto` (_Behind a TLS proxy_): plain HTTP is then redirected to HTTPS, except `/health` and `/ready`, and answers carry HSTS. Default `false`. |
@@ -3786,10 +3817,16 @@ page is http://127.0.0.1:8025 (_Development_).
   `login_failed` with their addresses. On `/reauth`, a 429 is either 5 attempts
   from this address this minute (with `/login` and `/signup`), or 10 wrong
   passwords on this session (`reauth_failed` in the activity).
+- **403 `invalid_mfa_code`** on `/reauth`: not a code the account's second factor
+  accepts now, or one used already (a code works once, a recovery code too). Check
+  the phone's clock: a code more than 30 s early or late is refused. Each is an
+  `mfa_code_failed` in `GET /me/activity`, and ten in an hour answer 429.
 - **403 `reauth_required`**: the action needs a password typed in the last 5
   minutes, and the token came from a refresh, or from a login or a `/reauth`
-  longer ago.
-  `POST /reauth` with the password, then send it again with the new token.
+  longer ago; or, with a second factor set up, no code was typed for this token in
+  those 5 minutes.
+  `POST /reauth` with the password (and `code`), then send it again with the new
+  token.
 - **403 `role_not_allowed`** on a monitor you can read: your roles do not allow
   this change on it. `GET /t/<slug>/` gives your organization role and, under
   `teams`, your role in each team you are in; the monitor's `team` is its team; a

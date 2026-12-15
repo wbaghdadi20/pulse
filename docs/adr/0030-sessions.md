@@ -1,7 +1,8 @@
 # 30. Sessions: 30 days fixed, access tokens of 15 minutes, refresh tokens that work once
 
 - Status: accepted, amended 2026-11-27 (Logout and session list), 2026-11-27
-  (Password check, guessing limits, activity) and 2026-12-01 (Review follow-ups)
+  (Password check, guessing limits, activity), 2026-12-01 (Review follow-ups) and
+  2026-12-15 (A recent code)
 - Date: 2026-11-27 (Rotating sessions)
 
 ## Context
@@ -620,3 +621,27 @@ personal data, which gets the same header, or, past two or three of them, the
 rule for every answer that needs a token; a client that needs these lists
 offline, such as a mobile app showing the last known sessions, which then gets
 `private` with a short `max-age`.
+
+## Amended 2026-12-15 (A recent code)
+
+[ADR 0056](0056-mfa.md) adds a second factor. For an account with a confirmed
+one, "a recent password" also needs a code typed for the same access token in the
+same 5 minutes: the claim `mfa_time`, written only on a `via=password` token, by
+`/reauth` with a code (equal to `reauth_time`) and by the second step of a login
+(equal to `auth_time`). `tokens.verify` checks it as it checks `reauth_time`. A
+refresh's token never carries it, so a refresh never counts as a recent code, as
+it never counts as a recent password.
+
+- `/reauth` takes `code` for such an account: after the password's check (a
+  wrong password is still `invalid_password`, first), a missing code is 400 on
+  `code` and a wrong one 403 `invalid_mfa_code`. A right code also sets the
+  session's `mfa_at` (when the session last proved its second factor, on the
+  database's clock), which the policy reads (ADR 0056, D2).
+- The check takes the request's access (its claims and where the session stands
+  with the factor, read in the query authentication already makes), so
+  `RecentPassword`, `sensitive()` and the services told whether the password is
+  recent apply the code rule without change.
+- `sessions.mfa_at` is a nullable column: the previous release inserts sessions
+  without it, which reads as not proven (ADR 0041).
+
+When to revisit: as ADR 0056 says.

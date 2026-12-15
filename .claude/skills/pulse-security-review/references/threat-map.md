@@ -104,19 +104,25 @@ fields are write-only; tokens never in URLs; secrets only from the environment.
 
 Every endpoint needs a token unless it is a `PublicAPIView`; HS256 with the algorithm and required claims fixed
 (`accounts/tokens.py`); the session checked on every request; a refresh token works once, and its reuse ends the
-session; sensitive actions need a password typed in the last 5 minutes.
+session; sensitive actions need a password typed in the last 5 minutes, and for an account with a second factor a
+code typed for the same token (`mfa_time`, ADR 0056); `sessions.mfa_at` says whether a session proved the factor.
 
 - **Held by**: `tests/accounts/` (`test_authentication.py`, `test_refresh_race.py`, `test_reauth.py`,
-  `test_recent_password.py`, `test_logout.py`, `test_session_limit.py`), the public routes in the every-route test,
+  `test_recent_password.py`, `test_logout.py`, `test_session_limit.py`, `test_mfa_enrol.py`, `test_mfa_reauth.py`,
+  `test_mfa_secrets.py`), the public routes in the every-route test,
   and for API keys `tests/apikeys/test_authentication.py`, `test_key_races.py` (a revoke on another connection ends
   the key's next request) and the globex key caller in the every-route test (401 on every acme route).
 - **Look for**: a new `PublicAPIView` or `permission_classes = []`; the algorithm read from the token; a claim no
   longer required; a refresh that does not rotate; a sensitive action without `sensitive(...)`; a session check
-  skipped for speed; a failure event written inside a transaction a 401 rolls back (keep `non_atomic_requests`).
+  skipped for speed; a failure event written inside a transaction a 401 rolls back (keep `non_atomic_requests`); a
+  code checked outside `accounts.mfa.spend` (a TOTP step accepted twice, a recovery code spent without its
+  conditional `UPDATE`); `pyotp` imported outside `accounts/mfa.py`; a TOTP secret, URI or recovery code in a log,
+  event or error.
 
 ## 7. Rate limits and guessing (ADR 0016; SECURITY.md 4)
 
-Per client address, with wrong passwords counted per email at `/login` and per session at `/reauth`;
+Per client address, with wrong passwords counted per email at `/login` and per session at `/reauth`, and wrong
+second-factor codes per account for the hour by every route together (`accounts.mfa.count_attempt`, fail closed);
 `X-Forwarded-For` ignored unless `PULSE_NUM_PROXIES` says a proxy is in front, and believed then only because the
 api is published on the host's loopback (ADR 0042); with Redis down the API answers 500 rather than run unlimited.
 An operator-issued recovery proof (`accounts/recovery.py`, ADR 0016 amended 2026-12-10) skips the per-email count
