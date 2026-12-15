@@ -1306,7 +1306,7 @@ monitor checked every minute, it answers (each object on one line here):
         {"code": 999, "name": null, "checks": 73}
     ],
     "no_response": 354,
-    "errors": {"timeout": 250, "connection_refused": 17, "dns": 87, "wrong_status": 572, "assertion_failed": 0, "blocked": 0, "error": 0},
+    "errors": {"timeout": 250, "connection_refused": 17, "dns": 87, "wrong_status": 572, "assertion_failed": 0, "blocked": 0, "tls": 0, "error": 0},
     "p95_latency_ms": {"all": 319, "passing": 319},
     "per_day": null
 }
@@ -3446,6 +3446,11 @@ page is http://127.0.0.1:8025 (_Development_).
 - **A monitor on `http://api:8000/ready` reports `wrong_status` with 400**: `api`
   is missing from `DJANGO_ALLOWED_HOSTS`. `blocked` means it is missing from
   `PULSE_ALLOWED_PRIVATE_HOSTS`.
+- **A monitor on an `https` URL reports `tls`**: the service's TLS handshake
+  failed. Its certificate is expired, self-signed, or for another name, or the
+  server and Pulse share no TLS version. The check is `down`. It is usually the
+  service's failure; a proxy or firewall on the path that cuts handshakes gives
+  `tls` too, so check the certificate first, then the path.
 - **`denied` when pulling `ghcr.io/wbaghdadi20/pulse`**: the package is still
   private. See _Releases_.
 - **`denied: permission_denied` in the release workflow**: the job that pushes
