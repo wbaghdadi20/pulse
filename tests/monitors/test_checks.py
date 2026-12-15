@@ -287,6 +287,15 @@ def test_assertions_fail_on_a_body_cut_at_the_limit():
     assert result.transport_error is None
 
 
+def test_assertions_fail_on_json_nested_deeper_than_python_reads():
+    body = b"[" * 100_000 + b"]" * 100_000
+    client = fake_client(lambda request: httpx.Response(200, content=body))
+
+    result = probe(make_monitor(assertions=DEEP), client)
+
+    assert (result.status_code, result.assertions_held) == (200, False)
+
+
 def test_assertions_still_hold_on_a_body_of_exactly_the_limit():
     body = json.dumps(DEEP).encode()
     body += b" " * (outbound.BODY_LIMIT - len(body))
