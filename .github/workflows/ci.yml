@@ -352,6 +352,8 @@ jobs:
       # Caddy's own authority (PULSE_PROXY_TLS=internal): its root is trusted for
       # these requests only. Each forged X-Forwarded-For is a new address to Pulse
       # if believed; through the proxy, the sixth login is still refused (limit 5).
+      # The limit counts per clock minute, so the logins start in a fresh one when
+      # fewer than 10 seconds of this one remain.
       - name: HTTPS through the proxy
         run: |
           $COMPOSE cp proxy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/caddy-root.crt"
@@ -360,6 +362,8 @@ jobs:
           test "$redirect" = "308 https://pulse.example.com/health"
           $https --fail --head -H 'X-Forwarded-Proto: http' https://pulse.example.com/health \
             | tr -d '\r' | grep -ix 'strict-transport-security: max-age=31536000'
+          left=$((60 - $(date +%s) % 60))
+          if [ "$left" -lt 10 ]; then sleep "$left"; fi
           codes=$(for i in 1 2 3 4 5 6; do
             $https --output /dev/null --write-out '%{http_code} ' -H "X-Forwarded-For: 203.0.113.$i" \
               -H 'Content-Type: application/json' -d "{\"email\":\"nobody$i@example.com\",\"password\":\"not-the-password\"}" \
