@@ -124,6 +124,10 @@ tests/orgs/test_task_schemas.py
 tests/orgs/test_lookup.py
 tests/orgs/test_deleted_organization_rules.py
 tests/orgs/test_after_commit.py
+tests/orgs/test_after_a_real_commit.py
+# The test guard that fails a test whose work after a commit failed (ADR 0062)
+tests/after_commit_guard.py
+tests/test_after_commit_guard.py
 tests/monitors/test_ssrf.py
 tests/monitors/test_url_credentials.py
 tests/monitors/test_monitors_of_another_team.py
