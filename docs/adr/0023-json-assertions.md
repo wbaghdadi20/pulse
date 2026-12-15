@@ -65,6 +65,9 @@ The serializer accepts a non-empty flat object of at most 20 string values.
 
 A check reads at most 1 MiB of a body, decompressed. A body longer than that fails
 its assertions, `assertion_failed`, whatever its first MiB holds: it fails closed,
-as a missing key does. ADR 0010's amendment of the same day has the options.
+as a missing key does. ADR 0010's amendment of the same day has the options. JSON
+nested deeper than Python's parser can follow (about 10,000 levels) fails the same
+way: before, `json.loads` raised `RecursionError`, the check raised, and no check
+was recorded.
 
 When to revisit: as ADR 0010's amendment says.

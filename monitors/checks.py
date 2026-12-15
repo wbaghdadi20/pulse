@@ -66,7 +66,7 @@ def _assertions_hold(body: outbound.Body, assertions: dict[str, str]) -> bool:
         return False
     try:
         parsed = json.loads(body.content)
-    except ValueError:
+    except ValueError, RecursionError:
         return False
     if not isinstance(parsed, dict):
         return False
