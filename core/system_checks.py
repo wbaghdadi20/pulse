@@ -464,9 +464,26 @@ def _decoded(value: str) -> bytes | None:
         return None
 
 
+# name: (message, hint, id)
 RETIRED_SETTINGS = {
-    "PULSE_WEBHOOK_TIMEOUT_S": ("PULSE_DELIVERY_TIMEOUT_S", "pulse.W002"),
-    "PULSE_ALERT_MAX_ATTEMPTS": ("PULSE_DELIVERY_RETRY_MINUTES", "pulse.W003"),
+    "PULSE_WEBHOOK_TIMEOUT_S": (
+        "PULSE_WEBHOOK_TIMEOUT_S is no longer read; set PULSE_DELIVERY_TIMEOUT_S.",
+        "Remove PULSE_WEBHOOK_TIMEOUT_S from .env (docs/adr/0054).",
+        "pulse.W002",
+    ),
+    "PULSE_ALERT_MAX_ATTEMPTS": (
+        "PULSE_ALERT_MAX_ATTEMPTS is no longer read; set PULSE_DELIVERY_RETRY_MINUTES.",
+        "Remove PULSE_ALERT_MAX_ATTEMPTS from .env (docs/adr/0054).",
+        "pulse.W003",
+    ),
+    "PULSE_WEBHOOK_URL": (
+        "PULSE_WEBHOOK_URL is no longer read: alerts go to each organization's "
+        "destinations.",
+        "An organization with no destination is not alerted: its owner or an admin "
+        "creates them (README, Alert destinations). Keep the line until the next "
+        "release, so a rollback starts (docs/adr/0054).",
+        "pulse.W005",
+    ),
 }
 
 
@@ -475,12 +492,10 @@ def check_retired_settings(
     app_configs: Sequence[AppConfig] | None, **kwargs: Any
 ) -> list[CheckMessage]:
     return [
-        Warning(
-            f"{name} is no longer read; set {RETIRED_SETTINGS[name][0]}.",
-            hint=f"Remove {name} from .env (docs/adr/0054).",
-            id=RETIRED_SETTINGS[name][1],
+        Warning(message, hint=hint, id=id)
+        for message, hint, id in (
+            RETIRED_SETTINGS[name] for name in settings.PULSE_RETIRED_SETTINGS
         )
-        for name in settings.PULSE_RETIRED_SETTINGS
     ]
 
 

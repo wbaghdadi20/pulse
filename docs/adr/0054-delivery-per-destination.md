@@ -340,8 +340,10 @@ and the alert points at it (`alerts.notification_id`):
 `PULSE_WEBHOOK_TIMEOUT_S`, `monitors.clients.webhook_client` and the catcher's
 `/webhook` go. Settings no longer read warn at start while `.env` sets them
 (`pulse.W002` names `PULSE_DELIVERY_TIMEOUT_S`, `pulse.W003`
-`PULSE_DELIVERY_RETRY_MINUTES`); the URL and secret warn nothing, since a rollback
-needs them. `make seed` gives each demo organization a webhook, a Slack channel and
+`PULSE_DELIVERY_RETRY_MINUTES`). `PULSE_WEBHOOK_URL` warns too (`pulse.W005`): it no
+longer sends anything, and an installation that still sets it is one whose
+organizations may have no destination yet. A warning does not stop a start, so the
+line stays for a rollback, as the upgrade note asks; the secret warns nothing. `make seed` gives each demo organization a webhook, a Slack channel and
 an on-call mailbox, all into the catcher.
 
 **Across the release** (ADR 0041). Migration `monitors.0036` adds
@@ -422,6 +424,9 @@ release drops the three columns and the stub (the contract half).
   in Slack and mail, which leave Pulse.
 - `alerts.status`, `attempts` and `sent_at` stay in the table, unused, until the
   next release drops them.
+- Each attempt connects to the first address its host resolves to, as a check does
+  (ADR 0015): a receiver whose AAAA address does not answer while its A does is
+  retried until the window ends, where a client trying both would have sent it.
 
 ## When to revisit
 
@@ -438,4 +443,4 @@ release drops the three columns and the stub (the contract half).
 - A paging channel is needed (one more strategy), or the sweep, the delivery log,
   routes and the fallback are built: each reads this machine as it is.
 - Organizations that are not alerted because they have no destination (an
-  opening with no delivery): a fallback destination, or a warning at the upgrade.
+  opening with no delivery): a fallback destination.

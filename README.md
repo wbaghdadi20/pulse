@@ -3637,6 +3637,11 @@ page is http://127.0.0.1:8025 (_Development_).
   runs. Alerts go to destinations now: set `PULSE_DELIVERY_TIMEOUT_S` or
   `PULSE_DELIVERY_RETRY_MINUTES` if you need other than their defaults, and remove
   the old line from `.env`.
+- **`PULSE_WEBHOOK_URL is no longer read: alerts go to each organization's
+  destinations.` (`pulse.W005`)**: a warning; Pulse runs, and nothing is sent to that
+  URL. Each organization's owner or an admin creates its destinations (_Alert
+  destinations_); one with none is not alerted. Keep the line until the next
+  release, so the previous version starts on a rollback; then remove it.
 - **Behind the proxy, every page redirects to itself until the browser gives up**
   (`ERR_TOO_MANY_REDIRECTS`): `PULSE_HTTPS` is `true` but the proxy does not send
   `X-Forwarded-Proto: https`, so Pulse sees plain HTTP every time. Make the proxy set
@@ -4095,6 +4100,10 @@ Upgrading from v0.2.0:
   upgrade gets no ending: its opening went to the old receiver, and no
   destination was told. Undo: the previous version, whose alerts go to
   `PULSE_WEBHOOK_URL` again; deliveries still pending wait until the next upgrade.
+- While `PULSE_WEBHOOK_URL` is still in `.env`, every start prints the warning
+  `pulse.W005`: the setting sends nothing now, and alerts go to each
+  organization's destinations. It goes away once the line is removed, with the next
+  release.
 
 - Sign-up without an invitation is closed by default (`PULSE_SIGNUP`,
   _Configuration_). A `.env` without that line answers 403 `signup_closed` to every
