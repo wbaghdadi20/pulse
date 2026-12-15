@@ -30,6 +30,8 @@ NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
     User: {"id", "email", "created_at"},
     Organization: {"id", "public_id", "slug", "name", "schema_name", "deleted_by_id"},
     Membership: {"id", "role", "user_id", "organization_id"},
+    MfaFactor: {"id", "user_id", "confirmed_at"},
+    MfaRecoveryCode: {"id", "user_id"},
     OperatorEvent: {
         "actor",
         "ran_by",
@@ -46,8 +48,6 @@ NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
 # back without its invites, so that no invite used or revoked since the dump works
 # again (docs/adr/0029, amended for invites). Its outgoing mail records stay where
 # they are: they say what the installation sent, kept 30 days (docs/adr/0045).
-# A restored account comes back without its second factor until the restore carries
-# it (docs/adr/0056, D10): its owner sets one up again.
 # Undoing the restore deletes the organization and the account with SQL, and the
 # database deletes or empties these rows' references with them.
 LEFT_OUT: set[type[models.Model]] = {
@@ -56,8 +56,6 @@ LEFT_OUT: set[type[models.Model]] = {
     AccountEvent,
     RecoveryProof,
     PasswordReset,
-    MfaFactor,
-    MfaRecoveryCode,
     Invite,
     OutgoingMail,
 }
@@ -106,9 +104,11 @@ def test_every_shared_table_holding_an_account_or_an_organization_is_restored():
         for model in holding_an_account_or_an_organization() - LEFT_OUT
     }
 
-    assert holding == set(backup_tool().SHARED_TABLES), (
+    tool = backup_tool()
+    assert holding == {*tool.SHARED_TABLES, *tool.ACCOUNT_TABLES}, (
         "a restored organization would come back without these rows, and its undo "
-        "would fail on their foreign keys: add them to SHARED_TABLES in backup.py, or "
+        "would fail on their foreign keys: add them to SHARED_TABLES or ACCOUNT_TABLES "
+        "in backup.py, or "
         "leave them out here, with the reason"
     )
 
@@ -138,3 +138,13 @@ def test_the_shared_columns_backup_names_exist():
         columns = {field.column for field in model._meta.concrete_fields}
 
         assert named <= columns, f"{model._meta.db_table} lacks {named - columns}"
+
+
+def test_an_accounts_own_rows_go_with_it_when_the_undo_deletes_it():
+    tool = backup_tool()
+    for model in (MfaFactor, MfaRecoveryCode):
+        assert model._meta.db_table in tool.ACCOUNT_TABLES
+        user = model._meta.get_field("user")
+        assert user.remote_field.on_delete is models.DB_CASCADE, (
+            f"{model._meta.db_table}.user_id would stop the undo"
+        )

@@ -75,6 +75,9 @@ RESTORE_LOCK_TIMEOUT = "5s"
 # orgs/template.py's: no signup creates an organization while one is restored.
 CLONE_LOCK = 7_011_985
 SHARED_TABLES = ("users", "organizations", "memberships")
+# An account's own rows: a missing account comes back with them, under new ids. A dump
+# from before second factors has no such tables (docs/adr/0056, D10).
+ACCOUNT_TABLES = ("mfa_factors", "mfa_recovery_codes")
 
 NAME = re.compile(r"(?P<database>.+)-(?P<stamp>\d{8}T\d{6}Z)\.dump")
 STAMP = "%Y%m%dT%H%M%SZ"
@@ -1763,6 +1766,7 @@ class Member:
     role: str
     user_id: int | None
     email: str | None
+    factor_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1814,16 +1818,37 @@ class Plan:
                 f"  schema        {org.schema}, from the dump",
                 f"  shared rows   {shared[0]}",
                 *shared[1:],
+                *self.second_factors(),
                 f"  conflicts     {'none' if not self.conflicts else ''}".rstrip(),
                 *(f"    - {conflict}" for conflict in self.conflicts),
             ]
         )
+
+    def second_factors(self) -> list[str]:
+        keys = [
+            m.factor_key
+            for m in self.members
+            if m.factor_key and m.user_id in self.users_missing and not self.row_there
+        ]
+        if not keys:
+            return []
+        one = len(keys) == 1
+        named = sorted(set(keys))
+        return [
+            f"  second factors {plural(len(keys), 'account')} "
+            f"{'comes' if one else 'come'} back with {'its' if one else 'their'} own,"
+            f" sealed with key {', '.join(named)}: {'it opens' if one else 'each opens'}"
+            " only while PULSE_SECRETS_KEY or PULSE_SECRETS_KEY_PREVIOUS is that key."
+            " Without it, the recovery codes still log in; a new factor needs make"
+            " mfa-reset, once acksession has checked it is the person"
+        ]
 
     def describe(self, member: Member) -> str:
         if member.user_id is None:
             return f"membership {member.id}, {member.role}, of an account purged since"
         account = (
             "comes back with the dump's password"
+            + (" and second factor" if member.factor_key else "")
             if member.user_id in self.users_missing
             else f"is in {database()}"
         )
@@ -1834,14 +1859,17 @@ class Plan:
 
 
 def counted(added: Mapping[str, Sequence[int]]) -> str:
-    return ", ".join(
+    counts = [
         plural(len(added[table]), noun)
         for table, noun in (
             ("organizations", "organization"),
             ("memberships", "membership"),
             ("users", "account"),
         )
-    )
+    ]
+    if factors := added.get("mfa_factors"):
+        counts.append(plural(len(factors), "second factor"))
+    return ", ".join(counts)
 
 
 def plural(n: int, noun: str) -> str:
@@ -1946,9 +1974,10 @@ def shared_rows(
             scratch,
             path,
             "--schema=public",
-            *(f"--table={table}" for table in SHARED_TABLES),
+            *(f"--table={table}" for table in (*SHARED_TABLES, *ACCOUNT_TABLES)),
         )
-        for table in SHARED_TABLES:
+        account_tables = [table for table in ACCOUNT_TABLES if columns(scratch, table)]
+        for table in (*SHARED_TABLES, *account_tables):
             if columns(scratch, table) != columns(db, table):
                 raise Refused(
                     f"{table} has other columns in {name} than in {db}: the dump "
@@ -1983,13 +2012,41 @@ def shared_rows(
                 f" WHERE organization_id = {org.id})",
             ),
         }
+        for table in ACCOUNT_TABLES:
+            confirmed = (
+                " AND confirmed_at IS NOT NULL" if table == "mfa_factors" else ""
+            )
+            rows[table] = (
+                copy_out(
+                    scratch,
+                    f"SELECT * FROM {table} WHERE user_id IN (SELECT user_id FROM"
+                    f" memberships WHERE organization_id = {org.id}){confirmed}",
+                )
+                if table in account_tables
+                else ""
+            )
+        factor_keys = (
+            dict(
+                line.split("|", 1)
+                for line in psql(
+                    "SELECT user_id, key_id FROM mfa_factors"
+                    " WHERE confirmed_at IS NOT NULL;",
+                    scratch,
+                ).splitlines()
+            )
+            if "mfa_factors" in account_tables
+            else {}
+        )
         found = psql(
             "SELECT json_build_object('id', m.id, 'role', m.role, 'user_id', m.user_id,"
             " 'email', u.email) FROM memberships m LEFT JOIN users u ON u.id = m.user_id"
             f" WHERE m.organization_id = {org.id} ORDER BY m.id;",
             scratch,
         )
-        members = [Member(**json.loads(line)) for line in found.splitlines()]
+        members = [
+            Member(**row, factor_key=factor_keys.get(str(row["user_id"])))
+            for row in map(json.loads, found.splitlines())
+        ]
     finally:
         drop(scratch, force=True)
     return org, rows, members
@@ -2210,6 +2267,25 @@ UPDATE public.organizations o SET deleted_by_id = NULL
     FROM pg_temp.restored_organizations r
     WHERE o.id = r.id AND o.deleted_by_id IS NOT NULL
     AND NOT EXISTS (SELECT FROM public.users u WHERE u.id = o.deleted_by_id);
+DO $$
+DECLARE
+    t text;
+    named text;
+BEGIN
+    -- The account rows of the accounts just added, under new ids: an id may have
+    -- been handed out again since the dump.
+    FOREACH t IN ARRAY ARRAY[{", ".join(literal(t) for t in ACCOUNT_TABLES)}] LOOP
+        SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)
+            INTO named FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = t AND column_name <> 'id';
+        EXECUTE format(
+            'WITH added AS (INSERT INTO public.%I (%s) SELECT %s FROM pg_temp.%I'
+            ' WHERE user_id IN (SELECT id FROM pg_temp.restore_added'
+            ' WHERE kind = ''users'') RETURNING id)'
+            ' INSERT INTO pg_temp.restore_added SELECT %L, id FROM added',
+            t, named, named, 'restored_' || t, t);
+    END LOOP;
+END $$;
 {event}
 DO $$
 DECLARE
@@ -2240,7 +2316,9 @@ SELECT 'schema', oid FROM pg_namespace WHERE nspname = {literal(schema)};
 
 
 def tenant_result(output: str) -> dict[str, Any]:
-    added: dict[str, list[int]] = {table: [] for table in SHARED_TABLES}
+    added: dict[str, list[int]] = {
+        table: [] for table in (*SHARED_TABLES, *ACCOUNT_TABLES)
+    }
     result: dict[str, Any] = {"added": added}
     for line in output.splitlines():
         parts = line.split("|")
