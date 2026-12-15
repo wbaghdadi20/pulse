@@ -8,9 +8,11 @@ hands them the caller (orgs.permissions.current_actor).
 """
 
 import secrets
+from collections.abc import Callable
+from functools import wraps
 from typing import Any
 
-from django.http import HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.shortcuts import render
 from django.utils.cache import get_conditional_response
@@ -262,9 +264,15 @@ class StatusPageView(PublicAPIView):
     """/status : public. 304 with no body when the caller's copy still holds. A page
     on any website may read it (CORS)."""
 
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        # Before the method is looked up: a deleted organization's 405 would say it
+        # exists.
+        self.cached = status_page.served_page()
+
     @openapi.status_retrieve
     def get(self, request: Request) -> HttpResponseBase:
-        page, etag = status_page.get_status_page()
+        page, etag = status_page.get_status_page(self.cached)
         # Django's reading of If-None-Match: a list of tags, weak ones, and "*".
         response = get_conditional_response(request._request, etag=etag) or Response(
             page
@@ -282,13 +290,30 @@ class StatusPageView(PublicAPIView):
     def finalize_response(
         self, request: Request, response: Response, *args: Any, **kwargs: Any
     ) -> Response:
-        # Every answer of the view, whatever the Origin, so none can miss them.
+        # Every answer of the view, whatever the Origin, so none can miss them; not a
+        # deleted organization's 404, which is an unknown slug's.
         response = super().finalize_response(request, response, *args, **kwargs)
+        if response.status_code == status.HTTP_404_NOT_FOUND:
+            return response
         for name, value in CORS_ANSWER.items():
             response[name] = value
         return response
 
 
+def served_only(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
+    """Outside DRF, before the method is judged: a deleted organization answers as
+    an unknown slug (docs/adr/0061)."""
+
+    @wraps(view)
+    def served(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if not status_page.is_served():
+            raise Http404
+        return view(request, *args, **kwargs)
+
+    return served
+
+
+@served_only
 @get_only
 def status_live(request: HttpRequest) -> HttpResponse:
     """/status/live : the status page for a browser. The HTML holds no data: its

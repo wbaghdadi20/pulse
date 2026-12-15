@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 from django.core.cache import cache
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -14,7 +16,13 @@ from accounts.models import User
 from monitors import incident_rules, state, status_page
 from monitors.models import Check, Incident, Monitor
 from orgs import releases
-from tests.conftest import MONITOR_PAYLOAD, create_monitor, membership_of
+from tests.conftest import (
+    MONITOR_PAYLOAD,
+    create_monitor,
+    mark_deleted,
+    mark_restored,
+    membership_of,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -264,6 +272,10 @@ class EmptyCache:
     def set(self, key: str, value: object, timeout: int) -> None:
         self.kept.append((key, timeout))
 
+    def add(self, key: str, value: object, timeout: int) -> bool:
+        self.kept.append((key, timeout))
+        return True
+
 
 def test_the_page_is_kept_for_the_configured_seconds(
     api, monitor, settings, monkeypatch
@@ -283,7 +295,8 @@ def test_zero_seconds_turns_the_cache_off(
     settings.PULSE_STATUS_CACHE_SECONDS = 0
     api.get("/status")
 
-    with django_assert_num_queries(1 + 6):  # SET search_path, then the page's six
+    # SET search_path, the organization's row (docs/adr/0061), then the page's six
+    with django_assert_num_queries(1 + 1 + 6):
         api.get("/status")
 
 
@@ -624,3 +637,67 @@ def test_a_change_drops_the_previous_releases_page_too(
 
     assert cache.get(previous) is None
     assert cache.get(status_page.cache_key()) is None
+
+
+# --- a deleted organization (docs/adr/0061) -------------------------------------------
+
+
+def test_the_deletions_commit_replaces_the_cached_page_with_a_marker(
+    anon, monitor, acme, django_capture_on_commit_callbacks
+):
+    assert anon.get("/status").status_code == 200  # cached
+    cache.set(status_page.cache_key(releases.PREVIOUS_RELEASE), ({}, "x"), 60)
+    mark_deleted(acme)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        status_page.forget_for_deletion()
+
+    assert cache.get(status_page.cache_key()) == status_page.GONE
+    assert cache.get(status_page.cache_key(releases.PREVIOUS_RELEASE)) is None
+    assert anon.get("/status").status_code == 404
+
+
+def test_on_a_miss_a_deleted_organization_reads_no_tenant_table(anon, monitor, acme):
+    mark_deleted(acme)
+
+    with CaptureQueriesContext(connection) as queries:
+        assert anon.get("/status").status_code == 404
+
+    statements = [q["sql"] for q in queries.captured_queries]
+    assert statements and all(
+        '"organizations"' in sql or sql.startswith("SET search_path")
+        for sql in statements
+    ), statements
+    assert cache.get(status_page.cache_key()) == status_page.GONE
+
+
+def test_a_rebuild_that_straddles_the_deletion_never_replaces_its_marker(
+    anon, monitor, monkeypatch
+):
+    build = status_page.build_status_page
+
+    def deleted_meanwhile(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        page = build(*args, **kwargs)
+        # The deletion commits after this build read the organization's row.
+        cache.set(status_page.cache_key(), status_page.GONE, 300)
+        return page
+
+    monkeypatch.setattr(status_page, "build_status_page", deleted_meanwhile)
+
+    assert anon.get("/status").status_code == 200  # it passed before the commit
+    assert cache.get(status_page.cache_key()) == status_page.GONE
+    assert anon.get("/status").status_code == 404
+
+
+def test_the_restores_commit_drops_the_marker(
+    anon, monitor, acme, django_capture_on_commit_callbacks
+):
+    mark_deleted(acme)
+    with django_capture_on_commit_callbacks(execute=True):
+        status_page.forget_for_deletion()
+    mark_restored(acme)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        status_page.invalidate()
+
+    assert anon.get("/status").status_code == 200

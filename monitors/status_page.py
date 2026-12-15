@@ -17,7 +17,9 @@ from django.db.models.functions import RowNumber
 from django.utils import timezone
 from packaging.version import Version
 
-from orgs import releases, tenancy
+from core.system_checks import MAX_STATUS_CACHE_SECONDS
+from orgs import lookup, releases, tenancy
+from orgs.errors import OrganizationGone
 
 from . import state, uptime
 from .models import Incident, Monitor
@@ -26,20 +28,50 @@ WINDOW_DAYS = 90
 RECENT_INCIDENTS = 3
 # The last release whose key had no release in it.
 LAST_RELEASE_WITHOUT_KEY = "0.2.0"
+# Kept in place of a deleted organization's page, as long as any page is kept.
+GONE = "organization_deleted"
+GONE_SECONDS = MAX_STATUS_CACHE_SECONDS
+CachedPage = tuple[dict[str, Any], str]
 # Pages the previous release cached hold members of State pickled under this path
 # (docs/adr/0041): reading one must not fail while both releases share the cache.
 State = state.State
 
 
-def get_status_page() -> tuple[dict[str, Any], str]:
-    """The page and its ETag. Cache-aside: the cached pair if there is one, else
-    build it and keep it a while. The page holds plain values only: a Pulse class
-    in it would tie the cached entry to one release's module paths."""
-    cached: tuple[dict[str, Any], str] | None = cache.get(cache_key())
+def served_page() -> CachedPage | None:
+    """The cached page and its ETag, or None on a miss. OrganizationGone when the
+    organization is deleted: told by the marker on a hit, and on a miss by its row,
+    read before any table of its schema (docs/adr/0061)."""
+    cached: CachedPage | str | None = cache.get(cache_key())
+    if _gone(cached):
+        raise OrganizationGone
+    assert not isinstance(cached, str)
+    return cached
+
+
+def is_served() -> bool:
+    """As served_page, for a view outside DRF."""
+    return not _gone(cache.get(cache_key()))
+
+
+def _gone(cached: CachedPage | str | None) -> bool:
+    if cached == GONE:
+        return True
+    if cached is None and lookup.serving(tenancy.current_schema()) is None:
+        cache.add(cache_key(), GONE, GONE_SECONDS)
+        return True
+    return False
+
+
+def get_status_page(cached: CachedPage | None = None) -> CachedPage:
+    """The page and its ETag: `cached`, the pair served_page() read, else built now
+    and kept a while. The page holds plain values only: a Pulse class
+    in it would tie the cached entry to one release's module paths. Added, never
+    set: a page built from rows read before a deletion's commit must not replace the
+    marker that commit left."""
     if cached is None:
         page = build_status_page()
         cached = (page, etag_of(page))
-        cache.set(cache_key(), cached, settings.PULSE_STATUS_CACHE_SECONDS)
+        cache.add(cache_key(), cached, settings.PULSE_STATUS_CACHE_SECONDS)
     return cached
 
 
@@ -76,6 +108,19 @@ def invalidate() -> None:
     """
     keys = [cache_key(), cache_key(releases.PREVIOUS_RELEASE)]
     tenancy.on_commit(lambda: cache.delete_many(keys))
+
+
+def forget_for_deletion() -> None:
+    """Once the organization's deletion has committed: the marker in place of this
+    release's page, so every process answers 404 from then on, and the previous
+    release's page dropped."""
+    current, previous = cache_key(), cache_key(releases.PREVIOUS_RELEASE)
+
+    def leave_marker() -> None:
+        cache.set(current, GONE, GONE_SECONDS)
+        cache.delete(previous)
+
+    tenancy.on_commit(leave_marker)
 
 
 def build_status_page(now: datetime | None = None) -> dict[str, Any]:

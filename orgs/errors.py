@@ -172,6 +172,14 @@ class UnknownOrganization(NotFoundError):
         self.slug = slug
 
 
+class OrganizationGone(NotFoundError):
+    """Deleted, or past restoring: answered as an unknown slug is, byte for byte
+    (core.views.not_found)."""
+
+    def __init__(self) -> None:
+        super().__init__("Not found.")
+
+
 class OrganizationClaimed(ConflictError):
     """The organization has, or had, a member or a used invite: it is its owner's
     now, and the operator's commands for an unclaimed one refuse it."""

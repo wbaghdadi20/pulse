@@ -4,6 +4,8 @@ query for it. That no other endpoint sends CORS headers:
 tests/orgs/test_every_route.py."""
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -188,9 +190,22 @@ def test_a_cached_page_costs_no_query_whatever_the_origin(
 
 
 @pytest.mark.parametrize("origin", ORIGINS)
-def test_a_preflight_costs_no_query(origin, django_assert_num_queries):
+def test_a_preflight_costs_no_query_once_the_page_is_cached(
+    origin, django_assert_num_queries
+):
+    status()
+
     with django_assert_num_queries(0):
         assert preflight(origin).status_code == 204
+
+
+def test_a_preflight_before_the_page_reads_only_its_organization():
+    """Whether it is deleted (docs/adr/0061): no table of its schema."""
+    with CaptureQueriesContext(connection) as made:
+        assert preflight().status_code == 204
+
+    reads = [q["sql"] for q in made.captured_queries if q["sql"].startswith("SELECT")]
+    assert [sql.split(" FROM ")[1].split()[0] for sql in reads] == ['"organizations"']
 
 
 # Per organization: the page, its ETag, the live page
