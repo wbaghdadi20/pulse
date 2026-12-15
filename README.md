@@ -1246,6 +1246,57 @@ holds back another.
   with nothing sent. DEBUGGING.md, _An alert did not reach a destination_, reads
   why.
 
+#### The delivery log
+
+Every delivery and each of its attempts, read from the API: Pulse's record of what
+was sent and what was not ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md)).
+The owner and admins read it; a member gets `403`, and so does every API key
+(`key_not_allowed`).
+
+- **The log.** `GET /t/<slug>/deliveries/`, newest first, in pages of 20 (`?limit=`
+  up to 100); follow `next` (`?before=<id>`) until it is null. Filters:
+  `?destination=<id>`, `?status=failed` (`pending`, `sending`, `sent`, `failed`,
+  `expired`, `skipped`), `?kind=incident.opened`, and `?from=` and `?to=` on when it
+  was made, each a time with its offset (`2026-12-14T03:00:00Z`), `to` left out.
+  `?status=failed`, `expired` and `skipped` list what was not sent.
+- **One delivery.** `GET /t/<slug>/deliveries/<id>/`: the same item, every attempt
+  in `attempt_list` (when it started and finished, its outcome, status code, error
+  and duration, and where it went: `url` as the destination shows it, or `to` for a
+  mailbox), and its `cycles`.
+- **What an item answers.** `status` and `reason`; `confirmed_by`, once `sent`:
+  `receiver` (the webhook or Slack answered 2xx) or `relay` (the mail relay took
+  it; whether the mailbox got it is never known, and bounces and read receipts are
+  not seen); while waiting, `next_attempt_at` (the next try), `retry_until` (the
+  end of the retry window, once tried) and `expires_at` (when it is given up if
+  never claimed). `next_attempt_at` can be after `retry_until`: a receiver's
+  `Retry-After` past the window is waited for once. `fallback` is always `false`
+  until fallback routes exist.
+- **A monitor's alerts.** `GET /t/<slug>/monitors/<id>/alerts/`, newest first, for
+  everyone who reads the monitor, API keys too: each alert with `routed` and, for
+  each destination told, the delivery's status, reason, attempts, last status and
+  error, `sent_at`, `confirmed_by` and `next_attempt_at`. It names destinations
+  (`name`, `layer`) and never their URL or address. `routed` is `false` when no
+  destination was told (not a failure), and `null` for an alert from before
+  destinations. A deleted monitor's alerts are listed again once it is restored.
+- **Never shown:** a sealed URL, a secret, a receiver's answer, a header. Reasons
+  and errors are codes or status codes; a relay's refusal of an email keeps its
+  words with every address removed.
+- **Kept** until the deliveries' retention, which is not built yet: until then,
+  every delivery is kept, and goes with its organization or its deleted monitor's
+  purge.
+
+| What became of it | `status` | `reason`, or where it shows |
+| ----------------- | -------- | --------------------------- |
+| Accepted | `sent` | `confirmed_by`: `receiver` or `relay` |
+| Refused, or never accepted in its window | `failed` | `receiver_refused`, `receiver_auth_refused`, `redirect_refused`, `slack_rejected`, `email_rejected`, `blocked_address`, `cannot_decrypt`, `send_failed`, `retry_window_ended`, `rate_limited` |
+| Not sent in time | `expired` | `not_sent_in_time` |
+| Cancelled | `skipped` | `destination_deleted`, `destination_inactive`, `monitor_deleted`, `organization_was_deleted` |
+| Not routed | none | the alert's `routed` is `false` |
+
+```bash
+curl "localhost:8100/t/my-team/deliveries/?status=failed" -H "Authorization: Bearer $TOKEN"
+```
+
 ### The expected status
 
 A check passes when the status code of its answer is expected. A monitor's

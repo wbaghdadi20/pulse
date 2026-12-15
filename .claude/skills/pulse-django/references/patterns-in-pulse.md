@@ -8,7 +8,7 @@ reason in the plan, and an ADR if others must follow it.
 | Building | Copy |
 |---|---|
 | An endpoint on one thing (read, change, delete) | `teams/views.py` `TeamDetailView` with `teams/services.py` |
-| A list with a query string and keyset pages | `monitors/views.py` `MonitorListView` (ADR 0011) |
+| A list with a query string and keyset pages | `monitors/views.py` `MonitorListView` (ADR 0011); newest first, `notifications/views.py` `DeliveryListView` |
 | A route on the organization's people | `orgs/views.py` `ActionsByMethod` and its subclasses |
 | A task with retries | `accounts/tasks.py` (mail to a person); a delivery to a destination is `notifications/deliveries.py` (`pulse-celery`) |
 | Rules as data | the tables in `orgs/policy.py`; `orgs/preflight.py` `Check` |

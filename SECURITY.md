@@ -1598,6 +1598,16 @@ incidents, a new URL or address and a delete also need `?confirm=true` (409
 `open_incidents` otherwise), since its endings would go to the new address or
 nowhere.
 
+The delivery log ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
+shows where each attempt went as the destination shows it: a webhook's scheme and
+host, Slack's first two parts, a mailbox's address. It is the owner's and admins'
+as destinations are: a member gets `403` before any lookup, and an API key
+`key_not_allowed`. Reasons and errors are codes and status codes, never a
+receiver's body or a header (`tests/notifications/test_delivery_log.py` reads every
+answer for the URL's path, its token and the secret). A monitor's alerts, which
+every member and key reads, name each destination (`name`, `layer`) and never where
+it points (`tests/monitors/test_alerts_view.py`).
+
 A second factor's TOTP secret is sealed the same way (`mfa_factors`,
 `MfaFactor.ENCRYPTED`), so `make reencrypt-secrets` and `make check-secrets` cover
 it; it is unsealed only to check a code. Recovery codes are kept as their SHA-256
