@@ -1,8 +1,7 @@
 # 55. Reliability reporting
 
-- Status: accepted. Part 1 built 2026-12-15 (a monitor's team history). Part 2
-  built 2026-12-15 (daily figures). Part 3 (the report) follows in its own pull
-  request.
+- Status: accepted, built 2026-12-15 in three parts: a monitor's team history,
+  daily figures, and the report.
   The ticket's product rules (availability by checks, a team's figure as the mean
   of its monitors, a deleted monitor still counting for the time it existed, a
   monitor's history staying with the team it was in then) were accepted by the
@@ -256,3 +255,155 @@ days (8.5 s for the first run when it read up to the roll-up's end).
   per local day. Days already stored are recomputed only as far back as their raw
   checks are kept (a week), or at whole hours from `check_hours` (91 days); older
   days stay in UTC.
+
+## Part 3: the report
+
+### Context
+
+acksession counted each month's reliability by hand from the uptime endpoint and
+the incident list, monitor by monitor, then averaged them per team. `GET
+/t/<slug>/reliability/` gives the same answer from parts 1 and 2: per monitor,
+per team and for the organization, over 7, 30 or 90 days or a calendar month of
+the last 12.
+
+### Options
+
+#### Availability
+
+- (a) By checks: of the checks outside maintenance that judged something, the
+  share not `down`. Chosen (the ticket's rule, the owner's on 2026-12-10): it is
+  what the uptime endpoint says, and every check is evidence.
+- (b) By time: the share of seconds not inside an incident. A figure contracts
+  use, but it depends on N and M (an outage shorter than N checks is no incident)
+  and would disagree with the uptime endpoint. Revisit below.
+
+#### A team's and the organization's figure
+
+- (a) The mean of their monitors' ratios, each monitor once. Chosen (the ticket's
+  rule): a monitor checked every 30 s does not outweigh one checked every 5
+  minutes ten to one. The slow share is a mean of monitors for the same reason.
+  Maintenance and coverage are pooled over monitor-hours, which already weigh
+  every monitor by its time, not its interval.
+- (b) Pooled checks: one large monitor decides the team's figure.
+- (c) Weights per monitor: a setting nobody asked for.
+
+The mean is taken over exact fractions and only then made a float, so a team's
+`"100.00"` can only come from monitors with no judged check down.
+
+#### Which days
+
+- (a) `days=N` is N whole UTC days, today included up to now, and a month is its
+  UTC days. Chosen: a period is made of whole days, every day either stored or
+  computed by the same statement, never a stored day mixed with part of itself.
+  The uptime endpoint's windows start at an hour; this one at midnight, and the
+  answer gives `from` and `to`.
+- (b) The uptime endpoint's rolling windows: a period would cut a stored day.
+
+Every stored day is read from `check_days` (part 2), so a figure stays the same
+after the monitor's hours expire, after its deletion, and after the purge (ticket
+48). The days not stored yet are computed by `daily.figures`. A period older than
+`PULSE_DAILY_ROLLUP_DAYS` answers 400 rather than a figure with days missing.
+
+#### How a ratio is shown
+
+- (a) `availability_ratio`, the number, never rounded; `availability_percent`, a
+  string floored to two decimals, `"99.99+"` above 99.99% and below 100%,
+  `"100.00"` only when nothing judged was down. Chosen: the ticket's `"99.99+"`
+  makes the percent a string, and a field that is sometimes a number and sometimes
+  a string breaks typed clients. Exactly 99.99% is shown `"99.99"`: the ticket's
+  "0.9999 or more" would show `"99.99+"` for a figure that is exactly 99.99, so the
+  bound is strict. The judged and down counts are given beside it: the exact
+  fraction can be rebuilt.
+- (b) One rounded number: 99.996% would read `100.00` with a check down.
+
+Every other percent is a number floored to two decimals, never rounded up.
+
+#### Low coverage
+
+A monitor, team or organization whose coverage is below
+`PULSE_LOW_COVERAGE_PERCENT` (default 90, bounded 50 to 100, `pulse.E040`), or
+with no hour to judge, has `low_coverage` true and a note naming it: its
+availability rests on fewer checks than its schedule. A setting, as acksession may
+want another line; 44a's budgets read the same one.
+
+#### Incidents
+
+Per kind, for monitors and aggregates alike (`availability`, `latency`): those
+overlapping the period, those still open at its end, their time inside it in
+monitor-seconds, the longest, how many recovered or were closed by a deletion in
+it, and the mean whole length of the recovered ones (one closed by a deletion
+never counts: monitoring stopped, the outage did not end). Each goes to the team
+its monitor was in when it opened, to the second, from part 1's periods. One
+query reads them all. A team the monitor has left keeps the incidents opened in
+it, and is listed for them even with no monitor-hour in the period (`monitors`
+0, availability null).
+
+"To the second" needs one clock. A period's `since` is the database's
+`clock_timestamp()` (part 1's trigger), so incidents open on it too: the incident
+rules read `core.db.database_clock()` after locking the monitor's row, as the
+incidents opened by hand already did. A move updates that row, so it waits for the
+opening or the opening waits for it, and their times are in that order. Before,
+the worker's own clock dated automatic incidents: one opened within the hosts'
+skew of a move could go to the other team.
+
+#### A monitor's team in the answer
+
+The team of its rows that it was in last. Hours go to the team at the hour's
+start (part 2), so a monitor moved at 23:30 on the month's last day has all of
+the month in the team it left; the answer shows that team, not the new one, which
+holds none of its figures. Taken from the monitor's periods, newest first, among
+the teams of its rows, in the query that reads its name.
+
+#### Days not stored yet
+
+The roll-up stores each day just after midnight UTC, so a period's last day or two
+are computed in the request. After the upgrade (the first 13 hourly runs store 400
+days, oldest first) or after the hourly job stopped, many more can be missing.
+With none stored, over 500 monitors and their 91 days of hours, the computation
+took 2.2 s for 7 days, 4.7 s for 30 and 12 s for 90 on a development laptop.
+
+- (a) Compute them all: 12 s of a worker and a database connection per request,
+  open to every member and API key.
+- (b) A `statement_timeout` on the request: the database still spends up to the
+  bound on every such request, and whether an answer comes depends on the load.
+- (c) Compute at most three days (`reliability.LIVE_DAYS`: today, yesterday until
+  it is stored, and one missed run), and answer 503 with `Retry-After: 900` when
+  more are missing. Chosen: the cost is bounded by the data, not the clock, and
+  the answer is the same whatever the load. Days before the organization's oldest
+  monitor are empty and not counted, as the roll-up skips them too, so a new
+  organization with nothing stored yet is never refused.
+
+### Decision
+
+The options marked chosen. The report is read-only (`monitors/reliability.py`),
+answers in a fixed number of queries (nine with a team and days not stored yet),
+and reads nothing from
+another schema: its statements are unqualified and its values parameters. Who may
+read it: every member and every API key, as every monitor (ADR 0036). It holds
+monitor and team names, counts and causes, no address, contact or incident cause.
+Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a development laptop.
+
+### Known limits
+
+- Availability is by checks, not time; a team's figure is a mean of monitors;
+  incident time is in monitor-seconds.
+- p95 latency is read from buckets, within 5% (ADR 0024).
+- Days and months are UTC.
+- Team periods that ended before the horizon are deleted (part 2). An incident
+  opened before the horizon and still overlapping a period goes to the monitor's
+  oldest remaining period's team. Only an incident open for more than
+  `PULSE_DAILY_ROLLUP_DAYS` can meet this.
+- A team deleted since keeps its rows: it is listed with `name` null and counts
+  in the organization, but `team=<its id>` answers 400.
+- In the hours after the upgrade, while the roll-up stores 400 days oldest first,
+  a period that ends near today answers 503; older months answer as they are
+  stored.
+
+### When to revisit
+
+- A client asks for contractual SLA reports, or a published figure is questioned:
+  availability by time, from incidents, beside this one.
+- The report passes 2 s for an organization: sum the stored days per month in the
+  roll-up.
+- 503s for days not stored yet seen outside an upgrade: the hourly job is falling
+  behind (ARCHITECTURE.md, the roll-up's time), or store the newest days first.

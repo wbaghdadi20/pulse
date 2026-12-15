@@ -902,6 +902,12 @@ unqualified (the connection's schema). Its hours are now composed once
 ORM's monitors query inlined with its own parameters, the days and times as `%s`
 parameters, the outcomes and the bucket formula module constants, no value from a
 request.
+The reliability report (`monitors/reliability.py`) adds two: the stored days'
+jsonb counts unpacked over the ORM's `check_days` query (inlined with its own
+parameters), and the incidents with the team of their opening (`INCIDENTS`, the
+period's ends as `%s`). Its query string reaches neither as text: `month` is parsed
+into a date and `team` into a team of the organization first
+(`tests/monitors/test_sql_injection.py`).
 The trigger function of the team history (`monitor_team_history()`, ADR 0055)
 builds its two statements with `format('%I.monitor_team_periods',
 TG_TABLE_SCHEMA)`: the only identifier is the schema of the row being written,
