@@ -1,8 +1,9 @@
 # 61. Deleted organizations
 
 - Status: accepted, built in parts. Part 1 built 2026-12-15 (what a deleted
-  organization keeps, and the work that stops). Part 2 (every request answers as
-  an unknown slug) and Part 3 (deleting and restoring through the API) follow.
+  organization keeps, and the work that stops). Part 2 built 2026-12-15 (every
+  request answers as an unknown slug). Part 3 (deleting and restoring through the
+  API) follows.
   The ticket's product rules (a deletion is soft and restorable by the owner for a
   grace period, then purged; memberships are kept; "active" is never cached; the
   database clock decides) were accepted by the owner with the phase 2 plan on
@@ -140,17 +141,132 @@ migrated.
 - `OrganizationTask` stops a task of any row with `deleted_at` set; 48 covers a
   task that started before the schema was dropped.
 
-### Known limits
+## Part 2: every request answers as an unknown slug
+
+### Context
+
+The ticket: from the deletion's commit, every request under the organization's
+slug answers 404, to everyone, with a token or without, as an unknown slug does.
+"Active" is never cached (ADR 0033), but each API process keeps a slug's route
+for up to 300 s, and the cached status page answers with no query at all. So the
+process that served the organization a second ago still routes it, and has to
+learn otherwise without a query on every request: ADR 0033 measured the slug
+cache against none and kept it.
+
+### Options
+
+#### Where a request learns the organization is deleted
+
+- **(a) In the reads each path already makes, plus one read where nothing is
+  read.** A member's request: the membership join adds
+  `organization__deleted_at__isnull=True`. An API key's: `serving()`, already read
+  for each key request, is read before the key's row and raises
+  `OrganizationGone` (a `NotFoundError`, message `Not found.`). The status page: below. A 401, 405 or 429 under `/t/<slug>/`:
+  `core/exception_handler.py` reads `serving(schema)` and answers the unknown
+  slug's 404 when it is None. Gives: a member's and a key's request cost no extra
+  query, a cached status page still none; the slug cache stays. Costs: four
+  places to hold, each with its test; a 401, 405 or 429 under a cached slug costs
+  one primary-key read (the unknown slug's 404 already costs one).
+- **(b) The middleware reads `deleted_at` on every request served from the slug
+  cache.** Gives: one place. Costs: one query on every tenant request, and a
+  cached status page is no longer free, against ADR 0033's measurement.
+- **(c) No slug cache.** Same cost as (b), and ADR 0033's measurement chose the
+  cache.
+
+For the 401s: **(a1) the exception handler, after the fact**, one place for every
+present and future path that answers before the membership is read (no token, a
+bad token, a bad or unknown key, a recent-password refusal without a token, a
+method the route lacks, a throttle). It reads only the request's schema, never
+`request.user` or `request.auth`: after an error inside an authenticator DRF has
+not set them, and reading them authenticates again. Or **(a2) at each source**:
+four places, and a later authentication path can forget one. **Chosen: (a) with
+(a1).**
+
+Two answers come from Django's middleware before any view, so neither the join
+nor the handler sees them: a refused CSRF token (`/status/live` is the one view
+outside DRF) and the 301 to a path with its slash. Both are failure paths and get
+the same rule: the CSRF failure view, and the tenant middleware on a 404 for a
+path without its slash, read the organization once and answer the unknown slug's
+404 when it is no longer served (`lookup.no_longer_served`). The middleware then
+matches the path against the URLs an unknown slug is matched against, so the
+redirect does not happen.
+
+#### The status page
+
+- **(a) The deletion's commit deletes the cached page; a miss reads the
+  organization first.** Costs: a rebuild that read the row just before the commit
+  stores its page just after the delete, and every process serves it for up to
+  `PULSE_STATUS_CACHE_SECONDS`: not "404 from the commit on".
+- **(b) A marker.** The deletion's commit puts `organization_deleted` in place of
+  this release's page for 300 s (`MAX_STATUS_CACHE_SECONDS`, the longest a page
+  is kept) and deletes the previous release's page. A hit on the marker is 404
+  with no query; a miss reads the organization row before any table of its
+  schema (deleted: it adds the marker, 404). A page is stored with `cache.add`,
+  so a rebuild never replaces the marker. The restore's commit drops it
+  (`invalidate()`). Gives: no window; a hit stays 0 queries. Costs: about 15
+  lines, `add` where `set` was (the same on a miss).
+- **(c) Read the row on every hit.** One query per status request, against ADR
+  0033.
+
+**Chosen: (b).** `OPTIONS /status` (the preflight a browser caches for 600 s)
+and `/status/live` ask the same question through `status_page.served_page()` and
+`is_served()`, and a 404 there carries no CORS headers, as an unknown slug's.
+
+#### An API key of a deleted organization
+
+404, as everyone gets, over keeping its 401: the ticket says "to everyone, with
+or without a token", and a 401 would tell a key's holder the organization still
+exists. A wrong key's 401 and a key's 429 become the same 404 through the
+handler; a usable key's `last_used_at` is not written.
+
+#### Joining, and the caller's list
+
+`GET /me/organizations` leaves a deleted organization out (the restore route of
+Part 3 is how its owner reaches it). The roles a person holds still count a
+deleted organization's: its memberships come back with its restore, so an owner
+or admin of one keeps their second factor (`DELETE /me/mfa` answers 409
+`mfa_required_for_role`, ADR 0056; `members.roles_held_by`). An invitation of a deleted organization is
+the invalid-invitation 400, on accept and on sign-up alike: the same answer as
+an invitation that never existed.
+
+### Decision
+
+- `orgs.members.active_membership` and `memberships_of` read only active
+  organizations' memberships; `invites.claim` refuses a deleted organization's
+  invitation.
+- `apikeys.services.usable_key` raises `OrganizationGone` when the key's
+  organization is not served.
+- `core.exception_handler`: a 401, 405 or 429 under a slug whose organization is
+  not served is the unknown slug's 404; so are a refused CSRF token
+  (`core.views.csrf_failure`) and a 404 for a path without its slash (the tenant
+  middleware).
+- `monitors.status_page`: the marker, `served_page()`, `is_served()`,
+  `forget_for_deletion()` (Part 3 calls it), pages stored with `cache.add`.
+
+## Known limits
 
 - While a release rolls, and after a rollback to a release before this one, the
   previous release's processes do not know the columns: they serve, check and
   alert for deleted organizations until this release serves alone (README,
-  _Releases_). Nothing deletes an organization yet in this part.
+  _Releases_). Nothing deletes an organization yet in Parts 1 and 2.
+- A request that passed its checks before the deletion's commit finishes, and
+  what it wrote is kept.
+- A 401, 405 or 429, a refused CSRF token, or a 404 for a path without its slash,
+  under a cached slug, costs one primary-key read of `organizations`; a wrong API key costs two, since the key path reads the
+  organization before the key's row, so no table of a deleted organization is
+  read.
+- If Redis fails at the deletion's commit, the marker is not set: a page cached
+  before the deletion is served until it expires (at most
+  `PULSE_STATUS_CACHE_SECONDS`), and every other path still answers 404.
 
-### When to revisit
+## When to revisit
 
 - A task that must run in a deleted organization: an exemption in
   `OrganizationTask`, with its reason.
 - django-tenants migrating one schema per call differently (its `--schema` path
   creating objects in public, or no longer checking that the schema exists):
   `migrate_organization`'s test fails first.
+- A new path that answers under `/t/<slug>/` before the membership is read with a
+  status other than 401, 405 or 429: it joins `BEFORE_THE_ORGANIZATION`, or
+  `tests/orgs/test_deleted_organization_requests.py` fails on it once added there.
+- Status pages kept longer than 300 s: the marker must be kept as long.

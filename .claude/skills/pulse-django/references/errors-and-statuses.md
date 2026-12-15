@@ -26,7 +26,10 @@ The handler maps to 400, 401, 403, 404, 409, 429 and 503 (ADR 0002, amended 2026
 Published in `config/api_description.py`; held by `tests/orgs/test_response_contract.py` and
 `tests/orgs/test_route_actions.py`.
 
-1. Unknown slug: 404 (the middleware, before DRF).
+1. Unknown slug, or a deleted organization's: 404 (the middleware, before DRF, on a cache miss). Under a cached
+   slug a deleted organization is told by the membership join, the key's `serving()` and the status page's marker;
+   any 401, 405 or 429 there becomes this 404 in `core/exception_handler.py` (`BEFORE_THE_ORGANIZATION`, ADR 0061).
+   A new answer given before the membership is read joins that set.
 2. `GET /t/<slug>/status`: 200 without a token.
 3. No, invalid or expired token, or an API key that is another organization's, revoked, expired or mistyped: 401,
    identical to a bad token's.

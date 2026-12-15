@@ -139,6 +139,16 @@ credentials at all.
   fail it (`tests/core/test_pipeline_delivering.py`,
   `tests/notifications/test_channels.py`). Each
   organization is read in a transaction of its own, so no lock outlives its visit.
+- **A deleted organization is an unknown slug** (since 2026-12-15,
+  [ADR 0061](docs/adr/0061-deleted-organizations.md)): every request under its
+  slug, with a token, a key or nothing, answers the unknown slug's 404, from the
+  deletion's commit and in every process, though each keeps its slug cache. A 401,
+  405 or 429 there is turned into that 404 by `core/exception_handler.py`, which
+  reads the organization by its schema and never the request's user; a refused
+  CSRF token and the redirect to a path with its slash, both Django's, likewise
+  (`core.views.csrf_failure`, `orgs/middleware.py`).
+  `tests/orgs/test_deleted_organization_requests.py` compares each answer with
+  `/t/nosuch/`'s, byte for byte.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
   `/ready/pipeline`, `/t/<slug>/status`, `/signup`, `/login`, `/token/refresh` (the refresh token is
@@ -294,7 +304,10 @@ member of acme, a member of globex only and a person in no organization, and onl
 the first gets anything but 404; every public route is called by the same three,
 and no answer holds another organization's slug, name, members or monitors. A
 route without a case fails it, and so does a route whose view sets
-`permission_classes = []` (the test checks itself against such a route). Errors
+`permission_classes = []` (the test checks itself against such a route). A member
+of a deleted organization is no member: the membership join reads only active
+organizations, `GET /me/organizations` leaves it out, and its invitations are
+refused as unknown ones ([ADR 0061](docs/adr/0061-deleted-organizations.md)). Errors
 are JSON, never Django's HTML pages, except with `DEBUG` on: an unknown path, a
 refused request and an unhandled error then get Django's debug pages. An unknown
 slug is JSON either way.
@@ -1185,6 +1198,10 @@ leaked as little as possible and ended at once:
   until the old key's `last_used_at` stops moving, revoke the old one.
 - A key need not expire (`expires_in_days: null`); one chosen expires after at
   most 365 days. Ended keys are deleted 90 days after they end.
+- A key of a deleted organization answers 404, as an unknown slug, and its
+  `last_used_at` is not written; a session or token of one of its members reaches
+  nothing of it either. The organization's restore (ADR 0061, Part 3) makes them
+  work again: deleting an organization is not how to end a leaked credential.
 
 **A password reset by email** ends every session of the account in the
 transaction that sets the new password, so every access token fails at its next

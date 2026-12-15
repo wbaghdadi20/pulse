@@ -104,8 +104,10 @@ is the purge ticket's.
 - **The API process caches a slug's route for at most 300 s**
   (`SLUG_CACHE_SECONDS`): the public id, slug, schema name (which holds the id) and
   URLconf, filled only by
-  `routable`. The cache never decides whether an organization is active ("Delete and
-  restore an organization" checks that on every request). A time limit bounds every
+  `routable`. The cache never decides whether an organization is active: each path
+  learns it from a read it already makes, or one read where it makes none
+  (amended 2026-12-15, [ADR 0061](0061-deleted-organizations.md) Part 2). A cached
+  status page still costs no query. A time limit bounds every
   process without a signal between them. Kept after measuring it against no cache:
   _The cache, measured_.
 - **Logs**: one context value with the public id and the slug, set by the

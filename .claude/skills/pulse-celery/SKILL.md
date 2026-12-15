@@ -88,7 +88,8 @@ end (ADR 0045, D8).
 - One server: Celery's queue in db 0 (`CELERY_BROKER_URL`); caches, locks and rate limits in db 1
   (`PULSE_REDIS_URL`); tests in db 15 (`redis_db`). Emptying the cache must never drop queued tasks.
 - The `default` cache prefixes keys with the current schema: write and invalidate an entry from the same schema (the
-  status page is invalidated with `tenancy.on_commit`, inside the organization). The `ratelimit` cache is not
+  status page is invalidated with `tenancy.on_commit`, inside the organization, and stored with `cache.add` so a
+  deleted organization's marker is never replaced, ADR 0061). The `ratelimit` cache is not
   prefixed, on purpose: one count per client across organizations (ADR 0016).
 - Keys built for `monitors.clients.redis_client()`, only for what the cache API cannot do (locks, scripts), carry the
   schema by hand: `lock:{current_schema()}:monitor:{id}` (`monitors/tasks.py` `lock_key`). The exception is the
