@@ -72,15 +72,26 @@ def current_organization() -> logs.ServedOrganization:
 def on_commit(work: Callable[[], object]) -> None:
     """Run `work` once the current transaction commits, in the schema the connection
     is in now (by the commit it may be in another), with the organization its lines
-    carry now. The only caller of Django's."""
+    carry now. The only caller of Django's. What was committed stays committed: a
+    failure is logged, never raised, and the work registered after it still runs."""
     schema = current_schema()
     org = logs.organization.get()
 
     def run() -> None:
-        with in_schema(schema), logged_as(org):
-            work()
+        with logged_as(org):
+            try:
+                with in_schema(schema):
+                    work()
+            except Exception as exc:
+                log.error(
+                    "after_commit_failed: %s.%s %s",
+                    work.__module__,
+                    work.__qualname__,
+                    type(exc).__name__,
+                    exc_info=True,
+                )
 
-    transaction.on_commit(run)
+    transaction.on_commit(run, robust=True)
 
 
 def request_schema(request: HttpRequest) -> str | None:

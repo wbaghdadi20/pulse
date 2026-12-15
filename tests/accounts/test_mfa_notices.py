@@ -5,6 +5,7 @@ change commits, never holding a code, a secret or a link."""
 import logging
 from typing import Any
 
+import kombu.exceptions
 import pytest
 from django.core import mail as django_mail
 from django.utils import timezone
@@ -102,6 +103,37 @@ def test_a_login_with_a_recovery_code_queues_its_notice(
         user=bob, action=AccountEvent.Action.MFA_RECOVERY_CODE_USED
     )
     assert queued == [(used.pk,)]
+
+
+@pytest.mark.after_commit_may_fail
+def test_a_login_with_a_recovery_code_answers_while_the_broker_is_down(
+    bob, monkeypatch, caplog, django_capture_on_commit_callbacks
+):
+    enrol(bob)
+    (code, *_) = mfa.new_recovery_codes(bob.pk, timezone.now())
+    waiting = TenantClient().post(
+        "/login", {"email": EMAIL, "password": PASSWORD}, format="json"
+    )
+
+    def broker_down(*args):
+        raise kombu.exceptions.OperationalError("Error 111 connecting to redis:6379")
+
+    monkeypatch.setattr(tasks.send_mfa_notice, "delay", broker_down)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        finished = TenantClient().post(
+            "/login/mfa",
+            {"challenge": waiting.json()["challenge"], "code": code},
+            format="json",
+        )
+
+    assert finished.status_code == 200
+    assert AccountEvent.objects.filter(
+        user=bob, action=AccountEvent.Action.MFA_RECOVERY_CODE_USED
+    ).exists()
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+        "after_commit_failed: accounts.mfa_notices.queue.<locals>.<lambda> OperationalError"
+    ]
 
 
 def test_reauth_with_a_recovery_code_queues_its_notice(

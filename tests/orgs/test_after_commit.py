@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import redis
 from django.core.cache import cache
+from django.core.cache.backends.locmem import LocMemCache
 
 from monitors import alerting, status_page, tasks
 from monitors.models import Incident
@@ -107,6 +109,73 @@ def test_a_change_in_globex_drops_globexs_page_and_not_acmes(
     assert cache.get(status_page.cache_key()) == "acme's page"
     with globex:
         assert cache.get(status_page.cache_key()) is None
+
+
+# A failure after the commit
+
+
+class Boom(Exception):
+    pass
+
+
+def boom() -> None:
+    raise Boom
+
+
+def failures(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("after_commit_failed")
+    ]
+
+
+@pytest.mark.after_commit_may_fail
+def test_work_that_raises_is_logged_and_the_work_registered_after_it_runs(
+    caplog, django_capture_on_commit_callbacks
+):
+    ran: list[str] = []
+
+    with django_capture_on_commit_callbacks(execute=True):
+        tenancy.on_commit(boom)
+        tenancy.on_commit(lambda: ran.append(current_schema()))
+
+    assert ran == [schema_of("acme")]
+    assert failures(caplog) == [f"after_commit_failed: {__name__}.boom Boom"]
+
+
+@pytest.mark.after_commit_may_fail
+def test_check_now_answers_and_alerts_while_the_status_page_cache_is_down(
+    api,
+    monitor,
+    settings,
+    fake_check,
+    published,
+    caplog,
+    monkeypatch,
+    django_capture_on_commit_callbacks,
+):
+    settings.PULSE_FAIL_THRESHOLD = 1
+    create_destination()
+    fake_check(ok=False)
+
+    def cache_down(self, keys, version=None):
+        raise redis.exceptions.ConnectionError("Error 111 connecting to redis:6379")
+
+    monkeypatch.setattr(LocMemCache, "delete_many", cache_down)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response = api.post(f"/monitors/{monitor.pk}/check/")
+
+    assert response.status_code == 200
+    assert Incident.objects.filter(monitor=monitor, resolved_at__isnull=True).exists()
+    (delivery_id,) = Delivery.objects.values_list("pk", flat=True)
+    assert [(m.task, m.args) for m in published] == [
+        (send_delivery.name, (delivery_id,))
+    ]
+    (line,) = failures(caplog)
+    assert line.endswith(" ConnectionError")
+    assert line.startswith("after_commit_failed: monitors.status_page.")
 
 
 # The ban
