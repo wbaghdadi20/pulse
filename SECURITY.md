@@ -269,8 +269,9 @@ logged at ERROR with the task and the schema, where the library alone would run
 it in `public`, and there the tick and the roll-up visit every organization. Work
 registered to run after a commit runs in the schema it was registered in, not
 wherever the connection is at commit (`orgs.tenancy.on_commit`; ruff bans
-`transaction.on_commit` and `connection.on_commit` elsewhere). `tests/orgs/test_task_schemas.py`,
-`tests/orgs/test_after_commit.py`.
+`transaction.on_commit` and `connection.on_commit` elsewhere). A callback that raises is
+logged with the callback's name and the exception's type, never raised into the request
+(ADR 0062). `tests/orgs/test_task_schemas.py`, `tests/orgs/test_after_commit.py`.
 
 **The response contract.** Every `/t/<slug>/` URL answers in one order: a slug
 that does not exist 404 for everyone; the status API of an existing organization
