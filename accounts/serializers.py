@@ -1,7 +1,9 @@
 from typing import Any
 
+from drf_spectacular.utils import extend_schema_serializer
 from rest_framework import serializers
 
+from core.openapi import SOMETIMES_ABSENT
 from orgs.models import NAME_MAX_LENGTH as MAX_ORGANIZATION_NAME_LENGTH
 from orgs.models import Membership
 from orgs.serializers import MAX_TOKEN_LENGTH, MembershipSerializer
@@ -108,14 +110,21 @@ class LoginCodeSerializer(serializers.Serializer[Any]):
     )
 
 
-# Documents the 401 accounts.errors.MfaCodeRequired makes; it shapes nothing.
-class LoginChallengeSerializer(serializers.Serializer[Any]):
-    """The right password of an account with a second factor: its code is next."""
+# Documents /login's 401s; it shapes nothing.
+@extend_schema_serializer(extensions={SOMETIMES_ABSENT: ["code", "challenge"]})
+class LoginRefusedSerializer(serializers.Serializer[Any]):
+    """A login refused, or waiting for its second factor's code."""
 
     detail = serializers.CharField()
-    code = serializers.CharField(help_text="`mfa_code_required`.")
+    code = serializers.CharField(
+        required=False,
+        help_text="`mfa_code_required` when the password was right and the account "
+        "has a second factor; absent otherwise.",
+    )
     challenge = serializers.CharField(
-        help_text="Send it to `POST /login/mfa` with a code, within 5 minutes."
+        required=False,
+        help_text="With `mfa_code_required`: send it to `POST /login/mfa` with a "
+        "code, within 5 minutes.",
     )
 
 
@@ -326,7 +335,8 @@ class AccountEventSerializer(serializers.ModelSerializer[AccountEvent]):
                 "`password_reset` (a new password set with a mailed link: every "
                 "session ended), `mfa_enrolled` (a second factor set up), "
                 "`mfa_removed` (it was removed: every other session ended), "
-                "`mfa_code_failed` (a wrong code), `mfa_recovery_code_used`, "
+                "`mfa_code_required` (the right password on `/login`: a code is "
+                "next), `mfa_code_failed` (a wrong code), `mfa_recovery_code_used`, "
                 "`mfa_recovery_codes_replaced` or `mfa_reset_by_operator` (the "
                 "server's operator removed your second factor: every session "
                 "ended)."

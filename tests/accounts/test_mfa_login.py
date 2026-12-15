@@ -9,9 +9,10 @@ from typing import Any
 import jwt
 import pytest
 from django.core.cache import caches
+from django.db.models.functions import Now
 from django.utils import timezone
 
-from accounts import challenge, mfa, password_reset, recovery
+from accounts import challenge, enrolment, mfa, password_reset, recovery
 from accounts.models import AccountEvent, MfaFactor, RecoveryProof, Session, User
 from orgs.policy import SecondFactor
 from tests.conftest import TenantClient, enrol, totp
@@ -85,7 +86,7 @@ def test_the_right_password_answers_a_challenge_and_no_tokens(carol):
     assert len(body["challenge"]) >= 43
     assert response["Cache-Control"] == "no-store"
     assert not Session.objects.filter(user=carol).exists()
-    assert actions_of(carol) == []
+    assert actions_of(carol) == ["mfa_code_required"]
 
 
 def test_a_wrong_password_answers_as_for_any_account_and_makes_no_challenge(carol):
@@ -108,21 +109,6 @@ def test_an_account_whose_factor_waits_for_its_first_code_logs_in_with_its_passw
     assert "mfa_time" not in claims_of(response.json()["access_token"])
 
 
-def test_with_the_challenge_store_down_the_right_password_answers_503(carol, settings):
-    settings.CACHES = {
-        **settings.CACHES,
-        "default": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": "redis://127.0.0.1:1/0",
-        },
-    }
-
-    response = log_in(carol)
-
-    assert response.status_code == 503
-    assert not Session.objects.filter(user=carol).exists()
-
-
 # ---- The second step -------------------------------------------------------------
 
 
@@ -138,12 +124,18 @@ def test_the_challenge_and_the_right_code_answer_the_tokens_of_a_proven_session(
     assert mfa.state(
         MfaFactor.objects.get(user=carol).confirmed_at, session.mfa_at
     ) is (SecondFactor.PROVEN)
-    assert actions_of(carol) == ["login"]
+    assert actions_of(carol) == ["mfa_code_required", "login"]
 
 
 def test_a_code_of_the_next_step_works_and_two_steps_away_does_not(carol):
     assert second_step(challenge_of(carol), totp(steps=2)).status_code == 401
     assert second_step(challenge_of(carol), totp(steps=1)).status_code == 200
+
+
+def test_a_code_of_the_step_before_works_and_two_steps_before_does_not(carol):
+    """A phone whose clock runs behind."""
+    assert second_step(challenge_of(carol), totp(steps=-2)).status_code == 401
+    assert second_step(challenge_of(carol), totp(steps=-1)).status_code == 200
 
 
 def test_a_wrong_code_is_refused_recorded_and_leaves_the_challenge_usable(carol):
@@ -152,7 +144,7 @@ def test_a_wrong_code_is_refused_recorded_and_leaves_the_challenge_usable(carol)
     response = second_step(token, "000000" if totp() != "000000" else "111111")
 
     assert (response.status_code, response.json()) == (401, WRONG)
-    assert actions_of(carol) == ["mfa_code_failed"]
+    assert actions_of(carol) == ["mfa_code_required", "mfa_code_failed"]
     assert second_step(token, totp()).status_code == 200
 
 
@@ -212,6 +204,20 @@ def test_a_factor_removed_between_the_steps_makes_the_challenge_dead(carol):
     assert (response.status_code, response.json()) == (401, EXPIRED)
 
 
+def test_a_factor_set_up_again_between_the_steps_makes_the_challenge_dead(carol):
+    """A new factor, as a replacement leaves it: the code of the new one does not
+    finish a login started with the old one."""
+    token = challenge_of(carol)
+    mfa.forget(carol.pk)
+    another = enrolment.start(carol).secret
+    MfaFactor.objects.filter(user=carol).update(confirmed_at=Now())
+
+    response = second_step(token, totp(another))
+
+    assert (response.status_code, response.json()) == (401, EXPIRED)
+    assert not Session.objects.filter(user=carol).exists()
+
+
 def test_a_dead_challenge_spends_no_code_count(carol, monkeypatch):
     counted: list[mfa.Attempt] = []
     given_back: list[mfa.Attempt] = []
@@ -244,7 +250,7 @@ def test_a_recovery_code_logs_in_once_and_is_recorded(carol):
     response = second_step(challenge_of(carol), code.upper())
 
     assert response.status_code == 200
-    assert actions_of(carol) == ["login", "mfa_recovery_code_used"]
+    assert actions_of(carol) == ["mfa_code_required", "login", "mfa_recovery_code_used"]
     assert second_step(challenge_of(carol), code).json() == WRONG
 
 
@@ -255,7 +261,7 @@ def test_a_recovery_proof_at_the_first_step_is_spent_by_the_second_once(carol):
 
     assert second_step(token, totp()).status_code == 200
     assert RecoveryProof.objects.get(user=carol).used_at is not None
-    assert actions_of(carol) == ["login", "recovery_login"]
+    assert actions_of(carol) == ["mfa_code_required", "login", "recovery_login"]
 
 
 def test_a_proof_spent_between_the_steps_leaves_an_ordinary_login(carol):
@@ -264,7 +270,7 @@ def test_a_proof_spent_between_the_steps_leaves_an_ordinary_login(carol):
     RecoveryProof.objects.filter(user=carol).update(used_at=timezone.now())
 
     assert second_step(token, totp()).status_code == 200
-    assert actions_of(carol) == ["login"]
+    assert actions_of(carol) == ["mfa_code_required", "login"]
 
 
 # ---- A password reset keeps the factor -------------------------------------------
@@ -288,3 +294,41 @@ def test_the_challenge_is_kept_only_by_its_hash(carol):
 
     assert challenge.pending(token) is not None
     assert token not in str(list(caches["default"]._cache))  # type: ignore[attr-defined]
+
+
+# ---- The challenge's store -------------------------------------------------------
+
+CHALLENGE_STORE_DOWN = {
+    "detail": "Logins with a second factor cannot be completed right now; try again "
+    "shortly."
+}
+
+
+def challenge_store_down(settings) -> None:
+    settings.CACHES = {
+        **settings.CACHES,
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": "redis://127.0.0.1:1/0",
+        },
+    }
+
+
+def test_with_the_challenge_store_down_the_right_password_answers_503(carol, settings):
+    challenge_store_down(settings)
+
+    response = log_in(carol)
+
+    assert (response.status_code, response.json()) == (503, CHALLENGE_STORE_DOWN)
+    assert response["Retry-After"] == "5"
+    assert not Session.objects.filter(user=carol).exists()
+
+
+def test_with_the_challenge_store_down_the_code_step_answers_503(carol, settings):
+    token = challenge_of(carol)
+    challenge_store_down(settings)
+
+    response = second_step(token, totp())
+
+    assert (response.status_code, response.json()) == (503, CHALLENGE_STORE_DOWN)
+    assert not Session.objects.filter(user=carol).exists()

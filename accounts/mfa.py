@@ -93,6 +93,10 @@ def is_enrolled(user_id: int) -> bool:
     return confirmed_factor(user_id).exists()
 
 
+def confirmed_factor_id(user_id: int) -> int | None:
+    return confirmed_factor(user_id).values_list("pk", flat=True).first()
+
+
 def confirmed_factor(user_id: int) -> QuerySet[MfaFactor]:
     return MfaFactor.objects.filter(user_id=user_id, confirmed_at__isnull=False)
 

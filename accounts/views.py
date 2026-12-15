@@ -74,8 +74,8 @@ class LoginView(PublicAPIView):
         return tokens_answer(issued)
 
 
-# Never inside a request's transaction: a wrong code's event and the challenge's
-# use stand although the answer is a 401.
+# Never inside a request's transaction: a wrong code's event stands although the
+# answer is a 401.
 @method_decorator(transaction.non_atomic_requests, name="dispatch")
 class LoginCodeView(PublicAPIView):
     throttle_classes = [MfaCodeThrottle]

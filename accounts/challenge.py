@@ -23,15 +23,17 @@ LIFETIME_S = 300
 @dataclass(frozen=True)
 class Pending:
     """A login waiting for its code: whose, the password it was made with (an HMAC
-    of the hash, so a reset since makes it dead), and the recovery proof claimed with
-    it, if any."""
+    of the hash, so a reset since makes it dead), the factor it was made for (so a
+    factor removed or replaced since makes it dead), and the recovery proof claimed
+    with it, if any."""
 
     user_id: int
     password_mark: str
+    factor_id: int
     proof_id: int | None
 
 
-def issue(user: User, proof_id: int | None) -> str:
+def issue(user: User, factor_id: int, proof_id: int | None) -> str:
     challenge = secrets.token_urlsafe(32)
     with _redis():
         cache.set(
@@ -39,6 +41,7 @@ def issue(user: User, proof_id: int | None) -> str:
             {
                 "user_id": user.pk,
                 "password_mark": password_mark(user),
+                "factor_id": factor_id,
                 "proof_id": proof_id,
             },
             timeout=LIFETIME_S,
@@ -52,7 +55,12 @@ def pending(challenge: str) -> Pending | None:
         stored = cache.get(_key(challenge))
     if not isinstance(stored, dict):
         return None
-    return Pending(stored["user_id"], stored["password_mark"], stored["proof_id"])
+    return Pending(
+        stored["user_id"],
+        stored["password_mark"],
+        stored["factor_id"],
+        stored["proof_id"],
+    )
 
 
 def spend(challenge: str) -> bool:

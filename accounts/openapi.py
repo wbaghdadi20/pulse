@@ -24,8 +24,8 @@ from .serializers import (
     ConfirmCodeSerializer,
     EnrolmentSerializer,
     InviteSignupSerializer,
-    LoginChallengeSerializer,
     LoginCodeSerializer,
+    LoginRefusedSerializer,
     LoginSerializer,
     PasswordResetAskedSerializer,
     PasswordResetConfirmSerializer,
@@ -256,11 +256,7 @@ login = extend_schema(
             not_an_email={"email": ["Enter a valid email address."]},
         ),
         401: OpenApiResponse(
-            PolymorphicProxySerializer(
-                component_name="LoginRefused",
-                serializers=[openapi.ErrorSerializer, LoginChallengeSerializer],
-                resource_type_field_name=None,
-            ),
+            LoginRefusedSerializer,
             "An unknown email and a wrong password: the same answer. A wrong "
             "password with a recovery proof uses one of its 3 attempts. The right "
             "password of an account with a second factor: `mfa_code_required` and "
@@ -337,7 +333,8 @@ login_mfa = extend_schema(
         ),
         401: openapi.coded_error(
             "A wrong code, or a challenge that no longer works: used, older than 5 "
-            "minutes, or made before the password or the second factor changed.",
+            "minutes, or made before the password changed or the second factor was "
+            "removed or replaced.",
             wrong_code=("Wrong code.", "invalid_mfa_code"),
             expired=("This login has expired: log in again.", "mfa_challenge_expired"),
         ),

@@ -158,6 +158,7 @@ class AccountEvent(models.Model):
         MFA_RECOVERY_CODE_USED = "mfa_recovery_code_used"
         MFA_RECOVERY_CODES_REPLACED = "mfa_recovery_codes_replaced"
         MFA_RESET_BY_OPERATOR = "mfa_reset_by_operator"
+        MFA_CODE_REQUIRED = "mfa_code_required"
 
     user = models.ForeignKey(
         User, on_delete=models.DB_CASCADE, related_name="events", db_index=False
