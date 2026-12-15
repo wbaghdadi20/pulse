@@ -396,13 +396,15 @@ CELERY_TIMEZONE = TIME_ZONE
 # A task runs in the schema it was queued from (tenant-schemas-celery). The tenant
 # row it loads for that is kept this long instead of read again for every task.
 CELERY_TASK_TENANT_CACHE_SECONDS = 60
-PULSE_WEBHOOK_URL = env_str("PULSE_WEBHOOK_URL")
-PULSE_WEBHOOK_SECRET = env_str("PULSE_WEBHOOK_SECRET")
-PULSE_ALERT_MAX_ATTEMPTS = env_int("PULSE_ALERT_MAX_ATTEMPTS", default=5)
 # Days a deleted monitor or destination can be restored, stored on it when it is
 # deleted.
 PULSE_GRACE_DAYS = env_int("PULSE_GRACE_DAYS", default=7)
-PULSE_WEBHOOK_TIMEOUT_S = env_int("PULSE_WEBHOOK_TIMEOUT_S", default=5)
+# Read by nothing since alerts go to destinations; set, they make a start warn.
+PULSE_RETIRED_SETTINGS = [
+    name
+    for name in ("PULSE_WEBHOOK_TIMEOUT_S", "PULSE_ALERT_MAX_ATTEMPTS")
+    if env_str(name, default="")
+]
 
 # Deliveries to destinations (notifications/deliveries.py, docs/adr/0054): each step
 # of one attempt may take this long; temporary failures are retried for this many

@@ -58,8 +58,8 @@ def test_a_warning_is_logged_and_the_start_goes_on(register_check, caplog):
 
 
 def test_a_silenced_error_does_not_stop_the_start(settings):
-    settings.PULSE_ALERT_MAX_ATTEMPTS = 0
-    settings.SILENCED_SYSTEM_CHECKS = ["pulse.E002"]
+    settings.PULSE_STATUS_CACHE_SECONDS = -1
+    settings.SILENCED_SYSTEM_CHECKS = ["pulse.E003"]
 
     check_settings_at_start()
 

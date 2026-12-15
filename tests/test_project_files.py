@@ -458,9 +458,7 @@ def test_the_production_template_starts_nothing_until_its_secrets_are_set():
         "DJANGO_SECRET_KEY",
         "PULSE_JWT_SECRET",
         "PULSE_SECRETS_KEY",
-        "PULSE_WEBHOOK_SECRET",
         "POSTGRES_PASSWORD",
-        "PULSE_WEBHOOK_URL",
     ]
 
     assert {name: production[name] for name in blank} == dict.fromkeys(blank, "")

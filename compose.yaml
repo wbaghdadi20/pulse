@@ -183,8 +183,6 @@ services:
   catcher:
     build: ./catcher
     profiles: ["demo"]
-    environment:
-      PULSE_WEBHOOK_SECRET: ${PULSE_WEBHOOK_SECRET:?set PULSE_WEBHOOK_SECRET in .env}
     # Inboxes and the delivery ids each has seen, across restarts.
     volumes:
       - catcher-data:/data

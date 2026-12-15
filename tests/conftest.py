@@ -846,6 +846,12 @@ def own_secrets_key(settings) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_retired_settings(settings) -> None:
+    """An .env from before 0.3.0 still sets them; their warnings are tested alone."""
+    settings.PULSE_RETIRED_SETTINGS = []
+
+
+@pytest.fixture(autouse=True)
 def mail_off(settings) -> None:
     """Every test starts with mail off and the production template's other mail
     settings, whatever .env says: tests run with DEBUG false, where the development

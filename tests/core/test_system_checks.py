@@ -26,18 +26,6 @@ def test_out_of_range_fail_threshold_is_reported(settings, value):
     assert [e.id for e in pulse_errors()] == ["pulse.E001"]
 
 
-@pytest.mark.parametrize("value", [-1, 0, 11])
-def test_out_of_range_alert_attempts_is_reported(settings, value):
-    settings.PULSE_ALERT_MAX_ATTEMPTS = value
-    assert [e.id for e in pulse_errors()] == ["pulse.E002"]
-
-
-@pytest.mark.parametrize("value", [1, 10])
-def test_alert_attempts_bounds_are_inclusive(settings, value):
-    settings.PULSE_ALERT_MAX_ATTEMPTS = value
-    assert pulse_errors() == []
-
-
 @pytest.mark.parametrize("value", [-1, 301])
 def test_out_of_range_status_cache_seconds_is_reported(settings, value):
     settings.PULSE_STATUS_CACHE_SECONDS = value
@@ -50,20 +38,31 @@ def test_status_cache_seconds_bounds_are_inclusive(settings, value):
     assert pulse_errors() == []
 
 
-@pytest.mark.parametrize("value", [0, 31])
-def test_out_of_range_webhook_timeout_is_reported(settings, value):
-    settings.PULSE_WEBHOOK_TIMEOUT_S = value
-    assert [e.id for e in pulse_errors()] == ["pulse.E004"]
+@pytest.mark.parametrize(
+    ("name", "instead", "id"),
+    [
+        ("PULSE_WEBHOOK_TIMEOUT_S", "PULSE_DELIVERY_TIMEOUT_S", "pulse.W002"),
+        ("PULSE_ALERT_MAX_ATTEMPTS", "PULSE_DELIVERY_RETRY_MINUTES", "pulse.W003"),
+    ],
+)
+def test_a_retired_alert_setting_still_set_is_a_warning(settings, name, instead, id):
+    settings.PULSE_RETIRED_SETTINGS = [name]
+
+    [warning] = pulse_errors()
+
+    assert isinstance(warning, Warning)
+    assert warning.id == id
+    assert warning.msg == f"{name} is no longer read; set {instead}."
 
 
 def test_every_bad_setting_gets_its_own_error(settings):
     settings.PULSE_FAIL_THRESHOLD = 0
     settings.PULSE_OK_THRESHOLD = 99
-    settings.PULSE_ALERT_MAX_ATTEMPTS = 0
+    settings.PULSE_STATUS_CACHE_SECONDS = -1
     assert sorted(e.id for e in pulse_errors()) == [
         "pulse.E001",
         "pulse.E001",
-        "pulse.E002",
+        "pulse.E003",
     ]
 
 
