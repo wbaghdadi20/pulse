@@ -34,7 +34,7 @@ from orgs import tenancy
 from . import passwords
 from .errors import InvalidResetToken, PasswordResetOff, WeakPassword
 from .models import AccountEvent, PasswordReset, User
-from .services import _lock_person, record_event
+from .services import lock_person, record_event
 
 RESET_MAIL_DELAYS_S = (30, 60, 120)
 NOTICE_MAIL_DELAYS_S = (30, 60, 120, 240, 480, 900)
@@ -226,7 +226,7 @@ def reset_password(
         )
         if user_id is None:
             raise InvalidResetToken
-        _lock_person(user_id)
+        lock_person(user_id)
         with connection.cursor() as cursor:
             cursor.execute(_SPEND, {"hash": digest, "user_id": user_id, "now": now})
             if cursor.fetchone() is None:

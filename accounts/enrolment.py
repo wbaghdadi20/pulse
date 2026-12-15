@@ -21,7 +21,7 @@ from .errors import (
     WrongConfirmationCode,
 )
 from .models import AccountEvent, Session, User, session_is_open
-from .services import _lock_person, record_event
+from .services import lock_person, record_event
 
 
 def start(user: User, now: datetime | None = None) -> mfa.Enrolment:
@@ -29,7 +29,7 @@ def start(user: User, now: datetime | None = None) -> mfa.Enrolment:
     account with a confirmed factor keeps it: 409."""
     now = now or timezone.now()
     with transaction.atomic():
-        _lock_person(user.pk)
+        lock_person(user.pk)
         if mfa.is_enrolled(user.pk):
             raise MfaAlreadyEnrolled
         return mfa.new_pending_factor(user.pk, user.email, now)
@@ -54,7 +54,7 @@ def confirm(
     codes: list[str] | None = None
     try:
         with transaction.atomic():
-            _lock_person(user.pk)
+            lock_person(user.pk)
             pending = mfa.pending_factor(user.pk).first()
             if pending is None:
                 raise NoSecondFactor
@@ -83,7 +83,7 @@ def remove(
     while the person holds a role that needs one, in any organization."""
     now = now or timezone.now()
     with transaction.atomic():
-        _lock_person(user.pk)
+        lock_person(user.pk)
         if not mfa.is_enrolled(user.pk):
             raise NoSecondFactor
         # Read without locking the memberships: a promotion committing meanwhile
@@ -105,7 +105,7 @@ def replace_recovery_codes(
     """Ten new recovery codes; the old ones stop working."""
     now = now or timezone.now()
     with transaction.atomic():
-        _lock_person(user.pk)
+        lock_person(user.pk)
         if not mfa.is_enrolled(user.pk):
             raise NoSecondFactor
         codes = mfa.new_recovery_codes(user.pk, now)

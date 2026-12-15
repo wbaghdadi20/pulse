@@ -193,7 +193,7 @@ def login_with_code(
     used: mfa.Used | None = None
     try:
         with transaction.atomic():
-            _lock_person(pending.user_id)
+            lock_person(pending.user_id)
             user = User.objects.filter(pk=pending.user_id).first()
             if (
                 user is None
@@ -289,7 +289,7 @@ def start_session(
     second factor's code was checked for it too."""
     now = now or timezone.now()
     with transaction.atomic():
-        _lock_person(user.pk)
+        lock_person(user.pk)
         # A password reset may have committed since this password was checked.
         if not User.objects.filter(pk=user.pk, password=user.password).exists():
             raise InvalidCredentials
@@ -329,7 +329,7 @@ def start_session(
     return _issued(claims, refresh_token, row.expires_at, now)
 
 
-def _lock_person(user_id: int) -> None:
+def lock_person(user_id: int) -> None:
     list(User.objects.select_for_update(no_key=True).filter(pk=user_id).values("pk"))
 
 

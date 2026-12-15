@@ -394,7 +394,7 @@ def test_a_lock_on_the_person_does_not_hold_up_their_other_writes(crowd):
 
     def hold_the_lock() -> None:
         with transaction.atomic():
-            services._lock_person(crowd.pk)
+            services.lock_person(crowd.pk)
             holding.set()
             assert done.wait(10)
 

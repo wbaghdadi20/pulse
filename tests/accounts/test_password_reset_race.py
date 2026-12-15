@@ -80,7 +80,7 @@ def reset() -> None:
 def test_two_confirms_with_one_link_set_one_password(racer, monkeypatch):
     """Both find the link; the first spends it under the person's lock; the second,
     once it gets the lock, deletes nothing."""
-    locked, go = pause_once(monkeypatch, password_reset, "_lock_person", after=True)
+    locked, go = pause_once(monkeypatch, password_reset, "lock_person", after=True)
     outcomes: list[str] = []
 
     first = in_thread(reset, outcomes)
