@@ -543,10 +543,11 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   sessions), `recovery_issued` (the operator issued a recovery proof for your
   email), `recovery_login` (a login with it, right after its `login`),
   `password_reset` (a new password set with a mailed link), and for a second
-  factor `mfa_enrolled`, `mfa_removed`, `mfa_code_required` (the right password
-  on `/login`, waiting for a code), `mfa_code_failed` (a wrong code),
-  `mfa_recovery_code_used` and `mfa_recovery_codes_replaced`, each with
-  the address and the request id, whichever organization
+  factor `mfa_enrolled`, `mfa_replaced` (moved to a new phone), `mfa_removed`,
+  `mfa_code_required` (the right password on `/login`, waiting for a code),
+  `mfa_code_failed` (a wrong code), `mfa_recovery_code_used` and
+  `mfa_recovery_codes_replaced`, each with the address and the request id,
+  whichever organization
   you were in. An email without an account records nothing. Events are kept 90
   days. Any token of yours can read it, so someone holding a stolen session sees
   your addresses until you end it.
@@ -591,9 +592,8 @@ has proven it (_Roles_).
   into the app. Then `POST /me/mfa/confirm` with `{"code": "<the 6 digits the app
   shows>"}` answers `{"recovery_codes": [...]}`: ten codes, shown once, each
   working once in place of the app. Keep them where the phone is not. Asking
-  `POST /me/mfa` again before confirming gives a new secret; once confirmed, it
-  answers 409 `mfa_already_enrolled`. The session that confirmed counts as having
-  proven the factor.
+  `POST /me/mfa` again before confirming gives a new secret. The session that
+  confirmed counts as having proven the factor.
 - **Logging in.** Once a factor is set up, `POST /login` with the right password
   answers 401 `{"detail", "code": "mfa_code_required", "challenge"}`. Send
   `POST /login/mfa` with `{"challenge": ..., "code": ...}` within 5 minutes for the
@@ -606,17 +606,29 @@ has proven it (_Roles_).
   digits or a recovery code (its dashes, spaces and case do not matter). Without
   `code` the answer is 400 on `code`; a wrong one is 403 `invalid_mfa_code`. A
   right code also proves the factor for the session.
+- **A new phone.** The same two steps with a factor already set up, after `POST
+  /reauth` with the password and a code from the old phone or a recovery code:
+  `POST /me/mfa` answers the new secret, and the old factor and its recovery codes
+  keep working until `POST /me/mfa/confirm` takes a code from the new app. Then
+  the old ones stop, ten new recovery codes are answered, the account is mailed,
+  and your other sessions confirm with a code of the new one before acting as an
+  owner or admin or taking an action that needs a recent password. The confirm
+  needs the recent password and code too: past 5 minutes, `POST /reauth` again
+  with the old phone or a recovery code, or the answer is 403 `reauth_required`.
+  Owners and admins too: this needs no one else.
 - **New recovery codes.** `POST /me/mfa/recovery-codes` (recent password and code)
   answers ten new ones; the old ones stop working.
 - **Removing it.** `DELETE /me/mfa` (recent password and code) deletes the factor
   and its codes and ends every other session of yours. An owner or admin of any
   organization cannot: 409 `mfa_required_for_role`.
-- **Lost the phone and the recovery codes.** Nothing you can do yourself gets
+- **Lost the phone and the recovery codes.** With a recovery code left, move the
+  factor to a new phone yourself (above). With none, nothing you can do yourself gets
   around the factor: ask whoever runs Pulse for you. Once they have checked it is
   you, they reset it (_Resetting someone's second factor_): every session ends,
   your password alone logs you in, and you set up a new factor.
 - **Notices.** When Pulse sends mail, the account is mailed each time a factor is
-  set up, removed or reset by the operator, and each time a recovery code is used:
+  set up, moved to a new phone, removed or reset by the operator, and each time a
+  recovery code is used:
   what happened and when, never a code.
 - **Wrong codes** are counted per account, by every route together:
   `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR` (10) an hour, then 429 until the hour ends,

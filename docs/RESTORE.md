@@ -345,10 +345,13 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    password reset, often because it was stolen, works again. Tell everyone who reset
    a password since the dump to reset it again (`POST /password-reset`). Second
    factors and recovery codes come back as the dump had them as well: a factor
-   removed since works again, and so do recovery codes replaced or used since. Tell
+   removed since works again, so does one moved to a new phone since (the new
+   phone's codes are refused), and so do recovery codes replaced or used since. Tell
    everyone who did any of these since the dump to do it again: remove the factor
-   (`DELETE /me/mfa`), or get new codes (`POST /me/mfa/recovery-codes`), each after
-   `POST /reauth` with a code. Someone who removed the factor because the phone was
+   (`DELETE /me/mfa`), move it to the new phone (`POST /me/mfa`, then
+   `POST /me/mfa/confirm`), or get new codes (`POST /me/mfa/recovery-codes`), each
+   after `POST /reauth` with a code of the restored factor or a restored recovery
+   code. Someone who removed the factor because the phone was
    lost or stolen has no code for it; an owner or admin cannot remove it either. For
    them, once acksession has checked it is them: `make mfa-reset
    EMAIL=<their email> OPERATOR=<your name>` (README, _Resetting someone's second

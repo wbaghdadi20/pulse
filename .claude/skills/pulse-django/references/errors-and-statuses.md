@@ -13,7 +13,7 @@ Raise a subclass of a `core.errors` class from the app's `errors.py`; `core/exce
 | A check constraint over fields the client sent | `InvalidInputError` (`TimeoutNotBelowInterval`) | 400 on the field, not 409 (ADR 0003 amendment) |
 | A row that still has dependents | `ConflictError` (`TeamHasMonitors`) | 409 |
 | A change the client must confirm | `ConflictError(msg, code=..., **values)` (`OpenIncidents`: `code="open_incidents"`, `count`), lifted by `?confirm=true` | 409 `{detail, code, count}`; without `code`, `{detail}` only |
-| A rule a client acts on by its name | `ConflictError(msg, code=...)` (`MfaAlreadyEnrolled`, `MfaRequiredForRole`) | 409 `{detail, code}`; list the operation in `CODED_CONFLICTS` of `tests/core/test_openapi.py` |
+| A rule a client acts on by its name | `ConflictError(msg, code=...)` (`MfaRequiredForRole`) | 409 `{detail, code}`; list the operation in `CODED_CONFLICTS` of `tests/core/test_openapi.py` |
 | The role refuses | `policy.require` raises `RoleNotAllowed`, or `KeyNotAllowed` for an API key and an action in `KEY_NEVER` | 403 `{detail, code}`; codes: `role_not_allowed`, `key_not_allowed`, `mfa_required`, `mfa_enrollment_required` (an owner or admin from an unproven session, after the role's check; the schema hook `core.openapi.factor_refusals` documents them wherever `role_not_allowed` is), `reauth_required`, `invalid_password`, `invalid_mfa_code` |
 | An organization limit is reached | `orgs.limits.require_below` raises `LimitReached` | 409 `{detail, code: limit_reached, limit, value}` |
 | A lock wait gave up, the template is behind the code | `UnavailableError` (`OrganizationsBusy`, `TemplateNotReady`) | 503 + `Retry-After`; never a 500 |

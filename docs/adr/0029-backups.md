@@ -510,7 +510,7 @@ shared tables that belong to an account: `mfa_factors` (its TOTP secret, sealed 
 
 | An account a restore of one organization brings back | Gives | Costs |
 | --- | --- | --- |
-| **With its factor and recovery codes as the dump had them, under new ids** | a restored owner or admin is as protected as before, and logs in with the same app | the factor opens only with the `PULSE_SECRETS_KEY` of the dump's time (or that key as `PULSE_SECRETS_KEY_PREVIOUS`); without it, the recovery codes (hashes, not sealed) still log the person in, and a new factor takes `make mfa-reset`. A factor removed or codes used between the dump and the account's loss come back |
+| **With its factor and recovery codes as the dump had them, under new ids** | a restored owner or admin is as protected as before, and logs in with the same app | the factor opens only with the `PULSE_SECRETS_KEY` of the dump's time (or that key as `PULSE_SECRETS_KEY_PREVIOUS`); without it, the recovery codes (hashes, not sealed) still log the person in, and a new factor takes `make mfa-reset`. A factor removed or moved to a new phone, or codes used, between the dump and the account's loss come back |
 | Without them | `backup.py` unchanged | the restored owner or admin sets up a factor again, an enrolment only as strong as the password |
 
 `backup.py` names them `ACCOUNT_TABLES`. They come back only for the accounts the

@@ -1114,8 +1114,9 @@ of 15 minutes and a refresh token that works once
 
 - For an account with a second factor, the password alone gives no tokens (section
   1), and a stolen access token counts as a recent code only for 5 minutes after
-  the code typed for it; a refreshed one never. The session stays proven for its
-  life, so its refresh token is still worth stealing ([ADR 0056](docs/adr/0056-mfa.md)).
+  the code typed for it, and not once the factor is replaced; a refreshed one
+  never. The session stays proven for its life, so its refresh token is still
+  worth stealing ([ADR 0056](docs/adr/0056-mfa.md)).
 
 - Each access token names its session (`sid`), and every request checks that the
   session is open, in the query that already loads the user.
@@ -1711,9 +1712,10 @@ A restore must not hand an organization's data or access to someone else
   revoke them again, right after the restore.
 - **Removed second factors and spent recovery codes come back.** A full restore
   brings back each account's factor and recovery codes as the dump had them: a
-  factor removed since (a phone stolen) works again, and so do recovery codes
-  replaced since (a leaked sheet) or used since. [docs/RESTORE.md](docs/RESTORE.md)
-  A7 says who acts: everyone who removed a factor or replaced or used recovery
+  factor removed since (a phone stolen) works again, so does one moved to a new
+  phone since (and the new phone's does not), and so do recovery codes replaced
+  since (a leaked sheet) or used since. [docs/RESTORE.md](docs/RESTORE.md) A7 says
+  who acts: everyone who removed or moved a factor or replaced or used recovery
   codes since the dump does it again, and someone without the restored factor
   asks for the operator's reset. A restore of one organization brings each
   account it adds back with its factor and codes as the dump had them, so the same
@@ -1741,6 +1743,7 @@ A restore must not hand an organization's data or access to someone else
 | Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Issuing and ending a proof also write an operator event, with the same two names and the proof's id, which outlives the row ([ADR 0044](docs/adr/0044-audit-log.md)) |
 | Whoever can run commands in the `api` container can reset a second factor | that is a host administrator, who already holds the database. A reset is what someone holding only a stolen password would ask for, so `make mfa-reset` waits for acksession's identity check (README, _Resetting someone's second factor_); the person is mailed when Pulse sends mail, every session of theirs ends, and the operator event `mfa.reset` keeps the operator's name and login ([ADR 0044](docs/adr/0044-audit-log.md), [ADR 0056](docs/adr/0056-mfa.md)) |
 | A first second factor is as strong as the password | whoever holds the password and logs in can set up their own authenticator app on an account that has none, and is then the one who holds its factor ([ADR 0056](docs/adr/0056-mfa.md)) |
+| The password and one recovery code move a second factor | whoever holds both (a leaked sheet) can move the account's factor to their own phone, and the owner's app stops working; the account is mailed, its other sessions must prove the new factor, and the owner asks for `make mfa-reset`. The same two already let them log in and act ([ADR 0056](docs/adr/0056-mfa.md), Q1) |
 | An owner's or admin's API key acts without a second factor | making the key needs a proven session; after that the key alone does what its role allows, until it is revoked or expires ([ADR 0056](docs/adr/0056-mfa.md), Known limits) |
 | Someone holding a password can spend its account's wrong-code count | ten wrong codes an hour through `/reauth` keep the account's owner from proving a factor for the rest of the hour, and they can do it again each hour (ADR 0056, D5) |
 | Wrong codes are counted in a fixed hour | up to twice the count, 20 by default, across an hour's edge |
