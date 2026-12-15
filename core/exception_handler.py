@@ -42,6 +42,8 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
     elif isinstance(exc, NotFoundError):
         exc = exceptions.NotFound(str(exc))
     elif isinstance(exc, ConflictError):
+        if exc.code is not None:
+            extra = {"code": exc.code, **exc.extra}
         exc = Conflict(str(exc))
     elif isinstance(exc, AuthenticationError):
         exc = exceptions.AuthenticationFailed(str(exc))

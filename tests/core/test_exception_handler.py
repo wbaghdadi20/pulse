@@ -1,6 +1,11 @@
 """Domain errors become HTTP answers in one place: core/exception_handler.py."""
 
-from core.errors import InvalidInputError, TooManyAttemptsError, UnavailableError
+from core.errors import (
+    ConflictError,
+    InvalidInputError,
+    TooManyAttemptsError,
+    UnavailableError,
+)
 from core.exception_handler import exception_handler
 
 
@@ -52,3 +57,22 @@ def test_a_429_names_the_limit_it_reached_when_there_is_one():
         "limit": "api_key_requests_per_minute",
     }
     assert response.headers["Retry-After"] == "42"
+
+
+def test_a_conflict_is_a_409_with_its_detail_only():
+    response = exception_handler(ConflictError("It clashes."), {})
+
+    assert response is not None
+    assert (response.status_code, response.data) == (409, {"detail": "It clashes."})
+
+
+def test_a_conflict_with_a_code_adds_it_and_its_values_to_the_body():
+    error = ConflictError("Two are open.", code="open_incidents", count=2)
+
+    response = exception_handler(error, {})
+
+    assert response is not None
+    assert (response.status_code, response.data) == (
+        409,
+        {"detail": "Two are open.", "code": "open_incidents", "count": 2},
+    )
