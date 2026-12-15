@@ -59,10 +59,13 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
     )
 
 
-def _assertions_hold(body: bytes, assertions: dict[str, str]) -> bool:
-    """True if the body is a JSON object with every asserted key at its expected value."""
+def _assertions_hold(body: outbound.Body, assertions: dict[str, str]) -> bool:
+    """True if the body, read to its end, is a JSON object with every asserted key at
+    its expected value."""
+    if body.cut:
+        return False
     try:
-        parsed = json.loads(body)
+        parsed = json.loads(body.content)
     except ValueError:
         return False
     if not isinstance(parsed, dict):

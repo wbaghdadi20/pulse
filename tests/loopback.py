@@ -5,13 +5,18 @@ accepts, sets a cookie on every response and keeps the Cookie header of every
 request. The `server` fixture in tests/conftest.py starts one per test.
 
 expired_tls_server() offers TLS with a certificate no client trusts, for the
-probe's TLS class."""
+probe's TLS class. streaming_server() answers with a body sent as fast as loopback
+takes it, for the limits on what Pulse reads.
+
+memory_peak() measures what Python allocated while its block ran."""
 
 import socket
 import ssl
 import tempfile
 import threading
-from collections.abc import Iterator
+import tracemalloc
+import zlib
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -60,6 +65,76 @@ def counting_server() -> Iterator[CountingServer]:
         yield httpd
         httpd.shutdown()
         thread.join()
+
+
+@contextmanager
+def streaming_server(
+    status: int,
+    body: Callable[[], Iterable[bytes]],
+    headers: dict[str, str] | None = None,
+) -> Iterator[str]:
+    """A loopback server that answers every request with `status`, `headers` and the
+    chunks `body()` yields, then closes the connection: the body has no length.
+    Yields the server's URL."""
+
+    class Streaming(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def answer(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(status)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for chunk in body():
+                    self.wfile.write(chunk)
+            except OSError:
+                pass  # the client stopped reading and closed, as it may
+
+        do_GET = do_POST = answer
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Streaming) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        yield f"http://127.0.0.1:{httpd.server_port}/"
+        httpd.shutdown()
+        thread.join()
+
+
+def zeros(total: int, chunk: int = 64 * 1024) -> Iterator[bytes]:
+    """`total` bytes of zeros, in chunks."""
+    block = bytes(chunk)
+    for _ in range(total // chunk):
+        yield block
+
+
+def gzipped_zeros(total: int) -> Iterator[bytes]:
+    """`total` bytes of zeros, gzip-compressed: about a thousandth of that is sent."""
+    compressor = zlib.compressobj(9, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+    for block in zeros(total):
+        if out := compressor.compress(block):
+            yield out
+    yield compressor.flush()
+
+
+@contextmanager
+def memory_peak() -> Iterator[list[int]]:
+    """The most memory Python held, above what it held when the block began, in
+    bytes; read it after the block as `peak[0]`."""
+    peak = [0]
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        before = tracemalloc.get_traced_memory()[0]
+        yield peak
+        peak[0] = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
 
 
 @contextmanager

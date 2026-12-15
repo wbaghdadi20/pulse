@@ -177,7 +177,8 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         help_text=(
             "JSON keys and the string each must equal. When set, a check asks for "
             "JSON, ignores the status code and passes only if every key has its "
-            "value. null: judge by `expected_status`."
+            "value. A body over 1 MiB, decompressed, fails: only its first MiB is "
+            "read. null: judge by `expected_status`."
         ),
     )
 
