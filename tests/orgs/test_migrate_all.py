@@ -16,7 +16,7 @@ from django_tenants.signals import schema_pre_migration
 
 from orgs import releases, services, template
 from orgs.template import _compose
-from tests.conftest import mark_deleted, organization_row
+from tests.conftest import mark_deleted, mark_past_grace, organization_row
 
 # As manage.py does.
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
@@ -148,7 +148,7 @@ def test_a_deleted_organization_is_migrated_and_named(acme, globex):
 
 
 def test_a_deleted_organization_whose_schema_is_gone_is_skipped(acme, caplog):
-    gone = mark_deleted(organization_row("Gone", "gone"))
+    gone = mark_past_grace(organization_row("Gone", "gone"))
     after = services.create_organization("After", "after", by="test")
     behind(after.schema_name)
     out = io.StringIO()
@@ -175,10 +175,29 @@ def test_a_deleted_organization_whose_schema_is_gone_is_skipped(acme, caplog):
     ) in out.getvalue().splitlines()
 
 
+def test_a_deleted_organization_whose_schema_is_gone_in_its_grace_period_stops_it(
+    acme,
+):
+    """Its owner may still restore it: a schema lost before the purge was due is a
+    fault, not a purge."""
+    lost = mark_deleted(organization_row("Lost", "lost"))
+    out = io.StringIO()
+
+    with pytest.raises(CommandError, match=f"{lost.schema_name}, lost"):
+        call_command("migrate_all", "--no-input", verbosity=0)
+    with pytest.raises(CommandError, match="1 of them"):
+        call_command("schema_releases", stdout=out)
+
+    assert (
+        f"{lost.schema_name} (lost): -, migrating: its last migration did not finish"
+        in (out.getvalue().splitlines())
+    )
+
+
 def test_the_release_check_names_a_purged_organization_and_passes(acme):
     """make releases after such a run: the skipped organization is no failure, and
     no run can record it."""
-    gone = mark_deleted(organization_row("Gone", "gone"))
+    gone = mark_past_grace(organization_row("Gone", "gone"))
     call_command("migrate_all", "--no-input", verbosity=0)
     out = io.StringIO()
 
