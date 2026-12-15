@@ -3452,9 +3452,10 @@ proxy does not send `X-Forwarded-Proto`.
 behind a proxy or load balancer of its own leaves it off, and sets
 `PULSE_NUM_PROXIES` to the number of proxies in front of Pulse. With it on:
 
-- it answers ports 80 and 443 (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`) on
-  every IPv4 address of the host, redirects HTTP to HTTPS (`308`), and forwards to `api:8000` over a network of its own, `pulse_edge`,
-  which only `api` joins: it cannot reach Redis or Postgres. HTTP/1.1 and HTTP/2;
+- it answers ports 80 and 443 (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`)
+  on every IPv4 address of the host, redirects HTTP to HTTPS (`308`), and forwards
+  to `api:8000` over a network of its own, `pulse_edge`, which only `api` joins: it
+  cannot reach Redis or Postgres. HTTP/1.1 and HTTP/2;
 - IPv4 only: Docker hands an IPv6 connection to a published port through its
   userland proxy, and Caddy would see Docker's gateway instead of the client, so
   every IPv6 client would share one address and one rate limit. Give `PULSE_DOMAIN`
