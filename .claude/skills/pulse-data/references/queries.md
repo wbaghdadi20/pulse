@@ -8,7 +8,7 @@ large tables, in every organization's schema. Everything else is small.
    incidents, for `state`, ADR 0047), so a list is one query (ADR 0012). Add what a serializer needs there, not in the
    serializer, and pin the count with `django_assert_num_queries`.
 2. **Services return lazy querysets**; the paginator adds `LIMIT`. Large or growing lists offer keyset pages
-   (`core.pagination.AfterIdPagination`, ADR 0011).
+   (`core.pagination.AfterIdPagination`, ADR 0011; a log read newest first, `BeforeIdPagination`).
 3. **Counts name a non-null column** (`Count("*")`, `Count("outcome", filter=DOWN)`), so the covering index answers
    without visiting the table (`monitors/uptime.py` `aggregates`).
 4. **The covering index** `checks_monitor_checked_outcome` on `(monitor, checked_at)` includes `outcome`, `latency_ms`

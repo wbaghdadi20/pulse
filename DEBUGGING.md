@@ -569,7 +569,9 @@ error.
 
 Every notification becomes one delivery per destination, and every try of a
 delivery is a row ([ADR 0054](docs/adr/0054-delivery-per-destination.md)). Find
-where it stopped. On the host, in the checkout the stack runs from:
+where it stopped. An owner or admin of the organization reads the same rows through
+the API, without database access: the monitor's alerts, then the delivery log
+(README, _The delivery log_). On the host, in the checkout the stack runs from:
 
 ```bash
 make psql

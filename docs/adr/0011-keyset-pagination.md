@@ -53,3 +53,9 @@ same code as offset pagination (default 20, at most 100).
 - Two pagination styles on one endpoint to document and test.
 - Not a DRF pagination class: it requires a queryset of model instances, which
   is narrower than `BasePagination`'s contract. The view picks between the two.
+
+## Newest first (2026-12-15)
+
+Logs read newest first: the delivery log and a monitor's alerts take
+`core.pagination.BeforeIdPagination`, `?before=<id>&limit=`, the same keyset in the
+other direction, with no offset form (ADR 0063, D2).
