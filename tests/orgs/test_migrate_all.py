@@ -2,6 +2,7 @@
 first schema that fails and naming it."""
 
 import io
+import logging
 import re
 import threading
 from pathlib import Path
@@ -13,9 +14,9 @@ from django.db import connection
 from django.db.migrations.loader import MigrationLoader
 from django_tenants.signals import schema_pre_migration
 
-from orgs import services, template
+from orgs import releases, services, template
 from orgs.template import _compose
-from tests.conftest import organization_row
+from tests.conftest import mark_deleted, organization_row
 
 # As manage.py does.
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
@@ -44,8 +45,10 @@ def test_migrating_stops_at_the_organization_that_fails_and_names_it(acme, globe
     )
     assert started[:2] == ["public", template.TEMPLATE_SCHEMA]
     assert acme.schema_name in started and globex.schema_name in started
-    assert started[-1] == broken.schema_name
+    # Refused before anything ran in it: nothing is created in public in its place.
+    assert broken.schema_name not in started
     assert after.schema_name not in started
+    assert not services.has_tables_from_before_organizations()
 
 
 def test_each_organization_is_printed_with_its_slug_and_public_id(acme, globex):
@@ -108,6 +111,68 @@ def test_every_organization_behind_the_code_is_migrated(acme, globex):
         assert last_monitors_migration(schema) == newest[1]
         assert has_column(schema, "monitors", "contact_id")
         assert has_column(schema, "monitors", "team_id")
+
+
+def newest_monitors_migration() -> str:
+    (newest,) = MigrationLoader(None, ignore_no_migrations=True).graph.leaf_nodes(
+        "monitors"
+    )
+    return str(newest[1])
+
+
+def behind(schema: str) -> None:
+    call_command(
+        "migrate_schemas",
+        "monitors",
+        "0013_monitor_timeout_below_interval",
+        schema_name=schema,
+        verbosity=0,
+    )
+
+
+# Deleted organizations (docs/adr/0061): migrated while they can be restored; the
+# purge drops a schema and leaves the row, which is then skipped.
+
+
+def test_a_deleted_organization_is_migrated_and_named(acme, globex):
+    behind(globex.schema_name)
+    mark_deleted(globex)
+    out = io.StringIO()
+
+    call_command("migrate_all", "--no-input", verbosity=1, stdout=out)
+
+    assert last_monitors_migration(globex.schema_name) == newest_monitors_migration()
+    assert f"{globex.schema_name}: globex ({globex.public_id})" in (
+        out.getvalue().splitlines()
+    )
+
+
+def test_a_deleted_organization_whose_schema_is_gone_is_skipped(acme, caplog):
+    gone = mark_deleted(organization_row("Gone", "gone"))
+    after = services.create_organization("After", "after", by="test")
+    behind(after.schema_name)
+    out = io.StringIO()
+
+    with caplog.at_level(logging.WARNING, logger="orgs"):
+        call_command("migrate_all", "--no-input", verbosity=1, stdout=out)
+
+    assert last_monitors_migration(after.schema_name) == newest_monitors_migration()
+    assert not services.has_tables_from_before_organizations()
+    assert releases.recorded(gone.schema_name) is None
+    (line,) = [
+        r
+        for r in caplog.records
+        if r.getMessage().startswith("schema_missing_not_migrated")
+    ]
+    assert line.levelname == "WARNING"
+    assert (line.__dict__["organization"], line.__dict__["organization_id"]) == (
+        "gone",
+        str(gone.public_id),
+    )
+    assert (
+        f"{gone.schema_name}: gone ({gone.public_id}) not migrated: deleted, and its "
+        "schema no longer exists"
+    ) in out.getvalue().splitlines()
 
 
 def test_make_migrate_runs_this_command():
