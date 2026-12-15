@@ -128,12 +128,37 @@ def cloned(schema: str, source: str) -> None:
 
 def every_schema() -> list[tuple[str, str, Recorded | None]]:
     """(schema, name, what is recorded) for public, the template and every
-    organization, oldest first."""
+    organization migrate_all migrates, oldest first: not a purged one."""
+    purged = {schema for schema, _ in purged_organizations()}
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT schema_name, slug FROM public.organizations"
             " WHERE schema_name <> 'public' ORDER BY id"
         )
-        organizations = list(cursor.fetchall())
+        organizations = [row for row in cursor.fetchall() if row[0] not in purged]
     schemas = [("public", "public"), (TEMPLATE_SCHEMA, "template"), *organizations]
     return [(schema, name, recorded(schema)) for schema, name in schemas]
+
+
+def purged_organizations() -> list[tuple[str, str]]:
+    """(schema, slug) of each deleted organization whose schema is gone, oldest
+    first: migrate_all skips them, and no release is recorded for them again
+    (docs/adr/0061). None while public lacks the deletion's columns."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT EXISTS (SELECT FROM information_schema.columns"
+            " WHERE table_schema = 'public' AND table_name = 'organizations'"
+            " AND column_name = 'deleted_at')"
+        )
+        if not cursor.fetchone()[0]:
+            return []
+        cursor.execute(
+            "SELECT schema_name, slug FROM public.organizations"
+            " WHERE deleted_at IS NOT NULL AND to_regnamespace(schema_name) IS NULL"
+            " ORDER BY id"
+        )
+        return list(cursor.fetchall())
+
+
+def is_purged(schema: str) -> bool:
+    return schema in {name for name, _ in purged_organizations()}

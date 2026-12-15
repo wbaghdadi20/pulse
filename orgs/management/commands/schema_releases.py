@@ -10,7 +10,8 @@ class Command(BaseCommand):
         "List the release that last migrated each schema (public, the template, "
         "every organization) and the newest that ever did, and fail naming each one "
         "not at this code's release, never recorded, or whose last migration did "
-        "not finish. Changes nothing."
+        "not finish. A deleted organization whose schema is gone is named, never a "
+        "failure: migrate_all skips it. Changes nothing."
     )
 
     def handle(self, *args: Any, **options: Any) -> None:
@@ -24,6 +25,8 @@ class Command(BaseCommand):
             if recorded and recorded.newest_release not in ("", recorded.release):
                 line = f"{line}, newest {recorded.newest_release}"
             self.stdout.write(f"{line}: {problem}" if problem else line)
+        for schema, slug in releases.purged_organizations():
+            self.stdout.write(f"{schema} ({slug}): deleted, its schema gone: skipped")
         if problems:
             raise CommandError(
                 f"{problems} of them not at {releases.RELEASE}: run migrate_all with "

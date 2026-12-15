@@ -144,7 +144,7 @@ class Command(BaseCommand):
             organizations = list(
                 Organization.objects.any_state()
                 .order_by("id")
-                .only("schema_name", "slug", "public_id", "deleted_at")
+                .only("schema_name", "slug", "public_id")
             )
             named.update(
                 (org.schema_name, (org.slug, str(org.public_id)))
@@ -186,10 +186,7 @@ class Command(BaseCommand):
     ) -> None:
         """A deleted organization is migrated while it can be restored; once its
         schema is purged, the row it keeps is skipped (docs/adr/0061)."""
-        if not has_schema(org.schema_name):
-            if org.deleted_at is None:
-                releases.started(org.schema_name)  # left migrating, as any failure
-                raise CommandError(f"its schema {org.schema_name} does not exist")
+        if releases.is_purged(org.schema_name):
             log.warning(
                 "schema_missing_not_migrated",
                 extra={"organization": org.slug, "organization_id": str(org.public_id)},
@@ -199,6 +196,9 @@ class Command(BaseCommand):
                 "deleted, and its schema no longer exists"
             )
             return
+        if not has_schema(org.schema_name):
+            releases.started(org.schema_name)  # left migrating, as any failure
+            raise CommandError(f"its schema {org.schema_name} does not exist")
         call_command(
             "migrate_schemas",
             tenant=True,
