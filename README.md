@@ -3636,7 +3636,7 @@ page is http://127.0.0.1:8025 (_Development_).
   `PULSE_ALERT_MAX_ATTEMPTS is no longer read` (`pulse.W003`)**: a warning; Pulse
   runs. Alerts go to destinations now: set `PULSE_DELIVERY_TIMEOUT_S` or
   `PULSE_DELIVERY_RETRY_MINUTES` if you need other than their defaults, and remove
-  the old line from `.env`.
+  the old line from `.env`: while it is there, `make deploy-check` fails.
 - **`PULSE_WEBHOOK_URL is no longer read: alerts go to each organization's
   destinations.` (`pulse.I001`)**: information, at every start and in `make
   deploy-check`, which still passes (`System check identified 1 issue (2
@@ -4093,8 +4093,12 @@ Upgrading from v0.2.0:
   `PULSE_WEBHOOK_URL` ([ADR 0054](docs/adr/0054-delivery-per-destination.md)). Set
   nothing new: every delivery setting has a default. Keep `PULSE_WEBHOOK_URL` and
   `PULSE_WEBHOOK_SECRET` in `.env` until the next release, so the previous version
-  still starts on a rollback; `PULSE_WEBHOOK_TIMEOUT_S` and
-  `PULSE_ALERT_MAX_ATTEMPTS` are no longer read (a warning names each). After the
+  still starts on a rollback. Remove `PULSE_WEBHOOK_TIMEOUT_S` and
+  `PULSE_ALERT_MAX_ATTEMPTS` before upgrading ([DEPLOY.md](docs/DEPLOY.md#running-one),
+  _Running one_, step 2): nothing reads them now, and each left in `.env` is a warning
+  that fails `make deploy-check`. The previous version reads both with a default of
+  5, so a rollback starts without them (add them back only if they held other
+  values). After the
   upgrade, the owner or an admin of each organization creates its destinations
   (_Alert destinations_): until it has one, its alerts go nowhere. An alert the
   previous version made and had not sent yet goes to the destinations the

@@ -203,11 +203,20 @@ development build under `runserver`.
    to v0.2.0, also `sed -i '/^PULSE_BACKUP_VERSION=/d' .env`, so `backup` follows
    the release again. Undo: the same lines with the version that runs (and
    `echo 'PULSE_BACKUP_VERSION=<its value>' >> .env` if you removed it).
+   From v0.2.0 to v0.3.0, also
+   `sed -i '/^PULSE_WEBHOOK_TIMEOUT_S=/d; /^PULSE_ALERT_MAX_ATTEMPTS=/d' .env`:
+   v0.3.0 reads neither, and each left in `.env` is a warning (`pulse.W002`,
+   `pulse.W003`) that fails step 3. Keep `PULSE_WEBHOOK_URL` and
+   `PULSE_WEBHOOK_SECRET`: v0.2.0 needs them to start on a rollback, while it reads
+   the two removed ones with a default of 5 each. Undo (only for a rollback, and
+   only if they held other values than 5):
+   `echo 'PULSE_WEBHOOK_TIMEOUT_S=<its value>' >> .env` and
+   `echo 'PULSE_ALERT_MAX_ATTEMPTS=<its value>' >> .env`.
 3. `make deploy-check`: `.env`'s mode, then Django's deployment checklist, in a one-off container of
    the new image (`--no-deps`, so nothing else starts). It prints
    `System check identified no issues (2 silenced).` when `.env` is fit for
    production. From v0.2.0 to v0.3.0, with `PULSE_WEBHOOK_URL` kept in `.env` as
-   the README's upgrade note asks, it shows the information `pulse.I001` (the URL
+   step 2 and the README's upgrade note ask, it shows the information `pulse.I001` (the URL
    is no longer read) and ends `System check identified 1 issue (2 silenced).`:
    that passes too. Nothing to undo.
 4. `make preflight`: in a one-off container of the new image (`run --rm`), while

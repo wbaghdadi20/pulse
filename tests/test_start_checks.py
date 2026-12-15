@@ -8,6 +8,7 @@ settings checks must need neither Postgres nor Redis.
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -275,3 +276,45 @@ def test_starts_with_the_retired_alert_settings_and_warns(run, process):
         "(pulse.I001) PULSE_WEBHOOK_URL is no longer read: alerts go to each "
         "organization's destinations." in outcome.output
     )
+
+
+UPGRADE_KEEPS = {
+    "PULSE_WEBHOOK_URL": "https://receiver.invalid/webhook",
+    "PULSE_WEBHOOK_SECRET": "start-checks-test",
+}
+UPGRADE_REMOVES = {"PULSE_WEBHOOK_TIMEOUT_S": "5", "PULSE_ALERT_MAX_ATTEMPTS": "5"}
+
+
+def deploy_check(tmp_path: Path, **values: str) -> subprocess.CompletedProcess[str]:
+    """`make deploy-check`'s command, on a production .env as DEPLOY.md fills it."""
+    env = base_env(tmp_path) | {
+        "DJANGO_SECRET_KEY": secrets.token_urlsafe(50),
+        "PULSE_HTTPS": "true",
+        **values,
+    }
+    return subprocess.run(
+        [sys.executable, "manage.py", "check", "--deploy", "--fail-level", "WARNING"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=START_TIMEOUT_S,
+    )
+
+
+def test_the_upgrade_from_v0_2_0_passes_deploy_check_with_the_lines_it_keeps(
+    tmp_path,
+):
+    """README's upgrade note: keep the URL and secret, remove the other two."""
+    checked = deploy_check(tmp_path, **UPGRADE_KEEPS)
+
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    assert "(pulse.I001)" in checked.stderr
+    assert "System check identified 1 issue (2 silenced)." in checked.stderr
+
+
+def test_deploy_check_fails_while_the_lines_the_upgrade_removes_are_kept(tmp_path):
+    checked = deploy_check(tmp_path, **UPGRADE_KEEPS, **UPGRADE_REMOVES)
+
+    assert checked.returncode == 1
+    assert "(pulse.W002)" in checked.stderr and "(pulse.W003)" in checked.stderr
