@@ -10,7 +10,7 @@ from apikeys import services, tasks
 from apikeys.models import ApiKey
 from orgs.models import Organization
 from orgs.tenancy import current_schema
-from tests.conftest import create_api_key
+from tests.conftest import create_api_key, mark_deleted
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
 
@@ -46,6 +46,18 @@ def test_keys_ended_more_than_90_days_ago_go_in_every_organization(acme, globex)
 
     for org in (acme, globex):
         assert names_in(org) == {"revoked 89", "expired 89", "usable"}
+
+
+def test_a_deleted_organizations_keys_are_left_as_they_are(acme, globex):
+    """Restored, it has every key it had (docs/adr/0061)."""
+    for org in (acme, globex):
+        keys_in(org)
+    mark_deleted(acme)
+
+    assert tasks.delete_ended_keys() == 2
+
+    assert len(names_in(acme)) == 5
+    assert names_in(globex) == {"revoked 89", "expired 89", "usable"}
 
 
 def test_one_organization_failing_does_not_stop_the_other(acme, globex, monkeypatch):
