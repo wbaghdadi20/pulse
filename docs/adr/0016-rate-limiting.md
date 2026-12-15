@@ -361,7 +361,7 @@ per-address and per-email counts of `/login` are unchanged.
 | Counting codes | Gives | Costs |
 | --- | --- | --- |
 | **Per account, an hour, by every route that checks one (`/login/mfa`, `/reauth`, `/me/mfa/confirm`), fail-closed: `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR`, 10** | a code of a million values gets at most 240 guesses a day, however many addresses send them | someone holding the password can keep the owner from proving a factor for the hour (ADR 0056, D5) |
-| Per account, a minute, as passwords | the same shape as the per-email count | 14,400 guesses a day: one chance in about 70 |
+| Per account, a minute, as passwords | the same shape as the per-email count | 14,400 guesses a day, three codes valid at a time: about a 4 % chance a day |
 | Per challenge only | a new login resets nothing an attacker cannot reset | each `/login` with the password gives new guesses |
 
 - `/login/mfa` and `/me/mfa/confirm` are also counted per address
