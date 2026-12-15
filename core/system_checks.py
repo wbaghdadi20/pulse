@@ -536,6 +536,23 @@ def check_signup(
     ]
 
 
+@register(SETTINGS_TAG)
+def check_purge(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[CheckMessage]:
+    if settings.PULSE_PURGE_ENABLED or settings.DEBUG:
+        return []
+    return [
+        Warning(
+            "PULSE_PURGE_ENABLED=false outside development: what was deleted is "
+            "kept past its grace period, and the purge only logs what it would remove.",
+            hint="Set PULSE_PURGE_ENABLED=true in .env once the purge may run again "
+            "(docs/adr/0059).",
+            id="pulse.W004",
+        )
+    ]
+
+
 def _fits_raw_checks(name: str, *, never: str) -> list[Error]:
     """A threshold's checks at the longest interval_s must fit in the raw checks kept.
 

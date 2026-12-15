@@ -14,6 +14,7 @@ from orgs.operator_log import OperatorAction
 
 GUARDED = [
     "monitors.services",
+    "monitors.purge",
     "teams.services",
     "orgs.services",
     "orgs.members",
@@ -36,6 +37,7 @@ AUDITED: dict[str, set[Action | OperatorAction]] = {
     "monitors.services.move_monitor": {Action.MONITOR_MOVED},
     "monitors.services.delete_monitor": {Action.MONITOR_DELETED},
     "monitors.services.restore_monitor": {Action.MONITOR_RESTORED},
+    "monitors.purge.purge": {Action.MONITOR_PURGED},
     "monitors.services.set_contact": {
         Action.MONITOR_CONTACT_SET,
         Action.MONITOR_CONTACT_CLEARED,
@@ -124,6 +126,8 @@ EXEMPT: dict[str, str] = {
     "monitors.services.get_reliability": READS,
     "monitors.services.list_monitors": READS,
     "monitors.services.list_deleted_monitors": READS,
+    "monitors.purge.due": READS,
+    "monitors.purge.preview": READS,
     "teams.services.get_team": READS,
     "teams.services.given_team": READS,
     "teams.services.list_teams": READS,

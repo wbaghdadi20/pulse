@@ -22,6 +22,8 @@ from accounts import recovery
 from accounts import services as accounts
 from accounts.models import MfaFactor, User
 from audit.actions import Action
+from monitors import purge as monitor_purge
+from monitors.models import Monitor
 from notifications.models import Destination
 from notifications.secrets import generate, seal_credentials
 from orgs import invite_mail, onboarding
@@ -29,6 +31,7 @@ from orgs import services as orgs
 from orgs.models import Membership, Organization
 from orgs.operator_log import OperatorAction
 from orgs.policy import SecondFactor
+from orgs.purge import Purged
 from tests.accounts.test_signup_organization import SIGNUP
 from tests.conftest import (
     MONITOR_PAYLOAD,
@@ -222,6 +225,12 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     ok(owner.post(f"{path}restore/"))
     ok(owner.delete(path))
     ok(owner.delete(f"/teams/{team}/"))
+    with Organization.objects.get(slug=SLUG):
+        Monitor.all_objects.filter(pk=monitor).update(
+            deleted_at=timezone.now() - timedelta(days=500),
+            purge_after=timezone.now() - timedelta(days=1),
+        )
+        assert isinstance(monitor_purge.purge(monitor), Purged)
     ok(owner.delete(f"/api-keys/{made['id']}/"))
 
     # A webhook destination: made, its URL changed, deleted and restored.
