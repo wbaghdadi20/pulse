@@ -1,5 +1,6 @@
 """core.mail: what a message is made of, and what no value passed in can add to it."""
 
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -68,6 +69,23 @@ def test_a_message_arrives_as_given(mail_on):
         "the sender's domain, not the host's"
     )
     assert (sent.reply_code, sent.reply_text) == (None, None)
+
+
+def test_a_message_id_given_is_the_messages_at_the_senders_domain(mail_on):
+    given = uuid.UUID("0b5e6f3c-8d0a-4b1e-9f2a-1c3d5e7f9a0b")
+
+    first = transport(message_id=given)
+    again = transport(message_id=given)
+
+    assert first.message_id == again.message_id == f"<{given}@pulse.test>"
+    assert django_mail.outbox[0].message()["Message-ID"] == f"<{given}@pulse.test>"
+    assert mail.message_id_of(given) == f"<{given}@pulse.test>"
+
+
+def test_without_a_message_id_each_message_gets_a_new_one(mail_on):
+    first, second = transport(), transport()
+
+    assert first.message_id != second.message_id
 
 
 def test_accents_and_empty_parts_are_sent(mail_on):

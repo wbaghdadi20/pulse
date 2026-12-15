@@ -16,6 +16,7 @@ import re
 import smtplib
 import ssl
 import unicodedata
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -218,14 +219,16 @@ def send(
     kind: MailKind,
     organization: Organization | None,
     headers: Mapping[str, str] | None = None,
+    message_id: uuid.UUID | None = None,
     timeout: float,
 ) -> SentMail:
     """Send one message for `organization` (None: for the installation, from public
     only), within the limits, and record what happened. At least once: a message
-    the relay accepted is sent again if recording that fails and the caller retries."""
+    the relay accepted is sent again if recording that fails and the caller retries;
+    with the same `message_id`, the repeat has the same Message-ID."""
     refuse_in_a_request()
     require_mail_on()
-    message = message_for(to, subject, body, headers)
+    message = message_for(to, subject, body, headers, message_id)
     if in_organization() and (
         organization is None or organization.schema_name != current_schema()
     ):
@@ -350,6 +353,7 @@ def transport(
     body: str,
     *,
     headers: Mapping[str, str] | None = None,
+    message_id: uuid.UUID | None = None,
     timeout: float,
     kind: str = "test",
 ) -> SentMail:
@@ -357,7 +361,8 @@ def transport(
     message. Everything else goes through `send`."""
     refuse_in_a_request()
     require_mail_on()
-    return deliver(message_for(to, subject, body, headers), timeout=timeout, kind=kind)
+    message = message_for(to, subject, body, headers, message_id)
+    return deliver(message, timeout=timeout, kind=kind)
 
 
 def refuse_in_a_request() -> None:
@@ -398,8 +403,21 @@ def require_mail_on() -> None:
         raise MailOff("mail is off: PULSE_EMAIL_HOST is empty")
 
 
+def message_id_of(message_id: uuid.UUID) -> str:
+    """The Message-ID made from a caller's id, at the sender's domain."""
+    return f"<{message_id}@{_sender_domain()}>"
+
+
+def _sender_domain() -> str:
+    return (sender_address(settings.PULSE_EMAIL_FROM) or "").rpartition("@")[2]
+
+
 def message_for(
-    to: str, subject: str, body: str, headers: Mapping[str, str] | None
+    to: str,
+    subject: str,
+    body: str,
+    headers: Mapping[str, str] | None,
+    message_id: uuid.UUID | None = None,
 ) -> EmailMessage:
     """ValueError for anything but one plain address, or a header Pulse does not let
     a caller set."""
@@ -419,13 +437,15 @@ def message_for(
         ):
             raise ValueError(f"Pulse does not let a caller set the header {name!r}")
         extra[name] = one_line(value)
-    sender = settings.PULSE_EMAIL_FROM
-    domain = (sender_address(sender) or "").rpartition("@")[2]
-    extra["Message-ID"] = make_msgid(domain=domain)
+    extra["Message-ID"] = (
+        make_msgid(domain=_sender_domain())
+        if message_id is None
+        else message_id_of(message_id)
+    )
     return EmailMessage(
         subject=one_line(subject),
         body=body,
-        from_email=sender,
+        from_email=settings.PULSE_EMAIL_FROM,
         to=[to],
         headers=extra,
     )
