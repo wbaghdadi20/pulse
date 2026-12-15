@@ -66,7 +66,7 @@ def factor_state(token: str) -> SecondFactor:
 
 
 def test_starting_answers_the_secret_and_its_uri_once_and_never_to_a_cache(carol):
-    response = client_with(token_for(carol)).post("/me/mfa")
+    response = client_with(token_for(carol, factor="none")).post("/me/mfa")
 
     assert response.status_code == 201
     assert response["Cache-Control"] == "no-store"
@@ -83,7 +83,7 @@ def test_starting_answers_the_secret_and_its_uri_once_and_never_to_a_cache(carol
 
 
 def test_starting_again_replaces_the_waiting_secret(carol):
-    client = client_with(token_for(carol))
+    client = client_with(token_for(carol, factor="none"))
     first = started(client)
 
     second = started(client)
@@ -119,7 +119,7 @@ def test_starting_needs_a_recent_password(carol):
 
 
 def test_a_wrong_code_confirms_nothing_and_is_recorded(carol):
-    client = client_with(token_for(carol))
+    client = client_with(token_for(carol, factor="none"))
     secret = started(client)
     wrong = pyotp.TOTP(pyotp.random_base32()).now()
 
@@ -135,7 +135,7 @@ def test_a_wrong_code_confirms_nothing_and_is_recorded(carol):
 
 
 def test_the_right_code_confirms_answers_ten_codes_and_proves_this_session(carol):
-    token = token_for(carol)
+    token = token_for(carol, factor="none")
     client = client_with(token)
     secret = started(client)
 
@@ -155,7 +155,7 @@ def test_a_code_with_spaces_confirms_and_anything_but_six_digits_is_refused(
     carol, settings
 ):
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 60
-    client = client_with(token_for(carol))
+    client = client_with(token_for(carol, factor="none"))
     secret = started(client)
     code = totp(secret)
 
@@ -168,7 +168,7 @@ def test_a_code_with_spaces_confirms_and_anything_but_six_digits_is_refused(
 
 
 def test_confirming_without_a_waiting_secret_is_404(carol):
-    response = client_with(token_for(carol)).post(
+    response = client_with(token_for(carol, factor="none")).post(
         "/me/mfa/confirm", {"code": "123456"}, format="json"
     )
 
@@ -179,7 +179,7 @@ def test_confirming_without_a_waiting_secret_is_404(carol):
 def test_the_confirming_token_acts_proven_but_needs_a_code_for_sensitive_actions(
     carol,
 ):
-    token = token_for(carol)
+    token = token_for(carol, factor="none")
     client = client_with(token)
     secret = started(client)
     client.post("/me/mfa/confirm", {"code": totp(secret)}, format="json")
@@ -192,7 +192,7 @@ def test_the_confirming_token_acts_proven_but_needs_a_code_for_sensitive_actions
 
 
 def test_a_waiting_factor_is_no_second_factor(carol):
-    token = token_for(carol)
+    token = token_for(carol, factor="none")
     started(client_with(token))
 
     assert factor_state(token) is SecondFactor.NOT_ENROLLED
@@ -205,7 +205,7 @@ def test_a_waiting_factor_is_no_second_factor(carol):
 
 
 def test_removing_without_a_factor_is_404(carol):
-    response = client_with(token_for(carol)).delete("/me/mfa")
+    response = client_with(token_for(carol, factor="none")).delete("/me/mfa")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Not found."}
@@ -277,7 +277,7 @@ def test_a_promotion_racing_a_removal_leaves_an_admin_with_no_factor(carol):
 
 
 def test_new_recovery_codes_end_every_old_one(carol):
-    token = token_for(carol)
+    token = token_for(carol, factor="none")
     client = client_with(token)
     secret = started(client)
     old = client.post("/me/mfa/confirm", {"code": totp(secret)}, format="json")
@@ -297,7 +297,9 @@ def test_new_recovery_codes_end_every_old_one(carol):
 
 
 def test_new_recovery_codes_without_a_factor_is_404(carol):
-    response = client_with(token_for(carol)).post("/me/mfa/recovery-codes")
+    response = client_with(token_for(carol, factor="none")).post(
+        "/me/mfa/recovery-codes"
+    )
 
     assert response.status_code == 404
 

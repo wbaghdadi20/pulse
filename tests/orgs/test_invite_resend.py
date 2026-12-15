@@ -14,6 +14,7 @@ from audit.models import AuditEvent
 from core import ratelimit
 from orgs import invites
 from orgs.models import Invite, Membership
+from orgs.policy import SecondFactor
 from tests.conftest import membership_of
 from tests.orgs.conftest import logged_in
 from tests.orgs.test_invite_mail import made, mailed, state
@@ -214,7 +215,11 @@ def test_a_refused_resend_writes_no_audit_entry(mail_on, alice, bob):
 
 def test_with_mail_off_there_is_nothing_to_resend(alice):
     invite = invites.create_invite(
-        alice, "dan@example.com", MEMBER, recent_password=True
+        alice,
+        "dan@example.com",
+        MEMBER,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
     ).invite
 
     response = resend(logged_in(alice), invite.pk)

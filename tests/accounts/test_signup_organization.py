@@ -17,7 +17,7 @@ from orgs import members, template
 from orgs.errors import InvalidSlug, OrganizationsBusy, TemplateNotReady
 from orgs.models import Membership, Organization
 from teams.models import Team, TeamMember
-from tests.conftest import owner_problems, schemas_without_a_row
+from tests.conftest import owner_problems, schemas_without_a_row, totp
 from tests.orgs.test_organizations import next_id
 from tests.orgs.test_slugs import HOSTILE
 
@@ -53,26 +53,32 @@ def test_signing_up_creates_an_organization_with_me_as_its_owner(anon):
     assert owner_problems() == []
 
 
-def test_the_new_owner_can_use_their_organization_straight_away(anon):
+def test_the_new_owner_reads_at_once_and_changes_after_setting_up_a_factor(anon):
     anon.post("/signup", SIGNUP, format="json")
     login = anon.post(
         "/login", {k: SIGNUP[k] for k in ("email", "password")}, format="json"
     )
     anon.credentials(HTTP_AUTHORIZATION=f"Bearer {login.json()['access_token']}")
+    monitor = {
+        "name": "web",
+        "url": "http://target:8000/",
+        "timeout_s": 5,
+        "interval_s": 30,
+        "team_id": None,
+    }
 
-    created = anon.post(
-        "/t/initech/monitors/",
-        {
-            "name": "web",
-            "url": "http://target:8000/",
-            "timeout_s": 5,
-            "interval_s": 30,
-            "team_id": None,
-        },
-        format="json",
+    refused = anon.post("/t/initech/monitors/", monitor, format="json")
+    assert (refused.status_code, refused.json()["code"]) == (
+        403,
+        "mfa_enrollment_required",
     )
+    assert anon.get("/t/initech/monitors/").json()["count"] == 0
 
-    assert created.status_code == 201
+    secret = anon.post("/me/mfa").json()["secret"]
+    confirmed = anon.post("/me/mfa/confirm", {"code": totp(secret)}, format="json")
+    assert confirmed.status_code == 200
+
+    assert anon.post("/t/initech/monitors/", monitor, format="json").status_code == 201
     assert anon.get("/t/initech/monitors/").json()["count"] == 1
 
 

@@ -18,7 +18,7 @@ from monitors.models import Monitor
 from orgs import services as orgs
 from orgs.errors import RoleNotAllowed
 from orgs.models import Membership
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from teams import services
 from teams.errors import TeamNameTaken
 from teams.models import Team, TeamMember, TeamRole
@@ -125,9 +125,9 @@ def test_a_name_is_taken_the_same_way_in_a_new_organization(acme):
     owner = membership_of(User.objects.create_user("later@example.com"), org)
 
     with org:
-        services.create_team(Actor.of(owner), "ERP")
+        services.create_team(Actor.of(owner, SecondFactor.PROVEN), "ERP")
         with pytest.raises(TeamNameTaken):
-            services.create_team(Actor.of(owner), "erp")
+            services.create_team(Actor.of(owner, SecondFactor.PROVEN), "erp")
 
 
 @pytest.mark.parametrize("role", [TeamRole.LEAD, TeamRole.MEMBER])
@@ -436,7 +436,7 @@ def test_an_admin_demoted_since_the_request_began_may_not_delete(erp, acme):
     Membership.objects.filter(pk=bob.pk).update(role=Membership.Role.MEMBER)
 
     with pytest.raises(RoleNotAllowed):
-        services.delete_team(Actor.of(bob), erp.pk)
+        services.delete_team(Actor.of(bob, SecondFactor.PROVEN), erp.pk)
     assert Team.objects.filter(pk=erp.pk).exists()
 
 

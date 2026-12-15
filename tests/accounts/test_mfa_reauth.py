@@ -123,7 +123,7 @@ def test_a_recovery_code_works_once_whatever_its_case_and_dashes(carol):
 def test_an_account_without_a_factor_reauths_as_before_and_its_code_is_ignored():
     bob = User.objects.create_user("bob@example.com", PASSWORD)
 
-    response = reauth(token_for(bob), code="123456")
+    response = reauth(token_for(bob, factor="none"), code="123456")
 
     assert response.status_code == 200
     claims = tokens.verify(response.json()["access_token"])
@@ -133,7 +133,7 @@ def test_an_account_without_a_factor_reauths_as_before_and_its_code_is_ignored()
 
 def test_a_session_from_before_enrolment_is_proven_by_reauth_with_a_code():
     bob = User.objects.create_user("bob@example.com", PASSWORD)
-    token = token_for(bob)
+    token = token_for(bob, factor="none")
     enrol(bob)
 
     response = reauth(token, code=totp())

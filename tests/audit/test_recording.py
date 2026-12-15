@@ -11,7 +11,7 @@ from audit.actions import Action
 from audit.models import AuditEvent
 from audit.recording import SYSTEM, Target, record
 from core import logs
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from orgs.tenancy import in_public
 from teams.models import TeamRole
 from tests.conftest import create_api_key, create_team, membership_of
@@ -22,7 +22,7 @@ WINDOW_END = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 
 def test_outside_a_transaction_it_refuses_and_writes_nothing(committed):
-    actor = Actor("owner", {}, membership_id=1)
+    actor = Actor("owner", {}, membership_id=1, factor=SecondFactor.PROVEN)
 
     with pytest.raises(RuntimeError, match="transaction"):
         record(actor, Action.TEAM_CREATED, Target.team(1), after={"name": "ERP"})
@@ -31,7 +31,7 @@ def test_outside_a_transaction_it_refuses_and_writes_nothing(committed):
 
 
 def test_in_public_it_refuses(membership):
-    actor = Actor.of(membership)
+    actor = Actor.of(membership, SecondFactor.PROVEN)
 
     with in_public(), pytest.raises(RuntimeError, match="schema"):
         record(actor, Action.TEAM_CREATED, Target.team(1), after={"name": "ERP"})
@@ -39,7 +39,7 @@ def test_in_public_it_refuses(membership):
 
 def test_only_the_fields_that_changed_are_kept(membership):
     record(
-        Actor.of(membership),
+        Actor.of(membership, SecondFactor.PROVEN),
         Action.TEAM_UPDATED,
         Target.team(7),
         before={"name": "ERP", "degraded_latency_ms": 300},
@@ -51,7 +51,7 @@ def test_only_the_fields_that_changed_are_kept(membership):
 
 def test_an_update_that_changes_nothing_writes_nothing(membership):
     found = record(
-        Actor.of(membership),
+        Actor.of(membership, SecondFactor.PROVEN),
         Action.TEAM_UPDATED,
         Target.team(7),
         before={"name": "ERP"},
@@ -63,7 +63,7 @@ def test_an_update_that_changes_nothing_writes_nothing(membership):
 
 
 def test_a_creation_keeps_its_values_as_after_and_a_deletion_as_before(membership):
-    actor = Actor.of(membership)
+    actor = Actor.of(membership, SecondFactor.PROVEN)
     record(actor, Action.TEAM_CREATED, Target.team(7), after={"name": "ERP"})
     record(actor, Action.TEAM_DELETED, Target.team(7), before={"name": "ERP"})
 
@@ -75,7 +75,7 @@ def test_a_creation_keeps_its_values_as_after_and_a_deletion_as_before(membershi
 
 def test_a_time_is_kept_as_iso_text_and_a_list_as_a_json_array(membership):
     record(
-        Actor.of(membership),
+        Actor.of(membership, SecondFactor.PROVEN),
         Action.MONITOR_UPDATED,
         Target("monitor", 3),
         before={"maintenance_until": None, "expected_status_codes": []},
@@ -92,7 +92,12 @@ def test_a_time_is_kept_as_iso_text_and_a_list_as_a_json_array(membership):
 
 
 def test_a_person_is_kept_by_account_id_email_and_role(user, membership):
-    record(Actor.of(membership), Action.TEAM_CREATED, Target.team(7), after={})
+    record(
+        Actor.of(membership, SecondFactor.PROVEN),
+        Action.TEAM_CREATED,
+        Target.team(7),
+        after={},
+    )
 
     entry = only_entry()
     assert (entry["actor_id"], entry["actor_email"], entry["actor_role"]) == (
@@ -107,7 +112,13 @@ def test_a_persons_role_in_the_targets_team_is_kept(user):
     member = membership_of(user)
     team = create_team(people={member: TeamRole.LEAD})
 
-    record(Actor.of(member), Action.TEAM_UPDATED, Target.team(team.pk), {"a": 1}, {})
+    record(
+        Actor.of(member, SecondFactor.PROVEN),
+        Action.TEAM_UPDATED,
+        Target.team(team.pk),
+        {"a": 1},
+        {},
+    )
 
     assert only_entry()["actor_team_role"] == "lead"
 
@@ -150,7 +161,12 @@ def test_pulse_itself_is_system(db):
 def test_the_request_id_is_the_requests(membership):
     token = logs.request_id.set(REQUEST_ID)
     try:
-        record(Actor.of(membership), Action.TEAM_CREATED, Target.team(7), after={})
+        record(
+            Actor.of(membership, SecondFactor.PROVEN),
+            Action.TEAM_CREATED,
+            Target.team(7),
+            after={},
+        )
     finally:
         logs.request_id.reset(token)
 
@@ -165,13 +181,23 @@ class _Task:
 def test_without_a_request_the_running_tasks_id(membership, monkeypatch):
     monkeypatch.setattr(logs, "current_task", _Task())
 
-    record(Actor.of(membership), Action.TEAM_CREATED, Target.team(7), after={})
+    record(
+        Actor.of(membership, SecondFactor.PROVEN),
+        Action.TEAM_CREATED,
+        Target.team(7),
+        after={},
+    )
 
     assert only_entry()["request_id"] == "task-0f3c"
 
 
 def test_without_either_none(membership):
-    record(Actor.of(membership), Action.TEAM_CREATED, Target.team(7), after={})
+    record(
+        Actor.of(membership, SecondFactor.PROVEN),
+        Action.TEAM_CREATED,
+        Target.team(7),
+        after={},
+    )
 
     assert only_entry()["request_id"] == ""
 
@@ -206,7 +232,12 @@ def test_entries_are_timed_on_the_database_clock(membership):
     from core.db import database_clock
 
     before = database_clock()
-    record(Actor.of(membership), Action.TEAM_CREATED, Target.team(7), after={})
+    record(
+        Actor.of(membership, SecondFactor.PROVEN),
+        Action.TEAM_CREATED,
+        Target.team(7),
+        after={},
+    )
 
     (at,) = AuditEvent.objects.values_list("at", flat=True)
     assert before <= at <= database_clock()

@@ -4,6 +4,7 @@ membership's query (orgs.members.active_membership), not the public routes'
 (docs/adr/0056-mfa.md)."""
 
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -13,13 +14,14 @@ from accounts import mfa, services, tokens
 from orgs.members import active_membership
 from orgs.models import Membership
 from orgs.policy import SecondFactor
-from tests.conftest import client_for, enrol, schema_of
+from tests.conftest import TenantClient, client_for, enrol, schema_of, token_for
 from tests.orgs.test_invite_mail import made
 
 pytestmark = pytest.mark.django_db
 
 ADMIN = Membership.Role.ADMIN
 REAUTH_REQUIRED = {"detail": "Confirm your password.", "code": "reauth_required"}
+MFA_REQUIRED = {"detail": "Confirm with a code: POST /reauth.", "code": "mfa_required"}
 WEBHOOK_URL = "https://hooks.example.com/T0/abc123secret?token=xyz"
 
 
@@ -53,9 +55,23 @@ ROUTES: list[Callable[[Any, Membership], Any]] = [
 
 
 @pytest.mark.parametrize("act", ROUTES)
-def test_a_fresh_login_without_its_code_is_not_enough(act, alice, mail_on):
+def test_a_fresh_login_without_its_code_is_refused_for_the_factor_first(
+    act, alice, mail_on
+):
     assert alice.user is not None
     client = client_for(alice.user, factor="enrolled")
+
+    response = act(client, alice)
+
+    assert (response.status_code, response.json()) == (403, MFA_REQUIRED)
+
+
+@pytest.mark.parametrize("act", ROUTES)
+def test_a_login_with_its_code_longer_ago_needs_reauth(act, alice, mail_on):
+    assert alice.user is not None
+    client = TenantClient("acme")
+    earlier = timezone.now() - timedelta(minutes=6)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(alice.user, earlier)}")
 
     response = act(client, alice)
 

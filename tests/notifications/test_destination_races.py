@@ -16,12 +16,12 @@ from django.db import connection, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from accounts.models import User
+from accounts.models import MfaFactor, User
 from core import encryption
 from notifications import secrets as destination_secrets
 from notifications import services
 from orgs.models import Membership, OperatorEvent
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from tests.conftest import (
     TenantClient,
     client_for,
@@ -48,7 +48,7 @@ def admin(committed) -> Iterator[Admin]:
     user = User.objects.create_user(EMAIL)
     try:
         membership = membership_of(user, role=Membership.Role.ADMIN)
-        yield Admin(Actor.of(membership), client_for(user))
+        yield Admin(Actor.of(membership, SecondFactor.PROVEN), client_for(user))
     finally:
         Membership.objects.filter(user=user).delete()
         user.delete()
@@ -112,6 +112,9 @@ def test_a_second_delete_waits_and_finds_it_gone(admin):
 
 
 def test_reencrypt_never_writes_back_the_url_a_change_replaced(admin, settings):
+    # The admin's second factor is sealed with the suite's key, which this rotation
+    # leaves out; the test acts through the service.
+    MfaFactor.objects.filter(user__email=EMAIL).delete()
     old_key, new_key = Fernet.generate_key().decode(), Fernet.generate_key().decode()
     settings.PULSE_SECRETS_KEY = old_key
     row = create_destination("On-call", url="https://hooks.example.com/old")

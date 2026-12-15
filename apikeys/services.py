@@ -25,7 +25,7 @@ from core.throttling import RateLimitThrottle
 from orgs import lookup, members, policy
 from orgs.limits import LimitName, Limits, limits_of, require_below
 from orgs.models import Membership, Organization
-from orgs.policy import KEY_RULES, Action, Actor
+from orgs.policy import KEY_RULES, Action, Actor, SecondFactor
 from orgs.tenancy import current_schema
 from teams.errors import UnknownTeam
 from teams.models import Team
@@ -58,14 +58,16 @@ class Created:
     secret: str
 
 
-def create_key(caller: Membership, data: dict[str, Any]) -> Created:
+def create_key(
+    caller: Membership, data: dict[str, Any], *, factor: SecondFactor
+) -> Created:
     """A key of the organization (`team_id` None) or of one team, with `role`, `name`
     and `expires_in_days` (None: never). The caller's right is checked again under
     the organization's lock, which also makes the count of keys hold."""
     with transaction.atomic():
         check_at_each_statement(API_KEY_TEAM_FOREIGN_KEY)
         org = members.lock_organization(caller.organization_id)
-        fresh = members.require_again(caller, Action.MANAGE_API_KEYS)
+        fresh = members.require_again(caller, Action.MANAGE_API_KEYS, factor)
         team = _locked_team(data["team_id"])
         not_revoked = ApiKey.objects.filter(revoked_at__isnull=True).count()
         require_below(org, "max_api_keys", not_revoked)
@@ -83,7 +85,7 @@ def create_key(caller: Membership, data: dict[str, Any]) -> Created:
             )
         )
         audit.record(
-            Actor.of(fresh),
+            Actor.of(fresh, factor),
             Audited.API_KEY_CREATED,
             Target.api_key(key),
             after={field: getattr(key, field) for field in AUDITED_FIELDS},
@@ -129,10 +131,10 @@ def list_keys(include_revoked: bool) -> QuerySet[ApiKey]:
     return found if include_revoked else found.filter(revoked_at__isnull=True)
 
 
-def revoke_key(caller: Membership, pk: int) -> None:
+def revoke_key(caller: Membership, pk: int, *, factor: SecondFactor) -> None:
     """The key stops working at its next request. A key revoked already stays as it
     was; an id that is no key of this organization is a 404."""
-    actor = Actor.of(caller)
+    actor = Actor.of(caller, factor)
     policy.require(actor, Action.MANAGE_API_KEYS)
     with transaction.atomic():
         changed = ApiKey.objects.filter(pk=pk, revoked_at__isnull=True).update(

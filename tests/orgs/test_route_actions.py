@@ -24,7 +24,7 @@ from accounts.models import User
 from monitors.models import Monitor
 from orgs import invites
 from orgs.models import Membership
-from orgs.policy import KEY_NEVER, Action
+from orgs.policy import KEY_NEVER, Action, SecondFactor
 from teams.models import Team, TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
@@ -578,7 +578,11 @@ def rows(acme, fake_check) -> Rows:
     }
     pending = {
         str(role): invites.create_invite(
-            people["owner"], f"invited-{role}@example.com", role, recent_password=True
+            people["owner"],
+            f"invited-{role}@example.com",
+            role,
+            recent_password=True,
+            factor=SecondFactor.PROVEN,
         ).invite.pk
         for role in (Membership.Role.MEMBER, Membership.Role.ADMIN)
     }
@@ -687,3 +691,89 @@ def test_every_route_that_changes_something_has_a_use_here():
     uses |= {(u.route, u.method) for u in ORGANIZATION_USES}
     # A route a member in no team may call may still need an action of others.
     assert changing - READER_MAY_CHANGE <= uses <= changing
+
+
+# ---- An owner or admin acts only from a proven session ---------------------------
+# Every route they may use answers 403 to them from a session that has not proven
+# their second factor (docs/adr/0056-mfa.md, Q2).
+
+NOT_ENROLLED = {
+    "detail": "Set up a second factor first: POST /me/mfa.",
+    "code": "mfa_enrollment_required",
+}
+NOT_PROVEN = {"detail": "Confirm with a code: POST /reauth.", "code": "mfa_required"}
+
+
+def unproven(rows: Rows) -> dict[str, tuple[str, APIClient, dict[str, str]]]:
+    """The owner and the admin of the role table in new sessions not proven, and an
+    admin with no second factor: each with the role it acts as, and its answer."""
+    owner, admin = (User.objects.get(email=f"caller-{n}@example.com") for n in range(2))
+    newcomer = User.objects.create_user("admin-without-a-factor@example.com")
+    membership_of(newcomer, role=Membership.Role.ADMIN)
+    return {
+        "owner, not proven": (OWNER, client_for(owner, factor="enrolled"), NOT_PROVEN),
+        "admin, not proven": (ADMIN, client_for(admin, factor="enrolled"), NOT_PROVEN),
+        "admin, no factor": (ADMIN, client_for(newcomer, factor="none"), NOT_ENROLLED),
+    }
+
+
+def refused_so(response: Any, refusal: dict[str, str]) -> bool:
+    return bool(response.status_code == 403 and response.json() == refusal)
+
+
+def test_every_route_an_owner_or_admin_may_use_needs_their_proven_factor(rows):
+    problems = []
+    callers = unproven(rows)
+    for use in USES:
+        if use.everyone_gets is not None:
+            continue
+        for in_erp in (True, False):
+            monitor = rows.monitors[in_erp, use.public]
+            for name, (role, client, refusal) in callers.items():
+                if not allowed(role, in_erp, use.actions):
+                    continue
+                response = call(client, use, monitor)
+                if not refused_so(response, refusal):
+                    problems.append(
+                        f"{use.method.upper()} {use.route} {use.body(monitor)} as "
+                        f"{name}: {response.status_code} {response.content!r}"
+                    )
+
+    assert problems == []
+
+
+def test_every_organization_route_an_owner_or_admin_may_use_needs_it_too(rows):
+    problems = []
+    for name, (role, client, refusal) in unproven(rows).items():
+        for use in ORGANIZATION_USES:
+            if not allowed(role, use.on_erp, use.actions):
+                continue
+            with transaction.atomic():
+                response = getattr(client, use.method)(
+                    reverse(use.route, kwargs=use.path(rows)),
+                    use.body_for(rows),
+                    format="json",
+                )
+                transaction.set_rollback(True)
+            if not refused_so(response, refusal):
+                problems.append(
+                    f"{use.method.upper()} {use.route} {use.path(rows)} as {name}: "
+                    f"{response.status_code} {response.content!r}"
+                )
+
+    assert problems == []
+
+
+def test_an_admin_without_a_factor_still_reads_what_every_member_reads(rows):
+    _, client, _ = unproven(rows)["admin, no factor"]
+
+    assert client.get("/monitors/").status_code == 200
+    assert client.get("/teams/").status_code == 200
+
+
+def test_the_member_list_needs_the_owners_or_admins_proven_factor(rows):
+    _, client, refusal = unproven(rows)["admin, not proven"]
+
+    response = client.get("/members/")
+
+    assert (response.status_code, response.json()) == (403, refusal)

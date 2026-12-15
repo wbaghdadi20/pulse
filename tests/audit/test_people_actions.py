@@ -6,6 +6,7 @@ import pytest
 from accounts.models import User
 from orgs import invites
 from orgs.models import Invite, Membership, Organization
+from orgs.policy import SecondFactor
 from tests.accounts.test_signup_organization import SIGNUP
 from tests.conftest import client_for, handed, membership_of
 
@@ -18,7 +19,9 @@ MEMBER = Membership.Role.MEMBER
 
 
 def made(by: Membership, email: str, role=MEMBER) -> invites.NewInvite:
-    return invites.create_invite(by, email, role, recent_password=True)
+    return invites.create_invite(
+        by, email, role, recent_password=True, factor=SecondFactor.PROVEN
+    )
 
 
 def test_making_an_invite(api, user):

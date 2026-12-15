@@ -443,6 +443,22 @@ def test_the_operations_refused_to_keys_say_so_and_no_other_does(schema):
         ) is (refused), where
 
 
+def test_every_change_in_an_organization_names_both_factor_refusals(schema):
+    """orgs.policy refuses an unproven owner or admin wherever it asks for a role;
+    every change inside an organization is such a place (docs/adr/0056-mfa.md)."""
+    for method, path, operation in operations(schema):
+        where = f"{method.upper()} {path}"
+        forbidden = operation["responses"].get("403", {})
+        examples = forbidden.get("content", {}).get("application/json", {})
+        codes = {e["value"]["code"] for e in examples.get("examples", {}).values()}
+        asks_a_role = "role_not_allowed" in codes
+        if path.startswith("/t/") and method in {"post", "put", "patch", "delete"}:
+            assert asks_a_role, where
+        assert ({"mfa_required", "mfa_enrollment_required"} <= codes) is (
+            asks_a_role
+        ), where
+
+
 def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
     for method, path, operation in operations(schema):
         if not path.startswith("/t/{slug}/"):

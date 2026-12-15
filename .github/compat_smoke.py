@@ -26,11 +26,19 @@ because both the release and the one before it must answer it: it grows only whe
 the floor moves. The floor release has no smoke of its own to run instead. The one
 exception asks first: destinations, tried only where the route answers.
 
+Where the server offers a second factor (docs/adr/0056), each account the drill
+logs in to sets one up, as an owner must before any change; the secrets are kept
+in the state file, and a later login answers the code step. A release without it
+answers 404 on /me/mfa and is used as before.
+
 Standard library only, so it runs on any runner. Any answer that is not 2xx exits
 1, naming the phase, the call, its status and the start of its body.
 """
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 import subprocess
 import sys
@@ -51,6 +59,7 @@ MAX_RETRY_AFTER_S = 60
 INBOX = "drill"
 # "check now" this many times: the default PULSE_FAIL_THRESHOLD.
 FAILED_CHECKS = 3
+TOTP_STEP_S = 30
 
 
 class Failed(Exception):
@@ -58,19 +67,29 @@ class Failed(Exception):
 
 
 class Refused(Failed):
-    def __init__(self, message: str, status: int, code: str | None) -> None:
+    def __init__(self, message: str, status: int, body: Any) -> None:
         super().__init__(message)
         self.status = status
-        self.code = code
+        self.body = body if isinstance(body, dict) else {}
+        self.code = self.body.get("code")
 
 
 class Pulse:
-    def __init__(self, url: str, checked: str, phase: str, container: str) -> None:
+    def __init__(
+        self,
+        url: str,
+        checked: str,
+        phase: str,
+        container: str,
+        factors: dict[str, dict[str, Any]],
+    ) -> None:
         self.url = url.rstrip("/")
         self.checked = checked.rstrip("/")
         self.phase = phase
         self.container = container
         self.token: str | None = None
+        # Each account's second factor: its secret and the last step it used.
+        self.factors = factors
 
     def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         """The answer's JSON (None when empty). A 429 is waited out as Retry-After says."""
@@ -97,13 +116,47 @@ class Pulse:
                     f"{self.phase}: {method} {path} answered {answer.code}: "
                     f"{content[:300].decode(errors='replace')}",
                     answer.code,
-                    _code(content),
+                    _body(content),
                 ) from None
 
     def log_in(self, email: str) -> None:
+        """A session that has proven the account's second factor where the server
+        has one: the code step for a factor set up earlier, else one set up now."""
         self.token = None
-        answer = self.call("POST", "/login", {"email": email, "password": PASSWORD})
+        try:
+            answer = self.call("POST", "/login", {"email": email, "password": PASSWORD})
+        except Refused as refused:
+            if (refused.status, refused.code) != (401, "mfa_code_required"):
+                raise
+            answer = self.call(
+                "POST",
+                "/login/mfa",
+                {"challenge": refused.body["challenge"], "code": self.code(email)},
+            )
         self.token = answer["access_token"]
+        if email not in self.factors:
+            self.set_up_a_factor(email)
+
+    def set_up_a_factor(self, email: str) -> None:
+        try:
+            started = self.call("POST", "/me/mfa")
+        except Refused as refused:
+            if refused.status != 404:
+                raise
+            return
+        self.factors[email] = {"secret": started["secret"], "step": 0}
+        self.call("POST", "/me/mfa/confirm", {"code": self.code(email)})
+
+    def code(self, email: str) -> str:
+        """The code of a step the account has not used: the server refuses a step
+        twice, and takes the next one early."""
+        factor = self.factors[email]
+        step = max(int(time.time()) // TOTP_STEP_S, factor["step"] + 1)
+        early = step * TOTP_STEP_S - TOTP_STEP_S - time.time()
+        if early > 0:
+            time.sleep(early + 1)
+        factor["step"] = step
+        return _totp(factor["secret"], step)
 
     def sign_up(self, email: str, slug: str) -> None:
         self.token = None
@@ -255,12 +308,20 @@ def _get(url: str) -> Any:
         return json.loads(response.read())
 
 
-def _code(content: bytes) -> str | None:
+def _body(content: bytes) -> Any:
     try:
-        body = json.loads(content)
+        return json.loads(content)
     except ValueError:
         return None
-    return body.get("code") if isinstance(body, dict) else None
+
+
+def _totp(secret: str, step: int) -> str:
+    """RFC 6238 with SHA-1, 6 digits: what an authenticator app shows."""
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, step.to_bytes(8, "big"), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    number = int.from_bytes(digest[offset : offset + 4], "big") & 0x7FFFFFFF
+    return f"{number % 1_000_000:06d}"
 
 
 def _seconds(timestamp: str) -> float:
@@ -340,10 +401,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--catcher")
     parser.add_argument("--catcher-checked")
     arguments = parser.parse_args(argv)
-    pulse = Pulse(
-        arguments.url, arguments.checked, arguments.phase, arguments.container
-    )
     state = {} if arguments.step == "seed" else json.loads(arguments.state.read_text())
+    pulse = Pulse(
+        arguments.url,
+        arguments.checked,
+        arguments.phase,
+        arguments.container,
+        state.setdefault("factors", {}),
+    )
     try:
         if arguments.step == "seed":
             seed(pulse, state)

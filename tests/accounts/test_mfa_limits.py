@@ -63,7 +63,7 @@ def test_wrong_codes_at_confirm_and_at_reauth_add_up(clock, settings):
     settings.PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR = 3
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 60
     bob = User.objects.create_user("bob@example.com", PASSWORD)
-    client = client_with(token_for(bob))
+    client = client_with(token_for(bob, factor="none"))
     secret = client.post("/me/mfa").json()["secret"]
     wrong = {"code": totp(secret, steps=5)}
     assert client.post("/me/mfa/confirm", wrong, format="json").status_code == 400
@@ -79,7 +79,7 @@ def test_one_accounts_wrong_codes_leave_anothers_count_alone(carol, clock, setti
     settings.PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR = 2
     assert reauth(carol, totp(steps=5)).status_code == 403
     bob = User.objects.create_user("bob@example.com", PASSWORD)
-    pending = client_with(token_for(bob))
+    pending = client_with(token_for(bob, factor="none"))
     pending.post("/me/mfa")
     assert (
         pending.post("/me/mfa/confirm", {"code": "000000"}, format="json").status_code
@@ -157,7 +157,9 @@ def test_the_login_code_route_is_limited_per_address(carol, settings):
 def test_the_confirm_route_is_limited_per_address(settings):
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 2
     clients = [
-        client_with(token_for(User.objects.create_user(f"m{n}@example.com")))
+        client_with(
+            token_for(User.objects.create_user(f"m{n}@example.com"), factor="none")
+        )
         for n in range(3)
     ]
     answers = [
@@ -186,7 +188,7 @@ UNAVAILABLE = {"detail": "Rate limits cannot be counted right now; try again sho
 def test_with_redis_down_a_confirm_answers_503(redis_down):
     bob = User.objects.create_user("bob@example.com", PASSWORD)
 
-    response = client_with(token_for(bob)).post(
+    response = client_with(token_for(bob, factor="none")).post(
         "/me/mfa/confirm", {"code": "123456"}, format="json"
     )
 

@@ -14,7 +14,7 @@ from monitors.models import Alert, Check, CheckOutcome, Incident, Monitor
 from monitors.thresholds import Threshold, ThresholdSource, degraded_latency
 from monitors.verdict import Observation, Verdict, judge
 from orgs.models import Membership
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from teams.models import Team, TeamRole
 from tests.conftest import (
     MONITOR_PAYLOAD,
@@ -86,7 +86,7 @@ def page_state(monitor: Monitor) -> str:
 
 
 def owner() -> Actor:
-    return Actor.of(membership_of(default_owner()))
+    return Actor.of(membership_of(default_owner()), SecondFactor.PROVEN)
 
 
 def in_maintenance(monitor: Monitor) -> None:

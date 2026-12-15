@@ -12,7 +12,7 @@ from django.utils import timezone
 from monitors import incident_rules, incidents, services
 from monitors.incidents import Action
 from monitors.models import Alert, Check, Incident, Monitor
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from tests.conftest import MONITOR_PAYLOAD, create_monitor, default_owner, membership_of
 
 pytestmark = pytest.mark.django_db
@@ -148,7 +148,7 @@ def test_thresholds_come_from_settings(monitor, fake_check, settings):
 
 def owner() -> Actor:
     """acme's owner, who may change every monitor."""
-    return Actor.of(membership_of(default_owner()))
+    return Actor.of(membership_of(default_owner()), SecondFactor.PROVEN)
 
 
 def in_maintenance(monitor):

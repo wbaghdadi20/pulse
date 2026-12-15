@@ -21,7 +21,7 @@ from notifications.models import (
 )
 from notifications.strategies import Outcome
 from orgs.models import Membership, Organization
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from tests.conftest import client_for, create_destination, membership_of
 from tests.teams.test_team_delete_race import while_the_first_holds
 
@@ -43,7 +43,9 @@ def inside(org: Organization, work: Callable[[], Any]) -> Callable[[], Any]:
 def actor(committed) -> Iterator[Actor]:
     user = User.objects.create_user(EMAIL)
     try:
-        yield Actor.of(membership_of(user, role=Membership.Role.ADMIN))
+        yield Actor.of(
+            membership_of(user, role=Membership.Role.ADMIN), SecondFactor.PROVEN
+        )
     finally:
         Membership.objects.filter(user=user).delete()
         user.delete()

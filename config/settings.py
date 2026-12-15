@@ -326,6 +326,7 @@ SPECTACULAR_SETTINGS = {
         "drf_spectacular.hooks.postprocess_schema_enums",
         "core.openapi.responses_by_status",
         "core.openapi.overlapping_shapes_any_of",
+        "core.openapi.factor_refusals",
         "core.openapi.answer_fields_required",
         "core.openapi.unused_components_removed",
         "apikeys.openapi.key_auth_in_organizations_only",

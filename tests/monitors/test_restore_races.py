@@ -11,7 +11,7 @@ from accounts.models import User
 from monitors import services
 from monitors.models import Monitor
 from orgs.models import Membership
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from teams import services as teams
 from teams.models import Team, TeamRole
 from tests.conftest import MONITOR_PAYLOAD, client_for, create_team, membership_of
@@ -22,7 +22,7 @@ LEAD = "race-lead@example.com"
 
 
 def restore(it: Scene) -> None:
-    services.restore_monitor(Actor.of(it.owner), it.monitor.pk)
+    services.restore_monitor(Actor.of(it.owner, SecondFactor.PROVEN), it.monitor.pk)
 
 
 def restore_as(user: User | None, monitor: Monitor) -> Any:
@@ -60,7 +60,8 @@ def test_a_monitor_created_with_its_name_while_it_is_restored_is_a_409(deleted):
 def test_a_restore_after_a_monitor_took_its_name_is_a_409(deleted):
     def create() -> None:
         services.create_monitor(
-            Actor.of(deleted.owner), {**MONITOR_PAYLOAD, "name": "erp-login"}
+            Actor.of(deleted.owner, SecondFactor.PROVEN),
+            {**MONITOR_PAYLOAD, "name": "erp-login"},
         )
 
     second = while_the_first_holds(
@@ -103,7 +104,7 @@ def test_a_team_deleted_first_leaves_the_restore_to_the_owner_and_admins(in_team
     it, team, lead = in_team
 
     def delete_team() -> None:
-        teams.delete_team(Actor.of(it.owner), team.pk)
+        teams.delete_team(Actor.of(it.owner, SecondFactor.PROVEN), team.pk)
 
     second = while_the_first_holds(
         delete_team, lambda: restore_as(lead.user, it.monitor)

@@ -7,6 +7,7 @@ from accounts.models import User
 from audit.models import AuditEvent
 from orgs import invites
 from orgs.models import Membership
+from orgs.policy import SecondFactor
 from orgs.template import TEMPLATE_SCHEMA
 from orgs.tenancy import in_schema
 from tests.conftest import client_for, create_monitor, membership_of
@@ -72,7 +73,11 @@ def test_signing_up_with_an_invite_writes_in_the_inviting_organization_only(
     with globex:
         gina = membership_of(User.objects.create_user("gina@example.com"), globex)
         token = invites.create_invite(
-            gina, "dan@example.com", Membership.Role.MEMBER, recent_password=True
+            gina,
+            "dan@example.com",
+            Membership.Role.MEMBER,
+            recent_password=True,
+            factor=SecondFactor.PROVEN,
         ).token
         before = len(targets())
 

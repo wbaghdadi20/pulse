@@ -16,7 +16,7 @@ from core.db import database_clock
 from monitors import services
 from monitors.models import Alert, Check, CheckHour, Incident, Monitor
 from orgs.models import Membership
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from teams.models import Team, TeamRole
 from tests.conftest import (
     client_for,
@@ -43,7 +43,9 @@ def as_(membership: Membership) -> APIClient:
 
 def delete(monitor: Monitor) -> Monitor:
     """Deleted by the owner, as the API does it; the row as it is now."""
-    services.delete_monitor(Actor.of(membership_of(default_owner())), monitor)
+    services.delete_monitor(
+        Actor.of(membership_of(default_owner()), SecondFactor.PROVEN), monitor
+    )
     return Monitor.all_objects.get(pk=monitor.pk)
 
 

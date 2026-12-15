@@ -20,7 +20,7 @@ from core.db import check_at_each_statement, delete_at_once, violated_constraint
 from monitors.models import TEAM_FOREIGN_KEY, Monitor
 from orgs import members, policy
 from orgs.models import Membership, Organization
-from orgs.policy import Action, Actor
+from orgs.policy import Action, Actor, SecondFactor
 
 from .errors import (
     AlreadyInTeam,
@@ -235,16 +235,16 @@ def _delete_unless_in_use(team: Team) -> None:
 
 
 def add_team_member(
-    caller: Membership, team: Team, email: str, role: str
+    caller: Membership, team: Team, email: str, role: str, *, factor: SecondFactor
 ) -> TeamMember:
     """The organization's active member with this email, put in the team. The
     role is checked before the email is looked up: whether an email is a member's
     is not for a caller who may not add to learn."""
     action = ADD_ACTION[role]
-    policy.require(Actor.of(caller), action, team.pk)
+    policy.require(Actor.of(caller, factor), action, team.pk)
     with transaction.atomic():
         org, fresh, team = _lock(caller, team.pk)
-        actor = Actor.of(fresh)
+        actor = Actor.of(fresh, factor)
         policy.require(actor, action, team.pk)
         person = members.active_member_with_email(email)
         _record_place(actor, Audited.TEAM_MEMBER_ADDED, team, person, after=role)
@@ -261,15 +261,17 @@ def add_team_member(
     return entry
 
 
-def change_team_member(caller: Membership, entry: TeamMember, role: str) -> TeamMember:
+def change_team_member(
+    caller: Membership, entry: TeamMember, role: str, *, factor: SecondFactor
+) -> TeamMember:
     """A member made lead, or a lead member; the same role again changes nothing.
     The last lead may be made a member: the owner and admins act for a team with
     none."""
-    policy.require(Actor.of(caller), Action.SET_TEAM_LEAD)
+    policy.require(Actor.of(caller, factor), Action.SET_TEAM_LEAD)
     with transaction.atomic():
         org, fresh, team = _lock(caller, entry.team_id)
         entry = _locked_place(team, entry.membership_id, active=True)
-        actor = Actor.of(fresh)
+        actor = Actor.of(fresh, factor)
         policy.require(actor, Action.SET_TEAM_LEAD)
         if entry.role == role:
             return entry
@@ -289,14 +291,16 @@ def change_team_member(caller: Membership, entry: TeamMember, role: str) -> Team
     return entry
 
 
-def remove_team_member(caller: Membership, entry: TeamMember) -> None:
+def remove_team_member(
+    caller: Membership, entry: TeamMember, *, factor: SecondFactor
+) -> None:
     """Someone taken out of the team, or the caller leaving it. The last lead may
     leave or be removed."""
-    _require_to_remove(Actor.of(caller), entry)
+    _require_to_remove(Actor.of(caller, factor), entry)
     with transaction.atomic():
         org, fresh, team = _lock(caller, entry.team_id)
         entry = _locked_place(team, entry.membership_id)
-        actor = Actor.of(fresh)
+        actor = Actor.of(fresh, factor)
         _require_to_remove(actor, entry)
         leaving = entry.membership_id == fresh.pk
         _record_place(
@@ -338,7 +342,9 @@ def _record_place(
 
 
 def _require_to_remove(actor: Actor, entry: TeamMember) -> None:
-    if entry.membership_id != actor.membership_id:
+    if entry.membership_id == actor.membership_id:
+        policy.require_own_change(actor)
+    else:
         policy.require(actor, REMOVE_ACTION[entry.role], entry.team_id)
 
 

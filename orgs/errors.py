@@ -40,6 +40,23 @@ class RoleNotAllowed(ForbiddenError):
         super().__init__("Your role does not allow this.", "role_not_allowed")
 
 
+class MfaEnrollmentRequired(ForbiddenError):
+    """An owner or admin with no second factor: their role allows the action, but
+    they change nothing until they set one up (docs/adr/0056-mfa.md)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Set up a second factor first: POST /me/mfa.", "mfa_enrollment_required"
+        )
+
+
+class MfaRequired(ForbiddenError):
+    """An owner or admin whose session has not proven their second factor."""
+
+    def __init__(self) -> None:
+        super().__init__("Confirm with a code: POST /reauth.", "mfa_required")
+
+
 class NotAnActiveMember(InvalidInputError):
     """Tenant rows point at memberships with no foreign key across schemas, so this
     check is what keeps a dangling or foreign membership out (docs/adr/0026)."""

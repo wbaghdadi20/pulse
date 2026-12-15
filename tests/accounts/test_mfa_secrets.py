@@ -34,7 +34,7 @@ def client_with(token: str) -> TenantClient:
 
 def test_no_secret_uri_or_code_reaches_a_log_an_event_or_an_error(carol, caplog):
     caplog.set_level(logging.DEBUG)
-    client = client_with(token_for(carol))
+    client = client_with(token_for(carol, factor="none"))
     started = client.post("/me/mfa").json()
     wrong = client.post(
         "/me/mfa/confirm", {"code": totp(started["secret"], 5)}, format="json"

@@ -20,7 +20,7 @@ from rest_framework.test import APIClient
 
 from accounts import recovery
 from accounts import services as accounts
-from accounts.models import User
+from accounts.models import MfaFactor, User
 from audit.actions import Action
 from notifications.models import Destination
 from notifications.secrets import generate, seal_credentials
@@ -28,7 +28,14 @@ from orgs import invite_mail, onboarding
 from orgs.models import Membership, Organization
 from orgs.operator_log import OperatorAction
 from tests.accounts.test_signup_organization import SIGNUP
-from tests.conftest import MONITOR_PAYLOAD, TenantClient, handed, membership_of
+from tests.conftest import (
+    MONITOR_PAYLOAD,
+    TenantClient,
+    enrol,
+    handed,
+    membership_of,
+    totp,
+)
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
 
@@ -53,11 +60,29 @@ class Secrets:
     def __init__(self, anon: APIClient) -> None:
         self.anon = anon
         self.seen: set[str] = set(PASSWORDS.values())
+        self.logins: dict[str, int] = {}
 
     def logged_in(self, email: str) -> TenantClient:
-        tokens = self.anon.post(
+        """Logged in with both steps: owners and admins act only so. Each login of
+        an account takes the next step's code, as a code works once."""
+        user = User.objects.get(email=email)
+        if not MfaFactor.objects.filter(user=user).exists():
+            enrol(user)
+        self.logins[email] = self.logins.get(email, -1) + 1
+        refused = self.anon.post(
             "/login", {"email": email, "password": PASSWORDS[email]}, format="json"
         ).json()
+        self.seen.add(refused["challenge"])
+        tokens = ok(
+            self.anon.post(
+                "/login/mfa",
+                {
+                    "challenge": refused["challenge"],
+                    "code": totp(steps=self.logins[email]),
+                },
+                format="json",
+            )
+        )
         self.seen |= {tokens["access_token"], tokens["refresh_token"]}
         client = TenantClient(SLUG)
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}")

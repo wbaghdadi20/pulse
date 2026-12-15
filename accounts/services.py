@@ -90,7 +90,7 @@ def signup(email: str, password: str, organization_name: str, slug: str) -> Memb
             membership = members.add_member(org, user, Membership.Role.OWNER)
             with in_schema(org.schema_name):
                 audit.record(
-                    Actor.of(membership),
+                    Actor.of(membership, SecondFactor.NOT_ENROLLED),
                     Audited.ORGANIZATION_CREATED,
                     Target.organization(),
                     after={"name": org.name, "slug": org.slug},

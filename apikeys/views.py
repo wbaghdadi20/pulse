@@ -6,7 +6,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from core.pagination import DefaultPagination
-from orgs.permissions import current_membership
+from orgs.permissions import current_factor, current_membership
 from orgs.policy import Action
 from orgs.views import ActionsByMethod
 
@@ -48,7 +48,9 @@ class ApiKeyListView(ActionsByMethod):
         serializer = ApiKeyCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         made = services.create_key(
-            current_membership(request), serializer.validated_data
+            current_membership(request),
+            serializer.validated_data,
+            factor=current_factor(request),
         )
         return Response(
             NewApiKeySerializer(
@@ -66,5 +68,7 @@ class ApiKeyDetailView(ActionsByMethod):
 
     @openapi.api_keys_destroy
     def delete(self, request: Request, pk: int) -> Response:
-        services.revoke_key(current_membership(request), pk)
+        services.revoke_key(
+            current_membership(request), pk, factor=current_factor(request)
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
