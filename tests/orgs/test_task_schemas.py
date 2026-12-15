@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 import apikeys.tasks  # noqa: F401  (registers its task with the app)
+import notifications.tasks  # noqa: F401
 from config.celery import app
 from monitors import clients, tasks
 from monitors.models import Alert, Incident, Monitor
@@ -145,7 +146,7 @@ def test_every_task_is_checked():
     ours = {
         name: task
         for name, task in app.tasks.items()
-        if name.startswith(("monitors.", "apikeys."))
+        if name.startswith(("monitors.", "apikeys.", "notifications."))
     }
 
     assert sorted(ours) == [
@@ -154,5 +155,6 @@ def test_every_task_is_checked():
         "monitors.tasks.roll_up_checks",
         "monitors.tasks.run_check",
         "monitors.tasks.send_alert",
+        "notifications.tasks.send_delivery",
     ]
     assert all(isinstance(task, OrganizationTask) for task in ours.values())

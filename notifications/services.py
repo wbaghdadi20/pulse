@@ -1,13 +1,17 @@
 """An organization's destinations: listing, making, changing, deleting and restoring
 them. A URL is judged, and a sealed one opened, before any
 transaction: a lookup is slow, and no row lock waits on it. Names are decided by
-uq_destination_org_name. Why, and what is never kept in clear: docs/adr/0046."""
+uq_destination_org_name. Why, and what is never kept in clear: docs/adr/0046.
+
+And notifying them: `notify` and `notify_ending`, inside the producer's transaction;
+the deliveries are sent after it commits (docs/adr/0054)."""
 
 import logging
-from collections.abc import Iterator, Mapping
+import uuid
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from django.conf import settings
@@ -24,6 +28,7 @@ from orgs import policy
 from orgs.policy import Action, Actor
 from orgs.tenancy import on_commit
 
+from . import deliveries
 from . import secrets as destination_secrets
 from .errors import (
     CredentialsUnreadable,
@@ -31,7 +36,16 @@ from .errors import (
     DestinationNotFound,
     TypeCannotChange,
 )
-from .models import Destination, DestinationStatus, DestinationType, Scope
+from .models import (
+    Delivery,
+    DeliveryStatus,
+    Destination,
+    DestinationStatus,
+    DestinationType,
+    Notification,
+    Reason,
+    Scope,
+)
 from .strategies import STRATEGIES
 
 log = logging.getLogger(__name__)
@@ -257,5 +271,136 @@ def _log_after_commit(action: str, destination: Destination) -> None:
             destination.pk,
             destination.type,
             extra=fields,
+        )
+    )
+
+
+# --- notifying -------------------------------------------------------------------
+
+
+def notify(
+    *,
+    kind: str,
+    payload: dict[str, Any],
+    destination_ids: Iterable[int],
+    dedup_key: str,
+    occurred_at: datetime,
+    ordering_key: str | None = None,
+    sequence: int = 1,
+    closes: bool = True,
+    group_key: str = "",
+) -> Notification:
+    """One notification and a pending delivery to each destination, in the caller's
+    transaction. A repeated `dedup_key` returns the notification it made and creates
+    nothing. Without an ordering key, the notification is its own first and last."""
+    notification, made = _inserted(
+        kind=kind,
+        payload=payload,
+        dedup_key=dedup_key,
+        ordering_key=ordering_key,
+        sequence=sequence,
+        closes=closes,
+        group_key=group_key,
+        occurred_at=occurred_at,
+    )
+    if made:
+        _deliver(notification, {pk: None for pk in destination_ids})
+    return notification
+
+
+def notify_ending(
+    *,
+    kind: str,
+    payload: dict[str, Any],
+    dedup_key: str,
+    ordering_key: str,
+    sequence: int,
+    occurred_at: datetime,
+    group_key: str = "",
+) -> Notification:
+    """The last notification of `ordering_key`, to every destination owed it: each
+    that was told an earlier one (an attempt made, or one still on its way). One
+    deleted or inactive since gets a skipped delivery saying so; one whose address
+    changed is sent to the new one, read at the attempt."""
+    notification, made = _inserted(
+        kind=kind,
+        payload=payload,
+        dedup_key=dedup_key,
+        ordering_key=ordering_key,
+        sequence=sequence,
+        closes=True,
+        group_key=group_key,
+        occurred_at=occurred_at,
+    )
+    if made:
+        owed = Delivery.objects.filter(
+            notification__ordering_key=ordering_key,
+            sequence__lt=sequence,
+        ).filter(deliveries.counted())
+        _deliver(
+            notification,
+            {
+                destination.pk: deliveries.unusable(destination)
+                for destination in Destination.objects.filter(
+                    pk__in=owed.values("destination_id")
+                ).order_by("pk")
+            },
+        )
+    return notification
+
+
+def _inserted(**fields: Any) -> tuple[Notification, bool]:
+    if fields["ordering_key"] is None:
+        public_id = uuid.uuid4()
+        fields |= {
+            "public_id": public_id,
+            "ordering_key": f"notification:{public_id}",
+            "closes": True,
+        }
+    try:
+        with transaction.atomic():
+            return Notification.objects.create(**fields), True
+    except IntegrityError as exc:
+        if violated_constraint(exc) != "uq_notification_dedup_key":
+            raise
+    return Notification.objects.get(dedup_key=fields["dedup_key"]), False
+
+
+def _deliver(notification: Notification, skipped: Mapping[int, Reason | None]) -> None:
+    """A delivery per destination: pending, due now, or skipped with its reason."""
+    now = database_clock()
+    made = Delivery.objects.bulk_create(
+        [
+            Delivery(
+                notification=notification,
+                destination_id=pk,
+                ordering_key=notification.ordering_key,
+                sequence=notification.sequence,
+                next_attempt_at=now,
+                age_from=notification.occurred_at,
+                **(
+                    {}
+                    if reason is None
+                    else {"status": DeliveryStatus.SKIPPED, "reason": reason}
+                ),
+            )
+            for pk, reason in skipped.items()
+        ]
+    )
+    pending = [d.pk for d in made if d.status != DeliveryStatus.SKIPPED]
+    if pending:
+        on_commit(lambda: deliveries.queue(pending))
+    on_commit(
+        lambda: log.info(
+            "notification_created: %s (%s), %s deliveries, %s pending",
+            notification.pk,
+            notification.kind,
+            len(made),
+            len(pending),
+            extra={
+                "notification": notification.pk,
+                "event_id": str(notification.public_id),
+                "kind": notification.kind,
+            },
         )
     )

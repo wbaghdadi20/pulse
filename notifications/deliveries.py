@@ -1,0 +1,639 @@
+"""The delivery machine: claim a delivery under a lease, make one attempt outside any
+transaction, record its result only while the lease is still ours. One machine for
+every type of destination; only the strategy's `send` differs.
+
+Locks, in this order (docs/adr/0054): the organization's claim lock (advisory), the
+destination row FOR SHARE, then delivery rows, then attempt rows. Every time is
+compared on the database's clock.
+"""
+
+import logging
+import random
+import time
+import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import StrEnum
+from typing import Any
+
+from django.conf import settings
+from django.db import DatabaseError, connection, transaction
+from django.db.models import Exists, OuterRef, Q, QuerySet
+
+from core.db import database_clock, lock_not_granted, time_out_lock_waits
+from core.encryption import CannotDecrypt
+from orgs.limits import limits_of
+from orgs.models import Organization
+from orgs.tenancy import on_commit
+
+from . import messages
+from . import secrets as destination_secrets
+from .models import (
+    WAITING,
+    AttemptOutcome,
+    Delivery,
+    DeliveryAttempt,
+    DeliveryStatus,
+    Destination,
+    DestinationStatus,
+    Notification,
+    Reason,
+)
+from .strategies import STRATEGIES, DeliveryRef, Outcome
+
+log = logging.getLogger(__name__)
+
+# The task's hard time limit bounds a whole attempt (smtplib's and httpx's timeouts
+# are per step); the lease outlives it, so a live attempt is never taken over.
+TIME_LIMIT_S = 2 * settings.PULSE_DELIVERY_TIMEOUT_S + 5
+LEASE = timedelta(seconds=TIME_LIMIT_S + 5)
+# pg_advisory_xact_lock's two-key form: its keys never meet core.mail's one-key lock.
+CLAIM_LOCK = 7_011_988
+CLAIM_LOCK_WAIT_MS = 2000
+# A claim refused for pacing, or a busy lock, is tried again this much later.
+AGAIN_IN_S = 2
+HOUR = timedelta(hours=1)
+# Retry policy: delays double from the first to the cap, each drawn between half and
+# all of its value; a receiver's Retry-After is waited for up to the most.
+FIRST_DELAY = timedelta(seconds=15)
+MAX_DELAY = timedelta(minutes=5)
+MAX_RETRY_AFTER = timedelta(minutes=60)
+AUTH_REFUSALS = frozenset({401, 403})
+_rng = random.Random()
+
+
+class Refused(StrEnum):
+    GONE = "gone"
+    ENDED = "ended"  # already, or by this claim
+    NOT_DUE = "not_due"  # a message with its countdown comes
+    IN_FLIGHT = "in_flight"
+    WAIT_ORDER = "wait_order"  # queued when the delivery before it ends
+    WAIT_PACING = "wait_pacing"  # tried again in AGAIN_IN_S
+    BUSY = "busy"  # tried again in AGAIN_IN_S
+
+
+AGAIN = frozenset({Refused.WAIT_PACING, Refused.BUSY})
+
+
+@dataclass(frozen=True)
+class Claimed:
+    delivery: Delivery
+    destination: Destination
+    notification: Notification
+    token: uuid.UUID
+    number: int
+    now: datetime
+    thread_of: uuid.UUID | None
+
+
+def counted() -> Q:
+    """A delivery that counts as told: tried at least once, or still on its way."""
+    return Q(attempts__gte=1) | Q(status__in=WAITING)
+
+
+def window() -> timedelta:
+    return timedelta(minutes=settings.PULSE_DELIVERY_RETRY_MINUTES)
+
+
+def max_age() -> timedelta:
+    return timedelta(hours=settings.PULSE_DELIVERY_MAX_AGE_HOURS)
+
+
+# --- the claim ------------------------------------------------------------------
+
+
+def claim(org: Organization, delivery_id: int) -> Claimed | Refused:
+    """Take the delivery for one attempt, or say why not. Ends it instead when it is
+    too old, its destination is gone, or its retry window ran out."""
+    try:
+        with transaction.atomic():
+            time_out_lock_waits(connection, CLAIM_LOCK_WAIT_MS, transaction_only=True)
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(%s, %s)",
+                    [CLAIM_LOCK, org.pk % 2**31],
+                )
+            return _claim(org, delivery_id)
+    except DatabaseError as exc:
+        if not lock_not_granted(exc):
+            raise
+        log.info(
+            "delivery_claim_busy: delivery %s",
+            delivery_id,
+            extra={"delivery": delivery_id},
+        )
+        return Refused.BUSY
+
+
+def _claim(org: Organization, delivery_id: int) -> Claimed | Refused:
+    destination_id = (
+        Delivery.objects.filter(pk=delivery_id)
+        .values_list("destination_id", flat=True)
+        .first()
+    )
+    if destination_id is None:
+        return Refused.GONE
+    destination = _destination_for_share(destination_id)
+    delivery = (
+        Delivery.objects.select_for_update(no_key=True, of=("self",))
+        .select_related("notification")
+        .filter(pk=delivery_id)
+        .first()
+    )
+    if delivery is None:
+        return Refused.GONE
+    now = database_clock()
+    if delivery.status not in WAITING:
+        return Refused.ENDED
+    if delivery.status == DeliveryStatus.PENDING and delivery.next_attempt_at > now:
+        return Refused.NOT_DUE
+    if delivery.status == DeliveryStatus.SENDING:
+        assert delivery.lease_expires_at is not None
+        if delivery.lease_expires_at > now:
+            return Refused.IN_FLIGHT
+        _take_over(delivery, now)
+        if delivery.cycle_started_at and now >= delivery.cycle_started_at + window():
+            return _end(
+                delivery,
+                DeliveryStatus.FAILED,
+                Reason.RETRY_WINDOW_ENDED,
+                last_error=AttemptOutcome.LEASE_LOST,
+            )
+    if delivery.age_from + max_age() <= now:
+        return _end(delivery, DeliveryStatus.EXPIRED, Reason.NOT_SENT_IN_TIME)
+    gone = unusable(destination)
+    if gone is not None:
+        return _end(delivery, DeliveryStatus.SKIPPED, gone)
+    if _waits_for_an_earlier(delivery):
+        log.info("delivery_waits_for_order: %s", delivery.pk, extra=_about(delivery))
+        return Refused.WAIT_ORDER
+    if _paced(org, delivery, now):
+        log.info("delivery_paced: %s", delivery.pk, extra=_about(delivery))
+        return Refused.WAIT_PACING
+    slot = _hourly_slot(org, now)
+    if slot is not None:
+        return _wait_for_a_slot(delivery, slot)
+    return _start(delivery, destination, now)
+
+
+def _destination_for_share(pk: int) -> Destination:
+    """FOR SHARE: a claim waits for a change or deletion of the destination to
+    commit, and that change waits for the claim, so no attempt starts after it."""
+    return Destination.objects.raw(
+        "SELECT * FROM destinations WHERE id = %s FOR SHARE", [pk]
+    )[0]
+
+
+def _take_over(delivery: Delivery, now: datetime) -> None:
+    """The worker that held the lease never recorded: its attempt is lease_lost, and
+    the delivery is pending again, due now."""
+    DeliveryAttempt.objects.filter(delivery=delivery, finished_at__isnull=True).update(
+        finished_at=now, outcome=AttemptOutcome.LEASE_LOST, error="lease_lost"
+    )
+    delivery.status = DeliveryStatus.PENDING
+    delivery.lease_token = delivery.lease_expires_at = None
+    delivery.last_error = AttemptOutcome.LEASE_LOST
+    delivery.save(
+        update_fields=["status", "lease_token", "lease_expires_at", "last_error"]
+    )
+    log.warning("delivery_lease_taken_over: %s", delivery.pk, extra=_about(delivery))
+
+
+def unusable(destination: Destination) -> Reason | None:
+    if destination.deleted_at is not None:
+        return Reason.DESTINATION_DELETED
+    if destination.status != DestinationStatus.ACTIVE:
+        return Reason.DESTINATION_INACTIVE
+    return None
+
+
+def _waits_for_an_earlier(delivery: Delivery) -> bool:
+    return Delivery.objects.filter(
+        destination_id=delivery.destination_id,
+        ordering_key=delivery.ordering_key,
+        sequence__lt=delivery.sequence,
+        status__in=WAITING,
+    ).exists()
+
+
+def _paced(org: Organization, delivery: Delivery, now: datetime) -> bool:
+    """One attempt at a time per destination, `concurrent_deliveries` per
+    organization: a hanging receiver holds one process, an organization two."""
+    in_flight = Delivery.objects.filter(
+        status=DeliveryStatus.SENDING, lease_expires_at__gt=now
+    ).exclude(pk=delivery.pk)
+    if in_flight.filter(destination_id=delivery.destination_id).exists():
+        return True
+    return in_flight.count() >= limits_of(org).concurrent_deliveries
+
+
+def _hourly_slot(org: Organization, now: datetime) -> datetime | None:
+    """When the next attempt fits `deliveries_per_hour`; None when one fits now."""
+    allowed = limits_of(org).deliveries_per_hour
+    started = DeliveryAttempt.objects.filter(started_at__gt=now - HOUR)
+    over = started.count() - allowed
+    if over < 0:
+        return None
+    oldest = started.order_by("started_at").values_list("started_at", flat=True)
+    return oldest[over] + HOUR
+
+
+def _wait_for_a_slot(delivery: Delivery, slot: datetime) -> Refused:
+    started = delivery.cycle_started_at
+    if started is not None and slot >= started + window():
+        return _end(delivery, DeliveryStatus.FAILED, Reason.RATE_LIMITED)
+    delivery.next_attempt_at = slot
+    delivery.last_error = Reason.RATE_LIMITED
+    delivery.save(update_fields=["next_attempt_at", "last_error"])
+    log.info(
+        "delivery_rate_limited: %s until %s",
+        delivery.pk,
+        slot.isoformat(),
+        extra=_about(delivery),
+    )
+    _queue_after_commit([delivery.pk], at=slot)
+    return Refused.NOT_DUE
+
+
+def _start(delivery: Delivery, destination: Destination, now: datetime) -> Claimed:
+    token = uuid.uuid4()
+    # Still conditional: the row lock makes it the only writer, and the condition
+    # states what a claim may take.
+    taken = Delivery.objects.filter(
+        pk=delivery.pk, status=DeliveryStatus.PENDING
+    ).update(
+        status=DeliveryStatus.SENDING,
+        lease_token=token,
+        lease_expires_at=now + LEASE,
+        attempts=delivery.attempts + 1,
+        cycle_attempts=delivery.cycle_attempts + 1,
+        cycle_started_at=delivery.cycle_started_at or now,
+    )
+    assert taken == 1
+    delivery.refresh_from_db()
+    number = delivery.attempts
+    DeliveryAttempt.objects.create(
+        delivery=delivery,
+        number=number,
+        started_at=now,
+        target_shown=shown_target(destination),
+    )
+    log.info(
+        "delivery_claimed: %s attempt %s",
+        delivery.pk,
+        number,
+        extra=_about(delivery) | {"attempt": number},
+    )
+    return Claimed(
+        delivery=delivery,
+        destination=destination,
+        notification=delivery.notification,
+        token=token,
+        number=number,
+        now=now,
+        thread_of=_first_of_its_order(delivery),
+    )
+
+
+def shown_target(destination: Destination) -> str:
+    """Where an attempt went, as the strategy may show it."""
+    shown = STRATEGIES[destination.type].shown(destination.config)
+    return shown.get("url") or shown.get("to", "")
+
+
+def _first_of_its_order(delivery: Delivery) -> uuid.UUID | None:
+    first: uuid.UUID | None = (
+        Delivery.objects.filter(
+            destination_id=delivery.destination_id,
+            ordering_key=delivery.ordering_key,
+            sequence__lt=delivery.sequence,
+        )
+        .order_by("sequence")
+        .values_list("public_id", flat=True)
+        .first()
+    )
+    return first
+
+
+# --- the attempt ----------------------------------------------------------------
+
+
+def attempt(claimed: Claimed) -> tuple[Outcome, int]:
+    """One try, outside any transaction: no row lock waits on a receiver. Returns the
+    outcome and how long it took, in milliseconds."""
+    started = time.perf_counter()
+    outcome = _send(claimed)
+    return outcome, round((time.perf_counter() - started) * 1000)
+
+
+def _send(claimed: Claimed) -> Outcome:
+    destination = claimed.destination
+    try:
+        credentials = destination_secrets.credentials_of(destination)
+    except CannotDecrypt:
+        return Outcome(
+            AttemptOutcome.ERROR,
+            final=True,
+            reason=Reason.CANNOT_DECRYPT,
+            error="cannot_decrypt",
+        )
+    try:
+        message = messages.render(claimed.notification, claimed.now)
+        return STRATEGIES[destination.type].send(
+            destination,
+            credentials,
+            message,
+            DeliveryRef(claimed.delivery.public_id, claimed.thread_of),
+            timeout=settings.PULSE_DELIVERY_TIMEOUT_S,
+        )
+    except Exception as exc:
+        # The type only: the message of an exception from a sender can hold the URL.
+        log.error(
+            "delivery_send_failed: %s %s",
+            claimed.delivery.pk,
+            type(exc).__name__,
+            extra=_about(claimed.delivery),
+        )
+        return Outcome(
+            AttemptOutcome.ERROR,
+            final=True,
+            reason=Reason.SEND_FAILED,
+            error="send_failed",
+        )
+
+
+# --- recording ------------------------------------------------------------------
+
+
+def record(
+    claimed: Claimed, outcome: Outcome, duration_ms: int
+) -> DeliveryStatus | None:
+    """Write the attempt's result and the delivery's next state, only while the lease
+    is still this attempt's. None when it was taken over meanwhile: nothing changes."""
+    with transaction.atomic():
+        destination = _destination_for_share(claimed.destination.pk)
+        delivery = (
+            Delivery.objects.select_for_update(no_key=True)
+            .filter(
+                pk=claimed.delivery.pk,
+                status=DeliveryStatus.SENDING,
+                lease_token=claimed.token,
+            )
+            .first()
+        )
+        now = database_clock()
+        if delivery is None or not _finish_attempt(claimed, outcome, duration_ms, now):
+            log.info(
+                "delivery_late_result_ignored: %s attempt %s",
+                claimed.delivery.pk,
+                claimed.number,
+                extra=_about(claimed.delivery) | {"attempt": claimed.number},
+            )
+            return None
+        delivery.last_status_code = outcome.status_code
+        delivery.last_error = outcome.error
+        _next_state(delivery, destination, outcome, now)
+        return DeliveryStatus(delivery.status)
+
+
+def _finish_attempt(
+    claimed: Claimed, outcome: Outcome, duration_ms: int, now: datetime
+) -> bool:
+    """Written once: False when a takeover already wrote it lease_lost."""
+    return bool(
+        DeliveryAttempt.objects.filter(
+            delivery_id=claimed.delivery.pk,
+            number=claimed.number,
+            finished_at__isnull=True,
+        ).update(
+            finished_at=now,
+            outcome=outcome.result,
+            status_code=outcome.status_code,
+            duration_ms=duration_ms,
+            error=outcome.error,
+        )
+    )
+
+
+def _next_state(
+    delivery: Delivery, destination: Destination, outcome: Outcome, now: datetime
+) -> None:
+    if outcome.result == AttemptOutcome.SENT:
+        delivery.sent_at = now
+        _end(delivery, DeliveryStatus.SENT, None)
+        return
+    if outcome.final:
+        assert outcome.reason is not None
+        _end(delivery, DeliveryStatus.FAILED, outcome.reason)
+        return
+    gone = unusable(destination)
+    if gone is not None:
+        _end(delivery, DeliveryStatus.SKIPPED, gone)
+        return
+    assert delivery.cycle_started_at is not None
+    window_end = delivery.cycle_started_at + window()
+    if now >= window_end:
+        reason = (
+            Reason.RECEIVER_AUTH_REFUSED
+            if outcome.status_code in AUTH_REFUSALS
+            else Reason.RETRY_WINDOW_ENDED
+        )
+        _end(delivery, DeliveryStatus.FAILED, reason)
+        return
+    due = next_attempt_at(delivery.cycle_attempts, now, window_end, outcome.retry_after)
+    delivery.status = DeliveryStatus.PENDING
+    delivery.next_attempt_at = due
+    delivery.lease_token = delivery.lease_expires_at = None
+    delivery.save(
+        update_fields=[
+            "status",
+            "next_attempt_at",
+            "lease_token",
+            "lease_expires_at",
+            "last_status_code",
+            "last_error",
+        ]
+    )
+    log.info(
+        "delivery_retry: %s next at %s",
+        delivery.pk,
+        due.isoformat(),
+        extra=_about(delivery) | {"error": delivery.last_error},
+    )
+    _queue_after_commit([delivery.pk], at=due)
+
+
+def next_attempt_at(
+    cycle_attempts: int,
+    now: datetime,
+    window_end: datetime,
+    retry_after: timedelta | None,
+    rng: random.Random = _rng,
+) -> datetime:
+    """After the n-th attempt of a cycle: a delay doubling from FIRST_DELAY to
+    MAX_DELAY, drawn between half and all of it (equal jitter), never past the
+    window's end, so the last attempt falls on it. A longer Retry-After is waited for,
+    up to MAX_RETRY_AFTER, past the window's end too: once, since the next failure
+    then ends the delivery."""
+    ceiling = min(FIRST_DELAY * 2 ** (cycle_attempts - 1), MAX_DELAY)
+    delay = timedelta(
+        seconds=rng.uniform(ceiling.total_seconds() / 2, ceiling.total_seconds())
+    )
+    if retry_after is not None and retry_after > delay:
+        return now + min(retry_after, MAX_RETRY_AFTER)
+    return min(now + delay, window_end)
+
+
+# --- ending, order and queueing --------------------------------------------------
+
+
+def _end(
+    delivery: Delivery,
+    status: DeliveryStatus,
+    reason: Reason | None,
+    *,
+    last_error: str | None = None,
+) -> Refused:
+    """Every way a delivery ends: the lease goes, and the deliveries waiting behind it
+    in its order are queued."""
+    delivery.status = status
+    delivery.reason = reason or ""
+    if last_error is not None:
+        delivery.last_error = last_error
+    delivery.lease_token = delivery.lease_expires_at = None
+    delivery.save(
+        update_fields=[
+            "status",
+            "reason",
+            "sent_at",
+            "lease_token",
+            "lease_expires_at",
+            "last_status_code",
+            "last_error",
+        ]
+    )
+    about = _about(delivery) | {"reason": delivery.reason}
+    if status == DeliveryStatus.SENT:
+        log.info("delivery_sent: %s", delivery.pk, extra=about)
+    else:
+        log.warning(
+            "delivery_%s: %s, %s", status, delivery.pk, delivery.reason, extra=about
+        )
+    _queue_after_commit(_followers(delivery))
+    return Refused.ENDED
+
+
+def _followers(delivery: Delivery) -> list[int]:
+    return list(
+        Delivery.objects.filter(
+            destination_id=delivery.destination_id,
+            ordering_key=delivery.ordering_key,
+            sequence__gt=delivery.sequence,
+            status=DeliveryStatus.PENDING,
+        ).values_list("pk", flat=True)
+    )
+
+
+def _queue_after_commit(ids: Iterable[int], *, at: datetime | None = None) -> None:
+    ids = list(ids)
+    if ids:
+        on_commit(lambda: queue(ids, at=at))
+
+
+def queue(ids: Iterable[int], *, at: datetime | None = None) -> None:
+    """Queue each delivery now, or for `at`. A failed publish is logged and swallowed:
+    the row stays pending, and its next message or the sweep sends it."""
+    from .tasks import send_delivery  # tasks imports this module: bind at call time
+
+    for pk in ids:
+        try:
+            if at is None:
+                send_delivery.apply_async(args=(pk,))
+            else:
+                send_delivery.apply_async(args=(pk,), eta=at)
+        except Exception:
+            log.warning(
+                "delivery_publish_failed: %s",
+                pk,
+                exc_info=True,
+                extra={"delivery": pk},
+            )
+
+
+def again_soon(delivery_id: int) -> None:
+    """A claim refused for pacing or a busy lock: tried again in AGAIN_IN_S."""
+    from .tasks import send_delivery
+
+    try:
+        send_delivery.apply_async(args=(delivery_id,), countdown=AGAIN_IN_S)
+    except Exception:
+        log.warning(
+            "delivery_publish_failed: %s",
+            delivery_id,
+            exc_info=True,
+            extra={"delivery": delivery_id},
+        )
+
+
+# --- destinations and their open incidents ---------------------------------------
+
+
+def open_count(destination: Destination) -> int:
+    """The incidents (ordering keys) this destination was told of and not yet told
+    the end of: what a change of its address or its deletion would cut off."""
+    closed = Notification.objects.filter(
+        closes=True, ordering_key=OuterRef("ordering_key")
+    )
+    return (
+        Delivery.objects.filter(destination=destination, notification__closes=False)
+        .filter(counted())
+        .exclude(Exists(closed))
+        .values("ordering_key")
+        .distinct()
+        .count()
+    )
+
+
+def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
+    """Called with the destination (or what the deliveries belong to) locked: every
+    pending one ends skipped. One being sent finishes and is recorded."""
+    skipped = list(
+        deliveries.select_for_update(no_key=True)
+        .filter(status=DeliveryStatus.PENDING)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    if skipped:
+        Delivery.objects.filter(pk__in=skipped).update(
+            status=DeliveryStatus.SKIPPED, reason=reason
+        )
+    return skipped
+
+
+def _about(delivery: Delivery) -> dict[str, Any]:
+    """What a log line says of a delivery: ids, never a URL, an address or a body."""
+    return {
+        "delivery": delivery.pk,
+        "delivery_id": str(delivery.public_id),
+        "notification": delivery.notification_id,
+        "destination": delivery.destination_id,
+        "status": delivery.status,
+    }
+
+
+def outcome_logged(claimed: Claimed, outcome: Outcome) -> None:
+    log.info(
+        "delivery_attempt: %s attempt %s %s",
+        claimed.delivery.pk,
+        claimed.number,
+        outcome.result,
+        extra=_about(claimed.delivery)
+        | {
+            "attempt": claimed.number,
+            "type": claimed.destination.type,
+            "outcome": outcome.result,
+            "status_code": outcome.status_code,
+            "error": outcome.error,
+        },
+    )

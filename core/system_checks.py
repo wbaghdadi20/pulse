@@ -28,6 +28,14 @@ MAX_THRESHOLD = 10
 MAX_ALERT_ATTEMPTS = 10
 # Same ceiling as a monitor's timeout_s: a receiver slower than that is down.
 MAX_WEBHOOK_TIMEOUT_S = 30
+# An attempt's steps each wait this long at most; a receiver slower than that is
+# down, and the task's hard limit (2T + 5 s) stays under a minute and a quarter.
+MAX_DELIVERY_TIMEOUT_S = 30
+# Five minutes covers a receiver's restart; six hours is past any page's use.
+MIN_DELIVERY_RETRY_MINUTES = 5
+MAX_DELIVERY_RETRY_MINUTES = 360
+# A week: what a receiver is asked to keep webhook-ids for, at the least.
+MAX_DELIVERY_MAX_AGE_HOURS = 168
 # A status page that can be five minutes behind an outage has stopped being one.
 MAX_STATUS_CACHE_SECONDS = 300
 # A quarter: a deletion nobody noticed by then is meant.
@@ -121,6 +129,7 @@ def check_bounded_settings(
         id="pulse.E004",
         hint="Set it in .env. Every attempt can take this long, on top of the retry delays.",
     )
+    errors += _delivery_errors()
     errors += _in_range(
         "PULSE_STATUS_CACHE_SECONDS",
         0,
@@ -482,6 +491,45 @@ def _fits_raw_checks(name: str, *, never: str) -> list[Error]:
             id="pulse.E014",
         )
     ]
+
+
+def _delivery_errors() -> list[Error]:
+    errors = _in_range(
+        "PULSE_DELIVERY_TIMEOUT_S",
+        1,
+        MAX_DELIVERY_TIMEOUT_S,
+        id="pulse.E028",
+        hint="Set it in .env. Each step of an attempt (connect, send, read) may "
+        "take this long.",
+    )
+    errors += _in_range(
+        "PULSE_DELIVERY_RETRY_MINUTES",
+        MIN_DELIVERY_RETRY_MINUTES,
+        MAX_DELIVERY_RETRY_MINUTES,
+        id="pulse.E029",
+        hint="Set it in .env. Temporary failures are retried this long from a "
+        "delivery's first attempt.",
+    )
+    errors += _in_range(
+        "PULSE_DELIVERY_MAX_AGE_HOURS",
+        1,
+        MAX_DELIVERY_MAX_AGE_HOURS,
+        id="pulse.E030",
+        hint="Set it in .env. Nothing is sent this many hours after its event.",
+    )
+    window: int = settings.PULSE_DELIVERY_RETRY_MINUTES
+    age: int = settings.PULSE_DELIVERY_MAX_AGE_HOURS
+    if not errors and window > age * 60:
+        errors.append(
+            Error(
+                f"PULSE_DELIVERY_RETRY_MINUTES={window} is longer than "
+                f"PULSE_DELIVERY_MAX_AGE_HOURS={age} hours.",
+                hint="Set it in .env. A delivery stops at its age limit, so a longer "
+                "retry window is never used.",
+                id="pulse.E036",
+            )
+        )
+    return errors
 
 
 def _in_range(name: str, low: int, high: int, *, id: str, hint: str) -> list[Error]:

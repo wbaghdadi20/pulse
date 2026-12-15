@@ -1,0 +1,36 @@
+"""Sending deliveries, on the `deliveries` queue (CELERY_TASK_ROUTES), consumed only
+by the `deliveries` container."""
+
+import logging
+
+from celery import shared_task
+
+from orgs import lookup
+from orgs.tenancy import current_schema
+
+from . import deliveries
+
+log = logging.getLogger(__name__)
+
+
+@shared_task(time_limit=deliveries.TIME_LIMIT_S)
+def send_delivery(delivery_id: int) -> None:
+    """One attempt of one delivery, if it can be claimed. No Celery retry: the row is
+    the state, and a retry is a new message with its countdown. A repeated message
+    finds the delivery in flight, ended or not due, and does nothing."""
+    org = lookup.serving(current_schema())
+    if org is None:
+        log.info(
+            "delivery_not_sent_organization_inactive: %s",
+            delivery_id,
+            extra={"delivery": delivery_id},
+        )
+        return
+    claimed = deliveries.claim(org, delivery_id)
+    if isinstance(claimed, deliveries.Refused):
+        if claimed in deliveries.AGAIN:
+            deliveries.again_soon(delivery_id)
+        return
+    outcome, duration_ms = deliveries.attempt(claimed)
+    deliveries.outcome_logged(claimed, outcome)
+    deliveries.record(claimed, outcome, duration_ms)

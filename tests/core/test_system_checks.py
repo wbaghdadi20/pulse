@@ -611,3 +611,52 @@ def test_a_slack_base_that_is_not_an_http_url_ending_with_a_slash_is_refused(
     (error,) = pulse_errors()
 
     assert error.id == "pulse.E035"
+
+
+# --- deliveries (docs/adr/0054) ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "error"),
+    [
+        ("PULSE_DELIVERY_TIMEOUT_S", 0, "pulse.E028"),
+        ("PULSE_DELIVERY_TIMEOUT_S", 31, "pulse.E028"),
+        ("PULSE_DELIVERY_RETRY_MINUTES", 4, "pulse.E029"),
+        ("PULSE_DELIVERY_RETRY_MINUTES", 361, "pulse.E029"),
+        ("PULSE_DELIVERY_MAX_AGE_HOURS", 0, "pulse.E030"),
+        ("PULSE_DELIVERY_MAX_AGE_HOURS", 169, "pulse.E030"),
+    ],
+)
+def test_out_of_range_delivery_settings_are_reported(settings, name, value, error):
+    setattr(settings, name, value)
+    assert [e.id for e in pulse_errors()] == [error]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("PULSE_DELIVERY_TIMEOUT_S", 1),
+        ("PULSE_DELIVERY_TIMEOUT_S", 30),
+        ("PULSE_DELIVERY_RETRY_MINUTES", 5),
+        ("PULSE_DELIVERY_MAX_AGE_HOURS", 168),
+    ],
+)
+def test_delivery_setting_bounds_are_inclusive(settings, name, value):
+    setattr(settings, name, value)
+    assert pulse_errors() == []
+
+
+def test_a_retry_window_longer_than_the_age_limit_is_reported(settings):
+    settings.PULSE_DELIVERY_RETRY_MINUTES = 120
+    settings.PULSE_DELIVERY_MAX_AGE_HOURS = 1
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E036"
+    assert "PULSE_DELIVERY_RETRY_MINUTES" in error.msg
+
+
+def test_a_retry_window_as_long_as_the_age_limit_passes(settings):
+    settings.PULSE_DELIVERY_RETRY_MINUTES = 60
+    settings.PULSE_DELIVERY_MAX_AGE_HOURS = 1
+    assert pulse_errors() == []

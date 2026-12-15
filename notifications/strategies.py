@@ -1,12 +1,18 @@
-"""What each type of destination accepts, keeps sealed and shows: one strategy per
-type, so the services never ask which type they hold. Sending is added by the
-delivery that uses them. Why strategies, and what is shown: docs/adr/0046."""
+"""What each type of destination accepts, keeps sealed, shows and sends: one strategy
+per type, so the services and the delivery machine never ask which type they hold.
+Why strategies, and what is shown: docs/adr/0046; what each sends and which answers
+are final: docs/adr/0054."""
 
 import hashlib
+import hmac
+import json
 import re
-from collections.abc import Mapping
+import socket
+import uuid
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from email.utils import parseaddr
+from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr, parsedate_to_datetime
 from typing import Protocol
 
 import httpx
@@ -14,15 +20,44 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 
-from core import mail, ssrf
+from core import mail, outbound, ssrf
 from core.errors import InvalidInputError
 
 from . import secrets
+from .messages import Message
+from .models import AttemptOutcome, Destination, Reason
 
 MAX_URL_LENGTH = 2048
 MAX_ADDRESS_LENGTH = 254
 INVALID_URL = "Enter a valid URL."
 INVALID_ADDRESS = "Enter a valid email address."
+
+
+SIGNATURE_HEADER = "X-Pulse-Signature"
+# The webhook answers that retrying cannot change; every other one is retried.
+WEBHOOK_REFUSALS = frozenset({400, 405, 410, 413, 415, 422})
+
+
+@dataclass(frozen=True)
+class DeliveryRef:
+    """What a strategy knows of the delivery it sends."""
+
+    public_id: uuid.UUID  # the delivery_id: `webhook-id`, a mail's Message-ID
+    # The delivery of the same ordering key to this destination that came first.
+    thread_of: uuid.UUID | None
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One attempt's result. `error` is a code or a status, never a receiver's
+    words, a URL, an address or a secret."""
+
+    result: AttemptOutcome  # sent, rejected, error or blocked
+    final: bool = False
+    reason: Reason | None = None  # set when final
+    status_code: int | None = None
+    error: str = ""
+    retry_after: timedelta | None = None
 
 
 @dataclass(frozen=True)
@@ -46,6 +81,19 @@ class Strategy(Protocol):
         ...
 
     def shown(self, config: Mapping[str, str]) -> dict[str, str]: ...
+
+    def send(
+        self,
+        destination: Destination,
+        credentials: Mapping[str, str] | None,
+        message: Message,
+        delivery: DeliveryRef,
+        *,
+        timeout: float,
+    ) -> Outcome:
+        """One attempt, every network step bounded by `timeout`. Raises only for a
+        bug: every answer and every failure to get one is an Outcome."""
+        ...
 
 
 def fingerprint(url: str) -> str:
@@ -72,6 +120,121 @@ class Webhook:
 
     def shown(self, config: Mapping[str, str]) -> dict[str, str]:
         return {"url": config["url"], "url_fingerprint": config["url_fingerprint"]}
+
+    def send(
+        self,
+        destination: Destination,
+        credentials: Mapping[str, str] | None,
+        message: Message,
+        delivery: DeliveryRef,
+        *,
+        timeout: float,
+    ) -> Outcome:
+        assert credentials is not None
+        body = json.dumps(message.body, sort_keys=True, separators=(",", ":")).encode()
+        signature = hmac.new(credentials["secret"].encode(), body, "sha256").hexdigest()
+        headers = {
+            "Content-Type": "application/json",
+            "webhook-id": str(delivery.public_id),
+            SIGNATURE_HEADER: signature,
+        }
+        return post(credentials["url"], headers, body, timeout, webhook_answer)
+
+
+def webhook_answer(response: httpx.Response) -> Outcome:
+    """Only the status and Retry-After are read; the body never is."""
+    code = response.status_code
+    if 200 <= code < 300:
+        return Outcome(AttemptOutcome.SENT, status_code=code)
+    if 300 <= code < 400:
+        return refused(code, Reason.REDIRECT_REFUSED)
+    if code in WEBHOOK_REFUSALS:
+        return refused(code, Reason.RECEIVER_REFUSED)
+    return Outcome(
+        AttemptOutcome.REJECTED,
+        status_code=code,
+        error=str(code),
+        retry_after=retry_after(response.headers.get("Retry-After")),
+    )
+
+
+def refused(code: int, reason: Reason, error: str = "") -> Outcome:
+    return Outcome(
+        AttemptOutcome.REJECTED,
+        final=True,
+        reason=reason,
+        status_code=code,
+        error=error or str(code),
+    )
+
+
+def post(
+    url: str,
+    headers: Mapping[str, str],
+    body: bytes,
+    timeout: float,
+    answer: Callable[[httpx.Response], Outcome],
+) -> Outcome:
+    """POST through the outbound client to the address judged now, the name looked up
+    again on every attempt (DNS rebinding, docs/adr/0015)."""
+    try:
+        with outbound.judged_request(
+            outbound.client(),
+            "POST",
+            url,
+            allowed_private_hosts=frozenset(
+                settings.PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS
+            ),
+            timeout=timeout,
+            headers=headers,
+            content=body,
+        ) as response:
+            return answer(response)
+    except ssrf.BlockedAddress:
+        return Outcome(
+            AttemptOutcome.BLOCKED,
+            final=True,
+            reason=Reason.BLOCKED_ADDRESS,
+            error="blocked_address",
+        )
+    except socket.gaierror:
+        return unanswered("name_not_resolved")
+    except httpx.TimeoutException:
+        return unanswered("timeout")
+    except httpx.ConnectError:
+        return unanswered("connection_refused")
+    except httpx.HTTPError, OSError:
+        return unanswered("connection_error")
+
+
+def unanswered(error: str) -> Outcome:
+    return Outcome(AttemptOutcome.ERROR, error=error)
+
+
+# A Retry-After in seconds is read up to this many digits (31,000 years); a longer
+# one is ignored, before int() reads it. The machine waits an hour at most anyway.
+RETRY_AFTER_DIGITS = 12
+
+
+def retry_after(value: str | None, now: datetime | None = None) -> timedelta | None:
+    """A Retry-After in seconds or as an HTTP date; None for anything else, zero, or
+    a time already past."""
+    if not value:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdigit():
+        if len(value) > RETRY_AFTER_DIGITS:
+            return None
+        wait = timedelta(seconds=int(value))
+    else:
+        try:
+            when = parsedate_to_datetime(value)
+        except TypeError, ValueError, IndexError, OverflowError:
+            return None
+        if when.tzinfo is None:
+            return None
+        wait = when - (now or datetime.now(UTC))
+    return wait if wait > timedelta(0) else None
 
 
 class Slack:
@@ -101,6 +264,17 @@ class Slack:
 
     def shown(self, config: Mapping[str, str]) -> dict[str, str]:
         return {"url": config["url"], "url_fingerprint": config["url_fingerprint"]}
+
+    def send(
+        self,
+        destination: Destination,
+        credentials: Mapping[str, str] | None,
+        message: Message,
+        delivery: DeliveryRef,
+        *,
+        timeout: float,
+    ) -> Outcome:
+        raise NotImplementedError("Slack deliveries come with their own change")
 
 
 class Email:
@@ -134,6 +308,17 @@ class Email:
 
     def shown(self, config: Mapping[str, str]) -> dict[str, str]:
         return {"to": config["to"]}
+
+    def send(
+        self,
+        destination: Destination,
+        credentials: Mapping[str, str] | None,
+        message: Message,
+        delivery: DeliveryRef,
+        *,
+        timeout: float,
+    ) -> Outcome:
+        raise NotImplementedError("email deliveries come with their own change")
 
 
 STRATEGIES: dict[str, Strategy] = {
