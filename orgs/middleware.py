@@ -8,6 +8,7 @@ from types import ModuleType, SimpleNamespace
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
+from django.urls import is_valid_path
 from django_tenants.urlresolvers import get_subfolder_urlconf
 from django_tenants.utils import schema_context  # noqa: TID251
 
@@ -111,6 +112,7 @@ class TenantMiddleware:
         if (
             response.status_code == 404
             and not request.path.endswith("/")
+            and is_valid_path(f"{request.path_info}/", request.urlconf)
             and lookup.no_longer_served(request)
         ):
             # The URLs an unknown slug is matched against: with the organization's,

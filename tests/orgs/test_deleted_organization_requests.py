@@ -151,6 +151,16 @@ def test_a_path_without_its_slash_answers_as_an_unknown_slug(deleted, tokens, pa
     assert answer(ours) == answer(theirs)
 
 
+@pytest.mark.parametrize("path", ["/status", "/status/live"])
+def test_a_status_answer_from_the_marker_costs_no_query(
+    deleted, path, django_assert_num_queries
+):
+    assert caller(None).get(f"/t/acme{path}").status_code == 404  # the miss adds it
+
+    with django_assert_num_queries(0):
+        assert caller(None).get(f"/t/acme{path}").status_code == 404
+
+
 def test_an_active_organizations_path_without_its_slash_still_redirects(acme):
     response = caller(None).get("/t/acme/monitors")
 
