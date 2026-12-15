@@ -501,7 +501,7 @@ def test_a_send_that_raises_ends_the_delivery_failed_and_says_nothing_of_why(
 
 def opened_and_resolved(destination):
     opened = services.notify(
-        kind="incident.opened",
+        kind="job.started",
         payload={"body": {"event": "opened"}},
         destination_ids=[destination.pk],
         dedup_key="alert:1",
@@ -512,7 +512,7 @@ def opened_and_resolved(destination):
         occurred_at=START,
     )
     resolved = services.notify_ending(
-        kind="incident.resolved",
+        kind="job.finished",
         payload={"body": {"event": "resolved"}},
         dedup_key="alert:2",
         ordering_key="incident:1",
@@ -566,7 +566,7 @@ def test_a_skipped_opening_does_not_hold_up_the_ending(general, receiver, clock,
 
 def ending():
     return services.notify_ending(
-        kind="incident.resolved",
+        kind="job.finished",
         payload={},
         dedup_key="alert:2",
         ordering_key="incident:1",
@@ -577,7 +577,7 @@ def ending():
 
 def opened_to(destinations):
     return services.notify(
-        kind="incident.opened",
+        kind="job.started",
         payload={},
         destination_ids=[d.pk for d in destinations],
         dedup_key="alert:1",

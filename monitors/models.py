@@ -564,30 +564,28 @@ class IncidentSummary(models.Model):
 
 
 class Alert(models.Model):
-    """One webhook per incident event. The unique constraint makes "send the opened
-    alert" idempotent at the database: a second attempt to create it is a no-op."""
+    """One incident event. The unique constraint makes "alert that it opened"
+    idempotent at the database: a second attempt to create it is a no-op. Its
+    notification delivers it to each destination (docs/adr/0054)."""
 
     class Kind(models.TextChoices):
         OPENED = "opened"
         RESOLVED = "resolved"
         CLOSED = "closed"  # its monitor was deleted while it was open
 
-    class Status(models.TextChoices):
-        PENDING = "pending"
-        SENT = "sent"
-        FAILED = "failed"
-        SKIPPED = "skipped"  # its monitor was deleted before any attempt
-
     incident = models.ForeignKey(
         Incident, on_delete=models.CASCADE, related_name="alerts"
     )
     kind = models.CharField(max_length=16, choices=Kind.choices)
-    status = models.CharField(
-        max_length=16, choices=Status.choices, default=Status.PENDING
-    )
-    attempts = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(default=timezone.now)
-    sent_at = models.DateTimeField(null=True, blank=True)
+    # Null for an alert of an earlier release, until send_alert hands it over.
+    notification = models.ForeignKey(
+        "notifications.Notification",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="alerts",
+    )
 
     class Meta:
         db_table = "alerts"
@@ -598,6 +596,4 @@ class Alert(models.Model):
         ]
 
     def __str__(self) -> str:
-        return (
-            f"Alert {self.pk}: incident {self.incident_id} {self.kind} ({self.status})"
-        )
+        return f"Alert {self.pk}: incident {self.incident_id} {self.kind}"

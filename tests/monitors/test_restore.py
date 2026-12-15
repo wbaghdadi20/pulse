@@ -337,7 +337,9 @@ def test_three_down_checks_after_a_restore_open_a_new_incident_and_alert(
     (opened,) = Incident.objects.filter(monitor=monitor, resolved_at__isnull=True)
     assert opened.pk != closed.pk
     (alert,) = Alert.objects.filter(incident=opened)
-    assert (alert.kind, alert.status) == (Alert.Kind.OPENED, Alert.Status.PENDING)
+    assert alert.kind == Alert.Kind.OPENED
+    assert alert.notification is not None
+    assert alert.notification.kind == "incident.opened"
 
 
 def test_failures_before_the_deletion_do_not_count_after_a_restore(

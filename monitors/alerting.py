@@ -1,35 +1,43 @@
-"""Alerts: one signed webhook per incident event, delivered at least once, recorded once.
+"""Alerts: one per incident event, recorded once, sent through notifications to each
+destination (docs/adr/0054).
 
-queue_alert() records the event and queues delivery; deliver() does one attempt.
-Retrying is the task's job, so the policy lives next to the thing that applies it.
+queue_alert() records the event and makes its notification in the caller's
+transaction; the delivery machine sends it. render() words it again before each
+attempt, from the incident as it is then.
 """
 
-import hashlib
-import hmac
-import json
 import logging
-import random
+from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import F
-from django.utils import timezone
 
+from apikeys.models import ApiKey
+from core import logs
 from core.db import violated_constraint
-from orgs import tenancy
+from core.mail import one_line
+from notifications import services as notifications
+from notifications.deliveries import skip_pending
+from notifications.messages import Message, from_payload
+from notifications.models import Delivery, Notification, Reason
+from orgs import schemas, tenancy
+from orgs.models import Membership, Organization
 from orgs.policy import Actor
 
-from . import clients
-from .models import Alert, Incident, IncidentClosedReason, Monitor
+from . import routing
+from .models import Alert, Incident, IncidentClosedReason, IncidentKind, Monitor
 
-SIGNATURE_HEADER = "X-Pulse-Signature"
 log = logging.getLogger(__name__)
-_rng = random.Random()
+
+KINDS = tuple(f"incident.{kind}" for kind in Alert.Kind.values)
 
 
-def queue_alert(incident: Incident, kind: str) -> Alert | None:
-    """Record that this event needs an alert and queue its delivery. None if already recorded."""
+def queue_alert(
+    incident: Incident, kind: str, *, actor: Actor | None = None
+) -> Alert | None:
+    """Record this event and make its notification, in the caller's transaction.
+    None if already recorded. `actor`: who deleted the monitor, for a "closed"."""
     try:
         with transaction.atomic():
             alert = Alert.objects.create(incident=incident, kind=kind)
@@ -37,93 +45,93 @@ def queue_alert(incident: Incident, kind: str) -> Alert | None:
         if violated_constraint(exc) == "uq_alert_incident_kind":
             return None
         raise
-    from .tasks import send_alert  # tasks imports this module: bind at call time
-
-    # Only after COMMIT: a worker that picks the message up before the row is
-    # visible would find nothing to send. Queued from the alert's schema, the
-    # message names it.
-    tenancy.on_commit(lambda: send_alert.apply_async(args=(alert.pk,)))
+    notify_alert(alert, closed_by=None if actor is None else _named(actor))
     return alert
+
+
+def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
+    """The alert's notification: an opening to every routed destination, an ending to
+    each destination told the opening. A repeat finds the one made before."""
+    incident = alert.incident
+    payload: dict[str, Any] = {"body": payload_for(alert)}
+    if closed_by is not None:
+        payload["closed_by"] = closed_by
+    common: dict[str, Any] = {
+        "kind": f"incident.{alert.kind}",
+        "payload": payload,
+        "dedup_key": f"alert:{alert.pk}",
+        "ordering_key": f"incident:{incident.pk}",
+        "group_key": f"monitor:{incident.monitor_id}",
+    }
+    if alert.kind == Alert.Kind.OPENED:
+        notification = notifications.notify(
+            **common,
+            destination_ids=routing.destinations_for(incident),
+            sequence=1,
+            closes=False,
+            occurred_at=incident.opened_at,
+        )
+    else:
+        notification = notifications.notify_ending(
+            **common, sequence=2, occurred_at=incident.resolved_at or alert.created_at
+        )
+    Alert.objects.filter(pk=alert.pk).update(notification=notification)
+    alert.notification = notification
+    return notification
 
 
 def close_alerts_of_deleted(
     monitor: Monitor, closed: list[Incident], actor: Actor
 ) -> list[Alert]:
-    """Skips untried "opened" alerts; queues a "closed" per incident whose "opened"
-    was tried (docs/adr/0048)."""
-    opened = list(
-        Alert.objects.select_for_update(of=("self",))
-        .filter(incident__monitor=monitor, kind=Alert.Kind.OPENED)
-        .order_by("pk")
+    """Called with the monitor and its incidents locked. Its openings not yet sent
+    are skipped; each closed incident gets a "closed", owed to every destination
+    told its opening (docs/adr/0048, 0054)."""
+    skipped = skip_pending(
+        Delivery.objects.filter(
+            notification__group_key=f"monitor:{monitor.pk}",
+            notification__closes=False,
+        ),
+        Reason.MONITOR_DELETED,
     )
-    skipped = [a.pk for a in opened if a.status == Alert.Status.PENDING]
     if skipped:
-        Alert.objects.filter(pk__in=skipped).update(status=Alert.Status.SKIPPED)
         tenancy.on_commit(
             lambda: log.info(
-                "alerts %s skipped: monitor_deleted",
+                "deliveries %s skipped: monitor_deleted",
                 skipped,
                 extra={"monitor_id": monitor.pk},
             )
         )
-    tried = {a.incident_id for a in opened if a.attempts >= 1}
     return [
         alert
         for incident in closed
-        if incident.pk in tried
-        and (alert := queue_alert(incident, Alert.Kind.CLOSED)) is not None
+        if (alert := queue_alert(incident, Alert.Kind.CLOSED, actor=actor)) is not None
     ]
 
 
-def deliver(alert: Alert) -> bool:
-    """POST the alert once, unless it is no longer pending: False then. Raises
-    httpx.HTTPError if the receiver is down or answers non-2xx."""
-    # Count the attempt before trying, so a crash mid-request still counts as one.
-    # Only while pending: one skipped meanwhile is never sent, and one counted
-    # before a deletion is closed by it.
-    counted = Alert.objects.filter(pk=alert.pk, status=Alert.Status.PENDING).update(
-        attempts=F("attempts") + 1
+def _named(actor: Actor) -> str:
+    """Who acted, as a "closed" message says it: the account's email, or the key."""
+    if actor.key_id is not None:
+        prefix = ApiKey.objects.filter(pk=actor.key_id).values_list("prefix", flat=True)
+        return f"API key {prefix.get()}"
+    assert actor.membership_id is not None
+    email = (
+        Membership.objects.filter(pk=actor.membership_id)
+        .values_list("user__email", flat=True)
+        .first()
     )
-    if not counted:
-        return False
-    alert.refresh_from_db(fields=["attempts"])
-
-    body = json.dumps(
-        payload_for(alert), sort_keys=True, separators=(",", ":")
-    ).encode()
-    headers = {"Content-Type": "application/json", SIGNATURE_HEADER: sign(body)}
-    response = clients.webhook_client().post(
-        settings.PULSE_WEBHOOK_URL, content=body, headers=headers
-    )
-    response.raise_for_status()
-
-    Alert.objects.filter(pk=alert.pk).update(
-        status=Alert.Status.SENT, sent_at=timezone.now()
-    )
-    return True
-
-
-def retry_delay(attempt: int, rng: random.Random = _rng) -> float:
-    """Seconds to wait after a failed attempt: 2**attempt plus up to the same again.
-
-    The exponential part gives a struggling receiver time to recover. The random
-    part is jitter: when the receiver dies, every pending alert fails in the same
-    second, and without it they would all retry in the same second too, four times.
-    """
-    floor = float(2**attempt)
-    return floor + rng.uniform(0, floor)
-
-
-def mark_failed(alert: Alert) -> None:
-    Alert.objects.filter(pk=alert.pk, status=Alert.Status.PENDING).update(
-        status=Alert.Status.FAILED
-    )
+    return email or "a former member"
 
 
 def payload_for(alert: Alert) -> dict[str, Any]:
     """Alert ids are counted per organization: a receiver tells alerts apart by
     organization_id and alert_id together."""
-    org = tenancy.current_organization()
+    schema = tenancy.current_schema()
+    served = logs.organization.get()
+    if served is not None and served.schema_name != schema:
+        raise RuntimeError(f"working for {served.schema_name} in {schema}")
+    org = Organization.objects.only("public_id", "slug").get(
+        pk=schemas.organization_id_of(schema)
+    )
     incident = alert.incident
     resolved_at = incident.resolved_at
     downtime = (
@@ -132,7 +140,7 @@ def payload_for(alert: Alert) -> dict[str, Any]:
         else int((resolved_at - incident.opened_at).total_seconds())
     )
     return {
-        "organization_id": org.public_id,
+        "organization_id": str(org.public_id),
         "organization": org.slug,
         "alert_id": alert.pk,
         "event": f"incident.{alert.kind}",
@@ -148,7 +156,125 @@ def payload_for(alert: Alert) -> dict[str, Any]:
     }
 
 
-def sign(body: bytes) -> str:
-    """HMAC-SHA256 over the exact bytes sent; the catcher recomputes it over the bytes received."""
-    secret: str = settings.PULSE_WEBHOOK_SECRET
-    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+# --- what each attempt says -------------------------------------------------------------
+
+
+def render(notification: Notification, now: datetime) -> Message:
+    """An incident's message as it stands at this attempt: an opening sent after its
+    incident ended says how it ended. The webhook's body is the stored payload and
+    the incident's state now."""
+    body = notification.payload["body"]
+    incident = (
+        Incident.objects.select_related("monitor")
+        .filter(pk=body["incident_id"])
+        .first()
+    )
+    if incident is None:  # its organization is being deleted
+        return from_payload(notification, now)
+    state = _state(incident)
+    event = notification.kind.removeprefix("incident.")
+    slug = one_line(body["organization"])
+    name = one_line(incident.monitor.name)
+    line = _line(event, state, slug, name, incident, notification.payload)
+    return Message(
+        body=body | {"incident_state": state},
+        line=line,
+        subject=f"[Pulse] {slug}: {name} {_headline(event, state, incident)}",
+        text="\n".join([line, "", *_facts(slug, incident)]),
+    )
+
+
+def _state(incident: Incident) -> str:
+    ending = incident.ending
+    if ending is None:
+        return "open"
+    return "closed" if ending == IncidentClosedReason.MONITOR_DELETED else "resolved"
+
+
+def _bad(incident: Incident) -> str:
+    return "is slow" if incident.kind == IncidentKind.LATENCY else "is down"
+
+
+def _headline(event: str, state: str, incident: Incident) -> str:
+    if event == "closed" or state == "closed":
+        return "monitoring removed"
+    if state == "resolved":
+        return (
+            "is back to normal"
+            if incident.kind == IncidentKind.LATENCY
+            else "is up again"
+        )
+    return _bad(incident)
+
+
+def _line(
+    event: str,
+    state: str,
+    slug: str,
+    name: str,
+    incident: Incident,
+    payload: dict[str, Any],
+) -> str:
+    number = f"Incident {incident.pk}."
+    if event == "closed":
+        by = payload.get("closed_by")
+        deleted = f"was deleted by {one_line(by)}" if by else "was deleted"
+        return f"[{slug}] closed: monitor {name} {deleted}. {number}"
+    if state == "closed":
+        return f"[{slug}] {name}: incident {incident.pk} closed, monitor deleted."
+    if state == "resolved":
+        assert incident.resolved_at is not None
+        minutes = _minutes(incident.resolved_at - incident.opened_at)
+        if event == "resolved":
+            return f"[{slug}] {name} {_headline(event, state, incident)} after {minutes} min. {number}"
+        was = "was slow" if incident.kind == IncidentKind.LATENCY else "was down"
+        return (
+            f"[{slug}] {name} {was} from {_hhmm(incident.opened_at)} to "
+            f"{_hhmm(incident.resolved_at)} UTC, recovered at "
+            f"{_hhmm(incident.resolved_at)}. {number}"
+        )
+    cause = f": {one_line(incident.cause)}" if incident.cause else ""
+    return (
+        f"[{slug}] {name} {_bad(incident)}{cause}. Incident {incident.pk}, since "
+        f"{_hhmm(incident.opened_at)} UTC."
+    )
+
+
+def _facts(slug: str, incident: Incident) -> list[str]:
+    facts = [
+        f"Organization: {slug}",
+        f"Monitor: {one_line(incident.monitor.name)}",
+        f"URL: {shown_url(incident.monitor.url)}",
+        f"Incident: {incident.pk} ({incident.kind})",
+    ]
+    if incident.cause:
+        facts.append(f"Cause: {one_line(incident.cause)}")
+    facts.append(f"Opened: {_when(incident.opened_at)}")
+    if incident.resolved_at is not None:
+        facts.append(f"Ended: {_when(incident.resolved_at)}")
+        if incident.ending == IncidentClosedReason.RECOVERED:
+            facts.append(
+                f"Downtime: {_minutes(incident.resolved_at - incident.opened_at)} min"
+            )
+    return facts
+
+
+def shown_url(url: str) -> str:
+    """A monitor's URL with every query value hidden: a token often sits there."""
+    parts = urlsplit(url)
+    query = urlencode([(key, "***") for key, _ in parse_qsl(parts.query)], safe="*")
+    host = parts.hostname or ""
+    netloc = host if parts.port is None else f"{host}:{parts.port}"
+    return one_line(urlunsplit(parts._replace(netloc=netloc, query=query, fragment="")))
+
+
+def _hhmm(when: datetime) -> str:
+    return when.strftime("%H:%M")
+
+
+def _when(when: datetime) -> str:
+    return when.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _minutes(delta: timedelta) -> int:
+    return max(1, round(delta.total_seconds() / 60))

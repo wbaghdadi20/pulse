@@ -11,9 +11,11 @@ from django.core.cache import cache
 
 from monitors import alerting, status_page, tasks
 from monitors.models import Incident
+from notifications.models import Delivery
+from notifications.tasks import send_delivery
 from orgs import tenancy
 from orgs.tenancy import current_schema
-from tests.conftest import create_monitor, schema_of
+from tests.conftest import create_destination, create_monitor, schema_of
 
 pytestmark = pytest.mark.django_db
 
@@ -55,16 +57,18 @@ def test_an_alert_queued_in_globex_is_sent_in_globex(
     globex, published, django_capture_on_commit_callbacks
 ):
     with django_capture_on_commit_callbacks() as callbacks, globex:
+        create_destination()
         incident = Incident.objects.create(monitor=create_monitor(None))
         alert = alerting.queue_alert(incident, "opened")
-    assert alert is not None
+        assert alert is not None
+        (delivery_id,) = Delivery.objects.values_list("pk", flat=True)
     assert current_schema() == schema_of("acme")
 
     for callback in callbacks:
         callback()
 
     assert [(m.task, m.args, m.schema) for m in published] == [
-        (tasks.send_alert.name, (alert.pk,), globex.schema_name)
+        (send_delivery.name, (delivery_id,), globex.schema_name)
     ]
 
 

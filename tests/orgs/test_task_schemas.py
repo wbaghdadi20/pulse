@@ -7,16 +7,18 @@ import httpx
 import pytest
 
 import apikeys.tasks  # noqa: F401  (registers its task with the app)
-import notifications.tasks  # noqa: F401
 from config.celery import app
-from monitors import clients, tasks
+from monitors import alerting, tasks
 from monitors.models import Alert, Incident, Monitor
+from notifications import tasks as delivery_tasks
+from notifications.models import Delivery
 from orgs.errors import NoSuchOrganization
 from orgs.models import Organization
 from orgs.template import TEMPLATE_SCHEMA
 from orgs.tenancy import current_schema
 from orgs.worker import OrganizationTask
-from tests.conftest import as_the_worker, create_monitor
+from tests.conftest import as_the_worker, create_destination, create_monitor
+from tests.notifications import conftest as deliveries
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
 
@@ -32,23 +34,17 @@ def due_everywhere(*orgs: Organization) -> dict[str, list[datetime]]:
     return found
 
 
+receiver = deliveries.receiver
+
+
 @pytest.fixture
-def receiver_down(monkeypatch) -> list[httpx.Request]:
-    sent: list[httpx.Request] = []
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        sent.append(request)
-        return httpx.Response(503)
-
-    monkeypatch.setattr(
-        clients,
-        "webhook_client",
-        lambda: httpx.Client(transport=httpx.MockTransport(answer)),
-    )
-    return sent
+def receiver_down(receiver: deliveries.Receiver) -> list[httpx.Request]:
+    receiver.answer("hooks.example.com", httpx.Response(503))
+    return receiver.requests
 
 
 def alert_in(org: Organization) -> Alert:
+    """An "opened" whose notification is not made yet, as an earlier release left it."""
     with org:
         incident = Incident.objects.create(monitor=create_monitor(None, name="m"))
         return Alert.objects.create(incident=incident, kind=Alert.Kind.OPENED)
@@ -57,16 +53,21 @@ def alert_in(org: Organization) -> Alert:
 # A retry
 
 
-def test_a_retried_alert_is_queued_again_in_its_organization(
-    globex, published, receiver_down
+def test_a_retried_delivery_is_queued_again_in_its_organization(
+    globex, published, receiver_down, django_capture_on_commit_callbacks
 ):
-    alert = alert_in(globex)
+    with globex:
+        create_destination()
+        alert = alert_in(globex)
+        alerting.notify_alert(alert)
+        delivery = Delivery.objects.get()
 
-    as_the_worker(tasks.send_alert, globex.schema_name, alert.pk)
+    with django_capture_on_commit_callbacks(execute=True):
+        as_the_worker(delivery_tasks.send_delivery, globex.schema_name, delivery.pk)
 
     assert len(receiver_down) == 1
     assert [(m.task, m.args, m.schema) for m in published] == [
-        (tasks.send_alert.name, (alert.pk,), globex.schema_name)
+        (delivery_tasks.send_delivery.name, (delivery.pk,), globex.schema_name)
     ]
     assert current_schema() == "public", "the worker's connection comes back"
 
@@ -112,7 +113,7 @@ def test_an_alert_for_a_schema_no_organization_has_fails_and_sends_nothing(
     for org, alert in ((acme, mine), (globex, theirs)):
         with org:
             alert.refresh_from_db()
-            assert (alert.status, alert.attempts) == (Alert.Status.PENDING, 0)
+            assert alert.notification_id is None
 
 
 def test_a_task_beat_queued_from_public_still_runs(acme, published):

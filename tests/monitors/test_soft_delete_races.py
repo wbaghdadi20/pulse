@@ -8,17 +8,24 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-import httpx
 import pytest
 from django.utils import timezone
 
 from accounts.models import User
-from monitors import clients, incident_rules, services, tasks
+from monitors import alerting, incident_rules, services
 from monitors.errors import MonitorNotFound
 from monitors.models import Alert, Incident, Monitor
+from notifications import deliveries
+from notifications.models import Delivery, DeliveryStatus, Destination, Reason
 from orgs.models import Membership, Organization
 from orgs.policy import Actor
-from tests.conftest import client_for, contact_problems, create_monitor, membership_of
+from tests.conftest import (
+    client_for,
+    contact_problems,
+    create_destination,
+    create_monitor,
+    membership_of,
+)
 from tests.teams.test_team_delete_race import while_the_first_holds
 
 EMAIL = "race-deleter@example.com"
@@ -48,6 +55,7 @@ def scene(committed, published) -> Iterator[Scene]:
     user = User.objects.create_user(EMAIL)
     try:
         owner = membership_of(user, role=Membership.Role.OWNER)
+        create_destination("on-call")
         yield Scene(committed, owner, create_monitor(owner, name="erp-login"))
         assert contact_problems() == []
     finally:
@@ -55,20 +63,8 @@ def scene(committed, published) -> Iterator[Scene]:
         user.delete()
 
 
-@pytest.fixture
-def sent(monkeypatch) -> list[httpx.Request]:
-    requests: list[httpx.Request] = []
-
-    def receive(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200)
-
-    monkeypatch.setattr(
-        clients,
-        "webhook_client",
-        lambda: httpx.Client(transport=httpx.MockTransport(receive)),
-    )
-    return requests
+def delivery_of(alert: Alert) -> Delivery:
+    return Delivery.objects.get(notification__alerts=alert)
 
 
 def closing_alerts() -> list[str]:
@@ -94,9 +90,13 @@ def test_an_incident_opening_first_is_closed_by_the_deletion(scene):
 
     incident = Incident.objects.get(monitor=scene.monitor)
     assert incident.closed_reason == Incident.ClosedReason.MONITOR_DELETED
-    # Its "opened" was never tried: skipped, and nothing to close at the receiver.
-    assert Alert.objects.get(incident=incident).status == Alert.Status.SKIPPED
-    assert closing_alerts() == []
+    # Its "opened" was never tried: skipped, and no destination is owed its "closed".
+    opening = delivery_of(Alert.objects.get(incident=incident, kind=Alert.Kind.OPENED))
+    assert (opening.status, opening.reason) == (
+        DeliveryStatus.SKIPPED,
+        Reason.MONITOR_DELETED,
+    )
+    assert not Delivery.objects.filter(notification__closes=True).exists()
 
 
 def test_an_incident_opening_after_the_deletion_opens_nothing(scene):
@@ -118,9 +118,12 @@ def test_an_incident_opening_after_the_deletion_opens_nothing(scene):
 
 @pytest.fixture
 def open_incident(scene) -> Incident:
+    """Its "opened" sent to the destination."""
     incident = Incident.objects.create(monitor=scene.monitor, cause="down")
-    Alert.objects.create(
-        incident=incident, kind=Alert.Kind.OPENED, status=Alert.Status.SENT, attempts=1
+    alert = alerting.queue_alert(incident, Alert.Kind.OPENED)
+    assert alert is not None
+    Delivery.objects.filter(notification__alerts=alert).update(
+        status=DeliveryStatus.SENT, sent_at=timezone.now(), attempts=1
     )
     return incident
 
@@ -175,37 +178,46 @@ def test_two_recoveries_end_the_incident_once_with_the_first_time(scene, open_in
     assert resolved.count() == 1
 
 
-# --- the "opened" alert being sent ------------------------------------------------
+# --- the "opened" delivery being claimed ------------------------------------------
 
 
 @pytest.fixture
 def pending_opened(scene) -> Alert:
     incident = Incident.objects.create(monitor=scene.monitor, cause="down")
-    return Alert.objects.create(incident=incident, kind=Alert.Kind.OPENED)
+    alert = alerting.queue_alert(incident, Alert.Kind.OPENED)
+    assert alert is not None
+    return alert
 
 
-def test_an_attempt_counted_first_is_sent_and_then_closed(scene, pending_opened, sent):
-    def send() -> None:
-        tasks.send_alert(pending_opened.pk)
+def test_an_attempt_claimed_first_is_owed_its_closing(scene, pending_opened):
+    opening = delivery_of(pending_opened)
 
-    while_the_first_holds(send, scene.in_org(scene.delete))
+    def claim() -> None:
+        claimed = deliveries.claim(scene.org, opening.pk)
+        assert isinstance(claimed, deliveries.Claimed)
 
-    pending_opened.refresh_from_db()
-    assert (pending_opened.status, pending_opened.attempts) == (Alert.Status.SENT, 1)
-    assert len(sent) == 1
+    while_the_first_holds(claim, scene.in_org(scene.delete))
+
+    opening.refresh_from_db()
+    assert (opening.status, opening.attempts) == (DeliveryStatus.SENDING, 1)
     assert closing_alerts() == [Alert.Kind.CLOSED]
+    (closing,) = Delivery.objects.filter(notification__closes=True)
+    assert closing.destination_id == opening.destination_id
 
 
-def test_an_attempt_after_the_deletion_sends_nothing(scene, pending_opened, sent):
-    def send() -> None:
-        tasks.send_alert(pending_opened.pk)
+def test_an_attempt_after_the_deletion_sends_nothing(scene, pending_opened):
+    opening = delivery_of(pending_opened)
 
-    while_the_first_holds(scene.delete, scene.in_org(send))
+    def claim() -> deliveries.Claimed | deliveries.Refused:
+        return deliveries.claim(scene.org, opening.pk)
 
-    pending_opened.refresh_from_db()
-    assert (pending_opened.status, pending_opened.attempts) == (Alert.Status.SKIPPED, 0)
-    assert sent == []
-    assert closing_alerts() == []
+    refused = while_the_first_holds(scene.delete, scene.in_org(claim))
+
+    assert refused == deliveries.Refused.ENDED
+    opening.refresh_from_db()
+    assert (opening.status, opening.attempts) == (DeliveryStatus.SKIPPED, 0)
+    assert not Delivery.objects.filter(notification__closes=True).exists()
+    assert Destination.objects.count() == 1
 
 
 # --- a change of the monitor ------------------------------------------------------
