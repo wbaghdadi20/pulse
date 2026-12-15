@@ -37,13 +37,14 @@ def add_check(
     latency_ms: int,
     age: timedelta,
     during_maintenance: bool = False,
+    now: datetime | None = None,
 ) -> None:
     Check.objects.create(
         monitor=monitor,
         outcome=outcome,
         status_code=500 if outcome == "down" else 200,
         latency_ms=latency_ms,
-        checked_at=timezone.now() - age,
+        checked_at=(now or timezone.now()) - age,
         during_maintenance=during_maintenance,
     )
 
@@ -490,12 +491,15 @@ def test_the_etag_changes_when_an_open_incident_turns_stale(monitor):
 
 
 def test_the_etag_does_not_change_between_two_checks_that_say_the_same(monitor):
-    now = timezone.now()
-    add_check(monitor, outcome="up", latency_ms=10, age=timedelta(seconds=40))
+    """Half past an hour: two checks in different hours would change the coverage."""
+    an_hour_ago = timezone.now() - timedelta(hours=1)
+    now = an_hour_ago.replace(minute=30, second=0, microsecond=0)
+    Monitor.objects.filter(pk=monitor.pk).update(created_at=now - timedelta(minutes=5))
+    add_check(monitor, outcome="up", latency_ms=10, age=timedelta(seconds=40), now=now)
     checked(monitor, timedelta(seconds=40), now)
     before = etag_at(now)
 
-    add_check(monitor, outcome="up", latency_ms=10, age=timedelta(seconds=10))
+    add_check(monitor, outcome="up", latency_ms=10, age=timedelta(seconds=10), now=now)
     checked(monitor, timedelta(seconds=10), now)
 
     assert etag_at(now) == before
