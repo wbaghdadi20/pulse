@@ -8,6 +8,10 @@
                                  {"duplicate": true} and not stored again
     POST /inboxes/<name>/answer  {"status": 200|500|503}: what the inbox answers
                                  after verifying, to make a receiver fail on purpose
+    POST /slack/services/<team>/<channel>/<token>
+                                 a Slack destination's message, stored in the inbox
+                                 slack-<token>: "ok", or the status set for that
+                                 inbox with Slack's word for it (429: Retry-After 30)
     POST /webhook                Pulse's single alert URL, until alerts go to
                                  destinations: signed with PULSE_WEBHOOK_SECRET;
                                  an organization's alert_id already stored is
@@ -34,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 SECRET = os.environ["PULSE_WEBHOOK_SECRET"].encode()
@@ -46,6 +51,16 @@ received: list[dict[str, Any]] = []
 seen: set[tuple[str, int]] = set()
 # name -> {"secrets": [...], "status": 200, "seen": [webhook-id, ...]}
 inboxes: dict[str, dict[str, Any]] = {}
+
+
+# What Slack answers, as a word in the body, for each refusal the inbox can be set to.
+SLACK_WORDS = {
+    400: "invalid_payload",
+    403: "invalid_token",
+    404: "no_service",
+    410: "channel_is_archived",
+    429: "rate_limited",
+}
 
 
 class InboxIn(BaseModel):
@@ -140,9 +155,15 @@ def register(name: str, given: InboxIn) -> dict[str, str]:
     return {"inbox": name}
 
 
+def slack_inbox(name: str) -> dict[str, Any]:
+    """A Slack inbox needs no secret: made by its first message or answer."""
+    return inboxes.setdefault(name, {"status": 200, "seen": [], "secrets": []})
+
+
 @app.post("/inboxes/{name}/answer")
 def answer_with(name: str, given: AnswerIn) -> dict[str, int]:
-    inbox_named(name)["status"] = given.status
+    inbox = slack_inbox(name) if name.startswith("slack-") else inbox_named(name)
+    inbox["status"] = given.status
     save()
     return {"status": given.status}
 
@@ -182,6 +203,34 @@ async def hook(name: str, request: Request, response: Response) -> dict[str, Any
         },
     )
     return {"stored": True, "duplicate": False}
+
+
+@app.post("/slack/services/{team}/{channel}/{token}")
+async def slack(team: str, channel: str, token: str, request: Request) -> Response:
+    name = f"slack-{token}"
+    inbox = slack_inbox(name)
+    status = inbox["status"]
+    if status != 200:
+        headers = {"Retry-After": "30"} if status == 429 else None
+        return PlainTextResponse(
+            SLACK_WORDS.get(status, "error"), status_code=status, headers=headers
+        )
+    body = await request.body()
+    try:
+        payload: Any = json.loads(body)
+    except ValueError:
+        payload = body.decode(errors="replace")
+    received.insert(
+        0,
+        {
+            "inbox": name,
+            "received_at": datetime.now(UTC).isoformat(),
+            "headers": dict(request.headers),
+            "body": payload,
+        },
+    )
+    save()
+    return PlainTextResponse("ok")
 
 
 @app.get("/")
