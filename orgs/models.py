@@ -52,7 +52,6 @@ class Organization(TenantMixin):  # type: ignore[misc]
     slug = models.CharField(max_length=MAX_LENGTH, validators=[validate_slug])
     public_id = models.UUIDField(default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
-    # Set together by a deletion, cleared together by a restore (docs/adr/0061).
     deleted_at = models.DateTimeField(null=True, blank=True)
     purge_after = models.DateTimeField(null=True, blank=True)
     # ON DELETE SET NULL is the database's (DELETED_BY_FOREIGN_KEY, in orgs 0013):
@@ -103,7 +102,6 @@ class Organization(TenantMixin):  # type: ignore[misc]
                 | models.Q(deleted_at__isnull=False, purge_after__isnull=False),
                 name="ck_organization_deleted",
             ),
-            # Null on a deleted row too: the purge may clear it.
             models.CheckConstraint(
                 condition=models.Q(delete_reason__isnull=True)
                 | models.Q(

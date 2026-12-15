@@ -9,6 +9,8 @@ orgs/middleware.py
 orgs/tenancy.py
 orgs/worker.py
 orgs/lookup.py
+# Organization.objects.active(): which organizations are routed, served and run
+orgs/models.py
 orgs/template.py
 orgs/releases.py
 orgs/schemas.py
@@ -118,6 +120,8 @@ tests/orgs/test_route_actions.py
 tests/orgs/test_policy.py
 tests/orgs/test_tenancy.py
 tests/orgs/test_task_schemas.py
+tests/orgs/test_lookup.py
+tests/orgs/test_deleted_organization_rules.py
 tests/orgs/test_after_commit.py
 tests/monitors/test_ssrf.py
 tests/monitors/test_url_credentials.py
