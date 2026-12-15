@@ -67,8 +67,13 @@ injection point, and tests pass a client built on `httpx.MockTransport`.
 `probe_client()` moved to `core/outbound.py` as `client()`, built the same way (no
 keep-alive, no redirects, no proxy variables, no cookies). It is now the client of
 every request to a URL a customer gave, checks first and destinations next
-(ADR 0015, amended the same day). `webhook_client()` stays in `monitors/clients.py`
-for the operator's webhook until destinations replace it. The probe client's
-tests moved to `tests/core/test_outbound.py`.
+(ADR 0015, amended the same day). The probe client's tests moved to
+`tests/core/test_outbound.py`.
+
+Later the same day `webhook_client()` went with the operator's webhook it served:
+alerts go to destinations ([ADR 0054](0054-delivery-per-destination.md)), and every
+attempt, to a webhook or to Slack, uses `core.outbound.client()`. One client means
+no keep-alive for deliveries either: each attempt connects, which also means each
+judges the address afresh.
 
 When to revisit: as for this ADR.

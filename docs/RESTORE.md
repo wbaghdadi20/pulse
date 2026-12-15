@@ -46,7 +46,7 @@ call, run in the repository's root folder on the machine Pulse runs on. Each ste
   no step of a restore makes a new one, so receivers, logs and widgets go on naming
   the same organizations.
 - **What a dump does not hold: the keys.** `PULSE_JWT_SECRET` (signs login
-  tokens), `DJANGO_SECRET_KEY` and `PULSE_WEBHOOK_SECRET` are kept in `.env` on the
+  tokens) and `DJANGO_SECRET_KEY` are kept in `.env` on the
   host, and in production in the deployment's secret store, never in the database.
   Keep a copy of them apart from the dumps. A restore works with any `.env`; with
   another `PULSE_JWT_SECRET`, tokens issued before stop working and everyone logs
@@ -149,9 +149,9 @@ new machine with Docker, the commands typed in the repository's folder:
    **On a rehearsal machine, A3 to A6 only.** A4 is the proof: the dump restores,
    every table is there, and production's key opens its secrets. Stop after A6:
    A7's `make up` would start `worker`, `deliveries`, `scheduler` and `beat` with production's `.env`, and
-   send every alert to production's receiver, signed with production's secret,
-   mail through production's relay, and check every customer's monitor from this
-   machine. To see Pulse run on the restored data too (A7 to A10, B), first take
+   send every alert to the organizations' webhooks, Slack channels and mailboxes,
+   signed with their secrets, mail through production's relay, and check every
+   customer's monitor from this machine. To see Pulse run on the restored data too (A7 to A10, B), first take
    from this machine's `.env` every means of reaching anyone, on the host, in the
    repository's folder:
 
@@ -180,9 +180,9 @@ new machine with Docker, the commands typed in the repository's folder:
 
    | Way out | Stopped by |
    | --- | --- |
-   | Alerts, every one, to `PULSE_WEBHOOK_URL` | the address becomes port 9 of the worker's own container, where nothing listens: each alert fails, is tried `PULSE_ALERT_MAX_ATTEMPTS` times and ends `failed`. Pulse refuses to start with it blank. A new `PULSE_WEBHOOK_SECRET` too, so nothing this machine signs passes for production's |
-   | Mail: invitations, owner invitations, password resets | `PULSE_EMAIL_HOST` blank turns mail off; the relay's login goes too |
-   | The organizations' own destinations (Slack, webhooks) | a new `PULSE_SECRETS_KEY` (README, _The secrets key_) and no previous one: their URLs and secrets, sealed with production's key, cannot be opened, so nothing can be sent to them once Pulse delivers to them (it does not yet) |
+   | Alerts, to each organization's destinations: webhooks and Slack channels | a new `PULSE_SECRETS_KEY` (README, _The secrets key_) and no previous one: their URLs and secrets, sealed with production's key, cannot be opened, so each delivery to one ends `failed` (`cannot_decrypt`) before any request |
+   | Alerts to mailboxes; mail: invitations, owner invitations, password resets | `PULSE_EMAIL_HOST` blank turns mail off: each alert mail is tried again (`mail_off`) until its retry window ends; the relay's login goes too |
+   | Alerts of a release before 0.3.0, every one to `PULSE_WEBHOOK_URL` | the address becomes port 9 of the worker's own container, where nothing listens: each alert fails, is tried `PULSE_ALERT_MAX_ATTEMPTS` times and ends `failed`. Such a release refuses to start with it blank. A new `PULSE_WEBHOOK_SECRET` too, so nothing this machine signs passes for production's. A later release reads neither, and a `.env` without them is left as it is |
    | Monitor checks, one request to each monitor's address | nothing: they run from this machine as production's do, which is expected, and the incidents they open stay here |
    | The shipped proxy (`COMPOSE_PROFILES=proxy`): asks the certificate authority for production's host name and answers on ports 80 and 443 | `COMPOSE_PROFILES` emptied: `make up` starts no `proxy` |
    | The off-site copy: uploads, checks and prunes in production's repository | H1's `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true`, checked in H2 |
@@ -198,14 +198,14 @@ new machine with Docker, the commands typed in the repository's folder:
    Then ask Compose what the release's stack will use:
 
    ```bash
-   docker compose -f compose.yaml -f compose.release.yaml config --format json | jq '.services as $s | ($s.worker.environment // {}) as $w | {proxy_absent: ($s | has("proxy") | not), webhook_is_rehearsal: ($w.PULSE_WEBHOOK_URL == "http://127.0.0.1:9/rehearsal"), mail_host_empty: (($w.PULSE_EMAIL_HOST // "") == ""), mail_user_empty: (($w.PULSE_EMAIL_USER // "") == ""), mail_password_empty: (($w.PULSE_EMAIL_PASSWORD // "") == "")}'
+   docker compose -f compose.yaml -f compose.release.yaml config --format json | jq '.services as $s | ($s.worker.environment // {}) as $w | {proxy_absent: ($s | has("proxy") | not), webhook_is_rehearsal: (($w.PULSE_WEBHOOK_URL // "http://127.0.0.1:9/rehearsal") == "http://127.0.0.1:9/rehearsal"), mail_host_empty: (($w.PULSE_EMAIL_HOST // "") == ""), mail_user_empty: (($w.PULSE_EMAIL_USER // "") == ""), mail_password_empty: (($w.PULSE_EMAIL_PASSWORD // "") == "")}'
    ```
 
    `config --format json` prints the stack as Compose resolves it from `.env` and
    this shell, whatever form `.env` uses; `jq` turns it into five answers, never
    a value, so production's addresses and logins are not printed: whether the
    stack has no `proxy`, whether `worker`'s alert webhook is the rehearsal's
-   address, and whether its mail host, login and password are empty. Each must
+   address or absent (only a release before 0.3.0 reads it), and whether its mail host, login and password are empty. Each must
    be `true`. Anything `false`: stop, correct `.env` by hand and run it again;
    this check is the guard, and it runs once more right before A7's `make up`.
    Then:

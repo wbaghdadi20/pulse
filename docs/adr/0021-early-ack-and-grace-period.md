@@ -1,6 +1,6 @@
 # 21. Tasks are acknowledged when taken; stopping waits for them instead
 
-- Status: accepted
+- Status: accepted, amended 2026-12-14 (deliveries, [ADR 0054](0054-delivery-per-destination.md))
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -67,3 +67,16 @@ Measured with `flaky` answering after 20 s, stopping the worker 5 s into a check
   better repair than late acknowledgement: it also covers the broker being down
   when the alert was committed, which late acknowledgement does not, and it does
   not wait an hour. Not built (ADR 0006).
+
+## Amended 2026-12-14: deliveries ([ADR 0054](0054-delivery-per-destination.md))
+
+`send_alert` is gone (a stub for one release); alerts are deliveries, sent by
+`send_delivery` in the `deliveries` container. Acknowledgement stays early there
+too. A delivery is claimed under a lease, its task's hard limit plus 5 s, before
+each attempt, so a delivery worker killed mid-attempt leaves a `sending` row whose
+lease runs out, and the next message for it takes it over (first attempt
+`lease_lost`) instead of it staying `pending` for ever. What still loses a delivery
+is the message itself: lost with Redis, or never queued because the broker was down
+at the commit. The sweep in "Consequences" is ADR 0054's "Unsent deliveries are
+sent", not built yet. `deliveries` has a 145 s stop grace period, above the longest
+hard limit (a mail's 135 s), compared by `tests/test_project_files.py`.

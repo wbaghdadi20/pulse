@@ -21,21 +21,21 @@ that schema. Called directly (in a test or a service), a task runs in place. No 
    `tenancy.on_commit(lambda: task.apply_async(args=(pk,)))`. Never tenant work from public; never a schema name as an
    argument (the header carries it).
 3. **A repeat must be harmless.** Tasks are acknowledged early (ADR 0021: a killed worker's task is lost, not
-   redelivered) and a message can still arrive twice. Use a unique constraint (`uq_alert_incident_kind`), a state
-   check (`send_alert` stops unless `pending`), `ON CONFLICT DO UPDATE` (the roll-up) or a Redis lock (`run_check`).
+   redelivered) and a message can still arrive twice. Use a unique constraint (`uq_alert_incident_kind`), a claim
+   under a lease (`send_delivery`, ADR 0054), `ON CONFLICT DO UPDATE` (the roll-up) or a Redis lock (`run_check`).
 4. **A hard `time_limit`** sized to the work. A limit above `CHECK_TIME_LIMIT_S` raises the worker's
    `stop_grace_period` in `compose.yaml` in the same PR, with `tests/test_project_files.py` comparing the two. No soft
    limit on a task that uses `in_each_organization`: it would catch the exception. `notifications.tasks` run in the
    `deliveries` container instead (the queue `deliveries`, `CELERY_TASK_ROUTES`): its `stop_grace_period` is compared
-   with `notifications.deliveries.TIME_LIMIT_S` at its largest.
+   with `notifications.deliveries.attempt_time_limit_s` at its largest (a mail's).
 5. **`expires`** when a later message replaces this one (`run_check` with `expires=interval_s`, beat's tick 10 s).
-6. **Retries** only when the receiver fails; a monitored site being down is never a task failure. Copy `send_alert`:
-   `bind=True` and `max_retries`; count the attempt in the row before the side effect (`F("attempts") + 1`, only
-   while the row is `pending`: a deletion may have skipped it, ADR 0048), then
-   `raise self.retry(exc=exc, countdown=alerting.retry_delay(n)) from exc` (exponential, with jitter). A retry keeps
-   the headers, so it stays in its organization. No retry on a domain error or a missing row. Deliveries to
-   destinations do not retry the task: each attempt is claimed under a lease in Postgres and a new message is
-   queued for the next one (`notifications/deliveries.py`, ADR 0054).
+6. **Retries** only when the receiver fails; a monitored site being down is never a task failure. Something to tell
+   an organization's destinations is a notification (`notifications.services.notify` in the producer's
+   transaction, as `monitors.alerting.queue_alert` does), never a task of its own: the delivery machine claims each
+   attempt under a lease in Postgres and queues a new message for the next one (`notifications/deliveries.py`,
+   ADR 0054). Mail to a person is a task that retries itself: copy `accounts.tasks` (`bind=True`, `max_retries`,
+   `raise self.retry(countdown=wait)`). A retry keeps the headers, so it stays in its organization. No retry on a
+   domain error or a missing row.
 7. **A setting it reads** gets a bound in `core/system_checks.py`; worker and beat refuse to start on a bad value.
 8. **Tests**, the one list of what a task needs (how to write each: `pulse-testing` recipes, "A task"): its name in
    the list in `tests/orgs/test_task_schemas.py::test_every_task_is_checked` (every `monitors.`, `apikeys.` and `notifications.`
@@ -98,6 +98,6 @@ end (ADR 0045, D8).
 
 ## Known gaps
 
-ARCHITECTURE.md "Known limits": a lost `send_alert` message leaves the alert `pending` with no sweep; a crash
-between claim and queue loses that slot's check. From the code: "check now" (`services.check_monitor_now`) runs in
+ARCHITECTURE.md "Known limits": a lost `send_delivery` message leaves the delivery `pending`, and one whose task
+died after its claim `sending`, with no sweep; a crash between claim and queue loses that slot's check. From the code: "check now" (`services.check_monitor_now`) runs in
 the request without the Redis lock, so it can overlap a scheduled check of the same monitor.

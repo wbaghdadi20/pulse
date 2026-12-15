@@ -1,6 +1,6 @@
 # 42. Production defaults on one Compose host
 
-- Status: accepted
+- Status: accepted, amended 2026-12-14 (the proxy, the `deliveries` container, no alert receiver to set)
 - Date: 2026-12-10 (production-readiness review of 2026-12-10, items A2b, A3b for Compose, A3c)
 
 ## Context
@@ -179,3 +179,10 @@ process an alert needs. It has `worker`'s probe, restart policy and a 145 s stop
 hard limit at most, a mail's 135 s), stays on `pulse_default` (it sends nothing to a monitored target), and on a release
 host gets a memory limit of its own, `PULSE_DELIVERIES_MEMORY` (768m). `make deployed`, the planned-stop check and
 `make restore-clear-redis` list it with the other Pulse services.
+
+## Amended 2026-12-14: no alert receiver to set (item 6)
+
+`PULSE_WEBHOOK_URL` and `PULSE_WEBHOOK_SECRET` are no longer read: each organization's alerts go to its own
+destinations ([ADR 0054](0054-delivery-per-destination.md)), so there is no operator receiver to require. Pulse
+starts without them. `.env` keeps them one release after the upgrade, so the previous image still starts on a
+rollback; the README's upgrade note says so.

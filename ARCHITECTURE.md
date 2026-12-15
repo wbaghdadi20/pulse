@@ -43,14 +43,14 @@ flowchart TB
     pulseop["<b>Pulse operator</b><br/>[Person]<br/>Runs Pulse's host: creates organizations<br/>and invites their owners, migrations,<br/>backups and restores, ending every session,<br/>recovery proofs for people kept out"]
     pulse["<b>Pulse</b><br/>[Software system]<br/>One Postgres schema per organization.<br/>Checks HTTP services on a schedule,<br/>records every result, opens and resolves<br/>incidents, sends signed alerts,<br/>serves a status page per organization"]
     targets["<b>Monitored services</b><br/>[External systems]<br/>flaky and shop today"]
-    receiver["<b>Alert receiver</b><br/>[External system]<br/>catcher, standing in for<br/>Slack or PagerDuty"]
+    receiver["<b>Alert destinations</b><br/>[External systems]<br/>each organization's webhooks and<br/>Slack channels; catcher in development"]
     relay["<b>SMTP relay</b><br/>[External system]<br/>The operator's choice (a workspace's<br/>relay, SES, Postmark); Mailpit<br/>in development"]
     offsite["<b>Off-site storage</b><br/>[External system]<br/>any remote restic repository<br/>the operator chose: rest-server,<br/>S3-compatible, SFTP, others"]
 
     operator -- "/signup, /login, /token/refresh, /reauth, /logout, /me/...,<br/>then /t/{slug}/...<br/>[JSON over HTTP, bearer token]" --> pulse
     visitor -- "GET /t/{slug}/status, no login:<br/>public monitors only, CORS for<br/>every website [JSON over HTTP]" --> pulse
     pulse -- "checks, public addresses and<br/>allow-listed targets only<br/>[HTTP GET or HEAD]" --> targets
-    pulse -- "incident opened or resolved<br/>[signed webhook, HTTP POST]" --> receiver
+    pulse -- "incident opened, resolved or closed,<br/>to each destination [signed webhook<br/>or Slack message, HTTP POST]" --> receiver
     oncall -- "reads alerts<br/>[HTTP]" --> receiver
     pulse -- "mail, plain text, one connection each<br/>[SMTP, STARTTLS or TLS, verified certificate]" --> relay
     pulseop -- "make targets<br/>[shell on the host,<br/>docker compose exec]" --> pulse
@@ -115,7 +115,7 @@ flowchart TB
     visitor["<b>Visitor</b><br/>[Person]<br/>Reads the public status page"]
     pulse["<b>Pulse</b><br/>[Software system]<br/>Teams own monitors. Each check judged<br/>and stored up, degraded (slower than its<br/>threshold) or down, maintenance left out<br/>of uptime; a run of failures opens an availability<br/>incident, a run of slow answers a latency one;<br/>status codes and causes counted per hour<br/>and read back by outcome, class, code and cause"]
     targets["<b>Monitored services</b><br/>[External systems]"]
-    receiver["<b>Alert receiver</b><br/>[External system]"]
+    receiver["<b>Alert destinations</b><br/>[External systems]"]
 
     admins -- "people, teams, every monitor<br/>[JSON over HTTP, bearer token]" --> pulse
     lead -- "their team's people and monitors<br/>[JSON over HTTP, bearer token]" --> pulse
@@ -123,7 +123,7 @@ flowchart TB
     reader -- "reads the organization and every monitor<br/>[JSON over HTTP, bearer token]" --> pulse
     visitor -- "GET /t/{slug}/status: up, degraded,<br/>maintenance or down [JSON over HTTP]" --> pulse
     pulse -- "checks<br/>[HTTP GET or HEAD]" --> targets
-    pulse -- "availability and latency incidents<br/>[signed webhook, HTTP POST]" --> receiver
+    pulse -- "availability and latency incidents<br/>[signed webhook or Slack message, HTTP POST]" --> receiver
 
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
     classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff
@@ -171,15 +171,14 @@ flowchart TB
     visitor -- "GET /t/{slug}/status, CORS for every website<br/>[JSON over HTTP]" --> api
     api -- "reads and fills the status page cache,<br/>counts requests per client address,<br/>per API key and per organization<br/>[Redis protocol]" --> redis
     api -- "public, then SET search_path to the<br/>organization's schema [SQL, psycopg]" --> postgres
-    api -- "queues send_alert, the schema<br/>in a header [Redis protocol]" --> redis
+    api -- "queues send_delivery, the schema<br/>in a header [Redis protocol]" --> redis
     api -- "check now<br/>[HTTP]" --> targets
     beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>the daily deletions<br/>[Redis protocol]" --> redis
-    worker -- "takes tasks, queues send_alert,<br/>locks a monitor while checking it,<br/>drops the cached page [Redis protocol]" --> redis
+    worker -- "takes tasks, queues send_delivery,<br/>locks a monitor while checking it,<br/>drops the cached page [Redis protocol]" --> redis
     scheduler -- "takes the tick, queues run_check<br/>[Redis protocol]" --> redis
     scheduler -- "claims due monitors in each<br/>organization's schema [SQL, psycopg]" --> postgres
     worker -- "the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     worker -- "scheduled checks<br/>[HTTP]" --> targets
-    worker -- "signed alert<br/>[HTTP POST, HMAC-SHA256]" --> catcher
     worker -- "core.mail.send from a task<br/>[SMTP, STARTTLS or TLS]" --> relay
     deliveries -- "takes send_delivery from the queue deliveries,<br/>queues retries and the next in order<br/>[Redis protocol]" --> redis
     deliveries -- "claims and records deliveries<br/>in the task's organization's schema<br/>[SQL, psycopg]" --> postgres
@@ -473,7 +472,7 @@ flowchart TB
         destviews["<b>notifications/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/destinations/,<br/>GET .../deleted/, GET, PATCH and DELETE<br/>.../{id}/, POST .../{id}/restore/;<br/>RecentPassword on create, restore<br/>and DELETE, in the service for a new URL"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
-        tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert;<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public; notifications/tasks.py send_delivery,<br/>on the queue deliveries"]
+        tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert (one release:<br/>an earlier release's alert handed over);<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public; notifications/tasks.py send_delivery,<br/>on the queue deliveries"]
         recoverycmd["<b>accounts/management/commands/<br/>issue_recovery_proof.py</b><br/>[Django command]<br/>checks --operator and --ran-by,<br/>prints the proof once; --end"]
         oplogcmd["<b>orgs/management/commands/<br/>operator_log.py</b><br/>[Django command]<br/>prints operator events oldest first,<br/>--org, --since"]
     end
@@ -522,7 +521,7 @@ flowchart TB
         models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, CheckDay,<br/>MonitorTeamPeriod, Incident<br/>(availability or latency), Alert,<br/>in each organization's schema"]
         teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team (with its slow-response default),<br/>TeamMember (a membership id and a role),<br/>in each organization's schema"]
         keymodels["<b>apikeys/models.py</b><br/>[Django ORM]<br/>ApiKey: prefix, sha256, a team or none,<br/>a role, its creator's membership id;<br/>in each organization's schema"]
-        clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>webhook_client, redis_client"]
+        clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>redis_client"]
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
         cache["<b>Django cache framework</b><br/>[Redis backend]"]
         db["<b>core/db.py</b><br/>PercentileCont, violated_constraint,<br/>check_at_each_statement"]
@@ -685,10 +684,9 @@ flowchart TB
     statuspage --> cache
     locks --> clients
     alerting --> models
-    alerting -. "queues send_alert<br/>after commit" .-> tasks
+    alerting -- "notify, notify_ending:<br/>the notification and its deliveries" --> destservices
     checks --> outbound
     outbound --> ssrf
-    alerting --> clients
 ```
 
 | Rule                                                        | Kept by                                              |
@@ -836,6 +834,7 @@ erDiagram
     MONITOR ||--o{ INCIDENT_SUMMARY : "leaves one per incident when purged, by id"
     MONITOR ||--o{ INCIDENT : "has"
     INCIDENT ||--o{ ALERT : "produces"
+    NOTIFICATION ||--o{ ALERT : "announces"
 
     USER {
         bigint id PK
@@ -1114,10 +1113,8 @@ erDiagram
         bigint id PK
         bigint incident_id FK
         varchar kind "opened, resolved or closed"
-        varchar status "pending, sent, failed or skipped"
-        smallint attempts
+        bigint notification_id FK "protect; null for an earlier release's alert"
         timestamptz created_at
-        timestamptz sent_at "nullable"
     }
 ```
 
@@ -1544,8 +1541,8 @@ sequenceDiagram
         I->>DB: SELECT last max(N, M) checks
         Note over I: once per kind (latency: with a threshold or one open, down checks left out).<br/>None of that kind open: only those after the newest marked one.<br/>incidents.decide returns OPEN, RESOLVE or NOTHING
         opt decide returned OPEN
-            I->>DB: BEGIN, INSERT incident, INSERT alert, COMMIT
-            I->>R: after commit, queue send_alert(alert_id)
+            I->>DB: BEGIN, INSERT incident, alert, notification, a delivery per destination, COMMIT
+            I->>R: after commit, queue send_delivery(delivery_id) for each
         end
     end
     S-->>V: CheckResult
@@ -1610,55 +1607,44 @@ loaded fresh when the task runs. Celery kills a `run_check` after 75 s, so a loc
 sequenceDiagram
     participant S as incident_rules
     participant A as alerting
+    participant N as notifications.services
     participant DB as Postgres
     participant R as Redis
-    participant W as worker running send_alert
-    participant C as catcher
+    participant D as deliveries running send_delivery
+    participant C as a destination (catcher)
 
     S->>DB: BEGIN
     S->>DB: INSERT or UPDATE incident
     S->>A: queue_alert(incident, kind)
-    A->>DB: INSERT alert, status pending
-    Note over A,DB: a duplicate hits uq_alert_incident_kind and nothing is queued
+    A->>DB: INSERT alert
+    Note over A,DB: a duplicate hits uq_alert_incident_kind: nothing more is made
+    A->>N: notify (opened: routing's destinations) or notify_ending (those told the opening)
+    N->>DB: INSERT notification, a pending delivery per destination
+    A->>DB: UPDATE alert SET notification_id
     S->>DB: COMMIT
-    A->>R: after commit, in the alert's schema: send_alert(alert_id), the schema in a header
-    R->>W: send_alert(alert_id), in the header's schema
-    Note over W: a schema no organization has: fails, logged, nothing sent
-    W->>DB: SELECT alert with incident and monitor
-    alt status is not pending
-        Note over W: already sent or failed, stop
-    else status is pending
-        W->>DB: UPDATE attempts = attempts + 1 WHERE status = pending
-        Note over W: no row: skipped meanwhile by a deletion, stop
-        Note over W: serialise once, sign those bytes with HMAC-SHA256
-        W->>C: POST /webhook with X-Pulse-Signature
-        Note over C: an (organization_id, alert_id) already stored is answered 200, not stored again (for now)
-        alt 2xx
-            W->>DB: UPDATE status = sent, sent_at
-        else error and attempts below the limit
-            W->>R: retry in 2^n s plus jitter
-        else error on the last attempt
-            W->>DB: UPDATE status = failed
-        end
-    end
+    N->>R: after commit, in the alert's schema: send_delivery(delivery_id) for each
+    R->>D: send_delivery(delivery_id), in the header's schema
+    D->>DB: claim: lease, attempt row (ADR 0054)
+    Note over D: render the message from the incident as it is now
+    D->>C: POST, signed, webhook-id = delivery_id
+    D->>DB: record the attempt: sent, retried later or failed
 ```
 
-Delivery is at-least-once. Every attempt carries the same `organization_id` (the
-public id, next to `organization`, the slug, for people) and `alert_id` in the
-signed body, and the catcher stores each pair once: alert ids repeat across
-organizations, and a slug can later belong to another one. This rule is temporary,
-until every delivery has its own `delivery_id` (README, _Receiving alerts_). The
-worker reads the organization's row when the task starts, for the payload and the
-log lines. `orgs.tenancy.on_commit` notes the schema
-the alert was written in and queues `send_alert` from there once the transaction
-commits, whichever schema the connection is in by then, so the message names it.
-A retry is queued from inside the task, in the same schema.
+Delivery is at least once: every attempt of one delivery carries the same
+`webhook-id`, and receivers drop repeats by it (README, _Receiving alerts_). The
+claim, the lease, the retries and the order per destination are ADR 0054's and
+the state machine "Delivery (ADR 0054)" below. `orgs.tenancy.on_commit` notes the schema the alert
+was written in and queues from there once the transaction commits, whichever
+schema the connection is in by then, so the message names it. The payload, read
+from the organization's row when the alert is made, is stored once; each attempt
+words the message again from the incident.
 
 Deleting a monitor writes in the same way, in its own transaction: it locks the
-monitor, closes its open incidents (`monitor_deleted`), locks all of the
-monitor's `opened` alerts (those of ended incidents too), sets every pending one
-to `skipped`, and inserts a `closed` alert through `queue_alert` for each closed
-incident whose `opened` had an attempt; each is queued after the commit like any alert (ADR 0048).
+monitor, closes its open incidents (`monitor_deleted`), skips the monitor's
+`opened` deliveries not yet attempted (`monitor_deleted`), and inserts a `closed`
+alert through `queue_alert` for each closed incident; its deliveries go to each
+destination told the opening, queued after the commit like any alert (ADRs 0048,
+0054).
 
 ### Status page: `GET /t/<slug>/status`
 
@@ -2070,12 +2056,12 @@ sequenceDiagram
     Note over W: availability: none is down, decide says nothing. Latency: no down check to leave out, three slow in a row, decide says OPEN
     W->>DB: one transaction: INSERT incident, kind latency, INSERT alert opened
     W->>R1: after commit, drop the cached status page
-    W->>R0: after commit, send_alert(alert id)
+    W->>R0: after commit, send_delivery(delivery id) per destination
 ```
 
 Two queries to judge incidents, as before latency existed: one query finds the
 open incidents of both kinds with the window, and one read of the last checks
-serves both rules. The webhook that `send_alert` delivers carries
+serves both rules. The webhook its delivery sends carries
 `incident_kind: latency` and the cause "3 checks in a row slower than 800 ms
 (team default)". The status page now shows this monitor `degraded`; two fast
 answers in a row resolve the incident.
@@ -2198,22 +2184,12 @@ while it was private never appears ([ADR 0035](docs/adr/0035-roles-in-two-scopes
 
 ### Alert
 
-```mermaid
-stateDiagram-v2
-    [*] --> pending: incident opened, resolved, or closed by its monitor's deletion
-    pending --> sent: receiver answered 2xx
-    pending --> pending: attempt failed, retry scheduled
-    pending --> failed: attempt failed and it was the last
-    pending --> skipped: an opened alert with no attempt, its monitor deleted
-    sent --> [*]
-    failed --> [*]
-    skipped --> [*]
-```
-
-An attempt is counted only while the alert is `pending`, and the deletion reads
-the `opened` alerts under `FOR UPDATE`: an `opened` alert either counted an
-attempt first, and its incident gets a `closed` alert, or is `skipped` and never
-sent. Endings (`resolved`, `closed`) are never skipped (ADR 0048).
+An alert has no state of its own: it records the event once and names its
+notification, whose deliveries carry the state, one per destination (below). An
+`opened` delivery not yet attempted when its monitor is deleted is `skipped`
+(`monitor_deleted`); the incident's `closed` goes to each destination its opening
+was owed to. Endings (`resolved`, `closed`) are never skipped for the monitor's
+deletion (ADRs 0048, 0054).
 
 ### Delivery (ADR 0054)
 
@@ -2464,7 +2440,7 @@ table after them lists every record.
 | [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset and, amended, invites by email with a resend route (the create answer's `token` null with mail on: a breaking change, shipped on the 0.3 line by the owner's decision): a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
 | [0052](docs/adr/0052-offsite-backups.md) | Accepted, built: each dump copied off-site with restic to any remote repository the operator chooses (Pulse picks no provider), encrypted before it leaves; secrets in `.env.backup`, read by `backup` alone; `restic check` after each upload, 35 days kept from the newest; `health` fails on a failed or late copy (interval + 2 h), and 39 publishes `.offsite`'s fields; RPO 1 h and RTO 4 h proposed; restore from the copy on a fresh host |
 | [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); a tag on a commit `main` lacks refused by the release's own check (a guard against mistakes, not writers); `pulse-backup` published beside `pulse`; digests in the release notes, compared on the host with `make deployed`; what Pulse ships and tests is Compose on one Linux host with the release images, the platform being the operator's; `compose.release.yaml` as the production overlay (memory limits, worker concurrency, api and worker off `pulse-targets`); Caddy as an optional TLS proxy, off by default, on a network of its own with the api, IPv4 only; `.env` mode 600; a weekly scan of what production runs; `docs/DEPLOY.md`. The timed drill is a step at handover |
-| [0054](docs/adr/0054-delivery-per-destination.md) | Accepted, built in parts (Slack and email sending, and alerts through destinations, follow): notifications, deliveries per destination and one row per attempt in each organization; a claim in one short transaction (the organization's advisory lock, the destination `FOR SHARE`, the delivery `FOR NO KEY UPDATE`) and a lease of 2T + 10 s; the attempt outside any transaction, recorded only under its lease; a 30-minute retry window with capped backoff and `Retry-After`; order per destination and incident; one attempt at a time per destination, two per organization, 600 an hour; the queue and the container `deliveries`; reasons as codes; 409 `open_incidents` before a destination's address changes or it is deleted |
+| [0054](docs/adr/0054-delivery-per-destination.md) | Accepted: alerts are notifications, deliveries per destination and one row per attempt in each organization; a claim in one short transaction (the organization's advisory lock, the destination `FOR SHARE`, the delivery `FOR NO KEY UPDATE`) and a lease of 2T + 10 s; the attempt outside any transaction, recorded only under its lease; a 30-minute retry window with capped backoff and `Retry-After`; order per destination and incident; one attempt at a time per destination, two per organization, 600 an hour; the queue and the container `deliveries`; reasons as codes; 409 `open_incidents` before a destination's address changes or it is deleted |
 | [0055](docs/adr/0055-reliability-reporting.md) | Accepted, built: which team a monitor was in and when, in `monitor_team_periods`, written by a trigger on `monitors` after an INSERT and after a change of `team_id`, so every writer is covered, the previous release included; each monitor's complete UTC days summed up once into `check_days` by the hourly job (a row per team, hours given to the team at the hour's start, coverage judged by the uptime endpoint's SQL), never changed, kept `PULSE_DAILY_ROLLUP_DAYS` (400); no foreign keys, so both outlive the purge and a team's deletion; the report, `GET /t/<slug>/reliability/`, per monitor, team and organization over 7, 30 or 90 UTC days or a UTC month: availability by checks, a team's as the mean of its monitors', time without checks never up, low coverage flagged (`PULSE_LOW_COVERAGE_PERCENT`), incidents per kind to the team of their opening |
 | [0056](docs/adr/0056-mfa.md) | Accepted, to be built in parts: a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
@@ -2491,7 +2467,6 @@ request.
 | A check in flight at a deletion can be saved after it | one more check row in the history; no incident opens or ends | accepted: ADR 0048 |
 | Deleting a team while its last live monitor is being deleted | can answer 409 for a monitor nobody sees any more; a retry succeeds | accepted: ADR 0048 |
 | Deleted monitors are kept past `purge_after` | rows stay, unlisted, until the purge is built; deletion is not erasure (a URL with a token stays, SECURITY.md) | ticket 48 (the purge) |
-| A `closed` alert can arrive before an `opened` attempt in flight at the deletion | one receiver and no per-destination order yet; a skipped alert keeps no reason | ticket 33 (destinations and deliveries), ADR 0048 |
 | A monitor whose team was deleted comes back at organization level | restorable by the owner and admins only | accepted: ADR 0048 |
 | A day is stored once and never again | a check saved for a stored day after it was stored (none in normal operation) is not in its figures | accepted: ADR 0055 |
 | Checks are given to a team by the hour | a monitor moved at 14:30 counts that hour in the team it left | accepted: ADR 0055 |
@@ -2505,7 +2480,6 @@ request.
 | A monitor's team history starts at the migration that added it | a monitor moved before the upgrade counts its earlier time in its current team | accepted: ADR 0055 |
 | The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |
-| An alert whose `send_alert` message is lost stays `pending` | broker down at commit, a worker killed mid-task, or a Redis crash, which loses at most about the last second of queue (append-only file, ADR 0042) | not scheduled: a periodic sweep of old pending alerts |
 | One Redis for queue, locks, cache and rate limit counters | losing it stops checks, alerts and the status page, and the API answers 500 | separate instances in production |
 | A stolen access token of a password login can end its owner's other sessions | for what is left of its 5 minutes it counts as a recent password; after that, or from a refresh, it can end only its own session | accepted: the window of every recent-password check (ADR 0030) |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep its ordinary logins waiting, the owner's too, for as long as they go on; open sessions keep working and can still confirm the password; an owner with none left asks the operator for a recovery proof | accepted: slow down, never lock; the operator's proof is the way in (ADR 0016) |
@@ -2599,7 +2573,10 @@ request.
 | Anyone can spend an email's reset requests | the account gets unwanted links, at most 3 an hour by default; its owner's own request that hour mails nothing | accepted: their newest link still arrives (ADR 0050) |
 | Reset mail shares the installation's mail minute with alerts | requests for 20 accounts fill one default minute; alerts wait for the next, and the other way round | accepted: one minute for everything (ADR 0054, "Slack and email") |
 | Reset mails wait on the default queue | behind a backlog of checks; the `deliveries` queue takes notifications only | not scheduled: account mail on a queue of its own |
-| Destinations can be sent to, but nothing produces a notification yet | alerts still go to `PULSE_WEBHOOK_URL` | alerts through destinations, the next part of ticket 33 (ADR 0054) |
+| An organization with no destination is not alerted | every usable destination of the organization gets every `opened`; one with none gets nothing | routes and the fallback (ADR 0054) |
+| Incidents open across the upgrade to destinations get no ending | their opening went to `PULSE_WEBHOOK_URL`, so no destination is owed it; after a rollback alerts go there again and pending deliveries wait | accepted for one upgrade (ADR 0054) |
+| A `closed` alert names who deleted the monitor | the email, or the API key's prefix, in Slack and mail, which leave Pulse | accepted: the text approved for ticket 47 (ADR 0054) |
+| `alerts.status`, `attempts` and `sent_at` stay unused | the previous release still writes them | dropped by the next release (ADR 0054, ADR 0041) |
 | A delivery whose queue message is lost stays `pending` | broker down at the commit, Redis emptied; deliveries no message reaches are never marked `expired` | the sweep, "Unsent deliveries are sent" (ADR 0054) |
 | An attempt is bounded per network step, not in total | a receiver trickling bytes holds a `deliveries` process up to the hard limit (2T + 5 s; a mail's 13 reads), which kills it | accepted: ADR 0054, as ADR 0045 for mail |
 | A delivery whose task dies after its claim stays `sending` | killed at the hard limit, out of memory or stopped mid-attempt, or its result not recorded (Postgres restarting mid-attempt): no message comes back for it, and its ordering key's later deliveries to that destination (an incident's ending) wait behind it | the sweep, "Unsent deliveries are sent", takes it over (ADR 0054) |

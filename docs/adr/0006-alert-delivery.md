@@ -1,6 +1,7 @@
 # 6. Alerts: row first, queue on commit, at-least-once delivery
 
-- Status: accepted, amended 2026-11-24 (Tenancy, "Background work per tenant")
+- Status: accepted, amended 2026-11-24 (Tenancy, "Background work per tenant"),
+  2026-11-27 and 2026-12-14 (delivered per destination, [ADR 0054](0054-delivery-per-destination.md))
 - Date: 2026-11-10 (D6)
 
 ## Context
@@ -99,3 +100,22 @@ payload and a UUID to compare.
 **When to revisit:** when "Delivery per destination" and "Signed time and payload
 version" give every delivery its `delivery_id`, sent as `webhook-id`: receivers then
 drop repeats by that, and this rule goes.
+
+## Amended 2026-12-14: delivered per destination ([ADR 0054](0054-delivery-per-destination.md))
+
+The row first and the unique `(incident, kind)` stay: an alert is still recorded
+once, in the transaction that opens, resolves or closes its incident. What sends it
+changes:
+
+- The alert's notification is made in that same transaction, with a delivery per
+  destination of the organization; the alert names it (`alerts.notification_id`).
+  `send_alert`, its `status`, `attempts` and `sent_at`, and the single
+  `PULSE_WEBHOOK_URL` go (the columns stay in the table one release).
+- Two workers can no longer both send one alert: a delivery is claimed under a
+  lease before each attempt, so the race in "Consequences" is closed.
+- Still at least once: a worker killed after the receiver stored the alert, and
+  before the result was recorded, sends it again. Receivers drop a repeat by its
+  `webhook-id` (the `delivery_id`), which replaces the `(organization_id,
+  alert_id)` rule of the amendment of 2026-11-27.
+
+When to revisit: ADR 0054's.
