@@ -1600,6 +1600,13 @@ A restore must not hand an organization's data or access to someone else
   at the dump: a key revoked since works again. [docs/RESTORE.md](docs/RESTORE.md)
   says how to find them (the `api_key_revoked` log lines since the dump) and
   revoke them again, right after the restore.
+- **Removed second factors and spent recovery codes come back.** A full restore
+  brings back each account's factor and recovery codes as the dump had them: a
+  factor removed since (a phone stolen) works again, and so do recovery codes
+  replaced since (a leaked sheet) or used since. [docs/RESTORE.md](docs/RESTORE.md)
+  A7 says who acts: everyone who removed a factor or replaced or used recovery
+  codes since the dump does it again. A restore of one organization brings an
+  account back without any factor ([ADR 0056](docs/adr/0056-mfa.md)).
 
 ## What is still open
 
