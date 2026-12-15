@@ -3560,8 +3560,11 @@ page is http://127.0.0.1:8025 (_Development_).
   server and Pulse share no TLS version. The check is `down`. It is usually the
   service's failure; a proxy or firewall on the path that cuts handshakes gives
   `tls` too, so check the certificate first, then the path.
-- **`denied` when pulling `ghcr.io/wbaghdadi20/pulse`**: the package is still
-  private. See _Releases_.
+- **`denied` when pulling `ghcr.io/wbaghdadi20/pulse` or `pulse-backup`**: both
+  packages are public (_Releases_), so the name is wrong (`PULSE_REGISTRY`, or
+  `pulse-backup` for v0.2.0, which published none: docs/DEPLOY.md, _Running one_), or
+  the package was made private and the host has no login (docs/DEPLOY.md, _The
+  host_).
 - **`denied: permission_denied` in the release workflow**: the job that pushes
   needs `permissions: packages: write`.
 - **CI fails on something that passes locally**: read the failing step's log. The
@@ -3631,15 +3634,15 @@ stored next to it in the registry; they are not signed
 with Docker:
 
 ```bash
-docker login ghcr.io
 docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --format '{{ json .SBOM }}'
 docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --format '{{ json .Provenance }}'
 ```
 
 The same works for `ghcr.io/wbaghdadi20/pulse-backup`, from v0.3.0 on.
 
-`docker login ghcr.io` asks for your GitHub user name and, as the password, a
-token with `read:packages`: the package is private. `imagetools inspect` reads
+Both packages are public, as the repository is: reading and pulling them needs
+no login (checked with an empty Docker configuration on 2026-12-15). `pulse-backup`
+was created public by the release rehearsal that day. `imagetools inspect` reads
 the image's index from the registry without pulling it; `--format` picks one part
 of it, printed as JSON: `.SBOM` gives `{"SPDX": {...}}`, whose `packages` list
 holds Django and every other package, and `.Provenance` gives `{"SLSA": {...}}`,

@@ -42,9 +42,10 @@ what to raise: DEBUGGING.md, _A container was killed for its memory_.
 - An account that runs Docker and owns the checkout and `.env` (the deploy
   account).
 - Pulling the images: the packages `ghcr.io/wbaghdadi20/pulse` and
-  `ghcr.io/wbaghdadi20/pulse-backup`. While they are private, log in once, as the
-  deploy account, with a GitHub token that has the `read:packages` scope and no
-  other (never the token that publishes):
+  `ghcr.io/wbaghdadi20/pulse-backup`. Both are public, so pulling needs no login.
+  If they are ever made private, log in once, as the deploy account, with a
+  GitHub token that has the `read:packages` scope and no other (never the token
+  that publishes):
   `docker login ghcr.io --username <GitHub account>`, then the token at the
   `Password:` prompt. Docker keeps it in `~/.docker/config.json`. Undo:
   `docker logout ghcr.io`. Images moved to another registry: `PULSE_REGISTRY` in
@@ -279,12 +280,8 @@ The first release with `pulse-backup` (v0.3.0) on a host that built `backup` fro
 the checkout: `make up` pulls `pulse-backup` and recreates `backup` from it. The
 volume `backups`, with every dump, is kept.
 
-A new package on ghcr.io is private, even when the repository is public. Until
-its visibility is changed (each package's page on GitHub, `pulse` and
-`pulse-backup`, _Package settings_, _Change visibility_), pulling needs
-`docker login ghcr.io` with a token that has the `read:packages` scope and no
-other: never the token that publishes. Docker keeps the login in the deploy
-account's `~/.docker/config.json`.
+Both packages are public, so pulling `pulse-backup` needs no login (_The host_
+says what to do if they are made private).
 
 ## A planned stop
 
@@ -436,3 +433,4 @@ known limit (ADR 0053).
 | Date | Where | What | Times |
 |---|---|---|---|
 | 2026-12-14 | The developer's machine, Compose 5.6.1, a Compose project of its own, images built from the branch under the overlay's names, ports moved | _The proxy check_ steps 1 to 3 with `PULSE_PROXY_TLS=internal`, and step 4's first machine (the second machine not tried); `deploy-check`'s mode refusal; memory limits, worker concurrency and networks; the proxy reaching only `api`; the stack migrated and started from the overlay, healthy; the `sed` and `echo` edits of `.env` on a copy (mode kept); `git clone --branch` on a tag | not timed |
+| 2026-12-15 | GitHub Actions, the release workflow started by hand on `main` at 5e8a79f (run 49432583367) | A rehearsal (README, _Releases_): `version`, `build` and every `ci` job green on the two candidate images, `promote` and the weekly scan skipped; tags, release pages and `pulse:latest` unchanged; both packages readable without a login; five of the six candidate versions deleted, GitHub refusing the last `pulse-backup` one | not timed |

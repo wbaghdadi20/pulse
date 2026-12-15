@@ -211,7 +211,10 @@ _To do at handover_, and it is a known limit until it is done.
 
 - What a host runs is the image CI tested, byte for byte, for both images.
 - A failed release leaves untagged candidates in the registry; they are deleted by hand.
-- The first real run of `build` and `promote` is the next tag, unless the owner runs the rehearsal first.
+- `build` and `ci` have run once on GitHub, in a rehearsal on `main` (2026-12-15, run 49432583367, all green, nothing
+  tagged). `promote` and the tag checks of `version` run for the first time at the next tag.
+- A rehearsal's candidates are deleted by hand; GitHub refuses to delete a package's last version, so one untagged
+  `pulse-backup` version from the rehearsal stays until a release adds others.
 - A host on a checkout from before this pulls `pulse-backup` at its first upgrade; the `backups` volume is kept.
 - Rolling back to v0.2.0 needs `PULSE_BACKUP_VERSION` set to the release being left.
 - A release host runs with memory limits and api and worker off `pulse-targets`; development is unchanged.

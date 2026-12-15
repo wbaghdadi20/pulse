@@ -225,3 +225,9 @@ A release is promoted, no longer rebuilt (option 3). `release.yml` runs `version
 `backup_image`, which its jobs pull instead of building), then `promote`, which tags the same digests. `publish` is
 gone: only `build` and `promote` write packages, and nothing is tagged unless `ci` passed on those bytes. The
 consequence "A release is rebuilt from the tagged commit" no longer holds.
+
+## Amended 2026-12-15 (package visibility)
+
+"A new package on ghcr.io is private until its visibility is changed by hand" did not hold here: `pulse-backup`,
+created by `release.yml` in this public repository on 2026-12-15, was public from the start, and `pulse` was public
+by then too. Both are public; whether they stay so is the owner's decision ([ADR 0053](0053-deployment-artefact.md)).
