@@ -11,7 +11,7 @@ from django.db.models.functions import Now
 from django.utils import timezone
 
 from orgs import operator_log
-from orgs.members import memberships_of
+from orgs.members import roles_held_by
 from orgs.operator_log import OperatorAction
 from orgs.policy import role_needs_second_factor
 
@@ -97,7 +97,7 @@ def remove(
             raise NoSecondFactor
         # Read without locking the memberships: a promotion committing meanwhile
         # leaves an admin without a factor, whom the policy then refuses.
-        if any(role_needs_second_factor(m.role) for m in memberships_of(user)):
+        if any(role_needs_second_factor(role) for role in roles_held_by(user)):
             raise MfaRequiredForRole
         mfa.forget(user.pk)
         open_sessions = Session.objects.filter(

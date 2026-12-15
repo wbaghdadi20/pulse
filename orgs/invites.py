@@ -311,7 +311,7 @@ def claim(token: str, email: str, field: str, now: datetime) -> Invite:
         raise InvalidInvite(field)
     # None: the operator dropped the unclaimed organization while this waited.
     org = members.lock_organization_if_any(org_id)
-    if org is None:
+    if org is None or org.deleted_at is not None:
         raise InvalidInvite(field)
     # Read again after the lock: a use or a revocation committed meanwhile wins.
     invite = (

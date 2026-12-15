@@ -18,6 +18,7 @@ from tests.conftest import (
     TenantClient,
     client_for,
     handed,
+    mark_deleted,
     membership_of,
     owner_problems,
 )
@@ -272,6 +273,25 @@ def test_on_sign_up_every_bad_token_is_one_identical_400(alice, settings):
         assert response.json() == {"invite_token": NOT_VALID}, kind
     assert len({r.content for r in answers.values()}) == 1
     assert not User.objects.filter(email="erin@example.com").exists()
+
+
+def test_an_invite_of_a_deleted_organization_is_a_bad_token(alice, acme, erin):
+    """As the other kinds above, on accept and on sign-up: the same 400."""
+    for_erin = handed(made(alice, "erin@example.com"))
+    for_dan = handed(made(alice, "dan@example.com"))
+    bad = accept(erin, invites.new_token())
+    mark_deleted(acme)
+
+    accepted = accept(erin, for_erin)
+    signed_up = sign_up(for_dan)
+
+    assert (accepted.status_code, accepted.content) == (400, bad.content)
+    assert (signed_up.status_code, signed_up.json()) == (
+        400,
+        {"invite_token": NOT_VALID},
+    )
+    assert not Membership.objects.filter(organization=acme).exclude(pk=alice.pk)
+    assert not User.objects.filter(email="dan@example.com").exists()
 
 
 def test_an_invite_works_until_its_seventh_day_ends(alice, erin):
