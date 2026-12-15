@@ -49,6 +49,7 @@ ERP = {
     "id": 3,
     "name": "ERP",
     "degraded_latency_ms": 800,
+    "availability_target": "99.900",
     "members": 2,
     "leads": [LEAD],
     "created_at": "2026-12-01T09:00:00Z",
@@ -109,6 +110,7 @@ NEW_TEAM = {
     "id": 4,
     "name": "Payroll",
     "degraded_latency_ms": None,
+    "availability_target": None,
     "members": 0,
     "leads": [],
     "created_at": "2026-12-03T09:00:00Z",
@@ -120,9 +122,9 @@ teams_create = extend_schema(
     summary="Create a team",
     description=(
         "A team of this organization, with nobody in it, no monitor and no "
-        "default threshold. Its name is unique in the organization, ignoring case, "
-        "and spaces before and after it are dropped. Who may: an admin or the "
-        "owner. Then move monitors into it with `PUT "
+        "default threshold or availability target. Its name is unique in the "
+        "organization, ignoring case, and spaces before and after it are dropped. "
+        "Who may: an admin or the owner. Then move monitors into it with `PUT "
         "/t/<slug>/monitors/<id>/team/`."
     ),
     tags=["teams"],
@@ -156,7 +158,10 @@ teams_partial_update = extend_schema(
         "organization, ignoring case, and its `degraded_latency_ms`, the "
         "slow-response threshold of its monitors that set none of their own "
         "(`null`: none). A new default applies from each monitor's next check on, "
-        "and turns latency incidents on for those monitors. Who may: the team's "
+        "and turns latency incidents on for those monitors. And its "
+        "`availability_target`, a percent from 90 to 99.999 that the reliability "
+        "report judges the team's mean availability by (`null`: none); its "
+        "monitors do not take it. Who may: the team's "
         "lead, an admin or the owner. Its monitors and people stay as they are."
     ),
     tags=["teams"],
@@ -165,12 +170,18 @@ teams_partial_update = extend_schema(
     responses={
         200: TeamDetailSerializer,
         400: openapi.field_errors(
-            "`name` is blank or too long, or `degraded_latency_ms` is not a number "
-            "from 1 to 29999.",
+            "`name` is blank or too long, `degraded_latency_ms` is not a number "
+            "from 1 to 29999, or `availability_target` is not a number from 90 to "
+            "99.999 with at most 3 decimals.",
             **NAME_ERRORS,
             threshold_too_high={
                 "degraded_latency_ms": [
                     "Ensure this value is less than or equal to 29999."
+                ]
+            },
+            target_out_of_range={
+                "availability_target": [
+                    "Ensure this value is greater than or equal to 90."
                 ]
             },
         ),
@@ -185,6 +196,9 @@ teams_partial_update = extend_schema(
         OpenApiExample("rename", request_only=True, value={"name": "ERP systems"}),
         OpenApiExample(
             "slow above 800 ms", request_only=True, value={"degraded_latency_ms": 800}
+        ),
+        OpenApiExample(
+            "a 99.9% target", request_only=True, value={"availability_target": "99.9"}
         ),
         OpenApiExample(
             "ERP systems",

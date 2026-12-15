@@ -1,6 +1,7 @@
 """Every change to a monitor writes one entry, through the API; a refused one none."""
 
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from django.core.serializers.json import DjangoJSONEncoder
@@ -106,6 +107,64 @@ def test_a_change_that_sends_the_stored_values_writes_nothing(api, monitor):
     )
 
     assert response.status_code == 200
+    assert entries() == []
+
+
+def test_a_team_member_setting_an_availability_target(db):
+    carol = person("carol@example.com")
+    monitor = create_monitor(team=create_team(people={carol: TeamRole.MEMBER}))
+
+    response = as_(carol).patch(
+        f"/monitors/{monitor.pk}/", {"availability_target": 99.9}, format="json"
+    )
+
+    assert response.status_code == 200
+    entry = only_entry()
+    assert entry["action"] == "monitor.updated"
+    assert actor_of(entry) == (carol.user_id, "carol@example.com", "member", "member")
+    assert entry["changes"] == {
+        "availability_target": {"before": None, "after": "99.900"}
+    }
+
+
+def test_a_key_setting_an_availability_target(db):
+    team = create_team()
+    monitor = create_monitor(team=team, availability_target=Decimal("99.5"))
+    key, secret = create_api_key("member", team=team)
+
+    response = client_with_key(secret).patch(
+        f"/monitors/{monitor.pk}/", {"availability_target": None}, format="json"
+    )
+
+    assert response.status_code == 200
+    entry = only_entry()
+    assert actor_of(entry) == (None, f"key:{key.prefix}", "member", "member")
+    assert entry["changes"] == {
+        "availability_target": {"before": "99.500", "after": None}
+    }
+
+
+def test_sending_the_stored_target_again_writes_nothing(api):
+    monitor = create_monitor(availability_target=Decimal("99.9"))
+
+    response = api.patch(
+        f"/monitors/{monitor.pk}/", {"availability_target": "99.9"}, format="json"
+    )
+
+    assert response.status_code == 200
+    assert entries() == []
+
+
+@pytest.mark.parametrize(("target", "status"), [(100, 400), ("99.9", 403)])
+def test_a_refused_or_invalid_target_writes_nothing(db, target, status):
+    carol = person("carol@example.com")
+    monitor = create_monitor(team=create_team())
+
+    response = as_(carol).patch(
+        f"/monitors/{monitor.pk}/", {"availability_target": target}, format="json"
+    )
+
+    assert response.status_code == status
     assert entries() == []
 
 

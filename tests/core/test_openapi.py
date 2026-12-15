@@ -793,6 +793,23 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
             "patch",
             "/t/{slug}/teams/{id}/",
         ),
+        (
+            api.patch(f"/teams/{team.pk}/", {"availability_target": "99.9"}, "json"),
+            "patch",
+            "/t/{slug}/teams/{id}/",
+        ),
+        (
+            api.patch(f"/monitors/{monitor.pk}/", {"availability_target": 100}, "json"),
+            "patch",
+            one,
+        ),
+        (
+            api.patch(
+                f"/monitors/{monitor.pk}/", {"availability_target": 99.9}, "json"
+            ),
+            "patch",
+            one,
+        ),
         (api.get(f"/monitors/{monitor.pk}/"), "get", one),
         (
             api.patch(

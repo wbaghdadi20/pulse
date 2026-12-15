@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
@@ -14,6 +15,9 @@ MAX_TIMEOUT_S = 30
 MAX_INTERVAL_S = 86_400  # a day
 # A slow-response threshold is below the longest timeout: a slower answer is a timeout.
 MAX_DEGRADED_LATENCY_MS = MAX_TIMEOUT_S * 1000 - 1
+# A target of 100 would leave no error budget (docs/adr/0060).
+MIN_AVAILABILITY_TARGET = Decimal("90")
+MAX_AVAILABILITY_TARGET = Decimal("99.999")
 # The foreign key of Monitor.team, by the name Django gave it. A new organization's
 # schema keeps it: the clone adds foreign keys under the template's names.
 TEAM_FOREIGN_KEY = "monitors_team_id_ae0fe8c0_fk_teams_id"
@@ -103,6 +107,17 @@ class Monitor(models.Model):
         blank=True,
         validators=[MinValueValidator(1), MaxValueValidator(MAX_DEGRADED_LATENCY_MS)],
     )
+    # A percent the reliability report judges it by. null: none; never its team's.
+    availability_target = models.DecimalField(
+        max_digits=6,
+        decimal_places=3,
+        null=True,
+        blank=True,
+        validators=[
+            MinValueValidator(MIN_AVAILABILITY_TARGET),
+            MaxValueValidator(MAX_AVAILABILITY_TARGET),
+        ],
+    )
     # Optional: {"<json key>": "<expected value>", ...}. When set, the check asks for
     # JSON, ignores the status code and judges the body by these keys only, so a
     # deep health check can be "up" while components we don't care about fail.
@@ -185,6 +200,16 @@ class Monitor(models.Model):
                 condition=Q(expected_status_classes__len__gt=0)
                 | Q(expected_status_codes__len__gt=0),
                 name="ck_monitor_expects_a_status",
+            ),
+            models.CheckConstraint(
+                condition=Q(availability_target__isnull=True)
+                | Q(
+                    availability_target__range=(
+                        MIN_AVAILABILITY_TARGET,
+                        MAX_AVAILABILITY_TARGET,
+                    )
+                ),
+                name="ck_monitor_availability_target_range",
             ),
             # A writer that skips the services cannot make a public monitor whose
             # page lists no incident, or a private one with a date.

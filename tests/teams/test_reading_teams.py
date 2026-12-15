@@ -2,6 +2,8 @@
 and who is in it, in a fixed number of queries. Other organizations' teams: the
 tenancy test, tests/orgs/test_every_route.py."""
 
+from decimal import Decimal
+
 import pytest
 
 from accounts.models import User
@@ -22,7 +24,11 @@ def member(email: str) -> Membership:
 def test_the_list_is_every_team_by_name_with_its_size_and_leads(api):
     carol, alice, bob = (member(f"{n}@example.com") for n in ("carol", "alice", "bob"))
     create_team("payroll", {bob: MEMBER})
-    erp = create_team("ERP", {carol: LEAD, alice: LEAD, bob: MEMBER})
+    erp = create_team(
+        "ERP",
+        {carol: LEAD, alice: LEAD, bob: MEMBER},
+        availability_target=Decimal("99.9"),
+    )
     create_team("Apps")
 
     page = api.get("/teams/").json()
@@ -34,6 +40,7 @@ def test_the_list_is_every_team_by_name_with_its_size_and_leads(api):
         "id": erp.pk,
         "name": "ERP",
         "degraded_latency_ms": None,
+        "availability_target": "99.900",
         "members": 3,
         "leads": [
             {"id": alice.pk, "email": "alice@example.com"},
