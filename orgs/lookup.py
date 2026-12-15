@@ -9,8 +9,11 @@ loadtest/compare.py.
 
 import uuid
 
+from django.http import HttpRequest
+
 from . import slugs
 from .models import Organization
+from .tenancy import request_schema
 
 
 def routable(slug: str) -> Organization | None:
@@ -34,6 +37,13 @@ def serving(schema_name: str) -> Organization | None:
         .first()
     )
     return org
+
+
+def no_longer_served(request: HttpRequest) -> bool:
+    """Whether the organization of this /t/<slug>/ request is deleted since its slug
+    was cached, read now: for an answer given before the membership is read."""
+    schema = request_schema(request)
+    return schema is not None and serving(schema) is None
 
 
 def slug_is_held(slug: str) -> bool:
