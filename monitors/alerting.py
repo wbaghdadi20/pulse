@@ -49,6 +49,12 @@ def queue_alert(
     return alert
 
 
+def group_key_for_monitor(monitor_id: int) -> str:
+    """The group of every alert about this monitor; stored, and read by the deletion
+    and the purge."""
+    return f"monitor:{monitor_id}"
+
+
 def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
     """The alert's notification: an opening to every routed destination, an ending to
     each destination told the opening. A repeat finds the one made before."""
@@ -61,7 +67,7 @@ def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
         "payload": payload,
         "dedup_key": f"alert:{alert.pk}",
         "ordering_key": f"incident:{incident.pk}",
-        "group_key": f"monitor:{incident.monitor_id}",
+        "group_key": group_key_for_monitor(incident.monitor_id),
     }
     if alert.kind == Alert.Kind.OPENED:
         notification = notifications.notify(
@@ -88,7 +94,7 @@ def close_alerts_of_deleted(
     told its opening (docs/adr/0048, 0054)."""
     skipped = skip_pending(
         Delivery.objects.filter(
-            notification__group_key=f"monitor:{monitor.pk}",
+            notification__group_key=group_key_for_monitor(monitor.pk),
             notification__closes=False,
         ),
         Reason.MONITOR_DELETED,

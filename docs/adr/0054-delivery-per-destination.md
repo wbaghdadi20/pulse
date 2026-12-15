@@ -325,6 +325,8 @@ and the alert points at it (`alerts.notification_id`):
 
 - `dedup_key` `alert:<id>`, `ordering_key` `incident:<id>`, `group_key`
   `monitor:<id>`; the opening is sequence 1, the ending sequence 2 and `closes`.
+  The group key comes from `monitors.alerting.group_key_for_monitor`, the one place
+  every reader of a monitor's notifications (its deletion, its purge) builds it.
 - The opening goes to the destinations `monitors.routing.destinations_for` names:
   every usable destination of the organization's scope, until routes choose among
   them. The ending goes to those the opening was owed to (section "Producing").
