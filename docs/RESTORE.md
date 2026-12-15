@@ -343,7 +343,11 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    removed since works again, and so do recovery codes replaced or used since. Tell
    everyone who did any of these since the dump to do it again: remove the factor
    (`DELETE /me/mfa`), or get new codes (`POST /me/mfa/recovery-codes`), each after
-   `POST /reauth` with a code.
+   `POST /reauth` with a code. Someone who removed the factor because the phone was
+   lost or stolen has no code for it; an owner or admin cannot remove it either. For
+   them, once acksession has checked it is them: `make mfa-reset
+   EMAIL=<their email> OPERATOR=<your name>` (README, _Resetting someone's second
+   factor_), then they set up a new one. No undo.
    Undo: `make down`, then A5's undo. Ending the sessions has none: people log in
    again.
 9. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:

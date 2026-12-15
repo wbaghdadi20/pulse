@@ -241,3 +241,11 @@ Three operator commands write operator events
 the token. In the organization's own audit log the operator's acts are entries by
 `system` (`organization.created`, `invite.created`, `invite.revoked`): operators are
 not members, and their names stay in the operator log.
+
+## Amended 2026-12-15: the operator's second-factor reset
+
+`make mfa-reset` ([ADR 0056](0056-mfa.md)) writes the operator event `mfa.reset`
+{user_id, sessions_ended}, with the operator's name and login, in the same
+transaction as the reset; never the email, the factor's secret or a recovery code.
+The person's own activity gets `mfa_reset_by_operator`. No organization's audit log
+records it: the factor belongs to the account, which is in no organization.
