@@ -14,6 +14,7 @@ from core.db import lock_not_granted, other_sessions, time_out_lock_waits
 from monitors.preflight import CREDENTIALS_IN_URLS, EXPECTED_STATUS_OUT_OF_RANGE
 from orgs import preflight, releases, services, template
 from orgs.errors import PreflightFailed
+from orgs.models import Organization
 from orgs.preflight import PlannedStop, Refusal
 
 log = logging.getLogger(__name__)
@@ -115,7 +116,6 @@ class Command(BaseCommand):
         lock: RunLock | None = None
 
         def note(schema_name: str, **kwargs: Any) -> None:
-            started.append(schema_name)
             releases.started(schema_name)
             if schema_name in named and verbosity:
                 slug, public_id = named[schema_name]
@@ -138,18 +138,21 @@ class Command(BaseCommand):
             )
             # Not before public: orgs.0006 refuses while any other client is connected.
             lock = run.enter_context(one_run_at_a_time())
+            started.append(template.TEMPLATE_SCHEMA)
+            template.migrate_template(verbosity=verbosity)
+            # After the template: an organization cloned since is as new as it.
+            organizations = list(
+                Organization.objects.any_state()
+                .order_by("id")
+                .only("schema_name", "slug", "public_id", "deleted_at")
+            )
             named.update(
                 (org.schema_name, (org.slug, str(org.public_id)))
-                for org in services.active_tenants()
+                for org in organizations
             )
-            started.append(template.TEMPLATE_SCHEMA)  # its CREATE SCHEMA comes first
-            template.migrate_template(verbosity=verbosity)
-            call_command(
-                "migrate_schemas",
-                tenant=True,
-                interactive=interactive,
-                verbosity=verbosity,
-            )
+            for org in organizations:
+                started.append(org.schema_name)
+                self.migrate_organization(org, verbosity, interactive)
         except AnotherRun:
             raise
         except Exception as exc:
@@ -177,6 +180,39 @@ class Command(BaseCommand):
             run.close()
             schema_pre_migration.disconnect(note)
             schema_migrated.disconnect(done)
+
+    def migrate_organization(
+        self, org: Organization, verbosity: int, interactive: bool
+    ) -> None:
+        """A deleted organization is migrated while it can be restored; once its
+        schema is purged, the row it keeps is skipped (docs/adr/0061)."""
+        if not has_schema(org.schema_name):
+            if org.deleted_at is None:
+                releases.started(org.schema_name)  # left migrating, as any failure
+                raise CommandError(f"its schema {org.schema_name} does not exist")
+            log.warning(
+                "schema_missing_not_migrated",
+                extra={"organization": org.slug, "organization_id": str(org.public_id)},
+            )
+            self.stdout.write(
+                f"{org.schema_name}: {org.slug} ({org.public_id}) not migrated: "
+                "deleted, and its schema no longer exists"
+            )
+            return
+        call_command(
+            "migrate_schemas",
+            tenant=True,
+            schema_name=org.schema_name,
+            interactive=interactive,
+            verbosity=verbosity,
+        )
+
+
+def has_schema(name: str) -> bool:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT to_regnamespace(%s) IS NOT NULL", [name])
+        found: bool = cursor.fetchone()[0]
+    return found
 
 
 def problem_of(exc: BaseException | None, *, holder: str) -> str:
