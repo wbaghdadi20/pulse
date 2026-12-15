@@ -450,3 +450,32 @@ large one included: 0.70 s.
   version older than the one that brings it): `EXPECTED_STATUS_OUT_OF_RANGE` can
   leave `PREFLIGHT_CHECKS`, as ADR 0036 says of its own check; the migration
   keeps its refusal.
+
+## Amended 2026-12-14: a TLS failure is `tls`
+
+**What changed.** `Check.ErrorType` gains `tls`. `checks._classify` walks the
+exception chain, as it already did for a refused connection, and an
+`ssl.SSLError` anywhere in it (`SSLCertVerificationError` included) gives
+`tls`. Until now those failures fell under `error`. The check stays `down`, as
+before: only the cause is named. A handshake that times out stays `timeout`:
+`httpx.TimeoutException` is matched first, as it was.
+
+**Why.** A certificate the server presented, valid or not, is a fact about the
+service: an expired or self-signed certificate, or one for another name, is the
+service's failure and must read as such. Pulse-side network failures (ADR
+0057) will judge some connection failures again; `tls` is a class they never
+touch, so it has to be told apart from `error` first.
+
+| Choice | Options | Chosen, and why |
+| --- | --- | --- |
+| What counts as TLS | (a) any `ssl.SSLError` in the chain; (b) certificate failures only (`SSLCertVerificationError`), other handshake errors left as `error` | (a): a protocol version or cipher the server refuses is the service's configuration too. Cost: a connection closed by a middlebox in the middle of a handshake (`SSLEOFError`) reads as `tls`, though the path may be at fault. `ConnectionResetError` is not an `SSLError` and stays `error` |
+| The migration | (a) `AlterField` with the new choice; (b) a check constraint on `error_type` | (a): `error_type` has no constraint today and its values are checked by the code that writes them. `0029` changes nothing in the database (`sqlmigrate` prints a no-op) |
+
+**What a client sees.** One more value in `error_type` (`ErrorTypeEnum`) and one
+more key, `tls`, in the breakdown's `errors`. Both help texts now say values may
+be added (ADR 0041). Checks stored before this release keep `error`: no row is
+rewritten.
+
+**When to revisit.** Operators ask why a failing check is `tls` when the
+service's certificate is valid (a middlebox cutting handshakes): split
+`SSLEOFError` out under `error`.
