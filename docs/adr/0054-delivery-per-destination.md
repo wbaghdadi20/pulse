@@ -101,8 +101,14 @@ again 2 s later):
    `sending` and both start). The two-key form never meets `core.mail`'s one-key
    lock.
 2. The destination `FOR SHARE`, then the delivery `FOR NO KEY UPDATE`.
-3. Gone or ended: nothing. `pending` and not due, or `sending` with a live lease:
-   nothing (the message with its countdown, or the holder, comes back).
+3. Gone or ended: nothing. `sending` with a live lease: nothing (the holder comes
+   back). `pending` and not due: queued again for its `next_attempt_at`, with a
+   `delivery_not_due` line. Celery runs an ETA message a few milliseconds early,
+   and a worker's clock can be behind the database's; a message refused for that and
+   not queued again would leave the delivery `pending` for ever. A repeat queued
+   this way finds the delivery in flight, ended or not due, so an extra message
+   costs a claim each time the delivery comes due, until it ends (amended
+   2026-12-15).
 4. `sending` with an expired lease: taken over. Its open attempt becomes
    `lease_lost`, the delivery `pending` again; past the retry window it ends
    `failed` (`retry_window_ended`, `last_error` `lease_lost`): a lost attempt is an
