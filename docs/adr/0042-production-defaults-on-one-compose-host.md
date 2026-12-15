@@ -171,3 +171,11 @@ worker's concurrency. A TLS proxy is shipped, Caddy in profile `proxy`, off unle
 `deploy/Caddyfile`; a proxy of the operator's own stays possible and README "Behind a TLS proxy" still says what it
 must do. "When to revisit: where Pulse runs is decided" is ADR 0053's: Pulse does not decide it, and D1 there says
 what changes on each platform.
+
+## Amended 2026-12-14: the `deliveries` container ([ADR 0054](0054-delivery-per-destination.md))
+
+A fifth service of the `pulse` image, `deliveries`, consumes the queue `deliveries` only, so checks never hold a
+process an alert needs. It has `worker`'s probe, restart policy and an 80 s stop grace period (above an attempt's
+65 s hard limit at most), stays on `pulse_default` (it sends nothing to a monitored target), and on a release
+host gets a memory limit of its own, `PULSE_DELIVERIES_MEMORY` (768m). `make deployed`, the planned-stop check and
+`make restore-clear-redis` list it with the other Pulse services.

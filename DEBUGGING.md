@@ -495,6 +495,59 @@ normal.
 nothing reaches a real mailbox. No page: `make up` (`mailpit` is in the `demo`
 profile).
 
+## An alert did not reach a destination
+
+Every notification becomes one delivery per destination, and every try of a
+delivery is a row ([ADR 0054](docs/adr/0054-delivery-per-destination.md)). Find
+where it stopped. On the host, in the checkout the stack runs from:
+
+```bash
+make psql
+```
+
+then, in `psql`, for Acme (`slug = 'acme'`; the first line puts the session in
+its schema):
+
+```sql
+SELECT format('SET search_path TO %I', schema_name) FROM organizations WHERE slug = 'acme' \gexec
+SELECT d.id, n.kind, d.destination_id, d.status, d.reason, d.attempts, d.next_attempt_at, d.lease_expires_at, d.last_status_code, d.last_error FROM deliveries d JOIN notifications n ON n.id = d.notification_id ORDER BY d.id DESC LIMIT 20;
+SELECT number, started_at, finished_at, outcome, status_code, duration_ms, error, target_shown FROM delivery_attempts WHERE delivery_id = <id> ORDER BY number;
+```
+
+The second `SELECT` lists the newest deliveries; the third, every attempt of the
+one whose id replaces `<id>`. `\q` leaves. Nothing here changes anything.
+
+| What it shows | What happened | What to do |
+| --- | --- | --- |
+| `pending`, `attempts` 0, `next_attempt_at` long past | its queue message was lost (the broker was down at the commit, or Redis was emptied) | not sent until the sweep is built (ADR 0054, _Not done here_) |
+| `pending`, `last_error` `rate_limited` | the organization's `deliveries_per_hour` was reached | it is sent when the hour frees a slot, by `next_attempt_at` |
+| `pending`, attempts with `error` `timeout`, `connection_refused`, `name_not_resolved` or a 5xx | the receiver is down or slow; retried within `PULSE_DELIVERY_RETRY_MINUTES` | the receiver; `next_attempt_at` is the next try |
+| `sending`, `lease_expires_at` long past | the worker died during the attempt (killed at the hard limit, out of memory, stopped), or Postgres was unreachable when it recorded the result (an error from `send_delivery` in `docker compose logs deliveries`) | nothing comes back for it until the sweep is built, and the deliveries after it to that destination wait (ADR 0054, _Known limits_). `docker compose logs deliveries` around `lease_expires_at` says why it died |
+| `failed`, `send_failed` | a fault in Pulse while sending: the `delivery_send_failed` line names the exception's type | the line, then a fix in Pulse; the attempt was not made, or not to the end |
+| `failed`, `receiver_refused` or `redirect_refused` | the receiver answered 400, 405, 410, 413, 415 or 422, or a redirect | the receiver's URL or its validation; an attempt's `status_code` says which |
+| `failed`, `receiver_auth_refused` | 401 or 403 until the window ended | the receiver's secret: the destination's signing secret, given once when it was made |
+| `failed`, `blocked_address` | the URL's host resolves to a private address now | the receiver's DNS, or `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` |
+| `failed`, `cannot_decrypt` | no configured key opens the destination's secrets (after a restore under another key) | _A secret does not open_, below |
+| `failed`, `retry_window_ended` | every attempt failed for `PULSE_DELIVERY_RETRY_MINUTES` | the attempts' `error` and `status_code` |
+| `expired`, `not_sent_in_time` | it waited past `PULSE_DELIVERY_MAX_AGE_HOURS` | nothing: it is no longer worth sending |
+| `skipped`, `destination_deleted` or `destination_inactive` | the destination was deleted or switched off before it was sent | restoring or switching it on sends nothing that was skipped |
+
+**What the `deliveries` container said**, from the host:
+
+```bash
+docker compose logs --since 1h deliveries | grep -F '"delivery": <id>,'
+```
+
+`docker compose logs --since 1h deliveries` prints the last hour of the
+container's JSON lines; `grep -F` keeps those about the delivery whose id replaces
+`<id>`. Each line's message starts with its event: `delivery_claimed`,
+`delivery_attempt` (with `outcome`, `status_code` and `error`), `delivery_sent`,
+`delivery_retry`, `delivery_failed`, `delivery_expired`, `delivery_skipped`,
+`delivery_paced`, `delivery_waits_for_order`, `delivery_rate_limited`,
+`delivery_claim_busy`, `delivery_lease_taken_over`, `delivery_late_result_ignored`.
+`delivery_publish_failed` and `notification_created` are in the log of the
+container that made the notification. No line holds a URL, a secret or a body.
+
 ## A secret does not open
 
 Webhook and Slack destinations keep their URL and secret sealed with
