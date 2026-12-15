@@ -117,9 +117,10 @@ server known sends them.
 
 The same reader bounds what deliveries read. A webhook destination's answer is
 still never read. Slack's refusal word goes through it with a limit of 64 bytes, so
-gzip cannot expand it. The operator's single alert webhook (`PULSE_WEBHOOK_URL`)
-still reads its whole reply: the operator chooses that receiver, no organization
-does, and alerts through destinations retire it.
+gzip cannot expand it. The operator's single alert webhook (`PULSE_WEBHOOK_URL`),
+which read its whole reply, is gone: alerts go to destinations
+([ADR 0054](0054-delivery-per-destination.md)), so `read_within` is the one reader
+of an outbound answer's body.
 
 When to revisit: a customer whose assertion endpoint answers more than 1 MiB (its
 checks fail with `assertion_failed` while the body holds): then a bounded
