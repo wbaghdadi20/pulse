@@ -20,6 +20,12 @@ services:
     volumes:
       - .:/app
 
+  scheduler:
+    build:
+      target: dev
+    volumes:
+      - .:/app
+
   beat:
     build:
       target: dev

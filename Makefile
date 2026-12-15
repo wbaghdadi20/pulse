@@ -105,7 +105,7 @@ define typed_here
 endef
 
 define pulse_stopped
-@test -z "$$($(STACK) ps --quiet api worker deliveries beat)" || { echo "api, worker, deliveries or beat is running: make down first"; exit 1; }
+@test -z "$$($(STACK) ps --quiet api worker deliveries scheduler beat)" || { echo "api, worker, deliveries, scheduler or beat is running: make down first"; exit 1; }
 endef
 
 .DEFAULT_GOAL := help
@@ -145,7 +145,7 @@ deploy-check: ## On a production host, after editing .env and before make up: th
 	$(STACK) run --build --rm --no-deps api python manage.py check --deploy --fail-level WARNING
 
 deployed: ## The image each Pulse service runs and its registry digest, to compare with the release notes; changes nothing
-	@for service in api worker deliveries beat backup; do \
+	@for service in api worker deliveries scheduler beat backup; do \
 		container=$$($(STACK) ps --quiet $$service); \
 		if [ -z "$$container" ]; then echo "$$service: not running"; continue; fi; \
 		image=$$(docker inspect --format '{{.Config.Image}}' $$container); \
@@ -288,8 +288,8 @@ restore-done: ## What dropping the database from before make restore means; CONF
 	$(confirmed)
 	$(BACKUP) restore-done $(if $(filter yes,$(CONFIRM)),--confirm)
 
-restore-clear-redis: ## After make restore, before make up: stop api, worker, deliveries and beat, and empty the task queue, the cache and the locks in Redis
-	$(STACK) stop api worker deliveries beat
+restore-clear-redis: ## After make restore, before make up: stop api, worker, deliveries, scheduler and beat, and empty the task queue, the cache and the locks in Redis
+	$(STACK) stop api worker deliveries scheduler beat
 	$(STACK) run --rm api python manage.py flush_redis
 
 restore-tenant: ## The plan for restoring one organization into the running database: make restore-tenant FILE=<dump> ORG_ID=<public id>; CONFIRM=yes applies it, OPERATOR=<your name> names you in the operator log
@@ -308,8 +308,8 @@ demo-ready: ## Before the demo: is everything it needs running? Each line says o
 		&& echo "ok    Pulse answers" || echo "FAIL  Pulse does not answer.        Run: make up"
 	@test "$$($(DEV) exec -T api printenv POSTGRES_DB 2>/dev/null)" != pulse_loadtest \
 		&& echo "ok    api is the development one" || echo "FAIL  api is in load-test mode.       Run: make loadtest-down"
-	@test "$$($(DEV) ps --status running --services 2>/dev/null | grep -cE '^(worker|beat)$$')" = 2 \
-		&& echo "ok    worker and beat are running" || echo "FAIL  worker or beat is stopped.      Run: make up"
+	@test "$$($(DEV) ps --status running --services 2>/dev/null | grep -cE '^(worker|deliveries|scheduler|beat)$$')" = 4 \
+		&& echo "ok    worker, deliveries, scheduler and beat are running" || echo "FAIL  worker, deliveries, scheduler or beat is stopped. Run: make up"
 	@test "$$($(SHOP) ps --status running --services 2>/dev/null | grep -c .)" = 3 \
 		&& echo "ok    shop, shop-db and shop-redis are running" || echo "FAIL  part of shop is stopped.        Run: make demo-fix, or make up"
 	@curl -fs -o /dev/null localhost:8400/ \
@@ -332,7 +332,7 @@ demo-alerts: ## The alerts the catcher received, newest first, with their signat
 	@curl -s localhost:8400/ | python3 -c 'import json, sys; [print(a["received_at"][11:19], a["body"]["event"], a["body"]["monitor"], "downtime_seconds=%s" % a["body"]["downtime_seconds"], "signature=%s..." % a["headers"]["x-pulse-signature"][:16], sep="  ") for a in json.load(sys.stdin)]'
 
 loadtest-up: ## Run api as it is load-tested: make loadtest-up WORKERS=8. Undo: make loadtest-down
-	$(DEV) stop worker beat
+	$(DEV) stop worker deliveries scheduler beat
 	WEB_CONCURRENCY=$(WORKERS) $(LOADTEST) up -d --build --wait api
 
 loadtest-seed: ## Create the load-test database, its tables and its data (needed once)

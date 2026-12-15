@@ -37,6 +37,14 @@ services:
         limits:
           memory: ${PULSE_DELIVERIES_MEMORY:-768m}
 
+  scheduler:
+    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
+    build: !reset null
+    deploy:
+      resources:
+        limits:
+          memory: ${PULSE_SCHEDULER_MEMORY:-256m}
+
   beat:
     image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
     build: !reset null

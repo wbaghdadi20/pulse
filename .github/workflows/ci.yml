@@ -323,7 +323,7 @@ jobs:
           esac
 
       - name: Only Pulse's services, and the proxy
-        run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat deliveries postgres proxy redis worker"
+        run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat deliveries postgres proxy redis scheduler worker"
 
       # As make up: the database first, in a one-off container, then the services.
       - name: Migrates
@@ -366,7 +366,7 @@ jobs:
 
       - name: Memory limits and the worker's concurrency
         run: |
-          for service in api worker deliveries beat redis backup proxy; do
+          for service in api worker deliveries scheduler beat redis backup proxy; do
             memory=$(docker inspect --format '{{.HostConfig.Memory}}' "$($COMPOSE ps --quiet "$service")")
             echo "$service: $memory"
             test "$memory" -gt 0
@@ -377,13 +377,24 @@ jobs:
           test "$(networks api)" = "pulse_default pulse_edge "
           test "$(networks worker)" = "pulse_default "
           test "$(networks deliveries)" = "pulse_default "
+          test "$(networks scheduler)" = "pulse_default "
           test "$(networks proxy)" = "pulse_edge "
           test "$(networks redis)" = "pulse_default "
+
+      # Beat ticks every 10 s; the tick's log line must come from scheduler, never worker.
+      - name: The tick runs in the scheduler
+        run: |
+          for attempt in $(seq 1 30); do
+            $COMPOSE logs scheduler | grep -q 'queued [0-9]* checks' && break
+            sleep 2
+          done
+          $COMPOSE logs scheduler | grep 'queued [0-9]* checks' | tail -1
+          ! $COMPOSE logs worker | grep 'queued [0-9]* checks'
 
       # PID 1 goes away under `exec`, which may then exit non-zero: the poll decides.
       - name: A stopped process comes back
         run: |
-          for service in worker deliveries beat api; do
+          for service in worker deliveries scheduler beat api; do
             $COMPOSE exec -T "$service" sh -c 'kill -TERM 1' || true
             container=$($COMPOSE ps --quiet "$service")
             for attempt in $(seq 1 60); do

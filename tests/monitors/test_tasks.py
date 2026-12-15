@@ -202,3 +202,16 @@ def test_beat_schedule_names_registered_tasks():
     app.loader.import_default_modules()
     for entry in settings.CELERY_BEAT_SCHEDULE.values():
         assert entry["task"] in app.tasks
+
+
+def queue_of(task_name: str) -> str:
+    """The queue a message for this task goes to, as beat and every sender route it."""
+    queue: str = app.amqp.router.route({}, task_name)["queue"].name
+    return queue
+
+
+def test_the_tick_goes_to_the_scheduler_queue_and_the_checks_to_the_default():
+    """A stopped worker and a stopped scheduler must be told apart (docs/adr/0058)."""
+    assert queue_of("monitors.tasks.enqueue_due_checks") == "scheduler"
+    assert queue_of("monitors.tasks.run_check") == app.conf.task_default_queue
+    assert queue_of("monitors.tasks.roll_up_checks") == app.conf.task_default_queue

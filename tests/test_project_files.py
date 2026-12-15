@@ -11,7 +11,7 @@ from typing import Any
 import yaml
 
 from core.system_checks import MAX_DELIVERY_TIMEOUT_S
-from monitors.tasks import CHECK_TIME_LIMIT_S
+from monitors.tasks import CHECK_TIME_LIMIT_S, TICK_TIME_LIMIT_S
 from tests.test_supply_chain import ComposeLoader
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,6 +44,35 @@ def test_deliveries_take_their_queue_only_and_the_worker_takes_the_default():
 
     assert deliveries[deliveries.index("-Q") + 1] == "deliveries"
     assert "-Q" not in worker
+
+
+def test_the_scheduler_gets_longer_to_stop_than_a_tick_may_run():
+    assert stop_grace_seconds("scheduler") > TICK_TIME_LIMIT_S
+
+
+def test_the_scheduler_takes_its_queue_alone_one_tick_at_a_time():
+    """The worker consumes the default queue only: a stopped scheduler stops the ticks."""
+    scheduler = shlex.split(compose_service("scheduler")["command"])
+    worker = shlex.split(compose_service("worker")["command"])
+
+    assert scheduler[scheduler.index("-Q") + 1] == "scheduler"
+    assert scheduler[scheduler.index("--concurrency") + 1] == "1"
+    assert "-Q" not in worker
+
+
+def test_development_runs_every_pulse_process_from_the_mounted_checkout():
+    """Without it a service runs the code baked into its image, not the edited one."""
+    override = load("compose.override.yaml")["services"]
+
+    for name in ("api", "worker", "deliveries", "scheduler", "beat"):
+        assert override[name]["build"] == {"target": "dev"}, name
+        assert override[name]["volumes"] == [".:/app"], name
+
+
+def test_the_scheduler_never_reaches_a_monitored_target():
+    """The tick only reads and queues: it stays off pulse-targets (docs/adr/0058)."""
+    assert compose_service("scheduler").get("networks", ["default"]) == ["default"]
+    assert "networks" not in overlay()["scheduler"]
 
 
 def test_the_api_gets_longer_to_stop_than_gunicorn_waits_for_requests():
@@ -88,6 +117,7 @@ PULSE_SERVICES = [
     "api",
     "worker",
     "deliveries",
+    "scheduler",
     "beat",
     "redis",
     "postgres",
@@ -160,7 +190,7 @@ def test_development_mail_goes_to_mailpit():
 
 
 def test_the_api_workers_and_beat_have_health_checks_that_wait_for_their_start():
-    for name in ("api", "worker", "deliveries", "beat"):
+    for name in ("api", "worker", "deliveries", "scheduler", "beat"):
         healthcheck = compose_service(name).get("healthcheck")
 
         assert healthcheck, name
@@ -177,7 +207,7 @@ def test_the_apis_health_check_asks_health_never_ready():
 
 def test_the_workers_health_check_pings_its_own_node():
     """With several workers, one stuck worker must not pass on another's answer."""
-    for name in ("worker", "deliveries"):
+    for name in ("worker", "deliveries", "scheduler"):
         probe = " ".join(compose_service(name)["healthcheck"]["test"])
 
         assert "inspect ping --destination celery@$$HOSTNAME" in probe, name
@@ -216,6 +246,7 @@ RELEASED = {
     "api": "pulse",
     "worker": "pulse",
     "deliveries": "pulse",
+    "scheduler": "pulse",
     "beat": "pulse",
     "backup": "pulse-backup",
 }
@@ -245,7 +276,7 @@ def test_a_release_pulls_every_image_pulse_builds_and_builds_none():
     for name, image in RELEASED.items():
         assert services[name]["build"] == "null", f"{name}: `build: !reset null`"
         assert services[name]["image"].startswith(f"{REGISTRY}{image}:"), name
-    for name in ("api", "worker", "deliveries", "beat"):
+    for name in ("api", "worker", "deliveries", "scheduler", "beat"):
         assert services[name]["image"] == f"{REGISTRY}pulse:{RELEASE_TAG}"
 
 
@@ -277,6 +308,7 @@ def test_every_production_service_but_postgres_has_a_memory_limit():
         "api",
         "worker",
         "deliveries",
+        "scheduler",
         "beat",
         "redis",
         "backup",
@@ -391,6 +423,7 @@ PRODUCTION_ONLY = {
     "PULSE_API_MEMORY",
     "PULSE_WORKER_MEMORY",
     "PULSE_DELIVERIES_MEMORY",
+    "PULSE_SCHEDULER_MEMORY",
     "PULSE_BEAT_MEMORY",
     "PULSE_REDIS_MEMORY",
     "PULSE_BACKUP_MEMORY",
