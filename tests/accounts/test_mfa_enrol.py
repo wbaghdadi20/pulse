@@ -4,7 +4,7 @@
 from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 
-import pyotp
+import pyotp  # noqa: TID251
 import pytest
 from django.utils import timezone
 

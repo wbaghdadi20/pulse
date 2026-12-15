@@ -14,7 +14,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Protocol, cast
 
-import pyotp
+import pyotp  # noqa: TID251
 from django.conf import settings
 from django.db.models import F, Model, OuterRef, QuerySet, Subquery
 from django.db.models.functions import Now

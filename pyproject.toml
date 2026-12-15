@@ -13,6 +13,7 @@ ignore = ["E501"]
 "django.db.transaction.on_commit".msg = "Use orgs.tenancy.on_commit: Django's runs the work in whatever schema the connection is in at commit."
 "django.db.connection.on_commit".msg = "Use orgs.tenancy.on_commit: Django's runs the work in whatever schema the connection is in at commit."
 "uuid.uuid7".msg = "Ids a client sees use uuid4: a uuid7 carries its creation time."
+"pyotp".msg = "Second-factor codes are checked only in accounts/mfa.py (docs/adr/0056-mfa.md)."
 "django.db.connection.set_schema".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
 "django.db.connection.set_schema_to_public".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
 "django.db.connection.set_tenant".msg = "Enter a schema only through orgs.tenancy (in_schema, in_public, with org:, in_each_organization)."
