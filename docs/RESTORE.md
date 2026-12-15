@@ -333,7 +333,12 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    would name them went with `api`'s container at A1, unless the host keeps its
    logs elsewhere. Passwords come back as the dump had them: one changed since by a
    password reset, often because it was stolen, works again. Tell everyone who reset
-   a password since the dump to reset it again (`POST /password-reset`).
+   a password since the dump to reset it again (`POST /password-reset`). Second
+   factors and recovery codes come back as the dump had them as well: a factor
+   removed since works again, and so do recovery codes replaced or used since. Tell
+   everyone who did any of these since the dump to do it again: remove the factor
+   (`DELETE /me/mfa`), or get new codes (`POST /me/mfa/recovery-codes`), each after
+   `POST /reauth` with a code.
    Undo: `make down`, then A5's undo. Ending the sessions has none: people log in
    again.
 9. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:
