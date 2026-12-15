@@ -99,3 +99,16 @@ def test_the_api_stores_and_returns_an_attack_string_as_a_plain_name(api, victim
     assert created.status_code == 201
     listed = [row["name"] for row in api.get("/monitors/").json()["results"]]
     assert sorted(listed) == sorted([EVERYTHING, "victims-secret-project"])
+
+
+@pytest.mark.parametrize("attack", [EVERYTHING, OTHER_TABLE])
+@pytest.mark.parametrize("field", ["month", "team"])
+def test_the_reliability_report_refuses_an_attack_string_as_a_bad_value(
+    api, victim, attack, field
+):
+    """Neither value ever reaches SQL as text: a month is parsed into a date and a
+    team into an id first."""
+    answer = api.get("/reliability/", {field: attack})
+
+    assert answer.status_code == 400
+    assert list(answer.json()) == [field]

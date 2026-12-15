@@ -14,8 +14,11 @@ from core import openapi
 from orgs.openapi import SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .breakdown import STATUS_CLASSES
+from .errors import DaysNotStoredYet
 from .models import Check
+from .reliability import DEFAULT_DAYS, MONTHS_BACK, NOTES, WINDOWS_DAYS
 from .serializers import (
+    DAYS_OR_MONTH,
     NOT_A_TEAM_FILTER,
     PER_DAY,
     TEAM_FILTER,
@@ -30,6 +33,7 @@ from .serializers import (
     MonitorPageSerializer,
     MonitorSerializer,
     MonitorTeamSerializer,
+    ReliabilitySerializer,
     StatusPageSerializer,
     UptimeSerializer,
 )
@@ -1140,5 +1144,182 @@ status_retrieve = extend_schema(
                 ],
             },
         ),
+    ],
+)
+
+
+NO_INCIDENTS = {
+    "count": 0,
+    "open": 0,
+    "recovered": 0,
+    "closed_by_deletion": 0,
+    "total_seconds": 0,
+    "longest_seconds": 0,
+    "mean_seconds_to_resolve": None,
+}
+ONE_OUTAGE = {
+    **NO_INCIDENTS,
+    "count": 1,
+    "recovered": 1,
+    "total_seconds": 7200,
+    "longest_seconds": 7200,
+    "mean_seconds_to_resolve": 7200,
+}
+ERP_FIGURES = {
+    "monitors": 2,
+    "availability_ratio": 0.9861111111111112,
+    "availability_percent": "98.61",
+    "worst_monitor": {
+        "id": 5,
+        "name": "erp-api",
+        "availability_ratio": 0.9722222222222222,
+        "availability_percent": "97.22",
+    },
+    "slow_percent": 0.35,
+    "maintenance_percent": 0.13,
+    "coverage_percent": 99.86,
+    "low_coverage": False,
+    "incidents": {"availability": ONE_OUTAGE, "latency": NO_INCIDENTS},
+}
+
+reliability_report = extend_schema(
+    operation_id="reliability_report",
+    summary="The reliability report",
+    description=(
+        "Availability, slowness, maintenance, coverage and incidents for each "
+        "monitor, each team and the organization, over the last 7, 30 or 90 UTC "
+        f"days (`days`, {DEFAULT_DAYS} unless given; today counts up to now) or a "
+        f"UTC calendar month (`month`, the current one or one of the {MONTHS_BACK} "
+        "before it). Any member and any API key reads it. Availability counts "
+        "checks; a team's and the organization's is the mean of their monitors'. "
+        "Time without checks is never counted as up, maintenance is left out and "
+        "shown, and a monitor's past stays with the team it was in then. `notes` "
+        "says each rule in a sentence, and names each low coverage."
+    ),
+    tags=["monitors"],
+    parameters=[
+        *TENANT_PARAMETERS,
+        OpenApiParameter(
+            "days",
+            int,
+            enum=WINDOWS_DAYS,
+            description=f"The last 7, 30 or 90 UTC days, today included; "
+            f"{DEFAULT_DAYS} when neither this nor `month` is given.",
+        ),
+        OpenApiParameter(
+            "month",
+            {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$"},
+            description=f"A UTC month, YYYY-MM: the current one (to now) or one of "
+            f"the {MONTHS_BACK} before it, as far back as daily figures are kept "
+            "(PULSE_DAILY_ROLLUP_DAYS). Not with `days`.",
+            examples=[OpenApiExample("November 2026", value="2026-11")],
+        ),
+        OpenApiParameter(
+            "team",
+            {"type": "string", "pattern": TEAM_FILTER},
+            description=(
+                "A team's id: that team's part only, its monitors' time in it. "
+                "`none`: the part in no team."
+            ),
+            examples=[
+                OpenApiExample("a team", value="3"),
+                OpenApiExample("in no team", value=NO_TEAM),
+            ],
+        ),
+    ],
+    responses={
+        200: ReliabilitySerializer,
+        400: openapi.field_errors(
+            "`days` is not 7, 30 or 90; `month` is not a month that may be asked "
+            "for, or comes with `days`; `team` is neither a team's id nor `none`, or "
+            "no team of this organization has that id.",
+            other_days=OTHER_DAYS,
+            bad_month={"month": ["Give a month from 2025-12 to 2026-12, as YYYY-MM."]},
+            month_not_kept={
+                "month": [
+                    "Figures are kept 120 days: give a month from 2026-09 to 2026-12."
+                ]
+            },
+            days_and_month={"month": [DAYS_OR_MONTH]},
+            bad_team={"team": [NOT_A_TEAM_FILTER]},
+            unknown_team={"team": [UNKNOWN_TEAM]},
+        ),
+        503: openapi.error(
+            "More than three days of the period are not stored yet (after the "
+            "upgrade, or after the hourly job stopped). Try again after "
+            "`Retry-After` seconds.",
+            not_stored=DaysNotStoredYet().args[0],
+        ),
+        **TENANT_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "ERP in November",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "period": {
+                    "from": "2026-11-01T00:00:00Z",
+                    "to": "2026-12-01T00:00:00Z",
+                    "days": None,
+                    "month": "2026-11",
+                },
+                "notes": NOTES,
+                "organization": ERP_FIGURES,
+                "teams": [{"id": 3, "name": "ERP", **ERP_FIGURES}],
+                "monitors_without_team": 0,
+                "monitors": [
+                    {
+                        "id": 5,
+                        "name": "erp-api",
+                        "team": 3,
+                        "deleted_at": None,
+                        "availability_ratio": 0.9722222222222222,
+                        "availability_percent": "97.22",
+                        "judged_checks": 8640,
+                        "down_checks": 240,
+                        "invalid_checks": 0,
+                        "slow_percent": 0.71,
+                        "maintenance_percent": 0.27,
+                        "coverage_percent": 100.0,
+                        "low_coverage": False,
+                        "hours_without_checks": 0,
+                        "checks": 8664,
+                        "p95_latency_ms": 212,
+                        "top_errors": [
+                            {"error_type": "timeout", "checks": 200},
+                            {"error_type": "connection", "checks": 40},
+                        ],
+                        "incidents": {
+                            "availability": ONE_OUTAGE,
+                            "latency": NO_INCIDENTS,
+                        },
+                    },
+                    {
+                        "id": 6,
+                        "name": "erp-batch",
+                        "team": 3,
+                        "deleted_at": None,
+                        "availability_ratio": 1.0,
+                        "availability_percent": "100.00",
+                        "judged_checks": 8640,
+                        "down_checks": 0,
+                        "invalid_checks": 0,
+                        "slow_percent": 0.0,
+                        "maintenance_percent": 0.0,
+                        "coverage_percent": 99.72,
+                        "low_coverage": False,
+                        "hours_without_checks": 2,
+                        "checks": 8640,
+                        "p95_latency_ms": 95,
+                        "top_errors": [],
+                        "incidents": {
+                            "availability": NO_INCIDENTS,
+                            "latency": NO_INCIDENTS,
+                        },
+                    },
+                ],
+            },
+        )
     ],
 )

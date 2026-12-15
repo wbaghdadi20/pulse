@@ -47,6 +47,7 @@ from . import (
     alerting,
     breakdown,
     incident_rules,
+    reliability,
     status_page,
     thresholds,
     uptime,
@@ -663,6 +664,23 @@ def get_breakdown(
     code, and cause, with uptime and its p95s; with `per_day`, the same per UTC day.
     `now` is injectable, as for get_uptime()."""
     return breakdown.read(monitor, days, per_day, now or timezone.now())
+
+
+def get_reliability(
+    days: int | None = None,
+    month: str | None = None,
+    team: int | Literal["none"] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """The reliability report over `days` UTC days or a UTC `month` (YYYY-MM), for
+    every monitor, one team's part (`team`, its id) or the part in no team
+    (NO_TEAM). Every member and API key reads it (docs/adr/0036). `now` is
+    injectable, as for get_uptime()."""
+    now = now or timezone.now()
+    period = reliability.period(days, month, now)
+    if isinstance(team, int):
+        team = given_team(team, "team").pk
+    return reliability.report(period, team, now)
 
 
 def _save(monitor: Monitor, update_fields: list[str] | None = None) -> None:

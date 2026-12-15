@@ -363,6 +363,9 @@ PULSE_RAW_CHECK_DAYS = env_int("PULSE_RAW_CHECK_DAYS", default=7)
 # Days each monitor's daily figures are kept (monitors/daily.py): the reliability
 # report reads periods within them (docs/adr/0055).
 PULSE_DAILY_ROLLUP_DAYS = env_int("PULSE_DAILY_ROLLUP_DAYS", default=400)
+# The reliability report flags a monitor, team or organization whose coverage is
+# below this percent (docs/adr/0055).
+PULSE_LOW_COVERAGE_PERCENT = env_int("PULSE_LOW_COVERAGE_PERCENT", default=90)
 
 
 # Checks refuse hosts on private and internal addresses (core/ssrf.py). Our own

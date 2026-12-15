@@ -12,7 +12,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import OuterRef, Subquery
 from django.utils import timezone
 
-from core.db import violated_constraint
+from core.db import database_clock, violated_constraint
 
 from . import alerting, incidents, status_page, thresholds, verdict
 from .errors import IncidentAlreadyOpen, MonitorNotFound
@@ -189,7 +189,9 @@ def open_incident_for(
     Like the name check, there is no "is one open?" query first: the partial unique
     index uq_one_open_incident_per_kind decides, so two concurrent calls can't both succeed.
     The monitor's row is locked first: a deletion either closes this incident or
-    has committed, and then nothing opens.
+    has committed, and then nothing opens. It opens on the database clock, read under
+    that lock: a team move, which updates the row, is dated on the same clock, before
+    or after it (docs/adr/0055).
     """
     try:
         with transaction.atomic():
@@ -200,7 +202,7 @@ def open_incident_for(
                 monitor=monitor,
                 kind=kind,
                 cause=cause,
-                opened_at=opened_at or timezone.now(),
+                opened_at=opened_at or database_clock(),
             )
             alerting.queue_alert(incident, Alert.Kind.OPENED)
             status_page.invalidate()

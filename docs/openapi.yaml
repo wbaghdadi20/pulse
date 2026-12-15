@@ -5750,6 +5750,368 @@ paths:
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
             `limit` for any key.
+  /t/{slug}/reliability/:
+    get:
+      operationId: reliability_report
+      description: Availability, slowness, maintenance, coverage and incidents for
+        each monitor, each team and the organization, over the last 7, 30 or 90 UTC
+        days (`days`, 30 unless given; today counts up to now) or a UTC calendar month
+        (`month`, the current one or one of the 12 before it). Any member and any
+        API key reads it. Availability counts checks; a team's and the organization's
+        is the mean of their monitors'. Time without checks is never counted as up,
+        maintenance is left out and shown, and a monitor's past stays with the team
+        it was in then. `notes` says each rule in a sentence, and names each low coverage.
+      summary: The reliability report
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: days
+        schema:
+          type: integer
+          enum:
+          - 30
+          - 7
+          - 90
+        description: The last 7, 30 or 90 UTC days, today included; 30 when neither
+          this nor `month` is given.
+      - in: query
+        name: month
+        schema:
+          type: string
+          pattern: ^[0-9]{4}-[0-9]{2}$
+        description: 'A UTC month, YYYY-MM: the current one (to now) or one of the
+          12 before it, as far back as daily figures are kept (PULSE_DAILY_ROLLUP_DAYS).
+          Not with `days`.'
+        examples:
+          November2026:
+            value: 2026-11
+            summary: November 2026
+      - in: query
+        name: team
+        schema:
+          type: string
+          pattern: ^(?:[0-9]{1,19}|none)$
+        description: 'A team''s id: that team''s part only, its monitors'' time in
+          it. `none`: the part in no team.'
+        examples:
+          ATeam:
+            value: '3'
+            summary: a team
+          InNoTeam:
+            value: none
+            summary: in no team
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reliability'
+              examples:
+                ERPInNovember:
+                  value:
+                    period:
+                      from: '2026-11-01T00:00:00Z'
+                      to: '2026-12-01T00:00:00Z'
+                      days: null
+                      month: 2026-11
+                    notes:
+                    - 'Availability counts checks: the share of each monitor''s judged
+                      checks that were not down.'
+                    - A team's and the organization's availability and slow share
+                      are the mean of their monitors', each monitor counting once
+                      whatever its interval.
+                    - 'Each monitor is measured over its own lifetime: from its creation,
+                      to its deletion if it was deleted.'
+                    - Degraded checks count as up; they make the slow share.
+                    - Checks during maintenance are left out of availability; the
+                      share of monitor-hours in maintenance is given beside it.
+                    - 'Time without checks is never counted as up: coverage says how
+                      many monitor-hours had a recent result.'
+                    - 'Incident time is in monitor-seconds: two monitors down for
+                      an hour make two hours.'
+                    - 'A monitor''s past stays with the team it was in then: checks
+                      by the hour, incidents by the moment they opened.'
+                    - Days and months are UTC.
+                    organization:
+                      monitors: 2
+                      availability_ratio: 0.9861111111111112
+                      availability_percent: '98.61'
+                      worst_monitor:
+                        id: 5
+                        name: erp-api
+                        availability_ratio: 0.9722222222222222
+                        availability_percent: '97.22'
+                      slow_percent: 0.35
+                      maintenance_percent: 0.13
+                      coverage_percent: 99.86
+                      low_coverage: false
+                      incidents:
+                        availability:
+                          count: 1
+                          open: 0
+                          recovered: 1
+                          closed_by_deletion: 0
+                          total_seconds: 7200
+                          longest_seconds: 7200
+                          mean_seconds_to_resolve: 7200
+                        latency:
+                          count: 0
+                          open: 0
+                          recovered: 0
+                          closed_by_deletion: 0
+                          total_seconds: 0
+                          longest_seconds: 0
+                          mean_seconds_to_resolve: null
+                    teams:
+                    - id: 3
+                      name: ERP
+                      monitors: 2
+                      availability_ratio: 0.9861111111111112
+                      availability_percent: '98.61'
+                      worst_monitor:
+                        id: 5
+                        name: erp-api
+                        availability_ratio: 0.9722222222222222
+                        availability_percent: '97.22'
+                      slow_percent: 0.35
+                      maintenance_percent: 0.13
+                      coverage_percent: 99.86
+                      low_coverage: false
+                      incidents:
+                        availability:
+                          count: 1
+                          open: 0
+                          recovered: 1
+                          closed_by_deletion: 0
+                          total_seconds: 7200
+                          longest_seconds: 7200
+                          mean_seconds_to_resolve: 7200
+                        latency:
+                          count: 0
+                          open: 0
+                          recovered: 0
+                          closed_by_deletion: 0
+                          total_seconds: 0
+                          longest_seconds: 0
+                          mean_seconds_to_resolve: null
+                    monitors_without_team: 0
+                    monitors:
+                    - id: 5
+                      name: erp-api
+                      team: 3
+                      deleted_at: null
+                      availability_ratio: 0.9722222222222222
+                      availability_percent: '97.22'
+                      judged_checks: 8640
+                      down_checks: 240
+                      invalid_checks: 0
+                      slow_percent: 0.71
+                      maintenance_percent: 0.27
+                      coverage_percent: 100.0
+                      low_coverage: false
+                      hours_without_checks: 0
+                      checks: 8664
+                      p95_latency_ms: 212
+                      top_errors:
+                      - error_type: timeout
+                        checks: 200
+                      - error_type: connection
+                        checks: 40
+                      incidents:
+                        availability:
+                          count: 1
+                          open: 0
+                          recovered: 1
+                          closed_by_deletion: 0
+                          total_seconds: 7200
+                          longest_seconds: 7200
+                          mean_seconds_to_resolve: 7200
+                        latency:
+                          count: 0
+                          open: 0
+                          recovered: 0
+                          closed_by_deletion: 0
+                          total_seconds: 0
+                          longest_seconds: 0
+                          mean_seconds_to_resolve: null
+                    - id: 6
+                      name: erp-batch
+                      team: 3
+                      deleted_at: null
+                      availability_ratio: 1.0
+                      availability_percent: '100.00'
+                      judged_checks: 8640
+                      down_checks: 0
+                      invalid_checks: 0
+                      slow_percent: 0.0
+                      maintenance_percent: 0.0
+                      coverage_percent: 99.72
+                      low_coverage: false
+                      hours_without_checks: 2
+                      checks: 8640
+                      p95_latency_ms: 95
+                      top_errors: []
+                      incidents:
+                        availability:
+                          count: 0
+                          open: 0
+                          recovered: 0
+                          closed_by_deletion: 0
+                          total_seconds: 0
+                          longest_seconds: 0
+                          mean_seconds_to_resolve: null
+                        latency:
+                          count: 0
+                          open: 0
+                          recovered: 0
+                          closed_by_deletion: 0
+                          total_seconds: 0
+                          longest_seconds: 0
+                          mean_seconds_to_resolve: null
+                  summary: ERP in November
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                OtherDays:
+                  value:
+                    days:
+                    - '"14" is not a valid choice.'
+                  summary: other days
+                BadMonth:
+                  value:
+                    month:
+                    - Give a month from 2025-12 to 2026-12, as YYYY-MM.
+                  summary: bad month
+                MonthNotKept:
+                  value:
+                    month:
+                    - 'Figures are kept 120 days: give a month from 2026-09 to 2026-12.'
+                  summary: month not kept
+                DaysAndMonth:
+                  value:
+                    month:
+                    - Give days or month, not both.
+                  summary: days and month
+                BadTeam:
+                  value:
+                    team:
+                    - A team's id, or none.
+                  summary: bad team
+                UnknownTeam:
+                  value:
+                    team:
+                    - No team of this organization has this id.
+                  summary: unknown team
+          description: '`days` is not 7, 30 or 90; `month` is not a month that may
+            be asked for, or comes with `days`; `team` is neither a team''s id nor
+            `none`, or no team of this organization has that id.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotStored:
+                  value:
+                    detail: 'Some days of this period are not stored yet: the hourly
+                      roll-up stores 31 a run. Try again after the next run.'
+                  summary: not stored
+          description: More than three days of the period are not stored yet (after
+            the upgrade, or after the hourly job stopped). Try again after `Retry-After`
+            seconds.
   /t/{slug}/teams/:
     get:
       operationId: teams_list
@@ -9959,6 +10321,52 @@ components:
       - monitor
       - opened_at
       - resolved_at
+    IncidentFigures:
+      type: object
+      description: Incidents by kind.
+      properties:
+        availability:
+          $ref: '#/components/schemas/IncidentKindFigures'
+        latency:
+          $ref: '#/components/schemas/IncidentKindFigures'
+      required:
+      - availability
+      - latency
+    IncidentKindFigures:
+      type: object
+      description: The incidents of one kind that overlap the period.
+      properties:
+        count:
+          type: integer
+          description: Those open at any time in the period.
+        open:
+          type: integer
+          description: Of those, the ones still open at `to`.
+        recovered:
+          type: integer
+          description: Those that ended in the period by passing checks.
+        closed_by_deletion:
+          type: integer
+          description: Those that ended in the period because the monitor was deleted.
+        total_seconds:
+          type: integer
+          description: Their time inside the period, in monitor-seconds.
+        longest_seconds:
+          type: integer
+          description: The longest one's time inside the period; 0 with none.
+        mean_seconds_to_resolve:
+          type: integer
+          nullable: true
+          description: The mean whole length of those `recovered` in the period, opened
+            before it or not. null with none.
+      required:
+      - closed_by_deletion
+      - count
+      - longest_seconds
+      - mean_seconds_to_resolve
+      - open
+      - recovered
+      - total_seconds
     IncidentRequest:
       type: object
       description: 'An incident: a time the monitor was down or slow, by `kind`.'
@@ -11204,6 +11612,286 @@ components:
           maxLength: 128
       required:
       - refresh_token
+    Reliability:
+      type: object
+      description: The reliability report.
+      properties:
+        period:
+          $ref: '#/components/schemas/ReliabilityPeriod'
+        notes:
+          type: array
+          items:
+            type: string
+          description: The rules the figures follow, then each low coverage, in sentences.
+        organization:
+          $ref: '#/components/schemas/ReliabilityAggregate'
+        teams:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReliabilityTeam'
+          description: Each team any monitor was in during the period, by name then
+            id.
+        monitors_without_team:
+          type: integer
+          description: Monitors in no team for some or all of the period.
+        monitors:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReliabilityMonitor'
+          description: By name, then id.
+      required:
+      - monitors
+      - monitors_without_team
+      - notes
+      - organization
+      - period
+      - teams
+    ReliabilityAggregate:
+      type: object
+      description: |-
+        The organization's or a team's figures: availability and the slow share are
+        means of their monitors'; maintenance and coverage are pooled over
+        monitor-hours; incidents are summed.
+      properties:
+        monitors:
+          type: integer
+          description: Monitors with time in the period.
+        availability_ratio:
+          type: number
+          format: double
+          nullable: true
+          description: The mean of its monitors' ratios, those with judged checks.
+        availability_percent:
+          type: string
+          nullable: true
+          description: 'The ratio as a percent, floored to two decimals: `99.99+`
+            above 99.99% and below 100%, `100.00` only when no judged check was `down`.
+            null with no judged check.'
+        worst_monitor:
+          allOf:
+          - $ref: '#/components/schemas/WorstMonitor'
+          nullable: true
+        slow_percent:
+          type: number
+          format: double
+          nullable: true
+          description: The mean of its monitors' slow shares.
+        maintenance_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Of the monitor-hours alive, the share in maintenance, floored
+            to two decimals. null with none.
+        coverage_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Of the monitor-hours alive outside maintenance, the share with
+            a recent result, floored to two decimals. null with none.
+        low_coverage:
+          type: boolean
+          description: 'Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default),
+            or there was no monitor-hour to judge: the availability rests on fewer
+            checks than expected.'
+        incidents:
+          $ref: '#/components/schemas/IncidentFigures'
+      required:
+      - availability_percent
+      - availability_ratio
+      - coverage_percent
+      - incidents
+      - low_coverage
+      - maintenance_percent
+      - monitors
+      - slow_percent
+      - worst_monitor
+    ReliabilityMonitor:
+      type: object
+      description: One monitor's figures over its time in the period (in the team
+        asked for).
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+          nullable: true
+        team:
+          type: integer
+          nullable: true
+          description: 'Its team at the end of its time in the period; null: in no
+            team.'
+        deleted_at:
+          type: string
+          format: date-time
+          nullable: true
+        availability_ratio:
+          type: number
+          format: double
+          nullable: true
+          description: Of the judged checks (outside maintenance), the share not `down`,
+            from 0 to 1, never rounded. null with no judged check.
+        availability_percent:
+          type: string
+          nullable: true
+          description: 'The ratio as a percent, floored to two decimals: `99.99+`
+            above 99.99% and below 100%, `100.00` only when no judged check was `down`.
+            null with no judged check.'
+        judged_checks:
+          type: integer
+          description: Its checks with a result, outside maintenance.
+        down_checks:
+          type: integer
+        invalid_checks:
+          type: integer
+          description: Checks that gave no result to judge; in coverage only.
+        slow_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Of the judged checks that were not `down`, the share `degraded`,
+            floored to two decimals. null with none.
+        maintenance_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Of the monitor-hours alive, the share in maintenance, floored
+            to two decimals. null with none.
+        coverage_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Of the monitor-hours alive outside maintenance, the share with
+            a recent result, floored to two decimals. null with none.
+        low_coverage:
+          type: boolean
+          description: 'Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default),
+            or there was no monitor-hour to judge: the availability rests on fewer
+            checks than expected.'
+        hours_without_checks:
+          type: integer
+          description: 'Hours of the window, outside maintenance, without a recent
+            result. They are never counted as up: uptime is over the checks Pulse
+            made.'
+        checks:
+          type: integer
+          description: Every check, maintenance included.
+        p95_latency_ms:
+          type: integer
+          nullable: true
+          description: From latency buckets, within 5%. null with no check.
+        top_errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopError'
+          description: Its three most frequent causes, most first.
+        incidents:
+          $ref: '#/components/schemas/IncidentFigures'
+      required:
+      - availability_percent
+      - availability_ratio
+      - checks
+      - coverage_percent
+      - deleted_at
+      - down_checks
+      - hours_without_checks
+      - id
+      - incidents
+      - invalid_checks
+      - judged_checks
+      - low_coverage
+      - maintenance_percent
+      - name
+      - p95_latency_ms
+      - slow_percent
+      - team
+      - top_errors
+    ReliabilityPeriod:
+      type: object
+      properties:
+        to:
+          type: string
+          format: date-time
+          description: Now, for a period that includes today; else 00:00 UTC after
+            it.
+        days:
+          type: integer
+          nullable: true
+        month:
+          type: string
+          nullable: true
+        from:
+          type: string
+          format: date-time
+          description: 00:00 UTC of its first day.
+      required:
+      - days
+      - from
+      - month
+      - to
+    ReliabilityTeam:
+      type: object
+      description: A team's figures, from its monitors' time in it.
+      properties:
+        monitors:
+          type: integer
+          description: Monitors with time in the period.
+        availability_ratio:
+          type: number
+          format: double
+          nullable: true
+          description: The mean of its monitors' ratios, those with judged checks.
+        availability_percent:
+          type: string
+          nullable: true
+          description: 'The ratio as a percent, floored to two decimals: `99.99+`
+            above 99.99% and below 100%, `100.00` only when no judged check was `down`.
+            null with no judged check.'
+        worst_monitor:
+          allOf:
+          - $ref: '#/components/schemas/WorstMonitor'
+          nullable: true
+        slow_percent:
+          type: number
+          format: double
+          nullable: true
+          description: The mean of its monitors' slow shares.
+        maintenance_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Of the monitor-hours alive, the share in maintenance, floored
+            to two decimals. null with none.
+        coverage_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Of the monitor-hours alive outside maintenance, the share with
+            a recent result, floored to two decimals. null with none.
+        low_coverage:
+          type: boolean
+          description: 'Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default),
+            or there was no monitor-hour to judge: the availability rests on fewer
+            checks than expected.'
+        incidents:
+          $ref: '#/components/schemas/IncidentFigures'
+        id:
+          type: integer
+        name:
+          type: string
+          nullable: true
+          description: null for a team deleted since.
+      required:
+      - availability_percent
+      - availability_ratio
+      - coverage_percent
+      - id
+      - incidents
+      - low_coverage
+      - maintenance_percent
+      - monitors
+      - name
+      - slow_percent
+      - worst_monitor
     RoleChangeRequest:
       type: object
       description: |-
@@ -11738,6 +12426,17 @@ components:
       enum:
       - Bearer
       type: string
+    TopError:
+      type: object
+      properties:
+        error_type:
+          type: string
+          description: A cause of `down` checks.
+        checks:
+          type: integer
+      required:
+      - checks
+      - error_type
     Uptime:
       type: object
       description: The monitor's checks over the last `days` days.
@@ -11786,6 +12485,31 @@ components:
       - maintenance_percent
       - p95_latency_ms
       - uptime_percent
+    WorstMonitor:
+      type: object
+      description: The monitor with the lowest availability, the lowest id first on
+        a tie.
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+          nullable: true
+        availability_ratio:
+          type: number
+          format: double
+          description: Of the judged checks (outside maintenance), the share not `down`,
+            from 0 to 1, never rounded. null with no judged check.
+        availability_percent:
+          type: string
+          description: 'The ratio as a percent, floored to two decimals: `99.99+`
+            above 99.99% and below 100%, `100.00` only when no judged check was `down`.
+            null with no judged check.'
+      required:
+      - availability_percent
+      - availability_ratio
+      - id
+      - name
     YourTeam:
       type: object
       description: A team you are in, and your role in it.

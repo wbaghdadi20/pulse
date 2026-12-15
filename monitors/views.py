@@ -34,6 +34,7 @@ from .serializers import (
     MonitorListQuerySerializer,
     MonitorSerializer,
     MonitorTeamSerializer,
+    ReliabilityQuerySerializer,
     UptimeQuerySerializer,
 )
 
@@ -214,6 +215,17 @@ class MonitorBreakdownView(APIView):
                 per_day=query.validated_data.get("per") == PER_DAY,
             )
         )
+
+
+class ReliabilityView(APIView):
+    """/reliability/?days=7|30|90 or ?month=YYYY-MM, and ?team=<id>|none"""
+
+    @openapi.reliability_report
+    def get(self, request: Request) -> Response:
+        # From a QueryDict, DRF reads an empty value as none.
+        query = ReliabilityQuerySerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        return Response(services.get_reliability(**query.validated_data))
 
 
 class MonitorIncidentListView(APIView):

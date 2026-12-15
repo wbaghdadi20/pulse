@@ -24,6 +24,7 @@ from .models import (
     Monitor,
     StatusClass,
 )
+from .reliability import WINDOWS_DAYS as RELIABILITY_DAYS
 from .services import NO_CONTACT, NO_TEAM
 from .state import State, Status, state_of
 from .thresholds import ThresholdSource
@@ -523,6 +524,30 @@ class BreakdownQuerySerializer(UptimeQuerySerializer):
     per = serializers.ChoiceField(choices=[PER_DAY], required=False)
 
 
+DAYS_OR_MONTH = "Give days or month, not both."
+
+
+class ReliabilityQuerySerializer(serializers.Serializer[Any]):
+    """Validates the query string of GET /reliability/, given as a plain dict. Which
+    months may be asked for depends on the day: services.get_reliability() says."""
+
+    days = serializers.ChoiceField(choices=RELIABILITY_DAYS, required=False)
+    month = serializers.CharField(required=False, allow_blank=True)
+    team = serializers.RegexField(
+        TEAM_FILTER,
+        required=False,
+        error_messages={"invalid": NOT_A_TEAM_FILTER, "blank": NOT_A_TEAM_FILTER},
+    )
+
+    def validate_team(self, value: str) -> int | str:
+        return value if value == NO_TEAM else int(value)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if "days" in attrs and "month" in attrs:
+            raise serializers.ValidationError({"month": [DAYS_OR_MONTH]})
+        return attrs
+
+
 # What the views answer as dicts, described for the OpenAPI schema. They shape
 # nothing; tests/core/test_openapi.py compares them with real answers.
 
@@ -596,6 +621,189 @@ class UptimeSerializer(serializers.Serializer[Any]):
     )
     coverage_percent = serializers.FloatField(allow_null=True, help_text=COVERAGE_HELP)
     hours_without_checks = serializers.IntegerField(help_text=HOURS_WITHOUT_CHECKS_HELP)
+
+
+# reliability.report().
+RATIO_HELP = (
+    "Of the judged checks (outside maintenance), the share not `down`, from 0 to 1, "
+    "never rounded. null with no judged check."
+)
+AVAILABILITY_TEXT_HELP = (
+    "The ratio as a percent, floored to two decimals: `99.99+` above 99.99% and "
+    "below 100%, `100.00` only when no judged check was `down`. null with no "
+    "judged check."
+)
+SLOW_HELP = (
+    "Of the judged checks that were not `down`, the share `degraded`, floored to "
+    "two decimals. null with none."
+)
+SHARE_MAINTENANCE_HELP = (
+    "Of the monitor-hours alive, the share in maintenance, floored to two "
+    "decimals. null with none."
+)
+SHARE_COVERED_HELP = (
+    "Of the monitor-hours alive outside maintenance, the share with a recent "
+    "result, floored to two decimals. null with none."
+)
+LOW_COVERAGE_HELP = (
+    "Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default), or there was no "
+    "monitor-hour to judge: the availability rests on fewer checks than expected."
+)
+
+
+class IncidentKindFiguresSerializer(serializers.Serializer[Any]):
+    """The incidents of one kind that overlap the period."""
+
+    count = serializers.IntegerField(help_text="Those open at any time in the period.")
+    open = serializers.IntegerField(help_text="Of those, the ones still open at `to`.")
+    recovered = serializers.IntegerField(
+        help_text="Those that ended in the period by passing checks."
+    )
+    closed_by_deletion = serializers.IntegerField(
+        help_text="Those that ended in the period because the monitor was deleted."
+    )
+    total_seconds = serializers.IntegerField(
+        help_text="Their time inside the period, in monitor-seconds."
+    )
+    longest_seconds = serializers.IntegerField(
+        help_text="The longest one's time inside the period; 0 with none."
+    )
+    mean_seconds_to_resolve = serializers.IntegerField(
+        allow_null=True,
+        help_text="The mean whole length of those `recovered` in the period, "
+        "opened before it or not. null with none.",
+    )
+
+
+class IncidentFiguresSerializer(serializers.Serializer[Any]):
+    """Incidents by kind."""
+
+    availability = IncidentKindFiguresSerializer()
+    latency = IncidentKindFiguresSerializer()
+
+
+class WorstMonitorSerializer(serializers.Serializer[Any]):
+    """The monitor with the lowest availability, the lowest id first on a tie."""
+
+    id = serializers.IntegerField()
+    name = serializers.CharField(allow_null=True)
+    availability_ratio = serializers.FloatField(help_text=RATIO_HELP)
+    availability_percent = serializers.CharField(help_text=AVAILABILITY_TEXT_HELP)
+
+
+class ReliabilityAggregateSerializer(serializers.Serializer[Any]):
+    """The organization's or a team's figures: availability and the slow share are
+    means of their monitors'; maintenance and coverage are pooled over
+    monitor-hours; incidents are summed."""
+
+    monitors = serializers.IntegerField(help_text="Monitors with time in the period.")
+    availability_ratio = serializers.FloatField(
+        allow_null=True,
+        help_text="The mean of its monitors' ratios, those with judged checks.",
+    )
+    availability_percent = serializers.CharField(
+        allow_null=True, help_text=AVAILABILITY_TEXT_HELP
+    )
+    worst_monitor = WorstMonitorSerializer(allow_null=True)
+    slow_percent = serializers.FloatField(
+        allow_null=True, help_text="The mean of its monitors' slow shares."
+    )
+    maintenance_percent = serializers.FloatField(
+        allow_null=True, help_text=SHARE_MAINTENANCE_HELP
+    )
+    coverage_percent = serializers.FloatField(
+        allow_null=True, help_text=SHARE_COVERED_HELP
+    )
+    low_coverage = serializers.BooleanField(help_text=LOW_COVERAGE_HELP)
+    incidents = IncidentFiguresSerializer()
+
+
+class ReliabilityTeamSerializer(ReliabilityAggregateSerializer):
+    """A team's figures, from its monitors' time in it."""
+
+    id = serializers.IntegerField()
+    name = serializers.CharField(
+        allow_null=True, help_text="null for a team deleted since."
+    )
+
+
+class TopErrorSerializer(serializers.Serializer[Any]):
+    error_type = serializers.CharField(help_text="A cause of `down` checks.")
+    checks = serializers.IntegerField()
+
+
+class ReliabilityMonitorSerializer(serializers.Serializer[Any]):
+    """One monitor's figures over its time in the period (in the team asked for)."""
+
+    id = serializers.IntegerField()
+    name = serializers.CharField(allow_null=True)
+    team = serializers.IntegerField(
+        allow_null=True,
+        help_text="Its team at the end of its time in the period; null: in no team.",
+    )
+    deleted_at = serializers.DateTimeField(allow_null=True)
+    availability_ratio = serializers.FloatField(allow_null=True, help_text=RATIO_HELP)
+    availability_percent = serializers.CharField(
+        allow_null=True, help_text=AVAILABILITY_TEXT_HELP
+    )
+    judged_checks = serializers.IntegerField(
+        help_text="Its checks with a result, outside maintenance."
+    )
+    down_checks = serializers.IntegerField()
+    invalid_checks = serializers.IntegerField(
+        help_text="Checks that gave no result to judge; in coverage only."
+    )
+    slow_percent = serializers.FloatField(allow_null=True, help_text=SLOW_HELP)
+    maintenance_percent = serializers.FloatField(
+        allow_null=True, help_text=SHARE_MAINTENANCE_HELP
+    )
+    coverage_percent = serializers.FloatField(
+        allow_null=True, help_text=SHARE_COVERED_HELP
+    )
+    low_coverage = serializers.BooleanField(help_text=LOW_COVERAGE_HELP)
+    hours_without_checks = serializers.IntegerField(help_text=HOURS_WITHOUT_CHECKS_HELP)
+    checks = serializers.IntegerField(help_text="Every check, maintenance included.")
+    p95_latency_ms = serializers.IntegerField(
+        allow_null=True,
+        help_text="From latency buckets, within 5%. null with no check.",
+    )
+    top_errors = TopErrorSerializer(
+        many=True, help_text="Its three most frequent causes, most first."
+    )
+    incidents = IncidentFiguresSerializer()
+
+
+class ReliabilityPeriodSerializer(serializers.Serializer[Any]):
+    from_ = serializers.DateTimeField(help_text="00:00 UTC of its first day.")
+    to = serializers.DateTimeField(
+        help_text="Now, for a period that includes today; else 00:00 UTC after it."
+    )
+    days = serializers.IntegerField(allow_null=True)
+    month = serializers.CharField(allow_null=True)
+
+    def get_fields(self) -> Fields:
+        fields = super().get_fields()
+        fields["from"] = fields.pop("from_")
+        return fields
+
+
+class ReliabilitySerializer(serializers.Serializer[Any]):
+    """The reliability report."""
+
+    period = ReliabilityPeriodSerializer()
+    notes = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="The rules the figures follow, then each low coverage, in sentences.",
+    )
+    organization = ReliabilityAggregateSerializer()
+    teams = ReliabilityTeamSerializer(
+        many=True,
+        help_text="Each team any monitor was in during the period, by name then id.",
+    )
+    monitors_without_team = serializers.IntegerField(
+        help_text="Monitors in no team for some or all of the period."
+    )
+    monitors = ReliabilityMonitorSerializer(many=True, help_text="By name, then id.")
 
 
 # breakdown.read(). The keys of `outcomes`, `status_classes` and `errors` are fixed,
