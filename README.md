@@ -1290,7 +1290,7 @@ monitor checked every minute, it answers (each object on one line here):
     "from": "2026-11-04T00:00:00Z",
     "to": "2026-12-04T00:26:44.294463Z",
     "checks": 43125,
-    "outcomes": {"up": 42199, "degraded": 0, "down": 926},
+    "outcomes": {"up": 42199, "degraded": 0, "down": 926, "invalid": 0},
     "uptime_percent": 97.85,
     "maintenance_percent": 1.08,
     "coverage_percent": 100.0,
@@ -1317,10 +1317,14 @@ monitor checked every minute, it answers (each object on one line here):
   Pulse's request got a 503. At one check a minute an hour holds 60 checks, so
   the numbers show an endpoint failing more often or getting slower, and its
   trend; real traffic is in the service's own logs.
-- `outcomes` add up to `checks`. `uptime_percent` and `maintenance_percent` are
-  the uptime endpoint's over the same window. `slow_percent` is the share of
-  correct answers (`up` and `degraded`) that were `degraded`: slower than the
-  monitor's threshold (_Slow responses_), so 0 for a monitor that has none.
+- `up`, `degraded` and `down` add up to `checks`. `invalid` counts the checks
+  that judged nothing, because Pulse's own network failed at the same time
+  ([ADR 0057](docs/adr/0057-pulse-side-network-failures.md)): they are in no
+  other figure, as if no check had run. `uptime_percent` and
+  `maintenance_percent` are the uptime endpoint's over the same window.
+  `slow_percent` is the share of correct answers (`up` and `degraded`) that were
+  `degraded`: slower than the monitor's threshold (_Slow responses_), so 0 for a
+  monitor that has none.
 - `coverage_percent` and `hours_without_checks` say how much of the window Pulse
   had a fresh result for (_Status page_, Coverage); with `per=day` each day has
   its own, so a gap shows on the day it happened.
@@ -1362,7 +1366,7 @@ Its last entry, today's so far:
 {
     "date": "2026-12-04",
     "checks": 25,
-    "outcomes": {"up": 25, "degraded": 0, "down": 0},
+    "outcomes": {"up": 25, "degraded": 0, "down": 0, "invalid": 0},
     "status_classes": {"1xx": 0, "2xx": 24, "3xx": 1, "4xx": 0, "5xx": 0, "other": 0},
     "p95_latency_ms": {"passing": 322}
 }
