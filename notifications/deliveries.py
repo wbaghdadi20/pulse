@@ -174,7 +174,7 @@ def _claim(
     if delivery.status not in WAITING:
         return Refused.ENDED
     if delivery.status == DeliveryStatus.PENDING and delivery.next_attempt_at > now:
-        return _not_due(delivery)
+        return _not_due(delivery, now)
     if delivery.status == DeliveryStatus.SENDING:
         assert delivery.lease_expires_at is not None
         if delivery.lease_expires_at > now:
@@ -205,17 +205,21 @@ def _claim(
     return _start(org, delivery, destination, now, lease_for(limit))
 
 
-def _not_due(delivery: Delivery) -> Refused:
+def _not_due(delivery: Delivery, now: datetime) -> Refused:
     """A message run before its time: Celery runs an ETA message a few milliseconds
-    early, and a worker's clock can be behind the database's. Queued again for its
-    time; a repeat finds it in flight or ended."""
+    early, and a worker whose clock is ahead of the database's runs it early by that
+    much. Queued again for the time left on the database's clock, at least AGAIN_IN_S
+    from now, never for an absolute time the worker may already think past; a repeat
+    finds it in flight, ended or not due."""
+    wait_s = max((delivery.next_attempt_at - now).total_seconds(), AGAIN_IN_S)
     log.info(
         "delivery_not_due: %s until %s",
         delivery.pk,
         delivery.next_attempt_at.isoformat(),
-        extra=_about(delivery),
+        extra=_about(delivery) | {"again_in_s": wait_s},
     )
-    _queue_after_commit([delivery.pk], at=delivery.next_attempt_at)
+    pk = delivery.pk
+    on_commit(lambda: again_soon(pk, in_s=wait_s))
     return Refused.NOT_DUE
 
 
@@ -627,14 +631,15 @@ def _time_limits(ids: list[int]) -> dict[int, int]:
     return {pk: attempt_time_limit_s(kinds.get(pk, "email")) for pk in ids}
 
 
-def again_soon(delivery_id: int) -> None:
-    """A claim refused for pacing or a busy lock: tried again in AGAIN_IN_S."""
+def again_soon(delivery_id: int, *, in_s: float = AGAIN_IN_S) -> None:
+    """A claim refused for pacing or a busy lock, or run before its time: tried again
+    in `in_s`, a countdown on the clock of the worker that runs it."""
     from .tasks import send_delivery
 
     try:
         send_delivery.apply_async(
             args=(delivery_id,),
-            countdown=AGAIN_IN_S,
+            countdown=in_s,
             time_limit=_time_limits([delivery_id])[delivery_id],
         )
     except Exception:

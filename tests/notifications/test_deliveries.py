@@ -31,7 +31,7 @@ from notifications.models import (
 from notifications.strategies import Outcome
 from orgs import limits
 from orgs.limits import Limits
-from tests.conftest import as_the_worker
+from tests.conftest import as_the_worker, schema_of
 from tests.notifications.conftest import START, due, notify, webhook
 
 pytestmark = pytest.mark.django_db
@@ -243,8 +243,8 @@ def test_a_failing_receiver_does_not_hold_up_another_and_is_retried_for_its_wind
 def test_a_retry_run_before_it_is_due_is_queued_again_for_its_time(
     general, receiver, clock, send, published, caplog
 ):
-    """Celery can run an ETA message a few milliseconds early, and a worker's clock
-    can be behind the database's: the message must not be the delivery's last."""
+    """Celery can run an ETA message a few milliseconds early: the message must not be
+    the delivery's last."""
     caplog.set_level(logging.INFO, logger="notifications.deliveries")
     receiver.answer(GENERAL, httpx.Response(503), httpx.Response(200))
     delivery = only(notify([general]))
@@ -257,11 +257,40 @@ def test_a_retry_run_before_it_is_due_is_queued_again_for_its_time(
 
     assert (delivery.status, delivery.attempts) == (DeliveryStatus.PENDING, 1)
     (again,) = published
-    assert (again.task, again.args) == (tasks.send_delivery.name, (delivery.pk,))
-    assert again.options["eta"] == due_at
+    assert (again.task, again.args, again.schema) == (
+        tasks.send_delivery.name,
+        (delivery.pk,),
+        schema_of("acme"),
+    )
+    assert again.options["countdown"] == deliveries.AGAIN_IN_S
+    assert "eta" not in again.options
     assert f"delivery_not_due: {delivery.pk}" in [
         m.split(" until ")[0] for m in caplog.messages
     ]
+
+    clock.to(due_at)
+    send(delivery)
+    assert (delivery.status, delivery.attempts) == (DeliveryStatus.SENT, 2)
+
+
+def test_a_worker_whose_clock_is_ahead_waits_the_time_left_instead_of_looping(
+    general, receiver, clock, send, published
+):
+    """Ahead by 30 s, it runs the retry 30 s early on the database's clock: queued
+    again in 30 s, one message per run, never one it would run again at once."""
+    receiver.answer(GENERAL, httpx.Response(503), httpx.Response(200))
+    delivery = only(notify([general]))
+    send(delivery)
+    due_at = delivery.next_attempt_at
+    published.clear()
+
+    clock.to(due_at - timedelta(seconds=30))
+    send(delivery)
+
+    (again,) = published
+    assert again.options["countdown"] == 30.0
+    assert "eta" not in again.options
+    assert DeliveryAttempt.objects.filter(delivery=delivery).count() == 1
 
     clock.to(due_at)
     send(delivery)
