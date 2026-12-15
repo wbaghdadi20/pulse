@@ -109,24 +109,33 @@ class Coverage:
 
 NO_COVERAGE = Coverage(0, 0, 0)
 
-# One statement. An hour has a result when check_hours holds one for it (hours
-# before the roll-up's end) or a raw check falls in it (from there on); an invalid
-# check is no result, so an hour row counts only with a judged check. An hour is
-# covered when it or one of the hours before it within the freshness limit has a
-# result: for an interval up to 20 minutes, the hour itself. The running max finds
-# the newest hour with a result at or before each one; the series starts that many
-# hours before the first hour that counts. Each monitor's checks are read in a
+# The hours of some monitors, judged by ADR 0047's rule: the CTEs `picked`,
+# `rolled`, `results`, `hours_with_results` and `judged`, one row of `judged` per
+# monitor and clock hour. An hour has a result when check_hours holds one for it
+# (hours before the roll-up's end) or a raw check falls in it (from there on); an
+# invalid check is no result, so an hour row counts only with a judged check. An
+# hour is covered when it or one of the hours before it within the freshness limit
+# has a result: for an interval up to 20 minutes, the hour itself. The running max
+# finds the newest hour with a result at or before each one; the series starts that
+# many hours before the first hour that counts and ends at `last_hour`, or at the
+# deletion's hour. The creation hour, the deletion hour and the current one are
+# provisional: they count only once covered. Each monitor's checks are read in a
 # LATERAL, one range of (monitor_id, checked_at) each; OFFSET 0 stops Postgres from
 # pulling it up into a join that scans the whole table. The ORM builds the
-# monitors' query and the newest summed hour's (retention.newest_hour).
-COVERAGE = """
-    WITH picked AS (
+# monitors' query (id, created_at, deleted_at, limit_s) and the newest summed
+# hour's (retention.newest_hour); judged_hours() gives its parameters.
+JUDGED_HOURS = """
+    picked AS (
         SELECT monitors.id,
                ceil(monitors.limit_s / 3600.0)::int - 1 AS lookback,
                date_trunc(
                    'hour', greatest(monitors.created_at, %s::timestamptz), 'UTC'
                ) AS first_hour,
-               date_trunc('hour', monitors.created_at, 'UTC') AS created_hour
+               date_trunc('hour', monitors.created_at, 'UTC') AS created_hour,
+               date_trunc('hour', monitors.deleted_at, 'UTC') AS deleted_hour,
+               least(
+                   %s::timestamptz, date_trunc('hour', monitors.deleted_at, 'UTC')
+               ) AS last_hour
         FROM ({monitors}) AS monitors
     ),
     rolled AS (
@@ -159,7 +168,7 @@ COVERAGE = """
                   picked.first_hour - picked.lookback * interval '1 hour',
                   (SELECT until FROM rolled)
               )
-              AND checks.checked_at < %s
+              AND checks.checked_at < picked.last_hour + interval '1 hour'
             OFFSET 0
         ) AS recent
     ),
@@ -172,7 +181,9 @@ COVERAGE = """
         SELECT picked.id AS monitor_id,
                slot.hour,
                slot.hour >= picked.first_hour AS in_window,
-               slot.hour IN (picked.created_hour, %s::timestamptz) AS provisional,
+               slot.hour IN (picked.created_hour, %s::timestamptz)
+                   OR slot.hour IS NOT DISTINCT FROM picked.deleted_hour
+                   AS provisional,
                with_results.outside_maintenance,
                coalesce(
                    max(with_results.hour) OVER (
@@ -183,54 +194,71 @@ COVERAGE = """
         FROM picked
         CROSS JOIN LATERAL generate_series(
             picked.first_hour - picked.lookback * interval '1 hour',
-            %s::timestamptz,
+            picked.last_hour,
             interval '1 hour'
         ) AS slot (hour)
         LEFT JOIN hours_with_results AS with_results
           ON with_results.monitor_id = picked.id AND with_results.hour = slot.hour
     )
-    SELECT monitor_id,
-           (hour AT TIME ZONE 'UTC')::date,
-           count(*) FILTER (
-               WHERE outside_maintenance IS DISTINCT FROM false
-                 AND (covered OR NOT provisional)
-           )::int,
-           count(*) FILTER (WHERE outside_maintenance = false)::int,
-           count(*) FILTER (
-               WHERE outside_maintenance IS DISTINCT FROM false AND covered
-           )::int
+"""
+
+# Over rows of `judged`: the hours counted, in maintenance, and covered (Coverage).
+JUDGED_COUNTS = """
+    count(*) FILTER (
+        WHERE outside_maintenance IS DISTINCT FROM false
+          AND (covered OR NOT provisional)
+    )::int,
+    count(*) FILTER (WHERE outside_maintenance = false)::int,
+    count(*) FILTER (WHERE outside_maintenance IS DISTINCT FROM false AND covered)::int
+"""
+
+COVERAGE = (
+    """
+    WITH {judged}
+    SELECT monitor_id, (hour AT TIME ZONE 'UTC')::date,"""
+    + JUDGED_COUNTS
+    + """
     FROM judged
     WHERE in_window
     GROUP BY 1, 2
 """
+)
 
 
-def coverage(of: Q, since: datetime, now: datetime) -> dict[int, dict[date, Coverage]]:
-    """Per monitor id (`of` picks monitors, e.g. Q(pk=...)) and UTC day, from the
-    hour `since` falls in to the current one: the hours of Window.last(days, now)
-    whether it reads raw checks or hours. Callers add the days up for the whole
-    window."""
-    current_hour = retention.start_of_hour(now)
-    monitors, params = (
-        Monitor.objects.filter(of)
-        .values("id", "created_at")
+def judged_hours(
+    monitors: QuerySet[Monitor], since: datetime, last_hour: datetime, now: datetime
+) -> tuple[str, list[Any]]:
+    """JUDGED_HOURS for these monitors, from the hour `since` falls in to
+    `last_hour` included, the hour of `now` provisional, and its parameters."""
+    monitors_sql, monitors_params = (
+        monitors.values("id", "created_at", "deleted_at")
         .annotate(limit_s=state.freshness_limit_s())
         .query.sql_with_params()
     )
     newest_hour, newest_params = retention.newest_hour().query.sql_with_params()
+    return (
+        JUDGED_HOURS.format(monitors=monitors_sql, newest_hour=newest_hour),
+        [
+            since,
+            last_hour,
+            *monitors_params,
+            *newest_params,
+            retention.start_of_hour(now),
+        ],
+    )
+
+
+def coverage(of: Q, since: datetime, now: datetime) -> dict[int, dict[date, Coverage]]:
+    """Per monitor id (`of` picks live monitors, e.g. Q(pk=...)) and UTC day, from
+    the hour `since` falls in to the current one: the hours of Window.last(days, now)
+    whether it reads raw checks or hours. Callers add the days up for the whole
+    window."""
+    judged, params = judged_hours(
+        Monitor.objects.filter(of), since, retention.start_of_hour(now), now
+    )
     found: defaultdict[int, dict[date, Coverage]] = defaultdict(dict)
     with connection.cursor() as cursor:
-        cursor.execute(
-            COVERAGE.format(monitors=monitors, newest_hour=newest_hour),
-            [
-                since,
-                *params,
-                *newest_params,
-                current_hour + retention.HOUR,
-                current_hour,
-                current_hour,
-            ],
-        )
+        cursor.execute(COVERAGE.format(judged=judged), params)
         for monitor_id, day, counted, maintenance, covered in cursor.fetchall():
             found[monitor_id][day] = Coverage(counted, maintenance, covered)
     return dict(found)

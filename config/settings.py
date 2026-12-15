@@ -360,6 +360,9 @@ PULSE_OK_THRESHOLD = env_int("PULSE_OK_THRESHOLD", default=2)
 # Days a check is kept as its own row. Older ones survive only as hourly sums
 # (monitors/retention.py), and uptime over more days than this reads those.
 PULSE_RAW_CHECK_DAYS = env_int("PULSE_RAW_CHECK_DAYS", default=7)
+# Days each monitor's daily figures are kept (monitors/daily.py): the reliability
+# report reads periods within them (docs/adr/0055).
+PULSE_DAILY_ROLLUP_DAYS = env_int("PULSE_DAILY_ROLLUP_DAYS", default=400)
 
 
 # Checks refuse hosts on private and internal addresses (core/ssrf.py). Our own

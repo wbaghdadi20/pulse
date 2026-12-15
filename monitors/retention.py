@@ -8,11 +8,11 @@ Why, and what it costs: docs/adr/0024-check-retention.md
 from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
-from django.db import OperationalError, connection, transaction
+from django.db import connection
 from django.db.models import Min, QuerySet
 from django.utils import timezone
 
-from core.db import delete_at_once, lock_not_granted, time_out_lock_waits
+from core.db import delete_at_once
 
 from .latency import BUCKET_SQL
 from .models import Check, CheckHour, CheckOutcome
@@ -132,21 +132,6 @@ ROLL_UP = f"""
         error_counts = EXCLUDED.error_counts,
         invalid_checks = EXCLUDED.invalid_checks
 """
-
-
-def hourly() -> tuple[int, int, int] | None:
-    """roll_up, prune and forget in one transaction. None: a lock was not granted
-    within ROLL_UP_LOCK_TIMEOUT_MS, and nothing changed."""
-    try:
-        with transaction.atomic():
-            time_out_lock_waits(
-                connection, ROLL_UP_LOCK_TIMEOUT_MS, transaction_only=True
-            )
-            return roll_up(), prune(), forget()
-    except OperationalError as exc:
-        if lock_not_granted(exc):
-            return None
-        raise
 
 
 def start_of_hour(moment: datetime) -> datetime:

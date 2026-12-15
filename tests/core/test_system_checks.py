@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
+from django.conf import settings as django_settings
 from django.core.checks import Warning, run_checks
+
+from core.system_checks import MIN_DAILY_ROLLUP_DAYS
+from monitors.retention import HOURS_KEPT
 
 
 def pulse_errors():
@@ -566,6 +570,26 @@ def test_out_of_range_grace_days_is_reported(settings, value):
 def test_grace_days_bounds_are_inclusive(settings, value):
     settings.PULSE_GRACE_DAYS = value
     assert pulse_errors() == []
+
+
+@pytest.mark.parametrize("value", [91, 3661])
+def test_out_of_range_daily_rollup_days_is_reported(settings, value):
+    settings.PULSE_DAILY_ROLLUP_DAYS = value
+    assert [e.id for e in pulse_errors()] == ["pulse.E037"]
+
+
+@pytest.mark.parametrize("value", [92, 3660])
+def test_daily_rollup_days_bounds_are_inclusive(settings, value):
+    settings.PULSE_DAILY_ROLLUP_DAYS = value
+    assert pulse_errors() == []
+
+
+def test_daily_figures_are_kept_400_days_unless_set():
+    assert django_settings.PULSE_DAILY_ROLLUP_DAYS == 400
+
+
+def test_daily_figures_outlive_the_hourly_rows_they_are_summed_from():
+    assert MIN_DAILY_ROLLUP_DAYS > HOURS_KEPT.days
 
 
 # The registration mode (docs/adr/0049).
