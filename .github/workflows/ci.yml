@@ -472,6 +472,8 @@ jobs:
       PULSE_WEBHOOK_SECRET: ci-only-not-a-secret
       PULSE_JWT_SECRET: ci-only-not-a-secret-0123456789abcdef0123456789abcdef0123456789abcdef
       PULSE_ALLOWED_PRIVATE_HOSTS: localhost
+      # The drill's catcher, on the host's port 8001, receives its alerts.
+      PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS: localhost
       OASDIFF_VERSION: 1.41.0
       OASDIFF_SHA256: 96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7
 
