@@ -1665,7 +1665,8 @@ A restore must not hand an organization's data or access to someone else
   factor removed since (a phone stolen) works again, and so do recovery codes
   replaced since (a leaked sheet) or used since. [docs/RESTORE.md](docs/RESTORE.md)
   A7 says who acts: everyone who removed a factor or replaced or used recovery
-  codes since the dump does it again. A restore of one organization brings an
+  codes since the dump does it again, and someone without the restored factor
+  asks for the operator's reset. A restore of one organization brings an
   account back without any factor ([ADR 0056](docs/adr/0056-mfa.md)).
 
 ## What is still open
@@ -1680,6 +1681,7 @@ A restore must not hand an organization's data or access to someone else
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). A password reset by email does not help: the new password meets the same count. There is no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
 | Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Issuing and ending a proof also write an operator event, with the same two names and the proof's id, which outlives the row ([ADR 0044](docs/adr/0044-audit-log.md)) |
+| Whoever can run commands in the `api` container can reset a second factor | that is a host administrator, who already holds the database. A reset is what someone holding only a stolen password would ask for, so `make mfa-reset` waits for acksession's identity check (README, _Resetting someone's second factor_); the person is mailed when Pulse sends mail, every session of theirs ends, and the operator event `mfa.reset` keeps the operator's name and login ([ADR 0044](docs/adr/0044-audit-log.md), [ADR 0056](docs/adr/0056-mfa.md)) |
 | A first second factor is as strong as the password | whoever holds the password and logs in can set up their own authenticator app on an account that has none, and is then the one who holds its factor ([ADR 0056](docs/adr/0056-mfa.md)) |
 | An owner's or admin's API key acts without a second factor | making the key needs a proven session; after that the key alone does what its role allows, until it is revoked or expires ([ADR 0056](docs/adr/0056-mfa.md), Known limits) |
 | Someone holding a password can spend its account's wrong-code count | ten wrong codes an hour through `/reauth` keep the account's owner from proving a factor for the rest of the hour, and they can do it again each hour (ADR 0056, D5) |

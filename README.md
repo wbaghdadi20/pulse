@@ -280,6 +280,7 @@ the released images, and leave `shop` alone.
 | `make drop-unclaimed-organization SLUG=<slug> OPERATOR=<your name>` | `manage.py drop_unclaimed_organization`: says what dropping an organization nobody ever joined removes (its schema, its invitations, its row), and changes nothing. With `CONFIRM=yes`, drops it, writes `organization.dropped_unclaimed` to the operator log, and says to wait 5 minutes before creating the slug again. Refused for an organization anyone has joined. **Undo: `make create-organization` again; a new token goes to the owner** |
 | `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof. `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
 | `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
+| `make mfa-reset EMAIL=<email> OPERATOR=<your name>` | `manage.py reset_mfa` in the running `api` container: for someone who lost their second factor and its recovery codes, once acksession has checked it is them, deletes the factor and the codes, ends every session of the account, writes `mfa.reset` to the operator log and `mfa_reset_by_operator` to their activity, and mails them; prints `Second factor reset for <email>; sessions ended: <n>` (_Resetting someone's second factor_). Refused, changing nothing, for an unknown email and for an account with no factor. `EMAIL` and `OPERATOR` count only when typed on the command line. **No undo: the person sets up a new factor** |
 | `make send-test-email TO=<address>` | `manage.py send_test_email --to <address>` in the running `api` container: sends one message, `[Pulse] test`, through the relay `PULSE_EMAIL_*` name, now, and prints `relay answered <code> <text>` and its `Message-ID`; on a refusal, or a relay it cannot reach or secure, it ends naming it (_Sending mail_). `TO` counts only when typed on the command line. Records nothing and is outside the mail limits. No undo: the message is sent |
 | `make logs SERVICE={api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
@@ -429,6 +430,42 @@ Where each record lives: the proof's row in `recovery_proofs` keeps `issued_by`
 `docker compose exec` does not write to the api container's log. No record holds
 the proof, which is stored only as its sha256.
 
+## Resetting someone's second factor
+
+Someone who lost both the phone with their authenticator app and their recovery
+codes cannot log in, and an owner or admin cannot remove the factor themselves.
+Only the operator, the person who runs Pulse's host, can reset it
+([ADR 0056](docs/adr/0056-mfa.md)). The reset is what someone holding only the
+stolen password would ask for, so it waits for acksession's identity check. Every
+step but the 1st and the 4th is the operator's, typed on the host, in the checkout
+Pulse runs from.
+
+1. acksession checks it is the person, through a channel known before they asked
+   (the company chat account or the phone number on file), never the one the
+   request came from, and tells the operator the account's email. Changes nothing.
+2. Reset it, with the email and your own name:
+   `make mfa-reset EMAIL=bob@acme.example OPERATOR=carol`. It prints
+   `Second factor reset for bob@acme.example; sessions ended: <n>`, then its log
+   line `second factor reset` with `operator`, `ran_by` (your host login) and
+   `sessions_ended`. An unknown email, or an account nobody can log in to, prints
+   `No account that can log in has this email.`; an account without a factor
+   prints `This account has no second factor.`; both change nothing. **No undo:
+   the factor and its recovery codes are deleted; the person sets up a new one**
+   (step 4).
+3. Confirm it: `make operator-log SINCE=<today, YYYY-MM-DD>` prints a line with
+   `mfa.reset`, `actor=carol`, `ran_by=<your login>` and
+   `{"sessions_ended":<n>,"user_id":<their id>}`. Changes nothing.
+4. The person logs in with their password alone, then sets up a new factor at once
+   (`POST /me/mfa`, then `POST /me/mfa/confirm`, _A second factor_): as an owner
+   or admin, every change is refused until they do. When Pulse sends mail, they
+   also get `[Pulse] The second factor of your account was reset`; if they did not
+   ask for it, they tell acksession, and their password is changed too
+   (`POST /password-reset`).
+
+Where each record lives: the operator log keeps `mfa.reset` with your `OPERATOR`
+and login; the person's activity keeps `mfa_reset_by_operator` for 90 days
+(_Data retention_). No record holds the factor's secret or a recovery code.
+
 ## API
 
 Built with Django REST framework. Every endpoint is described in the OpenAPI
@@ -572,6 +609,13 @@ has proven it (_Roles_).
 - **Removing it.** `DELETE /me/mfa` (recent password and code) deletes the factor
   and its codes and ends every other session of yours. An owner or admin of any
   organization cannot: 409 `mfa_required_for_role`.
+- **Lost the phone and the recovery codes.** Nothing you can do yourself gets
+  around the factor: ask whoever runs Pulse for you. Once they have checked it is
+  you, they reset it (_Resetting someone's second factor_): every session ends,
+  your password alone logs you in, and you set up a new factor.
+- **Notices.** When Pulse sends mail, the account is mailed each time a factor is
+  set up, removed or reset by the operator, and each time a recovery code is used:
+  what happened and when, never a code.
 - **Wrong codes** are counted per account, by every route together:
   `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR` (10) an hour, then 429 until the hour ends,
   even for the right code. Without Redis, `/me/mfa/confirm` and `/login/mfa`
