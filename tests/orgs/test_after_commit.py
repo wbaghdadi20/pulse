@@ -1,6 +1,7 @@
 """Work after a commit runs in the schema it was registered in (docs/adr/0026), and
 orgs.tenancy.on_commit is the only way to register it: ruff bans the other."""
 
+import functools
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,7 @@ from notifications.models import Delivery
 from notifications.tasks import send_delivery
 from orgs import tenancy
 from orgs.tenancy import current_schema
+from tests import after_commit_guard
 from tests.conftest import create_destination, create_monitor, schema_of
 
 pytestmark = pytest.mark.django_db
@@ -142,6 +144,45 @@ def test_work_that_raises_is_logged_and_the_work_registered_after_it_runs(
 
     assert ran == [schema_of("acme")]
     assert failures(caplog) == [f"after_commit_failed: {__name__}.boom Boom"]
+
+
+@pytest.mark.after_commit_may_fail
+def test_a_callable_without_a_name_is_logged_by_pulse_and_seen_by_the_guard(
+    caplog, django_capture_on_commit_callbacks
+):
+    """Its type's name, not its repr: a partial's shows its arguments."""
+    with (
+        after_commit_guard.failures_logged() as seen,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        tenancy.on_commit(functools.partial(boom))
+
+    assert seen == failures(caplog) == ["after_commit_failed: functools.partial Boom"]
+
+
+def test_the_guard_watches_the_logger_and_prefix_of_the_real_line():
+    assert after_commit_guard.LOGGER == tenancy.log.name
+    assert after_commit_guard.PREFIX == tenancy.AFTER_COMMIT_FAILED
+
+
+@pytest.mark.after_commit_may_fail
+def test_a_task_queued_on_commit_that_fails_is_named_by_the_task(
+    caplog, monkeypatch, django_capture_on_commit_callbacks
+):
+    delivery: Any = send_delivery
+
+    def broker_down(*args, **kwargs):
+        raise Boom
+
+    monkeypatch.setattr(send_delivery, "apply_async", broker_down)
+    with django_capture_on_commit_callbacks(execute=True):
+        delivery.delay_on_commit(7)
+        delivery.apply_async_on_commit(args=(7,))
+
+    assert failures(caplog) == [
+        f"after_commit_failed: {send_delivery.name}.delay Boom",
+        f"after_commit_failed: {send_delivery.name}.apply_async Boom",
+    ]
 
 
 @pytest.mark.after_commit_may_fail

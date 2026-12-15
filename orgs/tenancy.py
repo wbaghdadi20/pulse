@@ -19,6 +19,8 @@ PUBLIC_SCHEMA: str = get_public_schema_name()
 
 log = logging.getLogger(__name__)
 
+AFTER_COMMIT_FAILED = "after_commit_failed"
+
 
 def current_schema() -> str:
     return str(cast(Any, connection).schema_name)
@@ -69,13 +71,15 @@ def current_organization() -> logs.ServedOrganization:
     return org
 
 
-def on_commit(work: Callable[[], object]) -> None:
+def on_commit(work: Callable[[], object], *, name: str | None = None) -> None:
     """Run `work` once the current transaction commits, in the schema the connection
     is in now (by the commit it may be in another), with the organization its lines
     carry now. The only caller of Django's. What was committed stays committed: a
-    failure is logged, never raised, and the work registered after it still runs."""
+    failure is logged under `name` (else the callable's), never raised, and the work
+    registered after it still runs."""
     schema = current_schema()
     org = logs.organization.get()
+    named = name or _name_of(work)
 
     def run() -> None:
         with logged_as(org):
@@ -84,14 +88,22 @@ def on_commit(work: Callable[[], object]) -> None:
                     work()
             except Exception as exc:
                 log.error(
-                    "after_commit_failed: %s.%s %s",
-                    work.__module__,
-                    work.__qualname__,
+                    "%s: %s %s",
+                    AFTER_COMMIT_FAILED,
+                    named,
                     type(exc).__name__,
                     exc_info=True,
                 )
 
     transaction.on_commit(run, robust=True)
+
+
+def _name_of(work: Callable[[], object]) -> str:
+    """Its module and qualified name; a callable without them (a partial, an instance)
+    by its type's, never its repr, which can show its arguments."""
+    if not hasattr(work, "__qualname__"):
+        work = type(work)
+    return f"{work.__module__}.{work.__qualname__}"
 
 
 def request_schema(request: HttpRequest) -> str | None:
