@@ -1,12 +1,14 @@
 """A task runs in the schema its message names, and only if that schema is an
 organization's (docs/adr/0026). The messages are run as the worker runs them."""
 
+import logging
 from datetime import datetime
 
 import httpx
 import pytest
 
 import apikeys.tasks  # noqa: F401  (registers its task with the app)
+import orgs.tasks  # noqa: F401
 from config.celery import app
 from monitors import alerting, tasks
 from monitors.models import Alert, Incident, Monitor
@@ -17,7 +19,13 @@ from orgs.models import Organization
 from orgs.template import TEMPLATE_SCHEMA
 from orgs.tenancy import current_schema
 from orgs.worker import OrganizationTask
-from tests.conftest import as_the_worker, create_destination, create_monitor
+from tests.conftest import (
+    as_the_worker,
+    create_destination,
+    create_monitor,
+    mark_deleted,
+    mark_restored,
+)
 from tests.notifications import conftest as deliveries
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
@@ -142,13 +150,122 @@ def test_a_schema_whose_organization_is_gone_since_the_library_read_it_runs_noth
     assert [r.levelname for r in caplog.records if r.name == "orgs.worker"] == ["ERROR"]
 
 
+# A deleted organization (docs/adr/0061): its tasks stop where they start, queued
+# before the deletion or after.
+
+OURS = ("monitors.", "apikeys.", "notifications.", "orgs.")
+
+
+def our_tasks() -> list[str]:
+    return sorted(name for name in app.tasks if name.startswith(OURS))
+
+
+def stopped_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.getMessage().startswith("task_not_run_organization_deleted")
+    ]
+
+
+@pytest.mark.parametrize("name", our_tasks())
+def test_no_task_of_a_deleted_organization_does_its_work(
+    name, acme, monkeypatch, caplog
+):
+    task = app.tasks[name]
+    ran: list[object] = []
+    monkeypatch.setattr(task, "run", lambda *args, **kwargs: ran.append(args))
+    mark_deleted(acme)
+    caplog.set_level(logging.INFO, logger="orgs.worker")
+
+    result = as_the_worker(task, acme.schema_name, 1, 1)
+
+    assert ran == []
+    assert result.retval is None
+    (line,) = stopped_lines(caplog)
+    assert line.levelname == "INFO"
+    assert line.getMessage() == f"task_not_run_organization_deleted: {name}"
+    assert (line.__dict__["organization"], line.__dict__["organization_id"]) == (
+        "acme",
+        str(acme.public_id),
+    )
+
+
+def notified(org: Organization, alert: Alert) -> bool:
+    with org:
+        alert.refresh_from_db()
+    return alert.notification_id is not None
+
+
+def test_a_deleted_organizations_alert_makes_no_notification(acme, published):
+    with acme:
+        create_destination()
+    alert = alert_in(acme)
+    mark_deleted(acme)
+
+    as_the_worker(tasks.send_alert, acme.schema_name, alert.pk)
+
+    assert published == []
+    assert not notified(acme, alert)
+
+
+def test_a_tick_queued_before_the_deletion_claims_nothing(acme, globex, published):
+    with acme:
+        create_monitor(name="a")
+    before = due_everywhere(acme)
+    mark_deleted(acme)
+
+    as_the_worker(tasks.enqueue_due_checks, acme.schema_name)
+
+    assert published == []
+    assert due_everywhere(acme) == before
+
+
+def test_beats_tick_skips_a_deleted_organization_and_serves_the_other(
+    acme, globex, published
+):
+    with acme:
+        create_monitor(name="a")
+    with globex:
+        theirs = create_monitor(None, name="g")
+    mark_deleted(acme)
+
+    result = as_the_worker(tasks.enqueue_due_checks, "public")
+
+    assert result.retval == 1
+    assert [(m.args, m.schema) for m in published] == [
+        ((theirs.pk,), globex.schema_name)
+    ]
+
+
+@pytest.mark.parametrize("how", ["directly", "eagerly"])
+def test_a_task_run_in_place_stops_too(how, acme, published, caplog):
+    alert = alert_in(acme)
+    mark_deleted(acme)
+    caplog.set_level(logging.INFO, logger="orgs.worker")
+
+    with acme:
+        if how == "directly":
+            tasks.send_alert(alert.pk)
+        else:
+            tasks.send_alert.apply(args=(alert.pk,))
+
+    assert not notified(acme, alert)
+    assert len(stopped_lines(caplog)) == 1
+
+
+def test_a_restored_organizations_task_runs_again(acme, published):
+    alert = alert_in(acme)
+    mark_restored(mark_deleted(acme))
+
+    as_the_worker(tasks.send_alert, acme.schema_name, alert.pk)
+
+    assert notified(acme, alert)
+
+
 def test_every_task_is_checked():
     """Every task of Pulse's is made from the class that refuses an unknown schema."""
-    ours = {
-        name: task
-        for name, task in app.tasks.items()
-        if name.startswith(("monitors.", "apikeys.", "notifications."))
-    }
+    ours = {name: task for name, task in app.tasks.items() if name.startswith(OURS)}
 
     assert sorted(ours) == [
         "apikeys.tasks.delete_ended_keys",
@@ -157,5 +274,6 @@ def test_every_task_is_checked():
         "monitors.tasks.run_check",
         "monitors.tasks.send_alert",
         "notifications.tasks.send_delivery",
+        "orgs.tasks.send_invite_mail",
     ]
     assert all(isinstance(task, OrganizationTask) for task in ours.values())
