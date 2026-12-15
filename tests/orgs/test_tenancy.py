@@ -653,6 +653,7 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
         "monitors",
         "checks",
         "check_hours",
+        "monitor_team_periods",
         "incidents",
         "alerts",
         "teams",
