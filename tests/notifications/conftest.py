@@ -9,7 +9,7 @@ import pytest
 from core import outbound
 from notifications import deliveries, services, tasks
 from notifications.models import Delivery, DeliveryStatus, Destination
-from tests.conftest import create_destination
+from tests.conftest import FakeTransport, create_destination
 
 START = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
 
@@ -80,9 +80,7 @@ def receiver(monkeypatch) -> Receiver:
     monkeypatch.setattr(
         outbound,
         "client",
-        lambda: httpx.Client(
-            transport=httpx.MockTransport(fake.handle), trust_env=False
-        ),
+        lambda: httpx.Client(transport=FakeTransport(fake.handle), trust_env=False),
     )
     return fake
 

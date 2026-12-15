@@ -872,6 +872,21 @@ def mail_off(settings) -> None:
     settings.PULSE_PUBLIC_URL = ""
 
 
+class FakeTransport(httpx.MockTransport):
+    """httpx.MockTransport, its answers handed over unread, as a real transport's
+    are: a Response built with `content=` reads itself, and core.outbound reads the
+    raw bytes."""
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        given = super().handle_request(request)
+        return httpx.Response(
+            given.status_code,
+            headers=given.headers,
+            stream=given.stream,
+            extensions=given.extensions,
+        )
+
+
 class FakeDNS:
     """Stand-in for ssrf.resolve. Every name is on a public address unless a test
     gives it others: dns["postgres"] = ["172.18.0.3"]. An empty list means the name
