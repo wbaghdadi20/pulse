@@ -26,7 +26,7 @@ class RecentPassword(BasePermission):
             return False
         if current_key(request) is not None:
             raise KeyNotAllowed
-        services.require_recent_password(current_access(request).claims)
+        services.require_recent_password(current_access(request))
         return True
 
 

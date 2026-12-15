@@ -227,6 +227,10 @@ PULSE_AUTH_RATE_LIMIT_PER_MINUTE = env_int(
 PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE = env_int(
     "PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE", default=10
 )
+# Wrong second-factor codes an hour for one account, on every route that checks one.
+PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR = env_int(
+    "PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR", default=10
+)
 # Well-formed API keys that are no usable key, per minute from one client address;
 # over it, every key from there is refused before its lookup.
 PULSE_WRONG_KEY_LIMIT_PER_MINUTE = env_int(

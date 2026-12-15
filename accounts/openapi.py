@@ -1,5 +1,5 @@
 """The OpenAPI description of /signup, /login, /token/refresh, /reauth, /logout,
-/me/sessions and /me/activity, of the Bearer token the other endpoints need, and of
+/me/sessions, /me/activity and /me/mfa, of the Bearer token the other endpoints need, and of
 the 403 of every action that needs a recent password."""
 
 from typing import Any
@@ -21,12 +21,15 @@ from orgs.openapi import ACME_ID
 from .serializers import (
     AccessTokenSerializer,
     AccountEventPageSerializer,
+    ConfirmCodeSerializer,
+    EnrolmentSerializer,
     InviteSignupSerializer,
     LoginSerializer,
     PasswordResetAskedSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
-    PasswordSerializer,
+    ReauthSerializer,
+    RecoveryCodesSerializer,
     RefreshSerializer,
     SessionSerializer,
     SignedUpSerializer,
@@ -66,9 +69,23 @@ LOGIN_THROTTLED = openapi.error(
 REAUTH_THROTTLED = openapi.error(
     "Over the limit of `/login`, `/reauth` and `/signup` together from this "
     "address, or too many wrong passwords for this session this minute: then "
-    "even the right one waits. `Retry-After` says in how many seconds to try "
-    "again, at the latest the next minute.",
+    "even the right one waits until the minute ends. Or too many wrong codes for "
+    "this account this hour, on any route: then even the right code waits until "
+    "the hour ends. `Retry-After` says in how many seconds to try again.",
     throttled="Request was throttled. Expected available in 42 seconds.",
+)
+CODE_THROTTLED = openapi.error(
+    "Over the limit of this address on the routes that check a code, or too "
+    "many wrong codes for this account this hour, on any route: then even the "
+    "right code waits until the hour ends. `Retry-After` says in how many seconds "
+    "to try again.",
+    throttled="Request was throttled. Expected available in 42 seconds.",
+)
+CODES_UNAVAILABLE = openapi.error(
+    "Codes cannot be counted, or the second factor cannot be read, right now. Try "
+    "again after `Retry-After` seconds.",
+    unavailable="Rate limits cannot be counted right now; try again shortly.",
+    unreadable="The second factor cannot be checked right now.",
 )
 
 REAUTH_REQUIRED = openapi.coded_error(
@@ -414,32 +431,49 @@ reauth = extend_schema(
         "token from `POST /token/refresh` never does. The session, its refresh "
         "token and its 30-day end do not change. Use the new token from now on; "
         "the old one keeps working until it expires.\n\n"
+        "Once you have set up a second factor, send `code` too: the 6 digits your "
+        "app shows, or a recovery code, which then stops working. A right code "
+        "also proves the second factor for this session, which actions only "
+        "owners and admins take need. The password is checked first: a wrong one "
+        "answers `invalid_password` whatever the code.\n\n"
         "Limited per address with `/login`, and per session: after too many "
         "wrong passwords on this session in a minute, 429 until the minute ends, "
         "even with the right one. Wrong passwords on `/login` do not count here. "
-        "Each wrong password is a `reauth_failed` account event."
+        "Each wrong password is a `reauth_failed` account event. Wrong codes are "
+        "counted per account for the hour, with those of every other route, and "
+        "each is an `mfa_code_failed` account event."
     ),
     tags=["accounts"],
-    request=PasswordSerializer,
+    request=ReauthSerializer,
     parameters=[NO_STORE, *openapi.TOKEN_PARAMETERS],
     responses={
         200: AccessTokenSerializer,
         400: openapi.field_errors(
-            "The password is missing, blank, or too long to be one.",
+            "The password is missing, blank, or too long to be one; or the account "
+            "has a second factor and `code` is missing or is no code.",
             missing={"password": ["This field is required."]},
+            code_missing={"code": ["Required for an account with a second factor."]},
         ),
         401: openapi.UNAUTHORIZED,
         403: openapi.coded_error(
-            "Not this account's password.",
+            "Not this account's password, or not a code the second factor "
+            "accepts now (a code already used is refused too).",
             invalid_password=("Wrong password.", "invalid_password"),
+            invalid_mfa_code=("Wrong code.", "invalid_mfa_code"),
         ),
         429: REAUTH_THROTTLED,
+        503: CODES_UNAVAILABLE,
     },
     examples=[
         OpenApiExample(
             "Acme",
             request_only=True,
             value={"password": "a long passphrase only Acme knows"},
+        ),
+        OpenApiExample(
+            "With a second factor",
+            request_only=True,
+            value={"password": "a long passphrase only Acme knows", "code": "492039"},
         ),
         OpenApiExample(
             "Acme",
@@ -603,6 +637,176 @@ me_activity_list = extend_schema(
                     },
                 ],
             },
+        ),
+    ],
+)
+
+SECRET_NO_STORE = openapi.response_header(
+    "Cache-Control", "`no-store`: no cache keeps the secret.", 201
+)
+CODES_NO_STORE = openapi.response_header(
+    "Cache-Control", "`no-store`: no cache keeps the codes.", 200
+)
+RECOVERY_CODES_EXAMPLE = {
+    "recovery_codes": [
+        "k7m2p-x9qrt",
+        "a4fhz-2nwcv",
+        "t8ybe-q3jsd",
+        "m6upx-7gkha",
+        "c2rvn-w5ety",
+        "h9dzq-4mbsp",
+        "e3wka-8ftxu",
+        "p5nqg-6vjcr",
+        "z7xhm-2sbye",
+        "u4tcd-9rkwn",
+    ]
+}
+SECOND_FACTOR_TEXT = (
+    "A second factor is a TOTP authenticator app, with ten single-use recovery "
+    "codes for when the phone is not at hand. Owners and admins need one for the "
+    "actions only they take; anyone may set one up."
+)
+
+me_mfa_create = extend_schema(
+    operation_id="me_mfa_create",
+    summary="Set up a second factor: a new secret for your authenticator app",
+    description=(
+        f"{SECOND_FACTOR_TEXT}\n\n"
+        "Answers a new TOTP secret, and the same as an `otpauth://` URI to show as "
+        "a QR code: shown this once. Add it to your app, then send the code the app "
+        "shows to `POST /me/mfa/confirm`; until then nothing changes. Asked again "
+        "before confirming, it answers a new secret and the first stops working. "
+        "Once one is confirmed, 409 `mfa_already_enrolled`. No request body.\n\n"
+        "Needs your password typed in the last 5 minutes: right after `POST "
+        "/login`, or confirm it with `POST /reauth`."
+    ),
+    tags=["accounts"],
+    request=None,
+    parameters=[SECRET_NO_STORE, *openapi.TOKEN_PARAMETERS],
+    responses={
+        201: EnrolmentSerializer,
+        **openapi.TOKEN_ERRORS,
+        403: REAUTH_REQUIRED,
+        409: openapi.coded_error(
+            "This account already has a confirmed second factor.",
+            mfa_already_enrolled=(
+                "A second factor is already set up for this account.",
+                "mfa_already_enrolled",
+            ),
+        ),
+    },
+    examples=[
+        OpenApiExample(
+            "Acme",
+            response_only=True,
+            status_codes=[201],
+            value={
+                "secret": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+                "otpauth_uri": "otpauth://totp/Pulse:owner%40acme.example?secret="
+                "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Pulse",
+            },
+        ),
+    ],
+)
+
+me_mfa_confirm = extend_schema(
+    operation_id="me_mfa_confirm",
+    summary="Confirm your second factor: its first code",
+    description=(
+        "Confirms the secret `POST /me/mfa` answered with the code your app shows "
+        "for it, and answers ten recovery codes: shown this once. This session is "
+        "then proven: the actions only owners and admins take work from it. Actions "
+        "that need a recent password then also need a recent code: confirm both "
+        "with `POST /reauth`.\n\n"
+        "A wrong code confirms nothing and is an `mfa_code_failed` account event. "
+        "Codes are counted per account for the hour, with those of every other "
+        "route, and per address."
+    ),
+    tags=["accounts"],
+    request=ConfirmCodeSerializer,
+    parameters=[CODES_NO_STORE, *openapi.TOKEN_PARAMETERS],
+    responses={
+        200: RecoveryCodesSerializer,
+        400: openapi.field_errors(
+            "The code is missing, not 6 digits, or not the one the app shows now.",
+            wrong_code={"code": ["Wrong code: enter the one your app shows now."]},
+            not_a_code={"code": ["Enter the 6 digits your app shows."]},
+        ),
+        401: openapi.UNAUTHORIZED,
+        404: openapi.error(
+            "No secret waiting to be confirmed: start with `POST /me/mfa`.",
+            not_found="Not found.",
+        ),
+        429: CODE_THROTTLED,
+        503: CODES_UNAVAILABLE,
+    },
+    examples=[
+        OpenApiExample("Acme", request_only=True, value={"code": "492039"}),
+        OpenApiExample(
+            "Acme",
+            response_only=True,
+            status_codes=[200],
+            value=RECOVERY_CODES_EXAMPLE,
+        ),
+    ],
+)
+
+me_mfa_destroy = extend_schema(
+    operation_id="me_mfa_destroy",
+    summary="Remove your second factor",
+    description=(
+        "Deletes your second factor and its recovery codes, and ends every other "
+        "session of yours: one that proved the factor is not trusted any more. "
+        "This session goes on, no longer proven. No request body.\n\n"
+        "Owners and admins keep theirs: 409 `mfa_required_for_role` while you hold "
+        "either role in any organization. A lost phone is reset by the server's "
+        "operator after checking it is you.\n\n"
+        "Needs your password and a code typed in the last 5 minutes: confirm both "
+        "with `POST /reauth`."
+    ),
+    tags=["accounts"],
+    request=None,
+    parameters=openapi.TOKEN_PARAMETERS,
+    responses={
+        204: OpenApiResponse(description="Removed. No body."),
+        **openapi.TOKEN_ERRORS,
+        403: REAUTH_REQUIRED,
+        404: openapi.error("No second factor is set up.", not_found="Not found."),
+        409: openapi.coded_error(
+            "You are owner or admin of an organization.",
+            mfa_required_for_role=(
+                "Your role in an organization needs a second factor: it cannot be "
+                "removed while you hold it.",
+                "mfa_required_for_role",
+            ),
+        ),
+    },
+)
+
+me_mfa_recovery_codes = extend_schema(
+    operation_id="me_mfa_recovery_codes",
+    summary="New recovery codes in place of the old ones",
+    description=(
+        "Answers ten new recovery codes, shown this once; every old one stops "
+        "working, used or not. No request body.\n\n"
+        "Needs your password and a code typed in the last 5 minutes: confirm both "
+        "with `POST /reauth`."
+    ),
+    tags=["accounts"],
+    request=None,
+    parameters=[CODES_NO_STORE, *openapi.TOKEN_PARAMETERS],
+    responses={
+        200: RecoveryCodesSerializer,
+        **openapi.TOKEN_ERRORS,
+        403: REAUTH_REQUIRED,
+        404: openapi.error("No second factor is set up.", not_found="Not found."),
+    },
+    examples=[
+        OpenApiExample(
+            "Acme",
+            response_only=True,
+            status_codes=[200],
+            value=RECOVERY_CODES_EXAMPLE,
         ),
     ],
 )

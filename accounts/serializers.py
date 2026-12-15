@@ -9,7 +9,7 @@ from orgs.slugs import MAX_LENGTH as MAX_SLUG_LENGTH
 from orgs.slugs import MIN_LENGTH as MIN_SLUG_LENGTH
 from orgs.slugs import validate_slug
 
-from . import passwords
+from . import mfa, passwords
 from .models import AccountEvent, Session
 
 # Hashing cost grows with the input, so a password has a ceiling as well as a floor.
@@ -20,6 +20,9 @@ MAX_REFRESH_TOKEN_LENGTH = 128
 MAX_RECOVERY_PROOF_LENGTH = 128
 # A reset link's token is 43 characters.
 MAX_RESET_TOKEN_LENGTH = 128
+# A code is 6 digits or a recovery code of 10 characters, give or take spaces and
+# dashes.
+MAX_CODE_LENGTH = 32
 
 
 # No password rules on /login: they would describe the policy to whoever guesses.
@@ -53,6 +56,71 @@ class PasswordSerializer(serializers.Serializer[Any]):
 
     password = serializers.CharField(
         write_only=True, max_length=MAX_PASSWORD_LENGTH, trim_whitespace=False
+    )
+
+
+class CodeField(serializers.CharField):
+    """A second factor's code: the 6 digits an authenticator app shows, or, where
+    `recovery` allows it, a recovery code. Spaces and dashes are ignored, and a
+    recovery code's case. Answers the code normalized."""
+
+    def __init__(self, *, recovery: bool = True, **kwargs: Any) -> None:
+        self.recovery = recovery
+        super().__init__(max_length=MAX_CODE_LENGTH, write_only=True, **kwargs)
+
+    def to_internal_value(self, data: Any) -> str:
+        code = mfa.normalized(super().to_internal_value(data))
+        if mfa.is_totp_shaped(code):
+            return code
+        if self.recovery and mfa.is_recovery_shaped(code):
+            return code
+        if self.recovery:
+            raise serializers.ValidationError(
+                "Enter the 6 digits your app shows, or a recovery code."
+            )
+        raise serializers.ValidationError("Enter the 6 digits your app shows.")
+
+
+class ReauthSerializer(PasswordSerializer):
+    """The caller's password, typed again, and for an account with a second factor
+    a code."""
+
+    code = CodeField(
+        required=False,
+        help_text="Required once a second factor is set up: the 6 digits your "
+        "authenticator app shows, or one of your recovery codes, which then stops "
+        "working.",
+    )
+
+
+class ConfirmCodeSerializer(serializers.Serializer[Any]):
+    """The first code the authenticator app shows for the new secret."""
+
+    code = CodeField(recovery=False, help_text="The 6 digits your app shows now.")
+
+
+# Documents the dict accounts.views.MyMfaView builds; it shapes nothing.
+class EnrolmentSerializer(serializers.Serializer[Any]):
+    """A new second factor waiting for its first code. Shown this once."""
+
+    secret = serializers.CharField(
+        help_text="The TOTP secret, base32: type it into an authenticator app that "
+        "cannot read `otpauth_uri`."
+    )
+    otpauth_uri = serializers.CharField(
+        help_text="The same secret as an `otpauth://` URI: shown as a QR code, an "
+        "authenticator app reads it."
+    )
+
+
+# Documents the dict accounts.views.recovery_codes_answer builds; it shapes nothing.
+class RecoveryCodesSerializer(serializers.Serializer[Any]):
+    """Ten single-use codes, each standing in for the app once. Shown this once."""
+
+    recovery_codes = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Keep them where your phone is not. Each works once, in place of "
+        "the app's code; asking for new ones ends the old ones.",
     )
 
 
@@ -228,9 +296,14 @@ class AccountEventSerializer(serializers.ModelSerializer[AccountEvent]):
                 "password confirmed), `reauth_failed` (a wrong password on "
                 "`/reauth`, from one of your sessions), `recovery_issued` (the "
                 "server's operator gave someone a recovery proof for your email), "
-                "`recovery_login` (a login with that proof, after its `login`) or "
+                "`recovery_login` (a login with that proof, after its `login`), "
                 "`password_reset` (a new password set with a mailed link: every "
-                "session ended)."
+                "session ended), `mfa_enrolled` (a second factor set up), "
+                "`mfa_removed` (it was removed: every other session ended), "
+                "`mfa_code_failed` (a wrong code), `mfa_recovery_code_used`, "
+                "`mfa_recovery_codes_replaced` or `mfa_reset_by_operator` (the "
+                "server's operator removed your second factor: every session "
+                "ended)."
             },
             "address": {
                 "help_text": "The address it came from, as Pulse saw it (behind a "

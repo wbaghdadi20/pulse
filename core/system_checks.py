@@ -49,6 +49,7 @@ MIN_JWT_SECRET_LENGTH = 32
 MAX_RATE_LIMIT_PER_MINUTE = 6000
 # One password guess a second: above that the limit has stopped slowing guessing down.
 MAX_AUTH_RATE_LIMIT_PER_MINUTE = 60
+MAX_WRONG_MFA_CODES_PER_HOUR = 60
 # Each trusted proxy is one more X-Forwarded-For entry believed; none is the safe default.
 MAX_NUM_PROXIES = 5
 # /ready asks two dependencies in turn, and a monitor waits 30 s at most for the answer.
@@ -188,6 +189,14 @@ def check_bounded_settings(
         id="pulse.E013",
         hint="Set it in .env. Wrong passwords a minute for one email on /login, "
         "and for one session on /reauth; over it, they wait for the next minute.",
+    )
+    errors += _in_range(
+        "PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR",
+        1,
+        MAX_WRONG_MFA_CODES_PER_HOUR,
+        id="pulse.E038",
+        hint="Set it in .env. Wrong second-factor codes an hour for one account; "
+        "over it, even the right code waits for the next hour.",
     )
     errors += _in_range(
         "PULSE_WRONG_KEY_LIMIT_PER_MINUTE",

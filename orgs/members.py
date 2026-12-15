@@ -14,6 +14,7 @@ from django.db import connection, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
+from accounts.mfa import with_second_factor
 from accounts.models import User, session_is_open
 from audit import recording as audit
 from audit.actions import Action as Audited
@@ -49,15 +50,16 @@ def active_membership(
     user_id: int, schema: str, session_id: uuid.UUID, now: datetime
 ) -> Membership | None:
     """The user's active membership in the organization of this schema, with the user
-    and the organization, while the user's session `session_id` is open at `now`: one
+    and the organization, while the user's session `session_id` is open at `now`, and
+    where that session stands with a second factor (accounts.mfa.state_of): one
     query, the session joined."""
-    return (
+    open_session = (
         Membership.objects.active()
         .select_related("user", "organization")
         .filter(user_id=user_id, organization__schema_name=schema)
         .filter(session_is_open(session_id, now, through="user__sessions__"))
-        .first()
     )
+    return with_second_factor(open_session, through="user__sessions__").first()
 
 
 def memberships_of(user: User) -> QuerySet[Membership]:

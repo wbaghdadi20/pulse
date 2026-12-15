@@ -110,7 +110,7 @@ class InviteListView(ActionsByMethod):
             current_membership(request),
             serializer.validated_data["email"],
             serializer.validated_data["role"],
-            recent_password=accounts.password_is_recent(current_access(request).claims),
+            recent_password=accounts.password_is_recent(current_access(request)),
         )
         return Response(
             NewInviteSerializer(made).data,
@@ -142,7 +142,7 @@ class InviteResendView(ActionsByMethod):
         invite = invites.resend_invite(
             current_membership(request),
             pk,
-            recent_password=accounts.password_is_recent(current_access(request).claims),
+            recent_password=accounts.password_is_recent(current_access(request)),
         )
         return Response(
             InviteSerializer(invite).data, headers={"Cache-Control": "no-store"}

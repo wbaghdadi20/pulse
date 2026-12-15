@@ -46,6 +46,10 @@ OPERATIONS = {
     ("get", "/me/sessions"): "me_sessions_list",
     ("delete", "/me/sessions/{session_id}"): "me_sessions_destroy",
     ("get", "/me/activity"): "me_activity_list",
+    ("post", "/me/mfa"): "me_mfa_create",
+    ("delete", "/me/mfa"): "me_mfa_destroy",
+    ("post", "/me/mfa/confirm"): "me_mfa_confirm",
+    ("post", "/me/mfa/recovery-codes"): "me_mfa_recovery_codes",
     ("get", "/me/organizations"): "me_organizations_list",
     ("post", "/invites/accept"): "invites_accept",
     ("get", "/t/{slug}/"): "organization_retrieve",
@@ -103,13 +107,17 @@ ERRORS = {
     "login": {"400", "401", "429"},
     "token_refresh": {"400", "401", "429"},
     "logout": {"401", "429"},
-    "reauth": {"400", "401", "403", "429"},
+    "reauth": {"400", "401", "403", "429", "503"},
     "password_reset": {"400", "404", "503"},
     "password_reset_confirm": {"400", "404", "429", "503"},
     "logout_all": {"401", "403", "429"},
     "me_sessions_list": {"401", "429"},
     "me_sessions_destroy": {"401", "403", "404", "429"},
     "me_activity_list": {"401", "429"},
+    "me_mfa_create": {"401", "403", "409", "429"},
+    "me_mfa_destroy": {"401", "403", "404", "409", "429"},
+    "me_mfa_confirm": {"400", "401", "404", "429", "503"},
+    "me_mfa_recovery_codes": {"401", "403", "404", "429"},
     "me_organizations_list": {"401", "429"},
     "invites_accept": {"400", "401", "409", "429"},
     "organization_retrieve": {"401", "404", "429"},
@@ -335,6 +343,10 @@ def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
         assert statuses - success - {"304"} == ERRORS[operation["operationId"]], where
 
 
+# Their 409 says which rule with a `code`, as a 403 does.
+CODED_CONFLICTS = {"me_mfa_create", "me_mfa_destroy"}
+
+
 def test_every_error_has_pulses_shape_and_an_example(schema):
     for method, path, operation in operations(schema):
         for status, answer in operation["responses"].items():
@@ -358,6 +370,8 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
             ):
                 shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
                 assert shapes == [{"detail"}, {"detail", "code", "count"}], where
+            elif status == "409" and operation["operationId"] in CODED_CONFLICTS:
+                assert set(body["properties"]) == {"detail", "code"}, where
             elif status == "429" and path.startswith("/t/{slug}/"):
                 shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
                 assert shapes == [{"detail"}, {"detail", "limit"}], where

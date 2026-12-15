@@ -65,10 +65,11 @@ def peek(key: str, limit: int, now: float | None = None) -> Decision:
     return Decision(allowed=count < limit, retry_after=WINDOW_S - elapsed)
 
 
-def give_back(key: str, now: float) -> None:
-    """Take back one count of fixed_window(key, ..., now): for an attempt that, once
-    made, turns out not to count. Nothing if its minute's counter is gone."""
-    counter = f"rl:{key}:{int(now) // WINDOW_S}"
+def give_back(key: str, now: float, window_s: int = WINDOW_S) -> None:
+    """Take back one count of fixed_window(key, ..., now, window_s): for an attempt
+    that, once made, turns out not to count. Nothing if its window's counter is
+    gone."""
+    counter = f"rl:{key}:{int(now) // window_s}"
     try:
         left = counters.decr(counter)
     except ValueError:

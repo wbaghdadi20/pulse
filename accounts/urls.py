@@ -5,6 +5,9 @@ from .views import (
     LogoutAllView,
     LogoutView,
     MyActivityView,
+    MyMfaConfirmView,
+    MyMfaView,
+    MyRecoveryCodesView,
     MySessionsView,
     MySessionView,
     PasswordResetConfirmView,
@@ -31,4 +34,11 @@ urlpatterns = [
     # Not a UUID: 404, as any URL that does not exist.
     path("me/sessions/<uuid:session_id>", MySessionView.as_view(), name="my-session"),
     path("me/activity", MyActivityView.as_view(), name="my-activity"),
+    path("me/mfa", MyMfaView.as_view(), name="my-mfa"),
+    path("me/mfa/confirm", MyMfaConfirmView.as_view(), name="my-mfa-confirm"),
+    path(
+        "me/mfa/recovery-codes",
+        MyRecoveryCodesView.as_view(),
+        name="my-mfa-recovery-codes",
+    ),
 ]

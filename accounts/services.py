@@ -13,6 +13,7 @@ from django.conf import settings
 from django.contrib.auth import authenticate
 from django.db import IntegrityError, connection, transaction
 from django.db.models import Q, QuerySet
+from django.db.models.functions import Now
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
@@ -26,13 +27,16 @@ from orgs import invites, members, operator_log
 from orgs import services as orgs
 from orgs.models import Membership
 from orgs.operator_log import OperatorAction
-from orgs.policy import Actor
+from orgs.policy import Actor, SecondFactor
 from orgs.tenancy import in_schema
 
-from . import recovery, tokens
+from . import mfa, recovery, tokens
+from .authentication import Access
 from .errors import (
+    CodeRequired,
     EmailTaken,
     InvalidCredentials,
+    InvalidMfaCode,
     InvalidPassword,
     InvalidRefreshToken,
     NoSuchSession,
@@ -199,10 +203,12 @@ def start_session(
     now: datetime | None = None,
     *,
     proof: recovery.Claim | None = None,
+    proven: bool = False,
 ) -> Issued:
     """A session for a user whose password was just checked, spending the recovery
     proof it was claimed with, if any: recovery.ProofGone if that is no longer live,
-    InvalidCredentials if the password changed since it was checked."""
+    InvalidCredentials if the password changed since it was checked. `proven`: a
+    second factor's code was checked for it too."""
     now = now or timezone.now()
     with transaction.atomic():
         _lock_person(user.pk)
@@ -219,6 +225,8 @@ def start_session(
             created_at=now,
             last_used_at=now,
             expires_at=now + SESSION_LIFETIME,
+            # On the database's clock, as the factor's confirmed_at it is compared to.
+            mfa_at=Now() if proven else None,
         )
         refresh_token, row = _new_refresh_token(session.pk, session.expires_at, now)
         record_event(user.pk, AccountEvent.Action.LOGIN, address, now)
@@ -232,7 +240,14 @@ def start_session(
             MAX_SESSIONS,
             extra={"user_id": user.pk, "session_id": str(session_id)},
         )
-    claims = tokens.Claims(user.pk, session.pk, tokens.epoch_seconds(now), "password")
+    logged_in = tokens.epoch_seconds(now)
+    claims = tokens.Claims(
+        user.pk,
+        session.pk,
+        logged_in,
+        "password",
+        mfa_time=logged_in if proven else None,
+    )
     return _issued(claims, refresh_token, row.expires_at, now)
 
 
@@ -349,43 +364,78 @@ def reauth(
     user: User,
     claims: tokens.Claims,
     password: str,
+    code: str | None = None,
     address: str | None = None,
     now: datetime | None = None,
 ) -> Reissued:
+    """The password again, and for an account with a second factor a code
+    (normalized), which also proves the session: the wrong password's 403 first,
+    then a missing code's 400, then a wrong code's 403."""
     now = now or timezone.now()
     attempt = _password_attempt(_session_key(claims.session_id))
     if not user.check_password(password):
         record_event(user.pk, AccountEvent.Action.REAUTH_FAILED, address, now)
         raise InvalidPassword
     _not_a_failure(attempt)
+    enrolled = mfa.is_enrolled(user.pk)
+    if enrolled and code is None:
+        raise CodeRequired
+    code_attempt = mfa.count_attempt(user.pk) if enrolled else None
+    used: mfa.Used | None = None
     with transaction.atomic():
-        # An ending that committed since the token was checked wins: no token.
-        touched = Session.objects.filter(
-            session_is_open(claims.session_id, now), user_id=user.pk
-        ).update(last_used_at=now)
-        if not touched:
-            raise SessionEnded
-        record_event(user.pk, AccountEvent.Action.REAUTH, address, now)
+        if code_attempt is not None and code is not None:
+            used = mfa.spend(user.pk, code)
+        if code_attempt is None or used is not None:
+            # An ending that committed since the token was checked wins: no token.
+            proven = {"mfa_at": Now()} if used is not None else {}
+            touched = Session.objects.filter(
+                session_is_open(claims.session_id, now), user_id=user.pk
+            ).update(last_used_at=now, **proven)
+            if not touched:
+                raise SessionEnded
+            record_event(user.pk, AccountEvent.Action.REAUTH, address, now)
+            if used is mfa.Used.RECOVERY_CODE:
+                record_event(
+                    user.pk, AccountEvent.Action.MFA_RECOVERY_CODE_USED, address, now
+                )
+    if code_attempt is not None and used is None:
+        record_event(user.pk, AccountEvent.Action.MFA_CODE_FAILED, address, now)
+        raise InvalidMfaCode
+    if code_attempt is not None:
+        mfa.not_a_failure(code_attempt)
+    typed = tokens.epoch_seconds(now)
     confirmed = tokens.Claims(
         user.pk,
         claims.session_id,
         claims.auth_time,
         "password",
-        reauth_time=tokens.epoch_seconds(now),
+        reauth_time=typed,
+        mfa_time=typed if used is not None else None,
     )
     return Reissued(tokens.issue(confirmed, now), settings.PULSE_JWT_TTL_SECONDS)
 
 
-def password_is_recent(claims: tokens.Claims, now: datetime | None = None) -> bool:
+def password_is_recent(access: Access, now: datetime | None = None) -> bool:
+    """A password typed for this access token in the last 5 minutes, at a login or
+    /reauth; for an account with a second factor, a code typed for it in the same 5
+    minutes too (docs/adr/0056). Never for a refresh's token."""
+    claims = access.claims
     if claims.via != "password":
         return False
+    at = tokens.epoch_seconds(now or timezone.now())
     typed = max(claims.auth_time, claims.reauth_time or 0)
-    age = tokens.epoch_seconds(now or timezone.now()) - typed
-    return age <= RECENT_PASSWORD.total_seconds()
+    if at - typed > RECENT_PASSWORD.total_seconds():
+        return False
+    if access.factor is SecondFactor.NOT_ENROLLED:
+        return True
+    return (
+        claims.mfa_time is not None
+        and at - claims.mfa_time <= RECENT_PASSWORD.total_seconds()
+    )
 
 
-def require_recent_password(claims: tokens.Claims) -> None:
-    if not password_is_recent(claims):
+def require_recent_password(access: Access) -> None:
+    if not password_is_recent(access):
         raise ReauthRequired
 
 

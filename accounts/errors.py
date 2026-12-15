@@ -82,3 +82,46 @@ class WeakPassword(InvalidInputError):
 class SignupClosed(ForbiddenError):
     def __init__(self) -> None:
         super().__init__("Sign-up is closed: join with an invitation.", "signup_closed")
+
+
+class MfaAlreadyEnrolled(ConflictError):
+    def __init__(self) -> None:
+        super().__init__(
+            "A second factor is already set up for this account.",
+            code="mfa_already_enrolled",
+        )
+
+
+class MfaRequiredForRole(ConflictError):
+    """Owners and admins keep their second factor: the operator's reset is the only
+    way to remove it (docs/adr/0056)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Your role in an organization needs a second factor: it cannot be "
+            "removed while you hold it.",
+            code="mfa_required_for_role",
+        )
+
+
+class NoSecondFactor(NotFoundError):
+    """None set up, or none waiting to be confirmed: the factor asked for does not
+    exist."""
+
+    def __init__(self) -> None:
+        super().__init__("Not found.")
+
+
+class InvalidMfaCode(ForbiddenError):
+    def __init__(self) -> None:
+        super().__init__("Wrong code.", "invalid_mfa_code")
+
+
+class WrongConfirmationCode(InvalidInputError):
+    def __init__(self) -> None:
+        super().__init__("Wrong code: enter the one your app shows now.", "code")
+
+
+class CodeRequired(InvalidInputError):
+    def __init__(self) -> None:
+        super().__init__("Required for an account with a second factor.", "code")

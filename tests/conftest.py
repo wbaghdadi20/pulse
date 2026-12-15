@@ -31,6 +31,7 @@ import celery
 import httpx
 import jwt
 import psycopg
+import pyotp
 import pytest
 import redis
 from cryptography.fernet import Fernet
@@ -39,6 +40,7 @@ from django.conf import settings as django_settings
 from django.core.cache import cache, caches
 from django.core.management.color import no_style
 from django.db import connection, models
+from django.db.models.functions import Now
 from django.test.utils import setup_databases, teardown_databases
 from django.urls import Resolver404, resolve
 from django.utils import timezone
@@ -50,10 +52,10 @@ from rest_framework.test import APIClient
 from tenant_schemas_celery.task import _shared_storage as tenant_cache
 
 from accounts import services as accounts
-from accounts.models import User
+from accounts.models import MfaFactor, User
 from apikeys import keys
 from apikeys.models import ApiKey
-from core import ssrf, throttling
+from core import encryption, ssrf, throttling
 from core.ratelimit import fixed_window
 from monitors import clients
 from monitors.models import Monitor
@@ -727,10 +729,42 @@ def owner_problems() -> list[str]:
     return problems
 
 
-def token_for(user: User, now: datetime | None = None) -> str:
-    """The access token of a new session of this user, opened as a login would, without
-    the password: what a test sends in place of logging in."""
-    return accounts.start_session(user, now=now).access_token
+# A test account's authenticator app: generated, not a real person's.
+MFA_SECRET = pyotp.random_base32()
+Factor = Literal["none", "enrolled", "proven"]
+
+
+def enrol(user: User, secret: str = MFA_SECRET) -> MfaFactor:
+    """A confirmed second factor for the account, as POST /me/mfa/confirm leaves it,
+    without its recovery codes."""
+    sealed = encryption.seal(secret.encode())
+    return MfaFactor.objects.create(
+        user=user,
+        secret_ciphertext=sealed.token,
+        key_id=sealed.key_id,
+        # The database's clock, as the session's mfa_at: in a test's transaction
+        # both are its start, so a session proven in the same test is proven.
+        confirmed_at=Now(),
+        created_at=timezone.now(),
+    )
+
+
+def totp(secret: str = MFA_SECRET, steps: int = 0) -> str:
+    """The code the app shows now, or `steps` steps of 30 s from now."""
+    return pyotp.TOTP(secret).at(timezone.now(), counter_offset=steps)
+
+
+def token_for(
+    user: User, now: datetime | None = None, *, factor: Factor = "none"
+) -> str:
+    """The access token of a new session of this user, opened as a login would,
+    without the password: what a test sends in place of logging in. `factor`: the
+    account has none, or has one ("enrolled"), and the session proved it ("proven")
+    as a login with its code does."""
+    if factor != "none" and not MfaFactor.objects.filter(user=user).exists():
+        enrol(user)
+    proven = factor == "proven"
+    return accounts.start_session(user, now=now, proven=proven).access_token
 
 
 def session_id_of(access_token: str) -> uuid.UUID:
@@ -739,10 +773,12 @@ def session_id_of(access_token: str) -> uuid.UUID:
     return uuid.UUID(claims["sid"])
 
 
-def client_for(user: User, slug: str = "acme") -> APIClient:
-    """A client that sends a token of a new session of this user."""
+def client_for(user: User, slug: str = "acme", *, factor: Factor = "none") -> APIClient:
+    """A client that sends a token of a new session of this user (`factor`: as
+    token_for's)."""
     client = TenantClient(slug)
-    client.credentials(HTTP_AUTHORIZATION=f"Bearer {token_for(user)}")
+    token = token_for(user, factor=factor)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
     return client
 
 

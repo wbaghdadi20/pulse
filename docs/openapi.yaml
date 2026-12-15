@@ -571,7 +571,9 @@ paths:
       description: |-
         Answers a new access token of this session that allows, for 5 minutes, the actions that answer 403 `reauth_required` without it, such as `POST /logout/all`. A password login allows them for 5 minutes too; a token from `POST /token/refresh` never does. The session, its refresh token and its 30-day end do not change. Use the new token from now on; the old one keeps working until it expires.
 
-        Limited per address with `/login`, and per session: after too many wrong passwords on this session in a minute, 429 until the minute ends, even with the right one. Wrong passwords on `/login` do not count here. Each wrong password is a `reauth_failed` account event.
+        Once you have set up a second factor, send `code` too: the 6 digits your app shows, or a recovery code, which then stops working. A right code also proves the second factor for this session, which actions only owners and admins take need. The password is checked first: a wrong one answers `invalid_password` whatever the code.
+
+        Limited per address with `/login`, and per session: after too many wrong passwords on this session in a minute, 429 until the minute ends, even with the right one. Wrong passwords on `/login` do not count here. Each wrong password is a `reauth_failed` account event. Wrong codes are counted per account for the hour, with those of every other route, and each is an `mfa_code_failed` account event.
       summary: 'Confirm your password: a token for sensitive actions'
       tags:
       - accounts
@@ -579,11 +581,16 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PasswordRequest'
+              $ref: '#/components/schemas/ReauthRequest'
             examples:
               Acme:
                 value:
                   password: a long passphrase only Acme knows
+              WithASecondFactor:
+                value:
+                  password: a long passphrase only Acme knows
+                  code: '492039'
+                summary: With a second factor
         required: true
       security:
       - bearerAuth: []
@@ -616,7 +623,13 @@ paths:
                     password:
                     - This field is required.
                   summary: missing
-          description: The password is missing, blank, or too long to be one.
+                CodeMissing:
+                  value:
+                    code:
+                    - Required for an account with a second factor.
+                  summary: code missing
+          description: The password is missing, blank, or too long to be one; or the
+            account has a second factor and `code` is missing or is no code.
         '401':
           headers:
             WWW-Authenticate:
@@ -649,7 +662,13 @@ paths:
                     detail: Wrong password.
                     code: invalid_password
                   summary: invalid password
-          description: Not this account's password.
+                InvalidMfaCode:
+                  value:
+                    detail: Wrong code.
+                    code: invalid_mfa_code
+                  summary: invalid mfa code
+          description: Not this account's password, or not a code the second factor
+            accepts now (a code already used is refused too).
         '429':
           headers:
             Retry-After:
@@ -667,8 +686,31 @@ paths:
                   summary: throttled
           description: 'Over the limit of `/login`, `/reauth` and `/signup` together
             from this address, or too many wrong passwords for this session this minute:
-            then even the right one waits. `Retry-After` says in how many seconds
-            to try again, at the latest the next minute.'
+            then even the right one waits until the minute ends. Or too many wrong
+            codes for this account this hour, on any route: then even the right code
+            waits until the hour ends. `Retry-After` says in how many seconds to try
+            again.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+                Unreadable:
+                  value:
+                    detail: The second factor cannot be checked right now.
+                  summary: unreadable
+          description: Codes cannot be counted, or the second factor cannot be read,
+            right now. Try again after `Retry-After` seconds.
   /password-reset:
     post:
       operationId: password_reset
@@ -934,9 +976,11 @@ paths:
                     code: reauth_required
                   summary: reauth required
           description: 'This action needs your password typed in the last 5 minutes:
-            at a login, or with `POST /reauth`, which answers a token that does. A
-            token from `POST /token/refresh` never does. Confirm, then send the action
-            again with the new token.'
+            at a login, or with `POST /reauth`, which answers a token that does. Once
+            you have set up a second factor, a code typed for that token in the same
+            5 minutes too: send it with the password to `POST /reauth`. A token from
+            `POST /token/refresh` never does. Confirm, then send the action again
+            with the new token.'
         '429':
           headers:
             Retry-After:
@@ -1086,9 +1130,11 @@ paths:
                     code: reauth_required
                   summary: reauth required
           description: 'This action needs your password typed in the last 5 minutes:
-            at a login, or with `POST /reauth`, which answers a token that does. A
-            token from `POST /token/refresh` never does. Confirm, then send the action
-            again with the new token.'
+            at a login, or with `POST /reauth`, which answers a token that does. Once
+            you have set up a second factor, a code typed for that token in the same
+            5 minutes too: send it with the password to `POST /reauth`. A token from
+            `POST /token/refresh` never does. Confirm, then send the action again
+            with the new token.'
         '404':
           content:
             application/json:
@@ -1198,6 +1244,441 @@ paths:
                   summary: bad token
           description: No token, an invalid or expired one, or one whose session has
             ended.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /me/mfa:
+    post:
+      operationId: me_mfa_create
+      description: |-
+        A second factor is a TOTP authenticator app, with ten single-use recovery codes for when the phone is not at hand. Owners and admins need one for the actions only they take; anyone may set one up.
+
+        Answers a new TOTP secret, and the same as an `otpauth://` URI to show as a QR code: shown this once. Add it to your app, then send the code the app shows to `POST /me/mfa/confirm`; until then nothing changes. Asked again before confirming, it answers a new secret and the first stops working. Once one is confirmed, 409 `mfa_already_enrolled`. No request body.
+
+        Needs your password typed in the last 5 minutes: right after `POST /login`, or confirm it with `POST /reauth`.
+      summary: 'Set up a second factor: a new secret for your authenticator app'
+      tags:
+      - accounts
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Enrolment'
+              examples:
+                Acme:
+                  value:
+                    secret: JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
+                    otpauth_uri: otpauth://totp/Pulse:owner%40acme.example?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Pulse
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+          description: 'This action needs your password typed in the last 5 minutes:
+            at a login, or with `POST /reauth`, which answers a token that does. Once
+            you have set up a second factor, a code typed for that token in the same
+            5 minutes too: send it with the password to `POST /reauth`. A token from
+            `POST /token/refresh` never does. Confirm, then send the action again
+            with the new token.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                MfaAlreadyEnrolled:
+                  value:
+                    detail: A second factor is already set up for this account.
+                    code: mfa_already_enrolled
+                  summary: mfa already enrolled
+          description: This account already has a confirmed second factor.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+    delete:
+      operationId: me_mfa_destroy
+      description: |-
+        Deletes your second factor and its recovery codes, and ends every other session of yours: one that proved the factor is not trusted any more. This session goes on, no longer proven. No request body.
+
+        Owners and admins keep theirs: 409 `mfa_required_for_role` while you hold either role in any organization. A lost phone is reset by the server's operator after checking it is you.
+
+        Needs your password and a code typed in the last 5 minutes: confirm both with `POST /reauth`.
+      summary: Remove your second factor
+      tags:
+      - accounts
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Removed. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+          description: 'This action needs your password typed in the last 5 minutes:
+            at a login, or with `POST /reauth`, which answers a token that does. Once
+            you have set up a second factor, a code typed for that token in the same
+            5 minutes too: send it with the password to `POST /reauth`. A token from
+            `POST /token/refresh` never does. Confirm, then send the action again
+            with the new token.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: No second factor is set up.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                MfaRequiredForRole:
+                  value:
+                    detail: 'Your role in an organization needs a second factor: it
+                      cannot be removed while you hold it.'
+                    code: mfa_required_for_role
+                  summary: mfa required for role
+          description: You are owner or admin of an organization.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
+  /me/mfa/confirm:
+    post:
+      operationId: me_mfa_confirm
+      description: |-
+        Confirms the secret `POST /me/mfa` answered with the code your app shows for it, and answers ten recovery codes: shown this once. This session is then proven: the actions only owners and admins take work from it. Actions that need a recent password then also need a recent code: confirm both with `POST /reauth`.
+
+        A wrong code confirms nothing and is an `mfa_code_failed` account event. Codes are counted per account for the hour, with those of every other route, and per address.
+      summary: 'Confirm your second factor: its first code'
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmCodeRequest'
+            examples:
+              Acme:
+                value:
+                  code: '492039'
+        required: true
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the codes.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCodes'
+              examples:
+                Acme:
+                  value:
+                    recovery_codes:
+                    - k7m2p-x9qrt
+                    - a4fhz-2nwcv
+                    - t8ybe-q3jsd
+                    - m6upx-7gkha
+                    - c2rvn-w5ety
+                    - h9dzq-4mbsp
+                    - e3wka-8ftxu
+                    - p5nqg-6vjcr
+                    - z7xhm-2sbye
+                    - u4tcd-9rkwn
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                WrongCode:
+                  value:
+                    code:
+                    - 'Wrong code: enter the one your app shows now.'
+                  summary: wrong code
+                NotACode:
+                  value:
+                    code:
+                    - Enter the 6 digits your app shows.
+                  summary: not a code
+          description: The code is missing, not 6 digits, or not the one the app shows
+            now.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No secret waiting to be confirmed: start with `POST /me/mfa`.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: 'Over the limit of this address on the routes that check a
+            code, or too many wrong codes for this account this hour, on any route:
+            then even the right code waits until the hour ends. `Retry-After` says
+            in how many seconds to try again.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+                Unreadable:
+                  value:
+                    detail: The second factor cannot be checked right now.
+                  summary: unreadable
+          description: Codes cannot be counted, or the second factor cannot be read,
+            right now. Try again after `Retry-After` seconds.
+  /me/mfa/recovery-codes:
+    post:
+      operationId: me_mfa_recovery_codes
+      description: |-
+        Answers ten new recovery codes, shown this once; every old one stops working, used or not. No request body.
+
+        Needs your password and a code typed in the last 5 minutes: confirm both with `POST /reauth`.
+      summary: New recovery codes in place of the old ones
+      tags:
+      - accounts
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the codes.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCodes'
+              examples:
+                Acme:
+                  value:
+                    recovery_codes:
+                    - k7m2p-x9qrt
+                    - a4fhz-2nwcv
+                    - t8ybe-q3jsd
+                    - m6upx-7gkha
+                    - c2rvn-w5ety
+                    - h9dzq-4mbsp
+                    - e3wka-8ftxu
+                    - p5nqg-6vjcr
+                    - z7xhm-2sbye
+                    - u4tcd-9rkwn
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+          description: 'This action needs your password typed in the last 5 minutes:
+            at a login, or with `POST /reauth`, which answers a token that does. Once
+            you have set up a second factor, a code typed for that token in the same
+            5 minutes too: send it with the password to `POST /reauth`. A token from
+            `POST /token/refresh` never does. Confirm, then send the action again
+            with the new token.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: No second factor is set up.
         '429':
           headers:
             Retry-After:
@@ -1787,8 +2268,10 @@ paths:
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
-            which answers a token that does. A token from `POST /token/refresh` never
-            does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            which answers a token that does. Once you have set up a second factor,
+            a code typed for that token in the same 5 minutes too: send it with the
+            password to `POST /reauth`. A token from `POST /token/refresh` never does.
+            Confirm, then send the action again with the new token. `key_not_allowed`:
             an API key never does this.'
         '404':
           content:
@@ -2082,8 +2565,10 @@ paths:
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
-            which answers a token that does. A token from `POST /token/refresh` never
-            does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            which answers a token that does. Once you have set up a second factor,
+            a code typed for that token in the same 5 minutes too: send it with the
+            password to `POST /reauth`. A token from `POST /token/refresh` never does.
+            Confirm, then send the action again with the new token. `key_not_allowed`:
             an API key never does this.'
         '404':
           content:
@@ -2452,8 +2937,10 @@ paths:
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
-            which answers a token that does. A token from `POST /token/refresh` never
-            does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            which answers a token that does. Once you have set up a second factor,
+            a code typed for that token in the same 5 minutes too: send it with the
+            password to `POST /reauth`. A token from `POST /token/refresh` never does.
+            Confirm, then send the action again with the new token. `key_not_allowed`:
             an API key never does this.'
         '404':
           content:
@@ -2624,8 +3111,10 @@ paths:
           description: '`role_not_allowed`: your role here does not allow this; confirming
             the password would not help. `reauth_required`: This action needs your
             password typed in the last 5 minutes: at a login, or with `POST /reauth`,
-            which answers a token that does. A token from `POST /token/refresh` never
-            does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            which answers a token that does. Once you have set up a second factor,
+            a code typed for that token in the same 5 minutes too: send it with the
+            password to `POST /reauth`. A token from `POST /token/refresh` never does.
+            Confirm, then send the action again with the new token. `key_not_allowed`:
             an API key never does this.'
         '404':
           content:
@@ -8327,9 +8816,11 @@ paths:
                   summary: key not allowed
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
-            or with `POST /reauth`, which answers a token that does. A token from
-            `POST /token/refresh` never does. Confirm, then send the action again
-            with the new token. `key_not_allowed`: an API key never does this.'
+            or with `POST /reauth`, which answers a token that does. Once you have
+            set up a second factor, a code typed for that token in the same 5 minutes
+            too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -8880,9 +9371,11 @@ paths:
                   summary: key not allowed
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
-            or with `POST /reauth`, which answers a token that does. A token from
-            `POST /token/refresh` never does. Confirm, then send the action again
-            with the new token. `key_not_allowed`: an API key never does this.'
+            or with `POST /reauth`, which answers a token that does. Once you have
+            set up a second factor, a code typed for that token in the same 5 minutes
+            too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -9065,9 +9558,11 @@ paths:
                   summary: key not allowed
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
-            or with `POST /reauth`, which answers a token that does. A token from
-            `POST /token/refresh` never does. Confirm, then send the action again
-            with the new token. `key_not_allowed`: an API key never does this.'
+            or with `POST /reauth`, which answers a token that does. Once you have
+            set up a second factor, a code typed for that token in the same 5 minutes
+            too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -9242,9 +9737,11 @@ paths:
                   summary: key not allowed
           description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
             This action needs your password typed in the last 5 minutes: at a login,
-            or with `POST /reauth`, which answers a token that does. A token from
-            `POST /token/refresh` never does. Confirm, then send the action again
-            with the new token. `key_not_allowed`: an API key never does this.'
+            or with `POST /reauth`, which answers a token that does. Once you have
+            set up a second factor, a code typed for that token in the same 5 minutes
+            too: send it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this.'
         '404':
           content:
             application/json:
@@ -9334,8 +9831,12 @@ components:
             session was ended), `reauth` (the password confirmed), `reauth_failed`
             (a wrong password on `/reauth`, from one of your sessions), `recovery_issued`
             (the server''s operator gave someone a recovery proof for your email),
-            `recovery_login` (a login with that proof, after its `login`) or `password_reset`
-            (a new password set with a mailed link: every session ended).'
+            `recovery_login` (a login with that proof, after its `login`), `password_reset`
+            (a new password set with a mailed link: every session ended), `mfa_enrolled`
+            (a second factor set up), `mfa_removed` (it was removed: every other session
+            ended), `mfa_code_failed` (a wrong code), `mfa_recovery_code_used`, `mfa_recovery_codes_replaced`
+            or `mfa_reset_by_operator` (the server''s operator removed your second
+            factor: every session ended).'
         address:
           type: string
           readOnly: true
@@ -9392,6 +9893,12 @@ components:
       - recovery_issued
       - recovery_login
       - password_reset
+      - mfa_enrolled
+      - mfa_removed
+      - mfa_code_failed
+      - mfa_recovery_code_used
+      - mfa_recovery_codes_replaced
+      - mfa_reset_by_operator
       type: string
     AdminOrMemberEnum:
       enum:
@@ -9748,6 +10255,18 @@ components:
       required:
       - code
       - detail
+    ConfirmCodeRequest:
+      type: object
+      description: The first code the authenticator app shows for the new secret.
+      properties:
+        code:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: The 6 digits your app shows now.
+          maxLength: 32
+      required:
+      - code
     DaysEnum:
       enum:
       - 7
@@ -10205,6 +10724,21 @@ components:
       - slack
       - email
       type: string
+    Enrolment:
+      type: object
+      description: A new second factor waiting for its first code. Shown this once.
+      properties:
+        secret:
+          type: string
+          description: 'The TOTP secret, base32: type it into an authenticator app
+            that cannot read `otpauth_uri`.'
+        otpauth_uri:
+          type: string
+          description: 'The same secret as an `otpauth://` URI: shown as a QR code,
+            an authenticator app reads it.'
+      required:
+      - otpauth_uri
+      - secret
     Error:
       type: object
       description: Every error but a 400.
@@ -11462,17 +11996,6 @@ components:
             of this organization.'
       required:
       - membership_id
-    PasswordRequest:
-      type: object
-      description: The caller's password, typed again.
-      properties:
-        password:
-          type: string
-          writeOnly: true
-          minLength: 1
-          maxLength: 128
-      required:
-      - password
     PasswordResetAsked:
       type: object
       description: The request was taken; whether a mail went is never said.
@@ -11692,6 +12215,40 @@ components:
       - ok
       - unavailable
       type: string
+    ReauthRequest:
+      type: object
+      description: |-
+        The caller's password, typed again, and for an account with a second factor
+        a code.
+      properties:
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+        code:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: 'Required once a second factor is set up: the 6 digits your
+            authenticator app shows, or one of your recovery codes, which then stops
+            working.'
+          maxLength: 32
+      required:
+      - password
+    RecoveryCodes:
+      type: object
+      description: Ten single-use codes, each standing in for the app once. Shown
+        this once.
+      properties:
+        recovery_codes:
+          type: array
+          items:
+            type: string
+          description: Keep them where your phone is not. Each works once, in place
+            of the app's code; asking for new ones ends the old ones.
+      required:
+      - recovery_codes
     RefreshRequest:
       type: object
       description: A refresh token from `POST /login` or the last `POST /token/refresh`.

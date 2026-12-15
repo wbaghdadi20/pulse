@@ -113,7 +113,7 @@ class DestinationDetailView(ActionsByMethod):
             current_actor(request),
             pk,
             serializer.validated_data,
-            recent_password=accounts.password_is_recent(current_access(request).claims),
+            recent_password=accounts.password_is_recent(current_access(request)),
             confirm=_confirmed(request),
         )
         return Response(

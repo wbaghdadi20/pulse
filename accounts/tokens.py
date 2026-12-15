@@ -31,6 +31,7 @@ class Claims:
     auth_time: int  # seconds since the epoch, as JWT dates are
     via: Via
     reauth_time: int | None = None
+    mfa_time: int | None = None
 
 
 def issue(claims: Claims, now: datetime | None = None) -> str:
@@ -45,6 +46,8 @@ def issue(claims: Claims, now: datetime | None = None) -> str:
     }
     if claims.reauth_time is not None:
         payload["reauth_time"] = claims.reauth_time
+    if claims.mfa_time is not None:
+        payload["mfa_time"] = claims.mfa_time
     return jwt.encode(payload, settings.PULSE_JWT_SECRET, algorithm=ALGORITHM)
 
 
@@ -68,17 +71,26 @@ def verify(token: str) -> Claims:
             raise InvalidToken
         if type(auth_time) is not int or not 0 < auth_time <= iat or via not in VIAS:
             raise InvalidToken
-        # Only /reauth writes it: after the login, and never on a refresh's token.
-        reauth_time = payload.get("reauth_time")
-        if "reauth_time" in payload and (
-            type(reauth_time) is not int
-            or not auth_time <= reauth_time <= iat
-            or via != "password"
-        ):
-            raise InvalidToken
-        return Claims(int(sub), uuid.UUID(sid), auth_time, cast(Via, via), reauth_time)
+        # Only /reauth writes reauth_time, and a code typed for this token mfa_time:
+        # after the login, and never on a refresh's token.
+        reauth_time = _typed_time(payload, "reauth_time", auth_time, iat, via)
+        mfa_time = _typed_time(payload, "mfa_time", auth_time, iat, via)
+        return Claims(
+            int(sub), uuid.UUID(sid), auth_time, cast(Via, via), reauth_time, mfa_time
+        )
     except (jwt.InvalidTokenError, ValueError, TypeError, AttributeError) as exc:
         raise InvalidToken from exc
+
+
+def _typed_time(
+    payload: dict[str, object], name: str, auth_time: int, iat: int, via: str
+) -> int | None:
+    if name not in payload:
+        return None
+    moment = payload[name]
+    if type(moment) is not int or not auth_time <= moment <= iat or via != "password":
+        raise InvalidToken
+    return moment
 
 
 def epoch_seconds(moment: datetime) -> int:

@@ -113,6 +113,40 @@ TEAM_TABLE: dict[str, frozenset[Action]] = {
     TeamRole.MEMBER: _TEAM_MEMBER,
 }
 
+# What a person does only from a session that proved a second factor: every action
+# only owners and admins hold (docs/adr/0056). Listed, not derived, so granting one
+# to a team role fails tests/orgs/test_mfa_policy.py instead of dropping the factor.
+MFA_ACTIONS = frozenset(
+    {
+        Action.CREATE_TEAM,
+        Action.DELETE_TEAM,
+        Action.SET_TEAM_LEAD,
+        Action.MOVE_MONITOR,
+        Action.NAME_CONTACT_BY_ID,
+        Action.SEE_MEMBERS,
+        Action.INVITE_MEMBER,
+        Action.INVITE_ADMIN,
+        Action.SET_ADMIN,
+        Action.TRANSFER_OWNERSHIP,
+        Action.MANAGE_API_KEYS,
+        Action.MANAGE_DESTINATIONS,
+    }
+)
+
+
+class SecondFactor(StrEnum):
+    """Where a person's session stands with their second factor."""
+
+    PROVEN = "proven"
+    NOT_PROVEN = "not_proven"
+    NOT_ENROLLED = "not_enrolled"
+
+
+def role_needs_second_factor(role: str) -> bool:
+    """Whether someone holding this organization role keeps a second factor: their
+    role grants an action that needs one."""
+    return bool(ORGANIZATION_TABLE.get(role, frozenset()) & MFA_ACTIONS)
+
 
 class KeyKind(StrEnum):
     SERVICE = "service"
