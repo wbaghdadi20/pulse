@@ -1540,8 +1540,9 @@ What the figures mean:
   hour to judge, and `notes` names each such monitor and team.
 - **Each monitor over its own lifetime**: from its creation, to its deletion if it
   was deleted (with `deleted_at`). A deleted monitor still counts for the time it
-  existed, after its purge too: its figures and incidents stay, its name does not
-  (`name` null, with a note saying so; [ADR 0059](docs/adr/0059-purge.md)).
+  existed, after its purge too: its figures and incidents stay, its name and its
+  target do not (`name` and `target` null; a note says a monitor without a name
+  was purged; [ADR 0059](docs/adr/0059-purge.md)).
 - **The past stays with the team of the time.** A monitor moved from ERP to Web
   on 14 November counts in ERP until then and in Web after, checks by the hour and
   incidents by the moment they opened; in the organization it counts once. `team`
@@ -1554,6 +1555,27 @@ What the figures mean:
   for an hour make two hours). `recovered` and `closed_by_deletion` ended in the
   period, and `mean_seconds_to_resolve` is the mean whole length of the
   recovered ones.
+- **Targets** (_Availability targets_): a team or a monitor with one has
+  `target`, else `null`. `met` is true when the exact availability ratio is at or
+  above the target, so exactly at it is met, and false below. Below the coverage
+  line, or with no judged check, there is no verdict: `met` is `null` and
+  `reason` is `"insufficient_coverage"`; a missed target there is no verdict
+  either. The organization has no target.
+- **The error budget** is the share of judged checks the target allows down,
+  100 − target: 0.1% for 99.9. `budget_used_percent` is the share down as a
+  percent of it, above 100 when overspent, and `budget_percent_left` is
+  100 minus it, negative when overspent; used is rounded up and left down, so the
+  two add up to 100. A monitor's budget is also in minutes of the hours it was
+  observed (with a recent result, outside maintenance): `budget_minutes` is the
+  allowed share of them, rounded down, `down_minutes` the down share, rounded up,
+  and `unobserved_minutes` the hours without checks × 60, outside the budget. A
+  month of 30 days fully covered, with 0.05% of checks down against 99.9: met,
+  21.6 of 43.2 minutes, 50% used. These minutes are not incident time. A team's
+  budget is in percent only: its availability is the mean of its monitors', so it
+  has no minutes that agree with its verdict; each monitor shows its own.
+- **The target set now judges every period**: targets have no history, so
+  changing one changes the verdict of past months (the figures stay). The audit
+  log keeps each change. A missed target is information, not a contractual SLA.
 - `notes` says these rules in sentences, then each low coverage, then how many
   monitors were in no team for part of the period.
 

@@ -324,7 +324,8 @@ A monitor, team or organization whose coverage is below
 `PULSE_LOW_COVERAGE_PERCENT` (default 90, bounded 50 to 100, `pulse.E040`), or
 with no hour to judge, has `low_coverage` true and a note naming it: its
 availability rests on fewer checks than its schedule. A setting, as acksession may
-want another line; 44a's budgets read the same one.
+want another line; 44a's budgets read the same one. Targets and budgets:
+[ADR 0060](0060-availability-targets-and-error-budgets.md).
 
 #### Incidents
 
