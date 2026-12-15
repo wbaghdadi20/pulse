@@ -30,7 +30,7 @@ from orgs.operator_log import OperatorAction
 from orgs.policy import Actor, SecondFactor
 from orgs.tenancy import in_schema
 
-from . import challenge, mfa, recovery, tokens
+from . import challenge, mfa, mfa_notices, recovery, tokens
 from .authentication import Access
 from .errors import (
     ChallengeExpired,
@@ -207,11 +207,13 @@ def login_with_code(
                     raise ChallengeExpired
                 issued = _proven_session(user, label, address, now, pending.proof_id)
                 if used is mfa.Used.RECOVERY_CODE:
-                    record_event(
-                        user.pk,
-                        AccountEvent.Action.MFA_RECOVERY_CODE_USED,
-                        address,
-                        now,
+                    mfa_notices.queue(
+                        record_event(
+                            user.pk,
+                            AccountEvent.Action.MFA_RECOVERY_CODE_USED,
+                            address,
+                            now,
+                        )
                     )
     except ChallengeExpired:
         mfa.not_a_failure(attempt)
@@ -473,8 +475,13 @@ def reauth(
                 raise SessionEnded
             record_event(user.pk, AccountEvent.Action.REAUTH, address, now)
             if used is mfa.Used.RECOVERY_CODE:
-                record_event(
-                    user.pk, AccountEvent.Action.MFA_RECOVERY_CODE_USED, address, now
+                mfa_notices.queue(
+                    record_event(
+                        user.pk,
+                        AccountEvent.Action.MFA_RECOVERY_CODE_USED,
+                        address,
+                        now,
+                    )
                 )
     if code_attempt is not None and used is None:
         record_event(user.pk, AccountEvent.Action.MFA_CODE_FAILED, address, now)
@@ -636,13 +643,13 @@ def _issued(
 
 def record_event(
     user_id: int, action: AccountEvent.Action, address: str | None, now: datetime
-) -> None:
+) -> AccountEvent:
     """An address that is not one, which a proxy could forward, is stored as none."""
     try:
         ipaddress.ip_address(address or "")
     except ValueError:
         address = None
-    AccountEvent.objects.create(
+    return AccountEvent.objects.create(
         user_id=user_id,
         action=action,
         address=address,

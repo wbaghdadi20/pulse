@@ -92,6 +92,7 @@ AUDITED: dict[str, set[Action | OperatorAction]] = {
     "notifications.services.restore_destination": {Action.DESTINATION_RESTORED},
     "accounts.recovery.issue": {OperatorAction.RECOVERY_ISSUED},
     "accounts.recovery.end": {OperatorAction.RECOVERY_ENDED},
+    "accounts.enrolment.reset_by_operator": {OperatorAction.MFA_RESET},
     "apikeys.services.create_key": {Action.API_KEY_CREATED},
     "apikeys.services.revoke_key": {Action.API_KEY_REVOKED},
 }
@@ -177,6 +178,7 @@ EXEMPT: dict[str, str] = {
     "accounts.services.start_session": ACCOUNT,
     "accounts.recovery.claim_attempt": ACCOUNT,
     "accounts.recovery.delete_old": RETENTION,
+    "accounts.recovery.lock_account": LOCKS,
     "accounts.recovery.log_used": "a log line, not a change",
     "accounts.recovery.spend": ACCOUNT,
     "accounts.password_reset.ask": "queues a mail, changes nothing",

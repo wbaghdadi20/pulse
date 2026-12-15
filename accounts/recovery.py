@@ -44,7 +44,7 @@ def issue(
     now = now or timezone.now()
     proof = secrets.token_urlsafe(32)
     with transaction.atomic():
-        user = _lock_account(email)
+        user = lock_account(email)
         _end_live(user.pk, now)
         row = RecoveryProof.objects.create(
             user=user,
@@ -85,7 +85,7 @@ def end(email: str, operator: str, ran_by: str, now: datetime | None = None) -> 
     """Ends the account's live proof, if it has one."""
     now = now or timezone.now()
     with transaction.atomic():
-        user = _lock_account(email)
+        user = lock_account(email)
         ended = _end_live(user.pk, now)
         if ended:
             operator_log.record(
@@ -173,8 +173,9 @@ def log_used(claim: Claim, session_id: uuid.UUID) -> None:
     )
 
 
-def _lock_account(email: str) -> User:
-    """The person's row, locked as start_session locks it: before their proofs."""
+def lock_account(email: str) -> User:
+    """The account an operator's command acts on, by its email as typed, its row
+    locked as start_session locks it: before its proofs, factor and sessions."""
     user = (
         User.objects.select_for_update(no_key=True)
         .filter(email=User.objects.normalize_email(email))

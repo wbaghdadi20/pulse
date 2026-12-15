@@ -2,6 +2,7 @@
 runs under the person's row lock, the login's, and takes no other lock
 (docs/adr/0056-mfa.md)."""
 
+import logging
 import uuid
 from datetime import datetime
 
@@ -9,10 +10,12 @@ from django.db import transaction
 from django.db.models.functions import Now
 from django.utils import timezone
 
+from orgs import operator_log
 from orgs.members import memberships_of
+from orgs.operator_log import OperatorAction
 from orgs.policy import role_needs_second_factor
 
-from . import mfa
+from . import mfa, mfa_notices, recovery
 from .errors import (
     MfaAlreadyEnrolled,
     MfaRequiredForRole,
@@ -22,6 +25,8 @@ from .errors import (
 )
 from .models import AccountEvent, Session, User, session_is_open
 from .services import lock_person, record_event
+
+log = logging.getLogger(__name__)
 
 
 def start(user: User, now: datetime | None = None) -> mfa.Enrolment:
@@ -61,7 +66,11 @@ def confirm(
             if mfa.confirm_pending(pending, code):
                 codes = mfa.new_recovery_codes(user.pk, now)
                 _prove(user.pk, session_id, now)
-                record_event(user.pk, AccountEvent.Action.MFA_ENROLLED, address, now)
+                mfa_notices.queue(
+                    record_event(
+                        user.pk, AccountEvent.Action.MFA_ENROLLED, address, now
+                    )
+                )
     except NoSecondFactor:
         mfa.not_a_failure(attempt)
         raise
@@ -96,7 +105,47 @@ def remove(
         )
         open_sessions.exclude(pk=session_id).update(revoked_at=now)
         open_sessions.filter(pk=session_id).update(mfa_at=None)
-        record_event(user.pk, AccountEvent.Action.MFA_REMOVED, address, now)
+        mfa_notices.queue(
+            record_event(user.pk, AccountEvent.Action.MFA_REMOVED, address, now)
+        )
+
+
+def reset_by_operator(
+    email: str, operator: str, ran_by: str, now: datetime | None = None
+) -> tuple[str, int]:
+    """The operator's reset, once acksession has checked it is the person: their
+    factor and recovery codes deleted and every open session ended, so their next
+    change as an owner or admin asks for a new factor. The account's email and the
+    sessions ended."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        user = recovery.lock_account(email)
+        if not mfa.is_enrolled(user.pk):
+            raise NoSecondFactor
+        mfa.forget(user.pk)
+        ended = Session.objects.filter(
+            user_id=user.pk, revoked_at__isnull=True, expires_at__gt=now
+        ).update(revoked_at=now)
+        mfa_notices.queue(
+            record_event(user.pk, AccountEvent.Action.MFA_RESET_BY_OPERATOR, None, now)
+        )
+        operator_log.record(
+            operator,
+            OperatorAction.MFA_RESET,
+            organization=None,
+            changes={"user_id": user.pk, "sessions_ended": ended},
+            ran_by=ran_by,
+        )
+    log.warning(
+        "second factor reset",
+        extra={
+            "operator": operator,
+            "ran_by": ran_by,
+            "user_id": user.pk,
+            "sessions_ended": ended,
+        },
+    )
+    return user.email, ended
 
 
 def replace_recovery_codes(

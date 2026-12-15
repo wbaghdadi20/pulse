@@ -11,7 +11,7 @@ import pytest
 from django.db import connection
 from django.utils import timezone
 
-from accounts import challenge, enrolment, mfa, services, tokens
+from accounts import challenge, enrolment, mfa, services, tasks, tokens
 from accounts.errors import (
     ChallengeExpired,
     InvalidLoginCode,
@@ -28,9 +28,10 @@ REFUSED = (InvalidLoginCode, InvalidMfaCode, NoSecondFactor, WrongConfirmationCo
 
 
 @pytest.fixture
-def racer(django_db_setup, django_db_blocker) -> Iterator[User]:
+def racer(django_db_setup, django_db_blocker, monkeypatch) -> Iterator[User]:
     """A committed account, deleted with its sessions, events and factor before (a
-    run cut short) and after."""
+    run cut short) and after; its notices never queued."""
+    monkeypatch.setattr(tasks.send_mfa_notice, "delay", lambda *args: None)
     with django_db_blocker.unblock():
         assert on_test_database(), connection.settings_dict["NAME"]
         User.objects.filter(email=EMAIL).delete()

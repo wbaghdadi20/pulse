@@ -21,6 +21,7 @@ class OperatorAction(StrEnum):
     OWNER_INVITE_ISSUED = "owner_invite.issued"
     ORGANIZATION_DROPPED = "organization.dropped_unclaimed"
     SECRETS_REENCRYPTED = "secrets.reencrypted"
+    MFA_RESET = "mfa.reset"
     # Written by backup/backup.py, which runs without Django, in its own SQL.
     ORGANIZATION_RESTORED = "organization.restored_from_dump"
     ORGANIZATION_RESTORE_UNDONE = "organization.restore_undone"

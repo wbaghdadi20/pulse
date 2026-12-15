@@ -245,6 +245,16 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     run.seen.add(issued.proof)
     recovery.end(SIGNUP["email"], "Ops Carol", "carol")
     call_command("end_sessions", "--ran-by", "carol", stdout=StringIO())
+    enrol(User.objects.create_user("lost-phone@example.com", "a long lost passphrase"))
+    call_command(
+        "reset_mfa",
+        "lost-phone@example.com",
+        "--operator",
+        "Ops Carol",
+        "--ran-by",
+        "carol",
+        stdout=StringIO(),
+    )
     old_key = settings.PULSE_SECRETS_KEY
     hook = {"url": "https://hooks.example.com/T0/abc123", "secret": generate()}
     run.seen |= {hook["url"], hook["secret"]}
