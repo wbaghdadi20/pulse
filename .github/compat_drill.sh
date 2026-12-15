@@ -8,8 +8,8 @@
 # commit's build. ENV_FILE holds the settings of both, pointing at an empty
 # database, with PULSE_ALLOWED_PRIVATE_HOSTS naming the host a monitor checks this
 # Pulse's own /health on, and PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS the host the
-# drill's catcher (catcher/) receives alerts on. Ports 8000 and 8001 of the host must
-# be free.
+# drill's catcher (catcher/) receives alerts on (CI: 127.0.0.1). Ports 8000 and 8001
+# of the host must be free.
 #
 # The containers use the host's network (CI: PULSE_ALLOWED_PRIVATE_HOSTS=localhost).
 # Where that does not reach the host's own ports (Docker Desktop), set
@@ -46,7 +46,9 @@ network=${COMPAT_NETWORK:-host}
 run="docker run --network $network --env-file $env_file"
 if [ "$network" = host ]; then
   checked=$url
-  catcher_checked=$catcher_url
+  # IPv4 by address: `localhost` may resolve to ::1 first, where the catcher does
+  # not listen, and Pulse connects to the first address it resolves.
+  catcher_checked=http://127.0.0.1:8001
   serve=()
   catch=()
 else
