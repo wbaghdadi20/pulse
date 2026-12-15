@@ -394,6 +394,16 @@ PULSE_ALERT_MAX_ATTEMPTS = env_int("PULSE_ALERT_MAX_ATTEMPTS", default=5)
 PULSE_GRACE_DAYS = env_int("PULSE_GRACE_DAYS", default=7)
 PULSE_WEBHOOK_TIMEOUT_S = env_int("PULSE_WEBHOOK_TIMEOUT_S", default=5)
 
+# Deliveries to destinations (notifications/deliveries.py, docs/adr/0054): each step
+# of one attempt may take this long; temporary failures are retried for this many
+# minutes from the first attempt; nothing is sent this many hours after the event.
+PULSE_DELIVERY_TIMEOUT_S = env_int("PULSE_DELIVERY_TIMEOUT_S", default=5)
+PULSE_DELIVERY_RETRY_MINUTES = env_int("PULSE_DELIVERY_RETRY_MINUTES", default=30)
+PULSE_DELIVERY_MAX_AGE_HOURS = env_int("PULSE_DELIVERY_MAX_AGE_HOURS", default=48)
+# Deliveries have a queue and a container of their own (compose.yaml `deliveries`),
+# so checks never hold the processes alerts need.
+CELERY_TASK_ROUTES = {"notifications.tasks.*": {"queue": "deliveries"}}
+
 # Outgoing mail, through one SMTP relay (core/mail.py, docs/adr/0045). A blank host
 # turns mail off.
 PULSE_EMAIL_HOST = env_str("PULSE_EMAIL_HOST", default="")
