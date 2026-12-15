@@ -143,8 +143,8 @@ and a member's in ERP.
 
 ## Level 2: containers
 
-What runs. `api`, `worker`, `deliveries` and `beat` are the same image and codebase
-started with four different commands.
+What runs. `api`, `worker`, `deliveries`, `scheduler` and `beat` are the same image and codebase
+started with five different commands.
 
 ```mermaid
 flowchart TB
@@ -154,8 +154,9 @@ flowchart TB
     subgraph pulse ["Pulse"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup with an invitation, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page, API keys"]
         beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10,<br/>delete_ended_keys at 03:15<br/>and delete_old_outgoing_mail at 03:20"]
-        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The tick visits every one;<br/>the session cleanup runs in public"]
+        worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The session cleanup runs in public"]
         deliveries["<b>deliveries</b><br/>[Container: Celery worker, queue deliveries]<br/>Sends each delivery to its destination,<br/>one attempt under a lease, retried on<br/>its own (ADR 0054)"]
+        scheduler["<b>scheduler</b><br/>[Container: Celery worker, queue scheduler, one process]<br/>Runs the tick alone: visits every<br/>organization, claims its due monitors<br/>and queues one run_check each"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships,<br/>outgoing_mail<br/>tenant_template, and one schema per<br/>organization: monitors, teams, API keys,<br/>checks, incidents, alerts, destinations,<br/>notifications, deliveries")]
         backup["<b>backup</b><br/>[Container: Python, pg_dump 16]<br/>Dumps the whole database at 02:00 UTC,<br/>keeps a week of dumps in its own volume,<br/>copies each off-site with restic;<br/>the restores run in it"]
@@ -173,7 +174,9 @@ flowchart TB
     api -- "queues send_alert, the schema<br/>in a header [Redis protocol]" --> redis
     api -- "check now<br/>[HTTP]" --> targets
     beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>the daily deletions<br/>[Redis protocol]" --> redis
-    worker -- "takes tasks, queues run_check and send_alert,<br/>locks a monitor while checking it,<br/>drops the cached page [Redis protocol]" --> redis
+    worker -- "takes tasks, queues send_alert,<br/>locks a monitor while checking it,<br/>drops the cached page [Redis protocol]" --> redis
+    scheduler -- "takes the tick, queues run_check<br/>[Redis protocol]" --> redis
+    scheduler -- "claims due monitors in each<br/>organization's schema [SQL, psycopg]" --> postgres
     worker -- "the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     worker -- "scheduled checks<br/>[HTTP]" --> targets
     worker -- "signed alert<br/>[HTTP POST, HMAC-SHA256]" --> catcher
@@ -189,7 +192,7 @@ flowchart TB
     classDef store fill:#438dd5,stroke:#2e6295,color:#ffffff
     classDef external fill:#6b6b6b,stroke:#4a4a4a,color:#ffffff
     class operator,visitor person
-    class api,beat,worker,deliveries,backup container
+    class api,beat,worker,deliveries,scheduler,backup container
     class redis,postgres store
     class targets,catcher,relay,offsite external
 ```
@@ -202,6 +205,7 @@ operator's `make send-test-email` sends one from the `api` container.
 | `api`      | more replicas behind a load balancer         | none                          |
 | `worker`   | `--scale worker=N`                           | none                          |
 | `deliveries` | `--scale deliveries=N`: pacing and order are decided in Postgres | none |
+| `scheduler` | exactly one process is enough: the tick claims with `SKIP LOCKED`, so a second would only share the work | none |
 | `beat`     | exactly one, two would queue everything twice | schedule file in `/tmp`       |
 | `redis`    | single instance                              | queued tasks, locks, the cached page and rate limit counters; no named volume, all of it can be lost |
 | `postgres` | single instance                              | the system of record (volume `pgdata`): `public`, the template schema, one schema per organization |
@@ -244,7 +248,7 @@ foreign key ([ADR 0034](docs/adr/0034-teams.md)).
 
 ### Deployment: every service, and who talks to whom
 
-Thirteen services in two Compose projects. `flaky`, `catcher` and `mailpit` are
+Fifteen services in two Compose projects. `flaky`, `catcher` and `mailpit` are
 services of the `pulse` project for convenience, in its Compose profile `demo`, which development
 starts and a production host never has; Pulse treats them as outsiders. `proxy`, the
 optional TLS proxy, is in profile `proxy`, which only a production host may turn on. `shop` is a
@@ -257,6 +261,7 @@ flowchart LR
         api["<b>api</b><br/>host port 127.0.0.1:8100"]
         worker["<b>worker</b>"]
         deliveries["<b>deliveries</b>"]
+        scheduler["<b>scheduler</b>"]
         redis[("<b>redis</b><br/>volume redisdata, append-only")]
         postgres[("<b>postgres</b><br/>host port 127.0.0.1:5433")]
         flaky["<b>flaky</b><br/>host port 8200, profile demo"]
@@ -277,6 +282,8 @@ flowchart LR
     api -- "status page cache, rate limit counters,<br/>queues alerts" --> redis
     worker -- "reads and writes" --> postgres
     worker -- "takes and queues tasks,<br/>check locks, drops the cached page" --> redis
+    scheduler -- "claims due monitors" --> postgres
+    scheduler -- "takes the tick, queues the checks" --> redis
     api -- "check now" --> flaky
     worker -- "scheduled checks" --> flaky
     worker -- "signed alerts" --> catcher
@@ -302,7 +309,7 @@ points at `shop-db` or `shop-redis`.
 
 | Network         | Members                                                   | Purpose                                 |
 | --------------- | --------------------------------------------------------- | --------------------------------------- |
-| `pulse_default` | api, worker, deliveries, beat, redis, postgres, flaky, catcher, mailpit, backup | Pulse's own traffic |
+| `pulse_default` | api, worker, deliveries, scheduler, beat, redis, postgres, flaky, catcher, mailpit, backup | Pulse's own traffic |
 | `pulse_edge`    | proxy, and api on a release host                          | the proxy to the api, nothing else      |
 | `pulse-targets` | api, worker, shop (development only)                      | the only path from Pulse to shop        |
 | `shop_default`  | shop, shop-db, shop-redis                                 | shop's private dependencies             |
@@ -313,7 +320,7 @@ unreachable from Pulse by design: it learns about them only through what `shop`
 answers. When Pulse monitors its own `/ready`, `worker` calls `api` like any
 other target.
 
-`api`, `worker`, `deliveries`, `beat`, `redis`, `postgres` and `backup` restart unless stopped, and
+`api`, `worker`, `deliveries`, `scheduler`, `beat`, `redis`, `postgres` and `backup` restart unless stopped, and
 each has a health check that gates `up --wait` and shows in `docker compose ps`; a
 health check restarts nothing ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md),
 README _Health and readiness_). Redis keeps the queue in the named volume `redisdata`
@@ -324,8 +331,9 @@ proxy_), and mail goes to the operator's relay, outside both projects, instead o
 
 A release host runs `compose.yaml` with `compose.release.yaml` on top
 ([ADR 0053](docs/adr/0053-deployment-artefact.md), [docs/DEPLOY.md](docs/DEPLOY.md)): the
-images come from the registry, nothing of Pulse's is built; api, worker, deliveries, beat,
-redis, backup and the proxy each have a memory limit (Postgres none); the worker runs a fixed
+images come from the registry, nothing of Pulse's is built; api, worker, deliveries,
+scheduler, beat, redis, backup and the proxy each have a memory limit (Postgres none);
+the worker runs a fixed
 number of checks at once; api and worker leave `pulse-targets`, and api joins `pulse_edge`,
 the proxy's network, so on that host no container outside Pulse's own reaches `api:8000` and
 the proxy reaches nothing but the api. The proxy, Caddy (`proxy` profile, off unless `.env`
@@ -335,7 +343,7 @@ proxy or load balancer of its own leaves it off.
 
 ### Build and release
 
-`api`, `worker` and `beat` run one image, `pulse`; `backup` runs another,
+`api`, `worker`, `deliveries`, `scheduler` and `beat` run one image, `pulse`; `backup` runs another,
 `pulse-backup`. A pull request has to pass CI before it can be merged. A version
 tag on `main` builds both images once, pushes them by digest, runs CI on those
 exact bytes, and only then tags them (ADR 0053). CI also compares
@@ -352,7 +360,7 @@ flowchart LR
     rci["<b>ci</b><br/>[release.yml calls ci.yml, packages: read]<br/>every CI job and compat<br/>on the pulled digests"]
     promote["<b>promote</b><br/>[release.yml, packages: write]<br/>tags the tested digests,<br/>prints them for the notes"]
     registry[("<b>ghcr.io/wbaghdadi20</b><br/>[Container registry]<br/>pulse and pulse-backup<br/>:vX.Y.Z and :latest")]
-    run["<b>compose.release.yaml</b><br/>api, worker, beat and backup<br/>from a published version;<br/>make deployed shows the digests"]
+    run["<b>compose.release.yaml</b><br/>api, worker, deliveries, scheduler, beat and backup<br/>from a published version;<br/>make deployed shows the digests"]
 
     dependabot["<b>Dependabot</b><br/>[GitHub]<br/>PRs for packages, base images,<br/>compose images and actions"]
 
@@ -396,6 +404,8 @@ so they need neither Postgres nor Redis.
 | --------- | ------------------------------------------------------ | --------------------------------------------------- |
 | `api`     | `config/wsgi.py`, as each gunicorn worker loads the app | the worker fails to boot and gunicorn exits, with 3 or 1 |
 | `worker`  | `config/celery.py`, on Celery's `import_modules` signal | logs the message at CRITICAL and exits with 1      |
+| `deliveries` | the same signal                                      | the same                                            |
+| `scheduler` | the same signal                                       | the same                                            |
 | `beat`    | the same signal                                         | the same                                            |
 
 After an exit on an error, Docker starts the container again (`restart: unless-stopped`),
@@ -417,6 +427,7 @@ form, so PID 1 is the process itself and not a shell that would keep the signal.
 | `api`     | gunicorn takes no new request and answers those in flight, for up to 30 s | 35 s  |
 | `worker`  | Celery's warm shutdown: takes no new task, finishes the running ones    | 80 s, above the 75 s limit of a check |
 | `deliveries` | the same: running attempts finish and are recorded                   | 80 s, above an attempt's 65 s limit at most |
+| `scheduler` | Celery's warm shutdown: finishes a running tick                       | 80 s, above the 60 s limit of a tick |
 | `beat`    | exits; the tick it misses is caught by the next one                     | Docker's default, 10 s |
 | `backup`  | exits; a dump in progress is stopped and its partial file removed, and a slot missed while stopped is dumped at the next start; a restic call in progress gets SIGTERM and up to 8 s to remove its lock before `backup` exits (a killed restic's lock holds every check and prune until the next copy removes it, once restic counts it stale: 30 minutes at most), and the copy goes on at the next start | Docker's default, 10 s |
 
@@ -1473,26 +1484,27 @@ not an error in Pulse.
 ```mermaid
 sequenceDiagram
     participant B as beat
-    participant R0 as Redis db 0, queue
+    participant R0 as Redis db 0, queues
+    participant S as scheduler
     participant W as worker
     participant DB as Postgres
     participant R1 as Redis db 1, locks
     participant T as Target
 
     loop every 10 s
-        B->>R0: enqueue_due_checks, expires after 10 s
+        B->>R0: enqueue_due_checks on queue scheduler, expires after 10 s
     end
-    R0->>W: enqueue_due_checks, in public
-    W->>DB: SELECT the organizations
+    R0->>S: enqueue_due_checks, in public
+    S->>DB: SELECT the organizations
     loop each organization
-        W->>DB: SET search_path to its schema, BEGIN, lock_timeout 1 s
-        Note over W,DB: a lock not obtained in 1 s: this organization fails, logged, and the loop goes on
-        W->>DB: SELECT id, interval_s WHERE next_check_at has passed FOR UPDATE SKIP LOCKED
-        W->>DB: UPDATE next_check_at = now + interval_s for those rows
-        W->>DB: COMMIT
-        Note over W,DB: claimed. No other caller gets these monitors before their next slot
+        S->>DB: SET search_path to its schema, BEGIN, lock_timeout 1 s
+        Note over S,DB: a lock not obtained in 1 s: this organization fails, logged, and the loop goes on
+        S->>DB: SELECT id, interval_s WHERE next_check_at has passed FOR UPDATE SKIP LOCKED
+        S->>DB: UPDATE next_check_at = now + interval_s for those rows
+        S->>DB: COMMIT
+        Note over S,DB: claimed. No other caller gets these monitors before their next slot
         loop each claimed monitor
-            W->>R0: run_check(monitor_id), the schema in a header, expires after interval_s
+            S->>R0: run_check(monitor_id) on the default queue, the schema in a header, expires after interval_s
         end
     end
     R0->>W: run_check(monitor_id), in the header's schema
@@ -2171,9 +2183,10 @@ table after them lists every record.
 - **Context.** Every monitor has to be checked every `interval_s` seconds with
   nobody asking, and monitors are created, changed and deleted at runtime
   through the API.
-- **Decision.** `beat` queues one task every 10 s. That task asks Postgres which
-  monitors are due and queues one `run_check` for each; `worker` processes run
-  them. The schedule is the `monitors` table.
+- **Decision.** `beat` queues one task every 10 s, on the queue `scheduler`, which
+  only the `scheduler` container takes. That task asks Postgres which monitors are
+  due and queues one `run_check` for each; `worker` processes run them. The schedule
+  is the `monitors` table.
 - **Alternatives considered.** A loop or APScheduler inside the web process:
   every gunicorn worker would run its own scheduler, and a slow check would hold
   a request worker. One beat entry per monitor: beat's schedule is static, so
@@ -2186,7 +2199,8 @@ table after them lists every record.
   run; an interval is rounded to the 10 s tick; `beat` is a single instance, and
   if it stops, checks stop with nothing inside Pulse to notice.
 - Full records: [0005](docs/adr/0005-scheduling.md),
-  [0021](docs/adr/0021-early-ack-and-grace-period.md).
+  [0021](docs/adr/0021-early-ack-and-grace-period.md),
+  [0058](docs/adr/0058-readiness-and-pipeline-health.md) (the tick's own container).
 
 ### One open incident per monitor: a partial unique index
 
@@ -2348,6 +2362,7 @@ table after them lists every record.
 | [0055](docs/adr/0055-reliability-reporting.md) | Accepted, part 1 built (team history; daily figures and the report follow): which team a monitor was in and when, in `monitor_team_periods`, written by a trigger on `monitors` after an INSERT and after a change of `team_id`, so every writer is covered, the previous release included; no foreign keys, so the history outlives the purge and a team's deletion; backfilled from each monitor's current team since its creation |
 | [0056](docs/adr/0056-mfa.md) | Accepted, to be built in parts: a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
+| [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull

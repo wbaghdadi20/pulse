@@ -279,7 +279,7 @@ restart nobody asked for, a worker's check missing, an alert left `pending`.
 Typed on the host, in the checkout:
 
 ```bash
-for service in api worker beat redis backup proxy; do echo "$service $(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$(docker compose -f compose.yaml -f compose.release.yaml ps --quiet $service)")"; done
+for service in api worker deliveries scheduler beat redis backup proxy; do echo "$service $(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$(docker compose -f compose.yaml -f compose.release.yaml ps --quiet $service)")"; done
 ```
 
 For each service it prints whether its last end was a kill for memory (`true`)
@@ -568,8 +568,8 @@ and `total: ok <n>, failing <n>`. Reads only.
 | `failing` above 0 everywhere, after a restore | the dump was sealed with another key | put that key in `.env` as `PULSE_SECRETS_KEY`, or as `PULSE_SECRETS_KEY_PREVIOUS` with the new one current, `make up`, then `make reencrypt-secrets OPERATOR=<your name>` (docs/RESTORE.md, _Before you start_) |
 | `failing` above 0 after a key change | `PULSE_SECRETS_KEY_PREVIOUS` was blanked before `make reencrypt-secrets` reported `remaining under another key: 0` | set the old key as `PULSE_SECRETS_KEY_PREVIOUS` again, `make up`, `make reencrypt-secrets OPERATOR=<your name>` |
 | `failing` on a few rows, and no copy of their key exists | those secrets are lost | enter those destinations again; a webhook's receiver gets its new secret |
-| api, worker and beat stop at start with `pulse.E026` or `pulse.E027` | a key in `.env` is not a Fernet key exactly as base64 writes it (cut short, quoted, or with a space, a dot or a line break in it or around it) | the 44 characters as generated, unquoted, nothing else on the line |
-| api, worker and beat stop at start with `pulse.E033` | `.env.example`'s development key (or another published placeholder) with `DJANGO_DEBUG` off | generate a key of your own (README, _The secrets key_) |
+| api, worker, deliveries, scheduler and beat stop at start with `pulse.E026` or `pulse.E027` | a key in `.env` is not a Fernet key exactly as base64 writes it (cut short, quoted, or with a space, a dot or a line break in it or around it) | the 44 characters as generated, unquoted, nothing else on the line |
+| api, worker, deliveries, scheduler and beat stop at start with `pulse.E033` | `.env.example`'s development key (or another published placeholder) with `DJANGO_DEBUG` off | generate a key of your own (README, _The secrets key_) |
 
 `make reencrypt-secrets` names each row no key opens in an ERROR line of its output
 (`no configured key opens notifications.Destination <id> in organization <public

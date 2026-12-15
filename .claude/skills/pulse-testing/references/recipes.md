@@ -67,7 +67,7 @@ SNI (`request.url.host`, `request.extensions["sni_hostname"]`), and that a check
 ## A setting
 
 `tests/core/test_system_checks.py`: parametrize out-of-range values (reported, with its `pulse.E0nn` id) and the
-inclusive bounds (pass). `tests/test_start_checks.py` already proves api, worker and beat refuse to start.
+inclusive bounds (pass). `tests/test_start_checks.py` already proves api, worker and beat refuse to start (scheduler runs the worker command).
 
 ## Logs
 

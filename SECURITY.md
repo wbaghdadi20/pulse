@@ -1334,7 +1334,7 @@ Rotating it, on the production host:
 1. At the relay's provider, create the new password (or a second login), keeping
    the old one working.
 2. In `.env`, `PULSE_EMAIL_PASSWORD=<the new one>` (and `PULSE_EMAIL_USER` for a new
-   login), then `make up`: `api`, `worker` and `beat` start again with it.
+   login), then `make up`: `api`, `worker`, `deliveries`, `scheduler` and `beat` start again with it.
 3. `make send-test-email TO=<your address>`: it prints `relay answered 250`.
 4. At the provider, delete the old password.
 
@@ -1369,7 +1369,7 @@ first), or by policy. On the host, in the checkout the stack runs from:
    differ from `PULSE_JWT_SECRET`. Undo: put the old value back (nothing depends
    on it, so another new key works as well).
 3. `make up` (for a release, `PULSE_VERSION=<tag> make up`): compose recreates
-   `api`, `worker` and `beat`, whose environment changed, and they read the new
+   `api`, `worker`, `deliveries`, `scheduler` and `beat`, whose environment changed, and they read the new
    key. It returns once every service passes its health check, and fails naming
    the one that does not. Undo: step 2's undo, then `make up` again.
 

@@ -21,7 +21,7 @@ previous release still serves, then replaces the code (ADR 0041).
 ## Writing one
 
 **The previous release runs on it** (ADR 0041). Between `migrate_all` and the new code starting, and after a
-rollback, the previous release's api, worker and beat use the new schema:
+rollback, the previous release's api, worker, deliveries, scheduler and beat use the new schema:
 
 - **Add** tables, nullable columns, columns with a constant `db_default` (Postgres adds those without a rewrite;
   Django drops a plain `default=` from the database, so the old code's INSERT fails on `NOT NULL`), indexes, and

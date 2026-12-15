@@ -219,7 +219,7 @@ when it is asked for. `.env.example` asks for it (`COMPOSE_PROFILES=demo`), and 
 `make` target of the development stack, whatever `.env` says. A production `.env`
 never has it, so a production host neither builds nor starts them.
 
-Every Pulse service (`api`, `worker`, `deliveries`, `beat`, `redis`, `postgres`, `backup`) has
+Every Pulse service (`api`, `worker`, `deliveries`, `scheduler`, `beat`, `redis`, `postgres`, `backup`) has
 `restart: unless-stopped`: Docker starts it again after a crash or a reboot, and
 leaves it stopped after `docker compose stop` or `make down` (_Health and readiness_).
 
@@ -232,9 +232,9 @@ name, without the braces. `<...>` is something you fill in.
 | ---------------------------------------------------- | ------------------------------------------------ |
 | `docker compose up --build -d --wait --wait-timeout 180` | Build and start everything in the background, and return once every service is healthy; fail if one is not within 180 s |
 | `docker compose ps`                                  | Show running services and their health           |
-| `docker compose logs -f {api\|worker\|deliveries\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run. `deliveries`: each attempt to a destination |
-| `docker compose exec {api\|worker\|deliveries\|beat} python manage.py <command>` | Run a Django management command inside a running container. The four run the same code, so any of them works |
-| `docker compose restart {api\|worker\|deliveries\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Stop and start one service              |
+| `docker compose logs -f {api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run. `deliveries`: each attempt to a destination |
+| `docker compose exec {api\|worker\|deliveries\|scheduler\|beat} python manage.py <command>` | Run a Django management command inside a running container. The five run the same code, so any of them works |
+| `docker compose restart {api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Stop and start one service              |
 | `docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'` | Open `psql` on Pulse's database (`\q` leaves) |
 | `docker compose -f shop/compose.yaml {stop\|start} {shop\|shop-db\|shop-redis}` | Stop or start one part of the `shop` target, a separate Compose project |
 | `docker compose down`                                | Stop everything (database data is kept)          |
@@ -262,7 +262,7 @@ the released images, and leave `shop` alone.
 | `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`, and waits up to 180 s for every service to be healthy. In development it starts `catcher`, `flaky` and `mailpit` too (profile `demo`). Needs `.env` (Quick start, steps 2 and 3) |
 | `make down` | Stops Pulse and `shop`. Database and Redis data are kept |
 | `make deploy-check` | On a production host, after editing `.env` and before `make up`: first refuses an `.env` other accounts can read or change (`.env has mode 644, so other accounts can read or change it: chmod 600 .env`), before any Docker command; then Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
-| `make deployed` | For `api`, `worker`, `beat` and `backup`: the image each container runs and that image's digest in the registry, read with `docker inspect`, to compare with the release notes' _Images_ (docs/DEPLOY.md, _Running one_, step 6). An image built on the host has no digest and says so; a service with no container says `not running`. Reads only |
+| `make deployed` | For `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`: the image each container runs and that image's digest in the registry, read with `docker inspect`, to compare with the release notes' _Images_ (docs/DEPLOY.md, _Running one_, step 6). An image built on the host has no digest and says so; a service with no container says `not running`. Reads only |
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
 | `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none, and ends with `this version needs a planned stop` when a migration of it cannot run under the version before (_A planned stop_). Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
 | `make releases` | `manage.py schema_releases` in a new `api` container: one line per schema (`public`, the template, every organization) with the release whose `migrate_all` last finished it and its state, `ready` or `migrating` (a run that is going on, or that stopped there). It changes nothing, and ends with an error naming how many are not `ready` at the release that runs (_Running one_) |
@@ -281,7 +281,7 @@ the released images, and leave `shop` alone.
 | `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof. `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
 | `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
 | `make send-test-email TO=<address>` | `manage.py send_test_email --to <address>` in the running `api` container: sends one message, `[Pulse] test`, through the relay `PULSE_EMAIL_*` name, now, and prints `relay answered <code> <text>` and its `Message-ID`; on a refusal, or a relay it cannot reach or secure, it ends naming it (_Sending mail_). `TO` counts only when typed on the command line. Records nothing and is outside the mail limits. No undo: the message is sent |
-| `make logs SERVICE={api\|worker\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
+| `make logs SERVICE={api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make psql` | Opens `psql` on Pulse's database. Another one: `make psql DB=pulse_loadtest` |
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query over raw checks (`monitors/uptime.py`) in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. Over 7 days it is the whole uptime query; over 30 and 90, once the hourly roll-up has reached into the window, the API reads the hourly sums and runs this query only on the checks since (_Data retention_). On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
 | `make status` | Prints the state (`up`, `degraded`, `maintenance`, `down` or `unknown`) and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
@@ -292,9 +292,9 @@ the released images, and leave `shop` alone.
 | `make backup-import FILE=<path of a .dump>` | Copies one dump of this database from elsewhere into the `backups` volume, after a lost disk ([docs/RESTORE.md](docs/RESTORE.md), A2) |
 | `make restore-check FILE=<dump>` | Restores a dump into a new database, `pulse_restore_check`, prints every organization in it (schema, slug and public id) and the rows of every table next to Pulse's, then opens every secret it holds with `.env`'s `PULSE_SECRETS_KEY` in a new `api` container (`manage.py check_secrets`, `ok <n>, failing <n>` per organization), and drops it again whatever that step answered. Fails when a secret does not open. Pulse is not touched |
 | `make restore FILE=<dump>`, `make restore-undo`, `make restore-done` | The whole database from a dump, with Pulse stopped: [docs/RESTORE.md](docs/RESTORE.md), A. The undo and the drop of the old database say what they would do, and do it with `CONFIRM=yes`. **Undo: `make restore-undo CONFIRM=yes`** until `make restore-done CONFIRM=yes` |
-| `make restore-clear-redis` | After `make restore`, before `make up`: stops `api`, `worker` and `beat` and empties the Redis databases of `CELERY_BROKER_URL` and `PULSE_REDIS_URL` (0 and 1: the task queue, the cache and the locks), so nothing from after the dump reaches the restored data ([docs/RESTORE.md](docs/RESTORE.md), A6) |
+| `make restore-clear-redis` | After `make restore`, before `make up`: stops `api`, `worker`, `deliveries`, `scheduler` and `beat` and empties the Redis databases of `CELERY_BROKER_URL` and `PULSE_REDIS_URL` (0 and 1: the task queue, the cache and the locks), so nothing from after the dump reaches the restored data ([docs/RESTORE.md](docs/RESTORE.md), A6) |
 | `make restore-tenant FILE=<dump> ORG_ID=<public id>` | Prints the plan for restoring one organization whose schema is gone into the running database, its conflicts included, and changes nothing. With `CONFIRM=yes`, applies it: [docs/RESTORE.md](docs/RESTORE.md), B. Applied, it and its undo each write an event to the operator log with `OPERATOR=<your name>` (without it, your login). **Undo: `make restore-tenant-undo ORG_ID=<public id> CONFIRM=yes`** |
-| `make demo-ready` | Checks what an outage demo needs: Pulse, `worker` and `beat`, the three `shop` containers, the catcher, every monitor on `acme`'s status page up (`make seed` puts them there). Each line is `ok`, or `FAIL` with the command that fixes it |
+| `make demo-ready` | Checks what an outage demo needs: Pulse, `worker`, `deliveries`, `scheduler` and `beat`, the three `shop` containers, the catcher, every monitor on `acme`'s status page up (`make seed` puts them there). Each line is `ok`, or `FAIL` with the command that fixes it |
 | `make demo-break` | Stops `shop-redis`. The deep monitor on `shop` fails while the shallow one stays up (_shop_). **Undo: `make demo-fix`** |
 | `make demo-fix` | Starts `shop-redis` again |
 | `make demo-watch` | Follows the worker's log, showing only failed checks and alerts sent. Ctrl+C stops it |
@@ -1702,7 +1702,7 @@ service copies each dump with [restic](https://restic.net) to storage in another
 place, encrypted before it leaves (AES-256, every byte authenticated when read
 back), and keeps 35 days of copies there
 ([ADR 0052](docs/adr/0052-offsite-backups.md)). `.env.backup` is read by `backup`
-alone: `api`, `worker` and `beat` never get the copies' secrets. Its template,
+alone: `api`, `worker`, `deliveries`, `scheduler` and `beat` never get the copies' secrets. Its template,
 `.env.backup.example`, names each variable; until the repository is set, nothing
 leaves the server and `backup.py health` says `off-site copy off`.
 
@@ -1941,7 +1941,7 @@ Until D5 Pulse only checked when someone called "check now". Now it checks on it
 own, with Celery:
 
 ```
-beat ──every 10 s──▶ redis ──▶ worker: enqueue_due_checks(), in each organization's schema in turn
+beat ──every 10 s──▶ redis ──▶ scheduler: enqueue_due_checks(), in each organization's schema in turn
                                   │  claim: SELECT id FROM monitors WHERE next_check_at <= now()
                                   │         FOR UPDATE SKIP LOCKED, then next_check_at = now() + interval_s
                                   └─▶ redis ──▶ worker: run_check(monitor_id)  (one message per claimed monitor)
@@ -1953,7 +1953,11 @@ beat ──every 10 s──▶ redis ──▶ worker: enqueue_due_checks(), in 
 
 - **beat** is the clock. It never runs tasks; it puts one message on the queue
   every 10 seconds. Run exactly one: two beats queue everything twice.
-- **worker** processes run the tasks. Arguments cross Redis as JSON, so tasks take
+- **scheduler** runs the tick alone, on the queue `scheduler`, one at a time: a
+  stopped `scheduler` and a stopped `worker` fail different signals
+  ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)). Its log has the
+  `queued N checks` line of every tick.
+- **worker** processes run the other tasks. Arguments cross Redis as JSON, so tasks take
   ids and load the row fresh. A monitor deleted between tick and pop is logged and
   skipped, not an error.
 - `monitors/tasks.py` holds the tasks; they are thin wrappers around
@@ -2688,7 +2692,7 @@ where Docker collects it ([ADR 0017](docs/adr/0017-json-logs-and-request-ids.md)
 ```bash
 docker compose logs -f api worker                              # as written
 docker compose logs --no-log-prefix api | jq -R 'fromjson?'    # readable
-docker compose logs --no-log-prefix worker | jq -R -c 'fromjson? | select(.level == "ERROR")'
+docker compose logs --no-log-prefix worker deliveries scheduler | jq -R -c 'fromjson? | select(.level == "ERROR")'
 ```
 
 `jq -R 'fromjson?'` skips the few lines that are not JSON, such as runserver's
@@ -2726,11 +2730,11 @@ docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.r
 ```
 
 A scheduled check was queued by beat, not by a request, so its lines have a
-`task_id` and no `request_id`. One organization's lines, from the API and the
-worker:
+`task_id` and no `request_id`. One organization's lines, from the API, the worker
+and the scheduler:
 
 ```bash
-docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.organization_id == "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07")'
+docker compose logs --no-log-prefix api worker deliveries scheduler | jq -R -c 'fromjson? | select(.organization_id == "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07")'
 ```
 
 By `organization_id`, not by the slug: once purging is built, an organization that
@@ -2792,6 +2796,8 @@ waited for by `up --wait` and `depends_on`
 | --- | --- | --- |
 | `api` | `GET http://localhost:8000/health` every 30 s | gunicorn does not answer. It stays healthy while Postgres is down (measured: 2 minutes, `/ready` 503 meanwhile) |
 | `worker` | `celery inspect ping` to its own node, through Redis, every 60 s | this worker does not answer within 10 s, or Redis is down |
+| `deliveries` | the same as `worker`, to its own node | the same |
+| `scheduler` | the same as `worker`, to its own node | the same. Healthy does not mean ticks arrive: beat may be stopped |
 | `beat` | the newest of `/tmp/celerybeat-schedule*` is under 300 s old, every 60 s | beat's loop stopped. Celery writes the schedule at least every 180 s whether or not its sends reach Redis, so a healthy beat does not mean checks are queued. The schedule is SQLite in WAL mode: the writes land in `celerybeat-schedule-wal`, and the main file can stay old |
 | `redis` | `redis-cli ping` | Redis does not answer |
 | `postgres` | `pg_isready` | Postgres does not accept connections |
@@ -2801,6 +2807,28 @@ waited for by `up --wait` and `depends_on`
 exits (`restart: unless-stopped`), never one that is only unhealthy: an api that
 hangs without exiting stays up, shown `unhealthy`. Each probe of `api` is one
 request line in its log, 2,880 a day.
+
+### Database connections
+
+No process keeps a connection open between requests or tasks (`CONN_MAX_AGE` is
+unset): each opens one when it needs Postgres and closes it after. So the most Pulse
+holds at once is one per process that can work at the same time:
+
+| Service | At most | From |
+| --- | --- | --- |
+| `api` | 2 | `WEB_CONCURRENCY` gunicorn processes, one request each |
+| `worker` | 4 | `PULSE_WORKER_CONCURRENCY` processes, one task each |
+| `deliveries` | 4 | its 4 processes (`--concurrency 4`), one delivery each |
+| `scheduler` | 1 | its one process, during a tick |
+| `beat` | 0 | it only sends to Redis |
+| `backup` | 1 | during a dump or a restore |
+| `make` targets and `manage.py` commands | 1 each | while they run |
+
+12 with the defaults, against Postgres' `max_connections` of 100. Raising
+`WEB_CONCURRENCY` or `PULSE_WORKER_CONCURRENCY` raises the sum by the same number;
+each `--scale deliveries=N` replica adds 4.
+Measured on a development stack (before `deliveries`) with every service idle between ticks: no
+connection held by Pulse in `pg_stat_activity`.
 
 ### Pulse watches itself
 
@@ -3068,7 +3096,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365 and at least both thresholds, default `7`. |
 | `PULSE_BACKUP_INTERVAL_HOURS` | Hours between dumps, counted from 02:00 UTC (_Backups_). 1–168, default `24`. Up to this much data can be lost. With a number that divides 24 the dumps are at the same hours every day. `1` in `.env.production.example`, the proposed RPO (ADR 0052). Read by `backup` only, which refuses to start, naming it, outside the range. |
 | `PULSE_BACKUP_KEEP_DAYS` | Days of dumps kept. 1–365, default `7`. After each dump, those older than the newest dump at least this many days older than it are removed, so one that old always stays: with daily dumps, 8. Read by `backup` only. |
-| `PULSE_SIGNUP` | `closed` (default): `POST /signup` works only with an invitation, and the operator creates each organization (_Onboarding a customer organization_); without one it answers 403 `signup_closed`. `open`: anyone who reaches `/signup` creates an account and an organization, with no email verification, bounded only by `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` ([SECURITY.md](SECURITY.md), _1_). Which one an installation runs is the operator's choice; any other value stops api, worker and beat at start (pulse.E024). |
+| `PULSE_SIGNUP` | `closed` (default): `POST /signup` works only with an invitation, and the operator creates each organization (_Onboarding a customer organization_); without one it answers 403 `signup_closed`. `open`: anyone who reaches `/signup` creates an account and an organization, with no email verification, bounded only by `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` ([SECURITY.md](SECURITY.md), _1_). Which one an installation runs is the operator's choice; any other value stops api, worker, deliveries, scheduler and beat at start (pulse.E024). |
 | `PULSE_BACKUP_OFFSITE_REPOSITORY` | In `.env.backup`, read by `backup` only, like every `PULSE_BACKUP_OFFSITE_*` (_The off-site copy_). restic's address of the off-site repository, any remote kind restic supports: `rest:`, `s3:`, `sftp:`, `b2:`, `azure:`, `gs:`, `swift:`. Blank, the default: no off-site copy. A local path, `rclone:` or another kind stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse, never printing the value. |
 | `PULSE_BACKUP_OFFSITE_PASSWORD` | The repository's password; required with a repository. Losing it makes every copy unreadable: keep it in the secret store with a sealed copy apart. |
 | `PULSE_BACKUP_OFFSITE_<restic's name>` | The storage's credentials, under restic's own names: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (both required with `s3:`), `AWS_DEFAULT_REGION`, `AWS_SESSION_TOKEN`, `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`, `B2_*`, `AZURE_*`, `GOOGLE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS` (the JSON key's content, not a path), `OS_*`, `ST_*`; `.env.backup.example` lists each. A name restic does not read stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse. |
@@ -3077,7 +3105,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_BACKUP_OFFSITE_KEEP_DAYS` | Days of copies kept off-site, counted back from the newest copy, pruned at most once a day. 0–3650, default `35`. `0` never prunes from Pulse (an append-only rest-server prunes on its own machine). |
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
-| `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Required: `http://catcher:8000/webhook` in development (`.env.example`); in production, your receiver. Without it api, worker and beat stop at start: `PULSE_WEBHOOK_URL is not set`. |
+| `PULSE_WEBHOOK_URL`    | Where alerts are POSTed. Required: `http://catcher:8000/webhook` in development (`.env.example`); in production, your receiver. Without it api, worker, deliveries, scheduler and beat stop at start: `PULSE_WEBHOOK_URL is not set`. |
 | `PULSE_WEBHOOK_SECRET` | Shared with the catcher; alerts are HMAC-signed with it. Required.    |
 | `PULSE_ALERT_MAX_ATTEMPTS` | Delivery attempts per alert before it is marked failed. 1–10, default `5`. |
 | `PULSE_WEBHOOK_TIMEOUT_S` | Seconds one delivery attempt may take. 1–30, default `5`. |
@@ -3123,7 +3151,7 @@ What each one does on the host: [docs/DEPLOY.md](docs/DEPLOY.md),
 | `PULSE_VERSION` | The released tag the host runs. Required on a production host; without it the make targets run the development stack. |
 | `PULSE_REGISTRY` | Where the images are pulled from, without a trailing `/`. Default `ghcr.io/wbaghdadi20`. |
 | `PULSE_BACKUP_VERSION` | The `pulse-backup` tag, when it must differ from `PULSE_VERSION`: only to roll back to v0.2.0, which published none. Unset by default. |
-| `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY`, `PULSE_PROXY_MEMORY` | The memory a container may use before it is killed and restarted, in Docker's units (`512m`, `1g`). Defaults `512m`, `960m`, `768m`, `192m`, `128m`, `128m`, `128m`. Postgres has none. |
+| `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`, `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY`, `PULSE_PROXY_MEMORY` | The memory a container may use before it is killed and restarted, in Docker's units (`512m`, `1g`). Defaults `512m`, `960m`, `768m`, `256m`, `192m`, `128m`, `128m`, `128m`. Postgres has none. |
 | `PULSE_WORKER_CONCURRENCY` | Checks and alerts the worker runs at once. Default `4`. Raise `PULSE_WORKER_MEMORY` with it. |
 | `PULSE_DOMAIN` | The host name the shipped proxy serves and gets a certificate for. Required with `COMPOSE_PROFILES=proxy`; the proxy stops at start without it. |
 | `PULSE_PROXY_TLS` | Where the shipped proxy's certificate comes from: `acme` (Let's Encrypt; public DNS and port 80 needed) or `internal` (Caddy's own authority, not trusted by browsers: staging). Required with `COMPOSE_PROFILES=proxy`, no default. |
@@ -3131,7 +3159,7 @@ What each one does on the host: [docs/DEPLOY.md](docs/DEPLOY.md),
 A production host starts from `.env.production.example` instead
 (`cp .env.production.example .env`): the same variables, with `DEBUG` off, an empty
 private-host allow-list, `PULSE_HTTPS=true`, one proxy, mail off until a relay is
-set (`starttls`), and the secrets and `PULSE_WEBHOOK_URL` blank. Until each blank one is set, `api`, `worker` and `beat`
+set (`starttls`), and the secrets and `PULSE_WEBHOOK_URL` blank. Until each blank one is set, `api`, `worker`, `deliveries`, `scheduler` and `beat`
 stop at start, naming it. `make deploy-check` then says whether `.env` is fit for
 production.
 
@@ -3139,7 +3167,7 @@ Parsing is done by the typed readers in `config/env.py` (`env_str`, `env_bool`,
 `env_int`, `env_list`): a blank value counts as unset, a boolean accepts only
 `true`/`false`/`1`/`0`, and a value that can't be parsed fails at startup with the
 variable's name. `tests/config/` covers them with Hypothesis. A value that parses
-but is outside the range in the table stops `api`, `worker` and `beat` as they
+but is outside the range in the table stops `api`, `worker`, `deliveries`, `scheduler` and `beat` as they
 start, with its `pulse.E0xx` line (_Troubleshooting_).
 
 ### The secrets key
@@ -3168,7 +3196,7 @@ checkout:
 1. In `.env`, set `PULSE_SECRETS_KEY_PREVIOUS` to the current key and
    `PULSE_SECRETS_KEY` to a new one (generated as above). Undo: put the old key
    back in `PULSE_SECRETS_KEY` and blank `PULSE_SECRETS_KEY_PREVIOUS`.
-2. `make up`. Restarts `api`, `worker` and `beat` with both keys: new secrets
+2. `make up`. Restarts `api`, `worker`, `deliveries`, `scheduler` and `beat` with both keys: new secrets
    are sealed with the new key, old ones still open with the previous. Undo: the
    undo of step 1, then `make up`; nothing sealed under the new key yet opens
    without it, so do this only before step 3.
@@ -3198,7 +3226,7 @@ then change the key as above.
 
 **Upgrading to the release that brings it.** `PULSE_SECRETS_KEY` is required
 from that release on: set it in `.env` before the new release starts, or `api`,
-`worker` and `beat` stop at start naming it.
+`worker`, `deliveries`, `scheduler` and `beat` stop at start naming it.
 
 ## Behind a TLS proxy
 
@@ -3382,7 +3410,7 @@ and 2 are done by whoever owns the sending domain and the relay account.
    ```
 
    Undo: `PULSE_EMAIL_HOST=` (blank) turns mail off again.
-4. **Restart what reads it**: `make up`. `api`, `worker` and `beat` read `.env` at
+4. **Restart what reads it**: `make up`. `api`, `worker`, `deliveries`, `scheduler` and `beat` read `.env` at
    start; a bad value stops them, naming it (`pulse.E017` to `pulse.E023`, `pulse.E031`,
    _Troubleshooting_). Undo: the `.env` of before, then `make up`.
 5. **Try it**: `make send-test-email TO=<your address>`. It prints
@@ -3483,16 +3511,16 @@ page is http://127.0.0.1:8025 (_Development_).
 - **`api`, `worker` or `beat` exits as it starts, with `Pulse's settings are out
   of their bounds` and a `(pulse.E0xx)` line**: a value in `.env` is outside its
   bound, and the line names it with a hint. `docker compose ps -a` shows the
-  container as `Exited`: `worker` and `beat` with code 1; `api`, when it runs the
+  container as `Exited`: `worker`, `deliveries`, `scheduler` and `beat` with code 1; `api`, when it runs the
   image's gunicorn (a release, or CI), with 3 (gunicorn's "Worker failed to boot")
   or 1 (two of its workers failed at the same moment). In development `api` runs
   `runserver` instead (`compose.override.yaml`), which prints the same lines in a
   `SystemCheckError` traceback and keeps running without serving: it shows as `Up`.
-  `docker compose logs {api|worker|beat}` prints the message. Fix the value in
+  `docker compose logs {api|worker|deliveries|scheduler|beat}` prints the message. Fix the value in
   `.env`, then start again: `make up` in development, where it stops earlier, at
   `migrate_all`, with the same line; for a release too, `make up` with `PULSE_VERSION`
   set (_Running one_).
-- **`(pulse.W001)` in the log of `api`, `worker` or `beat` at start**: `DJANGO_DEBUG`
+- **`(pulse.W001)` in the log of `api`, `worker`, `deliveries`, `scheduler` or `beat` at start**: `DJANGO_DEBUG`
   is false and `PULSE_EMAIL_HOST` is `mailpit`, so production mail would go to the
   development catcher, which a production host does not run. Pulse starts anyway.
   Set the relay (_Sending mail_, steps 3 and 4).
@@ -3504,7 +3532,7 @@ page is http://127.0.0.1:8025 (_Development_).
   thresholds, 3 and 2. To check the edited `.env` without starting anything:
   `docker compose run --build --rm api python manage.py check --tag pulse_settings`
   (`--rm` removes the container afterwards; `--tag pulse_settings` runs only the
-  settings checks, the ones `api`, `worker` and `beat` run as they start; it
+  settings checks, the ones `api`, `worker`, `deliveries`, `scheduler` and `beat` run as they start; it
   prints `System check identified no issues` when the values fit). Then `make up`.
 - **CI fails at "API schema is current"**: with a warning that names a view, that
   view's method has no `extend_schema`; document it in its app's `openapi.py`. With
@@ -3663,7 +3691,7 @@ A release is a version tag on `main`. Pushing the tag runs
 | Job | Does |
 | --- | --- |
 | `version` | checks that the tag is the API version the docs show; nothing is pushed when it fails |
-| `build` | builds the two images, `pulse` (api, worker and beat) and `pulse-backup` (the backup service), and pushes each to GitHub's registry by its digest only, with no tag |
+| `build` | builds the two images, `pulse` (api, worker, deliveries, scheduler and beat) and `pulse-backup` (the backup service), and pushes each to GitHub's registry by its digest only, with no tag |
 | `ci` | every check of a pull request (_Continuous integration_), on the tagged commit, with those two images pulled by digest instead of built: the bytes tested are the bytes that ship |
 | `promote` | adds the tags `<tag>` and `latest` (not on a pre-release) to the same two digests, `ghcr.io/wbaghdadi20/pulse` and `ghcr.io/wbaghdadi20/pulse-backup`, reads each tag back, and lists the digests in the run's summary under _Images_ |
 
@@ -4014,12 +4042,12 @@ nothing can pull from, so a missing image fails instead of coming from Docker Hu
 
 | Step | Checks |
 | --- | --- |
-| Only Pulse's services | the template starts `api backup beat postgres redis worker`, no `catcher` or `flaky` |
+| Only Pulse's services | the template starts `api backup beat deliveries postgres proxy redis scheduler worker`, no `catcher` or `flaky` |
 | Images, as the release overlay names them | `docker build` of `.` and `backup/`, tagged as above |
 | Starts healthy | `up -d --wait --wait-timeout 300`: nothing is built by Compose, as on a host |
 | Deploy checks | `manage.py check --deploy --fail-level WARNING` in `api` |
 | HTTPS behind the proxy | with `Host` and `X-Forwarded-Proto` sent by hand: plain HTTP answers `301` to `https://`, HTTPS answers carry `Strict-Transport-Security: max-age=31536000`, `/health` and `/ready` answer 200 over HTTP |
-| A stopped process comes back | `kill -TERM 1` in `worker`, `beat`, then `api`: each is started again and healthy |
+| A stopped process comes back | `kill -TERM 1` in `worker`, `deliveries`, `scheduler`, `beat`, then `api`: each is started again and healthy |
 | Redis keeps its data | a key survives `kill redis`, then `down` and `up` |
 
 
