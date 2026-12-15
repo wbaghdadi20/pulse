@@ -292,3 +292,35 @@ def test_an_inbox_takes_one_or_two_secrets():
     for secrets in ([], ["a", "b", "c"]):
         answer = client.put("/inboxes/x", json={"secrets": secrets})
         assert answer.status_code == 422
+
+
+SLACK = "/slack/services/TACME/BOPS/acmeops"
+
+
+def test_a_slack_message_is_stored_under_its_token_and_answered_ok():
+    response = client.post(SLACK, json={"text": "shop is down"})
+
+    assert (response.status_code, response.text) == (200, "ok")
+    (item,) = client.get("/?inbox=slack-acmeops").json()
+    assert item["body"] == {"text": "shop is down"}
+
+
+def test_a_slack_inbox_answers_the_status_it_was_given_with_slacks_word():
+    client.post(SLACK, json={"text": "first"})
+    client.post("/inboxes/slack-acmeops/answer", json={"status": 404})
+
+    response = client.post(SLACK, json={"text": "second"})
+
+    assert (response.status_code, response.text) == (404, "no_service")
+    assert [i["body"]["text"] for i in client.get("/?inbox=slack-acmeops").json()] == [
+        "first"
+    ]
+
+
+def test_answering_for_a_slack_inbox_before_its_first_message_works():
+    client.post("/inboxes/slack-acmeops/answer", json={"status": 429})
+
+    response = client.post(SLACK, json={"text": "x"})
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "30"
