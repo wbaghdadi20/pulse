@@ -222,6 +222,9 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("ready", "get"): Case(200, public=True),
     ("ready", "head"): Case(200, public=True),
     ("ready", "options"): Case(200, public=True),
+    ("ready_pipeline", "get"): Case(200, public=True),
+    ("ready_pipeline", "head"): Case(200, public=True),
+    ("ready_pipeline", "options"): Case(200, public=True),
     ("signup", "post"): Case(201, SIGNUP, public=True),
     ("signup", "options"): Case(200, public=True),
     ("login", "post"): Case(

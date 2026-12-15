@@ -1,10 +1,11 @@
-"""What /health and /ready answer. They document the dicts the views build; they
-shape nothing."""
+"""What /health, /ready and /ready/pipeline answer. They document the dicts the
+views build; they shape nothing."""
 
 from typing import Any
 
 from rest_framework import serializers
 
+from .pipeline import SIGNALS
 from .readiness import CHECKS
 
 
@@ -46,3 +47,27 @@ class ReadySerializer(serializers.Serializer[Any]):
         help_text="`ok` with 200 when every check answered, otherwise `unavailable` with 503.",
     )
     checks = ReadyChecksSerializer()
+
+
+class PipelineSignalsSerializer(serializers.Serializer[Any]):
+    """Each signal, and whether it holds. Only with the metrics token."""
+
+    def get_fields(self) -> dict[str, serializers.Field[Any, Any, Any, Any]]:
+        return {
+            name: serializers.ChoiceField(choices=["ok", "failed"]) for name in SIGNALS
+        }
+
+
+class PipelineSerializer(serializers.Serializer[Any]):
+    """Whether Pulse is doing its work."""
+
+    status = serializers.ChoiceField(
+        choices=["ok", "degraded"],
+        help_text="`ok` with 200 when every signal holds, otherwise `degraded` with 503.",
+    )
+
+
+class PipelineSignalsAnswerSerializer(PipelineSerializer):
+    """The same, and which signal failed: for the metrics token's holder only."""
+
+    signals = PipelineSignalsSerializer()

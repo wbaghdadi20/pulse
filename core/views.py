@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 
-from . import openapi, readiness
+from . import openapi, pipeline, readiness
 
 
 class PublicAPIView(APIView):
@@ -54,6 +54,28 @@ class ReadyView(PublicAPIView):
                 },
             },
             status=status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+
+class PipelineView(PublicAPIView):
+    """Pulse doing its work: due checks claimed, results arriving, Redis answering
+    (docs/adr/0058). Only the metrics token's holder learns which part failed."""
+
+    @openapi.ready_pipeline
+    def get(self, request: Request) -> Response:
+        signals = pipeline.verdicts()
+        healthy = all(signals.values())
+        body: dict[str, Any] = {"status": "ok" if healthy else "degraded"}
+        if pipeline.holds_metrics_token(request.headers.get("Authorization", "")):
+            body["signals"] = {
+                name: "ok" if ok else "failed" for name, ok in signals.items()
+            }
+        return Response(
+            body,
+            status=status.HTTP_200_OK
+            if healthy
+            else status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers={"Cache-Control": "no-store"},
         )
 
 

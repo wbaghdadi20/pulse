@@ -713,3 +713,21 @@ def test_a_retry_window_as_long_as_the_age_limit_passes(settings):
     settings.PULSE_DELIVERY_RETRY_MINUTES = 60
     settings.PULSE_DELIVERY_MAX_AGE_HOURS = 1
     assert pulse_errors() == []
+
+
+# --- the metrics token (docs/adr/0058) -----------------------------------------
+
+
+def test_a_short_metrics_token_is_reported_without_printing_it(settings):
+    settings.PULSE_METRICS_TOKEN = "m" * 31
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E041"
+    assert settings.PULSE_METRICS_TOKEN not in f"{error.msg} {error.hint}"
+
+
+@pytest.mark.parametrize("token", ["", "m" * 32])
+def test_a_metrics_token_blank_or_of_32_characters_is_accepted(settings, token):
+    settings.PULSE_METRICS_TOKEN = token
+    assert pulse_errors() == []

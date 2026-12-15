@@ -20,7 +20,12 @@ from drf_spectacular.utils import (
 from rest_framework import serializers
 
 from .pagination import DefaultPagination
-from .serializers import HealthSerializer, ReadySerializer
+from .serializers import (
+    HealthSerializer,
+    PipelineSerializer,
+    PipelineSignalsAnswerSerializer,
+    ReadySerializer,
+)
 
 
 class PulseSchemaGenerator(SchemaGenerator):
@@ -391,6 +396,65 @@ ready = extend_schema(
             value={
                 "status": "unavailable",
                 "checks": {"database": "failed", "redis": "ok"},
+            },
+        ),
+    ],
+)
+
+PIPELINE_ANSWER = PolymorphicProxySerializer(
+    component_name="PipelineAnswer",
+    serializers=[PipelineSerializer, PipelineSignalsAnswerSerializer],
+    resource_type_field_name=None,
+)
+
+ready_pipeline = extend_schema(
+    operation_id="ready_pipeline",
+    summary="Pipeline health: Pulse is doing its work",
+    description=(
+        "For whatever alerts, not for traffic (`/ready` is that). 200 when due checks "
+        "are claimed (`scheduler`: none due for more than 60 s), the worker gets "
+        "through them (`checking`: no check queued more than 120 s ago without one "
+        "ending since) and Redis answers (`redis`); 503 otherwise. Without the "
+        "metrics token the answer is the status alone; a wrong or malformed token "
+        "gets the same answer as none, never a 401. Computed at most every 10 s per "
+        "server process, each signal given up on after 2 s unless the server is set "
+        "otherwise. Not rate limited, never cached by a proxy."
+    ),
+    tags=["health"],
+    auth=[{"metricsToken": []}, {}],  # type: ignore[list-item]  # drf-spectacular takes requirement objects
+    responses={
+        200: PIPELINE_ANSWER,
+        503: OpenApiResponse(PIPELINE_ANSWER, "A signal failed."),
+    },
+    examples=[
+        OpenApiExample(
+            "doing its work",
+            response_only=True,
+            status_codes=[200],
+            value={"status": "ok"},
+        ),
+        OpenApiExample(
+            "with the metrics token",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "status": "ok",
+                "signals": {"scheduler": "ok", "checking": "ok", "redis": "ok"},
+            },
+        ),
+        OpenApiExample(
+            "a part failed",
+            response_only=True,
+            status_codes=[503],
+            value={"status": "degraded"},
+        ),
+        OpenApiExample(
+            "worker stopped, with the metrics token",
+            response_only=True,
+            status_codes=[503],
+            value={
+                "status": "degraded",
+                "signals": {"scheduler": "ok", "checking": "failed", "redis": "ok"},
             },
         ),
     ],

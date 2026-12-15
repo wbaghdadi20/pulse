@@ -226,16 +226,18 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
 
 def _due_by_the_new_interval(monitor: Monitor) -> None:
     """Due one new interval after its last result if that is sooner than its next
-    slot: a shorter interval is checked at once when already overdue. From the row
-    as stored: _read_again_locked does not read these two fields."""
+    slot: a shorter interval is checked at once when already overdue. Never before
+    now unless it was already due, so lateness stays the scheduler's (docs/adr/0058).
+    From the row as stored: _read_again_locked does not read these two fields."""
+    now = Value(database_clock(), output_field=DateTimeField())
     one_interval_after_the_last = ExpressionWrapper(
         F("last_checked_at") + Value(timedelta(seconds=monitor.interval_s)),
         output_field=DateTimeField(),
     )
     Monitor.objects.filter(pk=monitor.pk).update(
-        next_check_at=Least(
-            F("next_check_at"),
-            Coalesce(one_interval_after_the_last, Value(timezone.now())),
+        next_check_at=Greatest(
+            Least(F("next_check_at"), Coalesce(one_interval_after_the_last, now)),
+            Least(F("next_check_at"), now),
         )
     )
     monitor.refresh_from_db(fields=["next_check_at"])

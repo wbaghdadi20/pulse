@@ -11,7 +11,7 @@ Each organization has a slug, its short name in every URL: Acme's is `acme`. Wha
 belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
 you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
 `/reauth`, `/logout`, `/me/sessions`, `/me/activity`, `/me/organizations`,
-`/invites/accept`, `/health`, `/ready`.
+`/invites/accept`, `/health`, `/ready`, `/ready/pipeline`.
 
 Every `/t/<slug>/` URL answers in this order:
 
@@ -140,7 +140,8 @@ session, even the right one waits for the next minute. If that keeps you out of
 once. These are the defaults; a server may set others. Over a limit the answer is
 `429`
 `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
-`Retry-After` in seconds. `/health`, `/ready` and the status API are not limited.
+`Retry-After` in seconds. `/health`, `/ready`, `/ready/pipeline` and the status API
+are not limited.
 
 An API key's requests are counted per key, 120 a minute, and all the keys of an
 organization together, 600 a minute, not per address, whatever the answer: a

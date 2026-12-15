@@ -18,7 +18,15 @@ pytestmark = pytest.mark.django_db
 
 # token-refresh: the refresh token is its credential (docs/adr/0030). schema and
 # docs: the API's documentation, public (docs/adr/0028).
-PUBLIC = {"health", "ready", "status-page", "status-live", "signup", "login"}
+PUBLIC = {
+    "health",
+    "ready",
+    "ready_pipeline",
+    "status-page",
+    "status-live",
+    "signup",
+    "login",
+}
 PUBLIC |= {
     "token-refresh",
     # The challenge /login answered is its credential (docs/adr/0056-mfa.md).

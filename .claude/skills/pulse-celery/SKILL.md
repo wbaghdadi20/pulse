@@ -88,7 +88,12 @@ end (ADR 0045, D8).
   status page is invalidated with `tenancy.on_commit`, inside the organization). The `ratelimit` cache is not
   prefixed, on purpose: one count per client across organizations (ADR 0016).
 - Keys built for `monitors.clients.redis_client()`, only for what the cache API cannot do (locks, scripts), carry the
-  schema by hand: `lock:{current_schema()}:monitor:{id}` (`monitors/tasks.py` `lock_key`).
+  schema by hand: `lock:{current_schema()}:monitor:{id}` (`monitors/tasks.py` `lock_key`). The exception is the
+  installation's own: `pipeline:checks:waiting` and `pipeline:checks:finished` (`monitors/progress.py`), schema-free on
+  purpose, kept a day (`KEPT_S`), written by Lua scripts that read Redis's `TIME`, through `bounded_redis_client()`
+(timeouts: its writer may be the worker's main process). The tick sets the first before it publishes; the
+  `task_postrun` and `task_failure` receivers for `run_check` (`monitors/tasks.py` `a_check_ended`) set the second and
+  delete the first. `/ready/pipeline`'s `checking` reads them (ADR 0058).
 - Locks (ADR 0008): `monitors.locks.acquire(key, ttl_s)` and `release(key, token)`, which deletes only its own token.
   The TTL outlives the task's hard limit. Locks are for one-at-a-time across processes; rules between rows belong to
   the database.
