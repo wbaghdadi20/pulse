@@ -9510,6 +9510,17 @@ paths:
                       status_reason: ''
                       secret_created_at: '2026-12-14T09:00:00Z'
                       created_at: '2026-12-14T09:00:00Z'
+                      last_ping:
+                        at: '2026-12-14T09:00:01Z'
+                        status_code: 200
+                        duration_ms: 184
+                        error: ''
+                        confirmed_by: receiver
+                      health:
+                        state: working
+                        since: '2026-12-14T09:00:01Z'
+                        observed_at: '2026-12-14T09:40:12Z'
+                        reason: null
                     - id: 7
                       layer: organization
                       name: '#ops'
@@ -9521,6 +9532,17 @@ paths:
                       status_reason: ''
                       secret_created_at: null
                       created_at: '2026-12-14T09:00:00Z'
+                      last_ping:
+                        at: '2026-12-14T09:00:01Z'
+                        status_code: 404
+                        duration_ms: 97
+                        error: '404'
+                        confirmed_by: null
+                      health:
+                        state: failing
+                        since: '2026-12-14T09:00:01Z'
+                        observed_at: '2026-12-14T09:00:01Z'
+                        reason: receiver_refused
                     - id: 8
                       layer: organization
                       name: Ops mailbox
@@ -9532,6 +9554,12 @@ paths:
                       status_reason: ''
                       secret_created_at: null
                       created_at: '2026-12-14T09:00:00Z'
+                      last_ping: null
+                      health:
+                        state: untested
+                        since: null
+                        observed_at: null
+                        reason: null
                   summary: One of each type
           description: ''
         '400':
@@ -9723,6 +9751,17 @@ paths:
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
                     created_at: '2026-12-14T09:00:00Z'
+                    last_ping:
+                      at: '2026-12-14T09:00:01Z'
+                      status_code: 200
+                      duration_ms: 184
+                      error: ''
+                      confirmed_by: receiver
+                    health:
+                      state: working
+                      since: '2026-12-14T09:00:01Z'
+                      observed_at: '2026-12-14T09:40:12Z'
+                      reason: null
                     secret: whsec_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
                   summary: A webhook
                 ASlackChannel:
@@ -9738,6 +9777,17 @@ paths:
                     status_reason: ''
                     secret_created_at: null
                     created_at: '2026-12-14T09:00:00Z'
+                    last_ping:
+                      at: '2026-12-14T09:00:01Z'
+                      status_code: 404
+                      duration_ms: 97
+                      error: '404'
+                      confirmed_by: null
+                    health:
+                      state: failing
+                      since: '2026-12-14T09:00:01Z'
+                      observed_at: '2026-12-14T09:00:01Z'
+                      reason: receiver_refused
                     secret: null
                   summary: A Slack channel
                 AMailbox:
@@ -9753,6 +9803,12 @@ paths:
                     status_reason: ''
                     secret_created_at: null
                     created_at: '2026-12-14T09:00:00Z'
+                    last_ping: null
+                    health:
+                      state: untested
+                      since: null
+                      observed_at: null
+                      reason: null
                     secret: null
                   summary: A mailbox
           description: ''
@@ -9984,6 +10040,17 @@ paths:
                       status_reason: ''
                       secret_created_at: '2026-12-14T09:00:00Z'
                       created_at: '2026-12-14T09:00:00Z'
+                      last_ping:
+                        at: '2026-12-14T09:00:01Z'
+                        status_code: 200
+                        duration_ms: 184
+                        error: ''
+                        confirmed_by: receiver
+                      health:
+                        state: working
+                        since: '2026-12-14T09:00:01Z'
+                        observed_at: '2026-12-14T09:40:12Z'
+                        reason: null
                       deleted_at: '2026-12-14T10:00:00Z'
                       purge_after: '2026-12-21T10:00:00Z'
                   summary: One deleted
@@ -10156,6 +10223,17 @@ paths:
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
                     created_at: '2026-12-14T09:00:00Z'
+                    last_ping:
+                      at: '2026-12-14T09:00:01Z'
+                      status_code: 200
+                      duration_ms: 184
+                      error: ''
+                      confirmed_by: receiver
+                    health:
+                      state: working
+                      since: '2026-12-14T09:00:01Z'
+                      observed_at: '2026-12-14T09:40:12Z'
+                      reason: null
                   summary: A webhook
           description: ''
         '401':
@@ -10346,6 +10424,17 @@ paths:
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
                     created_at: '2026-12-14T09:00:00Z'
+                    last_ping:
+                      at: '2026-12-14T09:00:01Z'
+                      status_code: 200
+                      duration_ms: 184
+                      error: ''
+                      confirmed_by: receiver
+                    health:
+                      state: working
+                      since: '2026-12-14T09:00:01Z'
+                      observed_at: '2026-12-14T09:40:12Z'
+                      reason: null
                   summary: Turned off
           description: ''
         '400':
@@ -10718,6 +10807,191 @@ paths:
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
             `limit` for any key.
+  /t/{slug}/destinations/{id}/ping/:
+    post:
+      operationId: destinations_ping
+      description: 'Queues one test message to an active destination and answers 202
+        at once; the worker sends it the way it sends alerts (a webhook a signed `ping`
+        event, Slack and mail a line naming the destination) and writes the result
+        on the destination: `last_ping`, and `health`. Nothing appears in the delivery
+        log. A new destination is tested once by itself. At most 1 test of a destination
+        a clock minute and 10 a clock hour. No body. For the owner and admins; the
+        role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.'
+      summary: Send a destination a test
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The destination's `id`, from `GET /t/<slug>/destinations/`.
+        required: true
+        examples:
+          '6':
+            value: 6
+      tags:
+      - destinations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '202':
+          description: Queued. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoDestination:
+                  value:
+                    detail: Destination 6 not found.
+                  summary: no destination
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no destination of this
+            organization has this id.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                Inactive:
+                  value:
+                    detail: Destination 6 is inactive. Switch it on to test it.
+                    code: destination_inactive
+                  summary: inactive
+          description: 'The destination is inactive: switch it on to test it.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+                TestedThisMinute:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: destination_pings_per_minute
+                  summary: tested this minute
+                TestedTooOftenThisHour:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: destination_pings_per_hour
+                  summary: tested too often this hour
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key. Or this destination was tested this clock minute,
+            or 10 times this clock hour: `limit` is `destination_pings_per_minute`
+            or `destination_pings_per_hour`.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+          description: The tests cannot be counted right now. Try again after `Retry-After`
+            seconds.
   /t/{slug}/destinations/{id}/restore/:
     post:
       operationId: destinations_restore
@@ -10782,6 +11056,17 @@ paths:
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
                     created_at: '2026-12-14T09:00:00Z'
+                    last_ping:
+                      at: '2026-12-14T09:00:01Z'
+                      status_code: 200
+                      duration_ms: 184
+                      error: ''
+                      confirmed_by: receiver
+                    health:
+                      state: working
+                      since: '2026-12-14T09:00:01Z'
+                      observed_at: '2026-12-14T09:40:12Z'
+                      reason: null
           description: ''
         '401':
           headers:
@@ -12197,6 +12482,18 @@ components:
           type: string
           format: date-time
           readOnly: true
+        last_ping:
+          allOf:
+          - $ref: '#/components/schemas/DestinationPing'
+          nullable: true
+          readOnly: true
+          description: The last test sent to it (POST .../ping/); null before the
+            first.
+        health:
+          allOf:
+          - $ref: '#/components/schemas/DestinationHealth'
+          readOnly: true
+          description: What the last delivery attempt or test to it came to.
         deleted_at:
           type: string
           format: date-time
@@ -12211,7 +12508,9 @@ components:
       required:
       - created_at
       - deleted_at
+      - health
       - id
+      - last_ping
       - layer
       - name
       - purge_after
@@ -12858,9 +13157,23 @@ components:
           type: string
           format: date-time
           readOnly: true
+        last_ping:
+          allOf:
+          - $ref: '#/components/schemas/DestinationPing'
+          nullable: true
+          readOnly: true
+          description: The last test sent to it (POST .../ping/); null before the
+            first.
+        health:
+          allOf:
+          - $ref: '#/components/schemas/DestinationHealth'
+          readOnly: true
+          description: What the last delivery attempt or test to it came to.
       required:
       - created_at
+      - health
       - id
+      - last_ping
       - layer
       - name
       - secret_created_at
@@ -12903,6 +13216,42 @@ components:
       required:
       - name
       - type
+    DestinationHealth:
+      type: object
+      properties:
+        state:
+          allOf:
+          - $ref: '#/components/schemas/DestinationHealthStateEnum'
+          readOnly: true
+          description: '`working`: the last attempt or test was taken; `failing`:
+            it was not; `untested`: Pulse has sent it nothing yet.'
+        since:
+          type: string
+          format: date-time
+          nullable: true
+          description: Since when it has been in this state.
+        observed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the last attempt or test was made.
+        reason:
+          type: string
+          nullable: true
+          readOnly: true
+          description: 'Failing only, null otherwise: the code of the last failure,
+            as a delivery''s `reason` or an attempt''s `error`.'
+      required:
+      - observed_at
+      - reason
+      - since
+      - state
+    DestinationHealthStateEnum:
+      enum:
+      - working
+      - failing
+      - untested
+      type: string
     DestinationPage:
       type: object
       properties:
@@ -12918,6 +13267,36 @@ components:
       required:
       - next
       - results
+    DestinationPing:
+      type: object
+      properties:
+        at:
+          type: string
+          format: date-time
+        status_code:
+          type: integer
+          nullable: true
+          description: The receiver's HTTP status; null for mail and when none came.
+        duration_ms:
+          type: integer
+        error:
+          type: string
+          description: Empty when it was taken; else a code (`timeout`, `blocked_address`,
+            `cannot_decrypt`, ...) or the status refused.
+        confirmed_by:
+          allOf:
+          - $ref: '#/components/schemas/ConfirmedByEnum'
+          nullable: true
+          readOnly: true
+          description: 'Who took it: `receiver` (a webhook''s or Slack''s 2xx) or
+            `relay` (the mail relay accepted it, which says nothing of the mailbox);
+            null when it was not taken.'
+      required:
+      - at
+      - confirmed_by
+      - duration_ms
+      - error
+      - status_code
     DestinationStatusEnum:
       enum:
       - active
@@ -13411,7 +13790,8 @@ components:
           type: string
           description: '`api_key_requests_per_minute`: this key''s own; `organization_requests_per_minute`:
             every key of the organization''s together; `invite_resends_per_hour`:
-            the resends of one invite.'
+            the resends of one invite; `destination_pings_per_minute`, `destination_pings_per_hour`:
+            the tests of one destination.'
       required:
       - detail
       - limit
@@ -14013,6 +14393,18 @@ components:
           type: string
           format: date-time
           readOnly: true
+        last_ping:
+          allOf:
+          - $ref: '#/components/schemas/DestinationPing'
+          nullable: true
+          readOnly: true
+          description: The last test sent to it (POST .../ping/); null before the
+            first.
+        health:
+          allOf:
+          - $ref: '#/components/schemas/DestinationHealth'
+          readOnly: true
+          description: What the last delivery attempt or test to it came to.
         secret:
           type: string
           nullable: true
@@ -14021,7 +14413,9 @@ components:
             HMAC. Pulse keeps it sealed and never shows it again: store it now.'
       required:
       - created_at
+      - health
       - id
+      - last_ping
       - layer
       - name
       - secret

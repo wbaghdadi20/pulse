@@ -199,6 +199,14 @@ KEPT = {
     "deleted_at",
     "purge_after",
     "purged_at",
+    "last_ping_at",
+    "last_ping_status_code",
+    "last_ping_ms",
+    "last_ping_error",
+    "last_outcome",
+    "last_outcome_at",
+    "last_outcome_reason",
+    "health_since",
 }
 
 

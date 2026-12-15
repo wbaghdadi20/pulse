@@ -28,7 +28,7 @@ from orgs import policy
 from orgs.policy import Action, Actor
 from orgs.tenancy import on_commit
 
-from . import deliveries
+from . import deliveries, ping
 from . import secrets as destination_secrets
 from .errors import (
     CredentialsUnreadable,
@@ -112,6 +112,7 @@ def create_destination(actor: Actor, data: Mapping[str, Any]) -> Created:
             after=_audited(destination),
         )
         _log_after_commit("destination_created", destination)
+        ping.queue_ping(destination, actor)
     return Created(destination, checked.secret)
 
 

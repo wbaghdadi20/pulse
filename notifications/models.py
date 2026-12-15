@@ -34,6 +34,21 @@ class DestinationStatus(models.TextChoices):
     INACTIVE = "inactive"
 
 
+class Observed(models.TextChoices):
+    """What a destination's last attempt or ping came to."""
+
+    OK = "ok"
+    FAILED = "failed"
+
+
+class Health(models.TextChoices):
+    """A destination's health as answered, from its last outcome."""
+
+    WORKING = "working"
+    FAILING = "failing"
+    UNTESTED = "untested"
+
+
 class DestinationQuerySet(models.QuerySet["Destination"]):
     def alive(self) -> DestinationQuerySet:
         return self.filter(deleted_at__isnull=True)
@@ -77,6 +92,19 @@ class Destination(models.Model):
     # Emptied by the purge: no secret or configuration left, kept as a name for
     # the deliveries that still name it (docs/adr/0059).
     purged_at = models.DateTimeField(null=True, blank=True)
+    # The last test sent to it (docs/adr/0063). The error is a code or a status.
+    last_ping_at = models.DateTimeField(null=True, blank=True)
+    last_ping_status_code = models.SmallIntegerField(null=True, blank=True)
+    last_ping_ms = models.IntegerField(null=True, blank=True)
+    last_ping_error = models.CharField(max_length=255, blank=True, db_default="")
+    # Its health: what the last attempt or ping saw, when, and since when it has
+    # been so.
+    last_outcome = models.CharField(
+        max_length=16, choices=Observed.choices, blank=True, db_default=""
+    )
+    last_outcome_at = models.DateTimeField(null=True, blank=True)
+    last_outcome_reason = models.CharField(max_length=64, blank=True, db_default="")
+    health_since = models.DateTimeField(null=True, blank=True)
 
     objects = DestinationQuerySet.as_manager()
 
@@ -140,6 +168,20 @@ class Destination(models.Model):
             ),
             models.CheckConstraint(
                 condition=~Q(name=""), name="ck_destination_name_not_blank"
+            ),
+            # Untested has no time; an outcome has its time and the start of its state.
+            models.CheckConstraint(
+                condition=Q(
+                    last_outcome="",
+                    last_outcome_at__isnull=True,
+                    health_since__isnull=True,
+                )
+                | Q(
+                    last_outcome__in=Observed.values,
+                    last_outcome_at__isnull=False,
+                    health_since__isnull=False,
+                ),
+                name="ck_destination_health",
             ),
         ]
 

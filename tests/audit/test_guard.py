@@ -15,6 +15,7 @@ from orgs.operator_log import OperatorAction
 GUARDED = [
     "monitors.services",
     "monitors.purge",
+    "notifications.ping",
     "teams.services",
     "orgs.services",
     "orgs.members",
@@ -120,6 +121,7 @@ MONITORING = "monitoring data or Pulse's bookkeeping, which the ticket leaves ou
 ACCOUNT = "a person's own account and sessions: account_events, GET /me/activity"
 RETENTION = "deletes what its retention period ended (ticket 61)"
 BY_CALLER = "its caller records the change"
+PINGS = "a test sent to a destination changes no setting: its result is logged"
 
 EXEMPT: dict[str, str] = {
     "monitors.services.check_monitor": MONITORING,
@@ -177,6 +179,13 @@ EXEMPT: dict[str, str] = {
     "notifications.services.notify_ending": MONITORING,
     "notifications.services.list_deleted": READS,
     "notifications.services.list_destinations": READS,
+    "notifications.ping.request_ping": PINGS,
+    "notifications.ping.queue_ping": PINGS,
+    "notifications.ping.run_ping": PINGS,
+    "notifications.ping.written": PINGS,
+    "notifications.ping.message_for": CHECKS,
+    "notifications.ping.error_code": CHECKS,
+    "notifications.ping.accepted": READS,
     "orgs.sealed.places": READS,
     "orgs.sealed.remaining_under_another_key": READS,
     "orgs.invites.claim": LOCKS,

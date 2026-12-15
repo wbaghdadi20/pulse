@@ -67,7 +67,9 @@ class LimitThrottledSerializer(serializers.Serializer[Any]):
     limit = serializers.CharField(
         help_text="`api_key_requests_per_minute`: this key's own; "
         "`organization_requests_per_minute`: every key of the organization's "
-        "together; `invite_resends_per_hour`: the resends of one invite."
+        "together; `invite_resends_per_hour`: the resends of one invite; "
+        "`destination_pings_per_minute`, `destination_pings_per_hour`: the tests "
+        "of one destination."
     )
 
 

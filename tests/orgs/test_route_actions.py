@@ -22,7 +22,9 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from monitors.models import Monitor
+from notifications import ping
 from orgs import invites
+from orgs.limits import Limits
 from orgs.models import Membership
 from orgs.policy import KEY_NEVER, Action, SecondFactor
 from teams.models import Team, TeamRole
@@ -469,6 +471,13 @@ ORGANIZATION_USES = [
         200,
         path=lambda rows: {"pk": rows.deleted_destination},
     ),
+    OrganizationUse(
+        "destination-ping",
+        "post",
+        frozenset({C.MANAGE_DESTINATIONS}),
+        202,
+        path=lambda rows: {"pk": rows.destination},
+    ),
 ]
 
 
@@ -542,7 +551,10 @@ class Rows:
 
 
 @pytest.fixture
-def rows(acme, fake_check) -> Rows:
+def rows(acme, fake_check, monkeypatch) -> Rows:
+    # Every caller tests the same destination within the minute.
+    many = Limits(destination_pings_per_minute=1000, destination_pings_per_hour=1000)
+    monkeypatch.setattr(ping, "limits_of", lambda org: many)
     clients, people = {}, {}
     for number, (name, (role, _)) in enumerate(CALLERS.items()):
         user = User.objects.create_user(f"caller-{number}@example.com")

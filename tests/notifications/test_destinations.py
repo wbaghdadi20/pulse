@@ -105,6 +105,13 @@ def test_the_owner_and_admins_create_each_type(api, admin, mail_on, who):
         "status_reason": "",
         "secret_created_at": None,
         "created_at": mail.json()["created_at"],
+        "last_ping": None,
+        "health": {
+            "state": "untested",
+            "since": None,
+            "observed_at": None,
+            "reason": None,
+        },
         "secret": None,
     }
 
