@@ -6,6 +6,7 @@ import re
 from datetime import timedelta
 from typing import Any
 
+import kombu.exceptions
 import pytest
 from django.core import mail as django_mail
 from django.utils import timezone
@@ -203,6 +204,27 @@ def test_a_notice_is_queued_after_the_commit_and_mailed(
     assert message.subject == "[Pulse] Your password was changed"
     assert "every session of the account was ended" in message.body
     assert "http" not in message.body
+
+
+@pytest.mark.after_commit_may_fail
+def test_the_reset_answers_while_the_broker_is_down(
+    mail_on, bob, monkeypatch, caplog, django_capture_on_commit_callbacks
+):
+    token = mailed_token()
+
+    def broker_down(*args):
+        raise kombu.exceptions.OperationalError("Error 111 connecting to redis:6379")
+
+    monkeypatch.setattr(tasks.send_password_notice, "delay", broker_down)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response = confirm(token)
+
+    assert response.status_code == 204
+    assert log_in(NEW_PASSWORD).status_code == 200
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+        "after_commit_failed: accounts.password_reset.reset_password.<locals>.<lambda> OperationalError"
+    ]
 
 
 def test_no_notice_for_a_refused_reset(mail_on, bob, notices):

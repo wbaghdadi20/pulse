@@ -2,6 +2,7 @@
 transaction around these tests (the `committed` fixture), so Django runs the work
 itself, as in production."""
 
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -10,6 +11,7 @@ import pytest
 from django.db import transaction
 
 from core import logs
+from core.logs import ContextFilter
 from monitors import tasks
 from notifications.tasks import send_delivery
 from orgs import tenancy
@@ -157,24 +159,51 @@ def test_with_no_transaction_open_the_work_runs_at_once_in_the_current_schema(
         assert current_schema() == schema_of("globex")
 
 
-def test_work_that_raises_at_commit_leaves_the_schema_and_log_organization_as_they_were(
-    committed,
+def failures(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r for r in caplog.records if r.getMessage().startswith("after_commit_failed")
+    ]
+
+
+@pytest.mark.after_commit_may_fail
+def test_work_that_raises_at_commit_is_logged_and_the_work_after_it_still_runs(
+    committed, caplog
 ):
-    """Django's default, not robust: the error reaches whoever committed, after the
-    commit."""
+    caplog.handler.addFilter(ContextFilter())
+    ran, work = recorder()
+    globex = organization("globex")
+
+    with transaction.atomic():
+        tenancy.on_commit(work("acme's"))
+        with globex, tenancy.logged_as(tenancy.identity_of(globex)):
+            tenancy.on_commit(boom)
+        tenancy.on_commit(work("acme's again"))
+
+    assert ran == [("acme's", schema_of("acme")), ("acme's again", schema_of("acme"))]
+    (line,) = failures(caplog)
+    assert line.levelno == logging.ERROR
+    assert line.getMessage() == f"after_commit_failed: {__name__}.boom Boom"
+    assert line.exc_info is not None and line.exc_info[0] is Boom
+    assert getattr(line, "organization", None) == "globex"
+
+
+@pytest.mark.after_commit_may_fail
+def test_work_that_raises_at_commit_leaves_the_schema_and_log_organization_as_they_were(
+    committed, caplog
+):
     with in_schema(schema_of("globex")), logged_as_someone_else():
-        with pytest.raises(Boom), transaction.atomic():
+        with transaction.atomic():
             with in_schema(schema_of("acme")):
                 tenancy.on_commit(boom)
         assert current_schema() == schema_of("globex")
         assert logs.organization.get() == SOMEONE_ELSE
+    assert len(failures(caplog)) == 1
 
 
-def test_work_that_raises_with_no_transaction_leaves_the_log_organization_as_it_was(
-    committed,
-):
-    """It runs where it was registered, so the schema has nothing to restore."""
+@pytest.mark.after_commit_may_fail
+def test_work_that_raises_with_no_transaction_is_logged_not_raised(committed, caplog):
+    """It runs at once, where it was registered."""
     with logged_as_someone_else():
-        with pytest.raises(Boom):
-            tenancy.on_commit(boom)
+        tenancy.on_commit(boom)
         assert logs.organization.get() == SOMEONE_ELSE
+    assert len(failures(caplog)) == 1

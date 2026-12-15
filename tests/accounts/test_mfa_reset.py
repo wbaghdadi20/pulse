@@ -8,6 +8,7 @@ from datetime import timedelta
 from io import StringIO
 from typing import Any
 
+import kombu.exceptions
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -120,6 +121,30 @@ def test_it_records_an_account_event_and_an_operator_entry_and_mails_the_person(
     )
     assert entry.changes == {"user_id": carol.pk, "sessions_ended": 1}
     assert notices == [(event.pk,)]
+
+
+@pytest.mark.after_commit_may_fail
+def test_it_prints_its_line_while_the_broker_is_down(
+    carol, monkeypatch, caplog, django_capture_on_commit_callbacks
+):
+    enrol(carol)
+
+    def broker_down(*args):
+        raise kombu.exceptions.OperationalError("Error 111 connecting to redis:6379")
+
+    monkeypatch.setattr(tasks.send_mfa_notice, "delay", broker_down)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        output = reset()
+
+    assert output == f"Second factor reset for {EMAIL}; sessions ended: 0\n"
+    assert not MfaFactor.objects.filter(user=carol).exists()
+    assert AccountEvent.objects.filter(
+        user=carol, action=AccountEvent.Action.MFA_RESET_BY_OPERATOR
+    ).exists()
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+        "after_commit_failed: accounts.mfa_notices.queue.<locals>.<lambda> OperationalError"
+    ]
 
 
 def test_it_logs_a_warning_naming_who_reset_it(carol, notices, caplog):
