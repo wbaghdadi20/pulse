@@ -228,9 +228,11 @@ def read(response: httpx.Response, **kwargs) -> outbound.Body:
     return outbound.read_within(response, time.perf_counter() + 5, **kwargs)
 
 
-def answered(content: bytes, coding: str | None = None) -> outbound.Body:
+def answered(*chunks: bytes, coding: str | None = None) -> outbound.Body:
+    """read_within over an answer of these raw chunks. From an iterator: an answer
+    built with `content=` bytes is decompressed by httpx as it is built."""
     headers = {"Content-Encoding": coding} if coding else {}
-    target = Target(httpx.Response(200, content=content, headers=headers))
+    target = Target(httpx.Response(200, content=iter(chunks), headers=headers))
     with target.client.stream("GET", "http://93.184.216.34/") as response:
         return read(response)
 
@@ -284,10 +286,19 @@ def test_a_compressed_body_is_read_decompressed(coding, wbits):
     assert answered(sent, coding=coding).content == b'{"status": "OK"}'
 
 
-def test_the_limit_counts_decompressed_bytes():
-    sent = deflated(bytes(10 * LIMIT), zlib.MAX_WBITS | 16)
+@pytest.mark.parametrize(
+    "coding, wbits",
+    [
+        ("gzip", zlib.MAX_WBITS | 16),
+        ("deflate", zlib.MAX_WBITS),
+        ("deflate", -zlib.MAX_WBITS),
+    ],
+    ids=["gzip", "deflate", "raw deflate"],
+)
+def test_the_limit_counts_decompressed_bytes(coding, wbits):
+    sent = deflated(bytes(10 * LIMIT), wbits)
 
-    assert answered(sent, coding="gzip") == outbound.Body(bytes(LIMIT), cut=True)
+    assert answered(sent, coding=coding) == outbound.Body(bytes(LIMIT), cut=True)
 
 
 def test_bytes_that_decompress_to_nothing_are_read_up_to_twice_the_limit():
@@ -311,9 +322,10 @@ def test_two_codings_on_one_body_are_a_decoding_error():
         answered(sent, coding="gzip, gzip")
 
 
-def test_a_corrupt_compressed_body_is_a_decoding_error():
+@pytest.mark.parametrize("coding", ["gzip", "deflate"])
+def test_a_corrupt_compressed_body_is_a_decoding_error(coding):
     with pytest.raises(httpx.DecodingError):
-        answered(b"not gzip at all", coding="gzip")
+        answered(b"not compressed at all", coding=coding)
 
 
 def test_it_asks_only_for_the_codings_it_reads(dns):
