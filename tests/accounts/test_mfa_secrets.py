@@ -10,9 +10,11 @@ from cryptography.fernet import Fernet
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from accounts.models import AccountEvent, MfaFactor, User
+from accounts import mfa, tasks
+from accounts.models import AccountEvent, MfaFactor, MfaRecoveryCode, User
 from core import encryption
-from tests.conftest import TenantClient, enrol, token_for, totp
+from orgs.models import OperatorEvent
+from tests.conftest import MFA_SECRET, TenantClient, enrol, token_for, totp
 
 pytestmark = pytest.mark.django_db
 
@@ -71,6 +73,39 @@ def test_no_secret_uri_or_code_reaches_a_log_an_event_or_an_error(carol, caplog)
         assert all(value.encode() not in body for body in bodies)
     factor = MfaFactor.objects.get(user=carol)
     assert started["secret"].encode() not in bytes(factor.secret_ciphertext)
+
+
+def test_the_operators_reset_records_no_secret_and_no_recovery_code(
+    carol, caplog, monkeypatch, django_capture_on_commit_callbacks
+):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(tasks.send_mfa_notice, "delay", lambda *a: None)
+    factor = enrol(carol)
+    codes = mfa.new_recovery_codes(carol.pk, carol.created_at)
+    hashes = list(MfaRecoveryCode.objects.values_list("code_hash", flat=True))
+    sealed = bytes(factor.secret_ciphertext).decode()
+    out = StringIO()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        call_command(
+            "reset_mfa",
+            carol.email,
+            "--operator",
+            "Ops Dan",
+            "--ran-by",
+            "dan",
+            stdout=out,
+        )
+
+    known = [MFA_SECRET, sealed, *codes, *hashes]
+    known += [code.replace("-", "") for code in codes]
+    recorded = repr(list(OperatorEvent.objects.values_list("changes", flat=True)))
+    events = repr(list(AccountEvent.objects.filter(user=carol).values()))
+    for value in known:
+        assert value not in caplog.text
+        assert value not in out.getvalue()
+        assert value not in recorded
+        assert value not in events
 
 
 def test_reencrypt_secrets_moves_a_factor_and_its_codes_still_verify(carol, settings):
