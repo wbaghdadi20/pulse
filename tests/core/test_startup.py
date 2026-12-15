@@ -10,6 +10,13 @@ from django.core.exceptions import ImproperlyConfigured
 from core.startup import SETTINGS_TAG, check_settings_at_start
 
 
+@pytest.fixture(autouse=True)
+def public_references(settings) -> None:
+    """Tests run with DEBUG false, where an installation without public references
+    gets a warning of its own at start; the last tests here are about it."""
+    settings.PULSE_CONNECTIVITY_TARGETS = ["a.example:443"]
+
+
 @pytest.fixture
 def register_check() -> Iterator[object]:
     added = []
@@ -107,3 +114,30 @@ def test_mail_without_tls_in_production_stops_the_start(settings):
 
     with pytest.raises(ImproperlyConfigured, match=r"pulse\.E021"):
         check_settings_at_start()
+
+
+def test_production_without_public_references_logs_a_warning_and_starts(
+    settings, caplog
+):
+    settings.DEBUG = False
+    settings.PULSE_CONNECTIVITY_TARGETS = []
+
+    with caplog.at_level(logging.INFO, logger="core.startup"):
+        check_settings_at_start()
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings == [
+        "PULSE_CONNECTIVITY_TARGETS is empty: a connection failure is judged as the "
+        "service's, even when Pulse's own network fails (README, Pulse-side network "
+        "failures)."
+    ]
+
+
+def test_with_public_references_nothing_is_logged_about_them(settings, caplog):
+    settings.DEBUG = False
+    settings.PULSE_CONNECTIVITY_TARGETS = ["a.example:443"]
+
+    with caplog.at_level(logging.WARNING, logger="core.startup"):
+        check_settings_at_start()
+
+    assert caplog.records == []

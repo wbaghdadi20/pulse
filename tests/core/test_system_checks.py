@@ -684,3 +684,41 @@ def test_a_retry_window_as_long_as_the_age_limit_passes(settings):
     settings.PULSE_DELIVERY_RETRY_MINUTES = 60
     settings.PULSE_DELIVERY_MAX_AGE_HOURS = 1
     assert pulse_errors() == []
+
+
+# --- reference targets (docs/adr/0057) ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "setting", ["PULSE_CONNECTIVITY_TARGETS", "PULSE_PRIVATE_CONNECTIVITY_TARGETS"]
+)
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["one.example"],
+        ["one.example:0"],
+        ["one.example:65536"],
+        ["2001:db8::1:443"],
+        ["a.example:1", "b.example:1", "c.example:1", "d.example:1"],
+        ["a.example:443", "A.example:443"],
+    ],
+)
+def test_a_reference_that_is_not_host_and_port_is_reported(settings, setting, values):
+    setattr(settings, setting, values)
+
+    assert {e.id for e in pulse_errors()} == {"pulse.E039"}
+
+
+def test_three_references_each_are_fine(settings):
+    settings.PULSE_CONNECTIVITY_TARGETS = ["a.example:443", "1.1.1.1:53", "[::1]:80"]
+    settings.PULSE_PRIVATE_CONNECTIVITY_TARGETS = ["gw.lan:22", "10.0.0.1:53"]
+
+    assert pulse_errors() == []
+
+
+def test_references_are_not_looked_up_at_start(settings, dns):
+    settings.PULSE_CONNECTIVITY_TARGETS = ["a.example:443"]
+
+    pulse_errors()
+
+    assert dns.lookups == []

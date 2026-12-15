@@ -2290,8 +2290,9 @@ and each has its own fix:
 
 - **The lock expired under a running check.** `timeout_s` is at most 30 s, but a
   connect and a first read that each take almost that long add up to twice it.
-  Rather than trust an estimate, Celery kills a `run_check` at 75 s and the lock
-  lives 90 s. A check can no longer outlive its lock.
+  Rather than trust an estimate, Celery kills a `run_check` at 81 s (twice the
+  longest `timeout_s`, the 6 s a probe of the references may take, and 15 s)
+  and the lock lives 96 s. A check can no longer outlive its lock.
 - **A deleted a lock that was no longer its own.** The key's value is now a random
   token, and release is a Lua script that deletes the key only if it still holds
   that token. A script runs as one step in Redis; "read, compare, delete" as
@@ -2301,7 +2302,7 @@ and each has its own fix:
 
 The long TTL has a price: a worker that dies mid-check leaves its lock behind,
 and that monitor is not checked until the lock expires. An orderly stop avoids
-it, because the worker's `stop_grace_period` (80 s) lets running checks finish.
+it, because the worker's `stop_grace_period` (90 s) lets running checks finish.
 
 ### After the fix
 

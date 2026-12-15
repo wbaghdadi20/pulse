@@ -33,6 +33,39 @@ def client() -> httpx.Client:
     )
 
 
+# A request's own extension key: what its connection did (Connecting).
+CONNECTING = "pulse_connecting"
+
+
+class Connecting:
+    """httpcore's `trace` callback for one request. The TCP connection and the TLS
+    handshake share one connect timeout, where httpcore gives each the whole of it;
+    and it records whether the TCP connection was made, which an httpx ConnectError
+    or ConnectTimeout does not say (both are raised from the handshake too).
+
+    The handshake's timeout is changed in the dict httpcore hands to its
+    `start_tls.started` event and then passes to start_tls (httpcore 1.0):
+    tests/core/test_outbound.py fails if that stops working.
+    """
+
+    def __init__(self, timeout: float) -> None:
+        self.timeout = timeout
+        self.deadline: float | None = None
+        self.tcp_connected = False
+
+    def __call__(self, event: str, info: dict[str, object]) -> None:
+        if event == "connection.connect_tcp.started":
+            self.deadline = _clock() + self.timeout
+        elif event == "connection.connect_tcp.complete":
+            self.tcp_connected = True
+        elif event == "connection.start_tls.started" and self.deadline is not None:
+            info["timeout"] = max(self.deadline - _clock(), 0.001)
+
+
+def _clock() -> float:
+    return time.monotonic()
+
+
 @contextmanager
 def judged_request(
     client: httpx.Client,
@@ -48,7 +81,8 @@ def judged_request(
     streamed response.
 
     The connection goes to that address, not to the name: httpx would look the
-    name up again, and that answer has not been judged. The name still travels in
+    name up again, and that answer has not been judged. Connecting there, TCP
+    and the TLS handshake together take at most `timeout` (Connecting). The name still travels in
     the Host header and, for https, in the TLS handshake, so virtual hosts and
     certificates work as if the name had been used.
 
@@ -71,9 +105,26 @@ def judged_request(
         timeout=timeout,
         headers=sent,
         content=content,
-        extensions={"sni_hostname": target.host},
+        extensions={
+            "sni_hostname": target.host,
+            "trace": (connecting := Connecting(timeout)),
+            CONNECTING: connecting,
+        },
     ) as response:
         yield response
+
+
+def tcp_connected(request: httpx.Request) -> bool:
+    """Whether a request from judged_request() got its TCP connection made, whatever
+    failed after (the TLS handshake, the request, the answer)."""
+    connecting = request.extensions.get(CONNECTING)
+    return isinstance(connecting, Connecting) and connecting.tcp_connected
+
+
+def address_of(request: httpx.Request) -> str:
+    """The address a request from judged_request() went to: it sends the request
+    to the judged address, the name kept in the Host header."""
+    return request.url.host
 
 
 def read_within(response: httpx.Response, deadline: float) -> bytes:

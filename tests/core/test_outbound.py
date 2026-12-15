@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from core import outbound, ssrf
+from tests import loopback
 from tests.conftest import FakeDNS
 
 NO_PRIVATE_HOSTS: frozenset[str] = frozenset()
@@ -229,3 +230,86 @@ def test_read_within_raises_a_read_timeout_past_its_deadline():
     with target.client.stream("GET", "http://93.184.216.34/") as response:
         with pytest.raises(httpx.ReadTimeout):
             outbound.read_within(response, time.perf_counter() - 1)
+
+
+# --- the address a request went to ----------------------------------------------------
+
+
+def test_the_address_is_read_from_the_response(dns):
+    dns["site.example"] = ["93.184.216.34"]
+    target = Target()
+
+    with outbound.judged_request(
+        target.client,
+        "GET",
+        "https://site.example/x",
+        allowed_private_hosts=NO_PRIVATE_HOSTS,
+        timeout=5,
+    ) as response:
+        assert outbound.address_of(response.request) == "93.184.216.34"
+
+
+def test_the_address_is_read_from_a_failed_connection(dns):
+    dns["site.example"] = ["2606:4700:4700::1111"]
+
+    def refuses(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(refuses), trust_env=False)
+    with pytest.raises(httpx.ConnectError) as failed:
+        send(client, "https://site.example/x")
+
+    assert outbound.address_of(failed.value.request) == "2606:4700:4700::1111"
+
+
+# --- connecting: TCP, then the TLS handshake, under one timeout -----------------------
+
+
+def connect_to(
+    port: int, *, scheme: str = "https", timeout: float = 2
+) -> httpx.Request:
+    with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)) as failed:
+        with outbound.judged_request(
+            outbound.client(),
+            "GET",
+            f"{scheme}://site.test:{port}/",
+            allowed_private_hosts=frozenset({"site.test"}),
+            timeout=timeout,
+        ):
+            pass
+    return failed.value.request
+
+
+@pytest.fixture
+def site(dns: FakeDNS) -> None:
+    dns["site.test"] = ["127.0.0.1"]
+
+
+def test_a_refused_tcp_connection_never_connected(site):
+    request = connect_to(loopback.closed_port(), scheme="http")
+
+    assert outbound.tcp_connected(request) is False
+
+
+def test_a_stalled_handshake_had_its_tcp_connection(site):
+    with loopback.stalled_handshake_server() as port:
+        request = connect_to(port, timeout=0.3)
+
+    assert outbound.tcp_connected(request) is True
+
+
+def test_the_handshake_gets_what_tcp_left_of_the_timeout(site, monkeypatch):
+    """httpcore gives TCP and TLS the whole connect timeout each. Here TCP seems
+    to take 1.5 s of 2: the handshake gets the 0.5 s left, not 2 s."""
+    calls = iter([0.0])
+    monkeypatch.setattr(outbound, "_clock", lambda: next(calls, 1.5))
+    started = time.monotonic()
+
+    with loopback.stalled_handshake_server() as port:
+        connect_to(port, timeout=2)
+
+    assert 0.4 < time.monotonic() - started < 1.2
+
+
+def test_a_request_from_elsewhere_never_connected():
+    assert outbound.tcp_connected(httpx.Request("GET", "http://x.test/")) is False

@@ -369,6 +369,14 @@ PULSE_DAILY_ROLLUP_DAYS = env_int("PULSE_DAILY_ROLLUP_DAYS", default=400)
 # targets are on such addresses, so they are named here. Exact hostnames, and only
 # here: nothing in the API can add one.
 PULSE_ALLOWED_PRIVATE_HOSTS = env_list("PULSE_ALLOWED_PRIVATE_HOSTS", default=[])
+# Reference targets for the public and the private scope, up to 3 `host:port`
+# each: a check that fails to connect while every reference of its scope fails
+# too judges nothing (core/connectivity.py, docs/adr/0057). Empty: judged as
+# before. Never added to an allow list.
+PULSE_CONNECTIVITY_TARGETS = env_list("PULSE_CONNECTIVITY_TARGETS", default=[])
+PULSE_PRIVATE_CONNECTIVITY_TARGETS = env_list(
+    "PULSE_PRIVATE_CONNECTIVITY_TARGETS", default=[]
+)
 # The same for destinations, a list of its own: monitors' holds `api`, which no
 # alert should reach (docs/adr/0046).
 PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS = env_list(

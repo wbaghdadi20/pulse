@@ -109,6 +109,10 @@ class Monitor(models.Model):
     assertions = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     last_checked_at = models.DateTimeField(null=True, blank=True)
+    # The address the newest check that reached one connected to: a name that stops
+    # resolving is judged in its network's scope (docs/adr/0057). Bookkeeping only:
+    # never audited, shown or logged.
+    last_address = models.GenericIPAddressField(null=True, blank=True)
     # The scheduler's cursor: due when this has passed. Moved one interval ahead
     # when the monitor is claimed, not when its check finishes.
     next_check_at = models.DateTimeField(default=timezone.now, db_index=True)

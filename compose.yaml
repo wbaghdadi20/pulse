@@ -38,9 +38,9 @@ services:
     build: .
     command: celery -A config --quiet worker
     env_file: .env
-    # Longer than a check's 75 s time limit: on stop, running checks finish and
+    # Longer than a check's 81 s time limit: on stop, running checks finish and
     # release their locks instead of being killed with the lock still held.
-    stop_grace_period: 80s
+    stop_grace_period: 90s
     restart: unless-stopped
     # A round trip through the broker to this container's own node, answered by
     # the main process even while every pool process runs a check.

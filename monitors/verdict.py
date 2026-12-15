@@ -17,12 +17,16 @@ INVALID_CODES = range(600, 1000)
 class Observation:
     """What the probe saw. `transport_error`: why no answer was read (timeout, dns,
     connection_refused, blocked, tls or error). `assertions_held`: None when the monitor
-    has none or no answer was read."""
+    has none or no answer was read. `address`: the one the request went to, None
+    when there was none. `connection_failed`: no answer began, for a reason Pulse's
+    own network could cause too (docs/adr/0057)."""
 
     status_code: int | None
     latency_ms: int
     transport_error: str | None = None
     assertions_held: bool | None = None
+    address: str | None = None
+    connection_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,14 @@ def judge(
     if threshold_ms is not None and observation.latency_ms > threshold_ms:
         return Verdict(CheckOutcome.DEGRADED, None)
     return Verdict(CheckOutcome.UP, None)
+
+
+def pulse_side(found: Verdict, observation: Observation, path_works: bool) -> Verdict:
+    """A connection failure while Pulse's own path to that network failed too judges
+    nothing: `invalid`, with what was observed kept."""
+    if observation.connection_failed and not path_works:
+        return Verdict(CheckOutcome.INVALID, found.error_type)
+    return found
 
 
 def passed(outcome: str) -> bool:

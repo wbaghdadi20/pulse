@@ -46,7 +46,9 @@ def raising(exc_factory):
 def test_an_answer_is_observed():
     client = fake_client(lambda request: httpx.Response(200))
     result = probe(make_monitor(), client)
-    assert result == Observation(status_code=200, latency_ms=result.latency_ms)
+    assert result == Observation(
+        status_code=200, latency_ms=result.latency_ms, address="93.184.216.34"
+    )
     assert result.latency_ms >= 0
 
 
@@ -324,3 +326,140 @@ def test_a_url_httpx_cannot_parse_is_a_failed_check_not_a_crash():
     result = probe(make_monitor(url="http://[not-an-address]/"), client)
 
     assert (result.status_code, result.transport_error) == (None, "error")
+
+
+# --- what Pulse's own network could have caused (docs/adr/0057) -----------------------
+
+
+def failing_with(exc_factory):
+    return fake_client(raising(exc_factory))
+
+
+@pytest.mark.parametrize(
+    ("raised", "error"),
+    [
+        (lambda req: httpx.ConnectError("reset", request=req), "error"),
+        (lambda req: httpx.ConnectTimeout("no syn-ack", request=req), "timeout"),
+    ],
+)
+def test_a_failure_to_connect_is_connection_level(raised, error):
+    result = probe(make_monitor(), failing_with(raised))
+
+    assert (result.transport_error, result.connection_failed) == (error, True)
+    assert result.address == "93.184.216.34", "the address the request went to"
+
+
+@pytest.mark.parametrize(
+    ("raised", "error"),
+    [
+        (lambda req: httpx.ReadTimeout("no headers", request=req), "timeout"),
+        (lambda req: httpx.ReadError("reset", request=req), "error"),
+        (lambda req: httpx.RemoteProtocolError("closed", request=req), "error"),
+    ],
+)
+def test_a_failure_once_connected_is_not_connection_level(raised, error):
+    """The connection was made, so Pulse's path to the service works."""
+    result = probe(make_monitor(), failing_with(raised))
+
+    assert (result.transport_error, result.connection_failed) == (error, False)
+
+
+def test_a_refused_connection_is_connection_level():
+    def handler(request):
+        raise httpx.ConnectError("refused", request=request) from (
+            ConnectionRefusedError()
+        )
+
+    result = probe(make_monitor(), fake_client(handler))
+
+    assert (result.transport_error, result.connection_failed) == (
+        "connection_refused",
+        True,
+    )
+
+
+def test_a_name_that_does_not_resolve_is_connection_level_with_no_address(dns):
+    dns["target"] = []
+
+    result = probe(make_monitor(), fake_client(lambda request: httpx.Response(200)))
+
+    assert (result.transport_error, result.connection_failed, result.address) == (
+        "dns",
+        True,
+        None,
+    )
+
+
+def test_a_tls_failure_is_never_connection_level():
+    def handler(request):
+        raise httpx.ConnectError("handshake", request=request) from ssl.SSLError(
+            1, "certificate has expired"
+        )
+
+    result = probe(make_monitor(), fake_client(handler))
+
+    assert (result.transport_error, result.connection_failed) == ("tls", False)
+
+
+@pytest.mark.parametrize("status_code", [200, 500, 999])
+def test_an_answer_is_never_connection_level(status_code):
+    result = probe(
+        make_monitor(), fake_client(lambda request: httpx.Response(status_code))
+    )
+
+    assert (result.connection_failed, result.address) == (False, "93.184.216.34")
+
+
+def test_a_body_too_slow_after_the_headers_is_not_connection_level():
+    def trickle():
+        yield b"{"
+        time.sleep(1.05)
+        yield b"}"
+
+    monitor = make_monitor(timeout_s=1)
+    result = probe(
+        monitor, fake_client(lambda request: httpx.Response(200, content=trickle()))
+    )
+
+    assert (result.transport_error, result.connection_failed) == ("timeout", False)
+
+
+def test_a_blocked_address_is_not_connection_level(dns):
+    dns["target"] = ["10.0.0.1"]
+
+    result = probe(make_monitor(), fake_client(lambda request: httpx.Response(200)))
+
+    assert (result.transport_error, result.connection_failed) == ("blocked", False)
+
+
+def test_an_unreadable_url_is_not_connection_level():
+    result = probe(
+        make_monitor(url="http://[::1/"),
+        fake_client(lambda request: httpx.Response(200)),
+    )
+
+    assert (result.transport_error, result.connection_failed) == ("error", False)
+
+
+def test_a_stalled_handshake_is_not_connection_level(dns, settings):
+    """TCP connected, so Pulse's path to the service works: the service's."""
+    dns["stalled.test"] = ["127.0.0.1"]
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["stalled.test"]
+
+    with loopback.stalled_handshake_server() as port:
+        observed = probe(make_monitor(url=f"https://stalled.test:{port}/", timeout_s=1))
+
+    assert (observed.transport_error, observed.connection_failed) == ("timeout", False)
+
+
+def test_a_refused_tcp_connection_is_connection_level(dns, settings):
+    dns["closed.test"] = ["127.0.0.1"]
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["closed.test"]
+    port = loopback.closed_port()
+
+    observed = probe(make_monitor(url=f"http://closed.test:{port}/"))
+
+    assert (observed.transport_error, observed.connection_failed) == (
+        "connection_refused",
+        True,
+    )
