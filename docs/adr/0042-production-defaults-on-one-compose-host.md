@@ -175,7 +175,7 @@ what changes on each platform.
 ## Amended 2026-12-14: the `deliveries` container ([ADR 0054](0054-delivery-per-destination.md))
 
 A fifth service of the `pulse` image, `deliveries`, consumes the queue `deliveries` only, so checks never hold a
-process an alert needs. It has `worker`'s probe, restart policy and an 80 s stop grace period (above an attempt's
-65 s hard limit at most), stays on `pulse_default` (it sends nothing to a monitored target), and on a release
+process an alert needs. It has `worker`'s probe, restart policy and a 145 s stop grace period (above an attempt's
+hard limit at most, a mail's 135 s), stays on `pulse_default` (it sends nothing to a monitored target), and on a release
 host gets a memory limit of its own, `PULSE_DELIVERIES_MEMORY` (768m). `make deployed`, the planned-stop check and
 `make restore-clear-redis` list it with the other Pulse services.

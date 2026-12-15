@@ -150,8 +150,8 @@ in between wins and the login answers 401
   events are snake case (`password_reset`).
 - The ticket's `https://<PULSE_PUBLIC_URL>` would double the scheme: the setting
   holds it.
-- The ticket queues mail on a `deliveries` queue, which does not exist (ADR 0045
-  left it to email destinations, ticket 33): the default queue.
+- The ticket queues mail on a `deliveries` queue: that queue (ADR 0054) takes
+  deliveries only, so this mail stays on the default queue.
 - The ticket's v3 test "a reset of an MFA account, then a login without a code:
   refused" needs MFA, which does not exist yet: it belongs to ticket 57a, and nothing
   here clears a second factor.
@@ -198,7 +198,8 @@ in between wins and the login answers 401
 - Account deactivation exists (ticket 46): a deactivated account gets no link.
 - Reset links regularly arrive after 3.5 minutes (`password reset not mailed`
   WARNING lines): lengthen the schedule or queue resets ahead of checks.
-- Mail must wait on its own queue (ticket 33's `deliveries`).
+- Reset mail must not wait behind checks: a queue of its own for account mail
+  (`deliveries` takes deliveries only, ADR 0054).
 - Redis outages make 503s on these routes common: an in-process fallback count
   (ticket 42).
 
@@ -324,7 +325,9 @@ on."
   `emails_per_hour` (100) in all, resends included; the resend count only bounds
   how often one invite is mailed (3 an hour).
 - The resend count is a fixed clock hour: up to 6 across an hour's edge.
-- Invite mails wait behind checks on the default queue (ticket 33's `deliveries`).
+- Invite mails wait behind checks on the default queue: `deliveries` takes
+  deliveries only (ADR 0054), and a queue of its own for account mail is not
+  scheduled.
 - The mail shows the organization's name as it was set: by the operator, or while
   sign-up is open by whoever signed up. It is written on one line (line breaks
   become spaces), so a name cannot add a line such as a second "Accept:".
@@ -335,4 +338,4 @@ on."
 - Bounce handling exists: `refused` from a bounce, not only from the relay's answer.
 - Invites sit `queued` for long (a sweep that requeues them, like ticket 34's for
   alerts).
-- Mail must wait on its own queue (ticket 33).
+- Invite mails wait behind checks for long: a queue of its own for account mail.

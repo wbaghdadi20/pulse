@@ -590,7 +590,15 @@ opens (a restore under another `PULSE_SECRETS_KEY`) end the delivery `failed`
 (`cannot_decrypt`) at once: nothing sent, nothing retried. No answer can leave a
 delivery `sending`: a `Retry-After` Pulse cannot read is ignored, and any fault while
 sending ends it `failed` (`send_failed`), its log line naming the exception's type
-and never its text.
+and never its text. A Slack message is its one line with `&`, `<` and `>`
+escaped, so a monitor's name cannot mention `<!channel>` or hide a link, and with
+each dot inside a word (full-width and ideographic full stops included) and each
+`://` replaced by a look-alike, so Slack links no
+bare URL or domain either (`tests/notifications/test_channels.py`); only up to 64
+bytes of a Slack refusal are read, and kept only when they are one lowercase word.
+A mail goes through `core.mail.send` like any other (one address, no header a
+value can add, the mail limits), and its error keeps the relay's words with every
+address replaced, the recipient's ASCII form included (`tests/core/test_mail_smtp.py`).
 `tests/notifications/test_deliveries.py`: the judged address with the name in
 `Host` and SNI, a name that now resolves to a private address, a redirect,
 credentials no key opens, a `Retry-After` of Unicode digits or too long, a send
@@ -1639,7 +1647,7 @@ A restore must not hand an organization's data or access to someone else
 | The scanner itself is fetched by tag | `anchore/scan-action` is pinned by commit, but downloads Grype v0.122.1 from GitHub when it runs; a tampered release could pass an image falsely. It runs with a read-only token and no secret, never in the publishing job ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
 | Dependabot alerts and GitHub's refusal of unpinned actions are off | they are repository settings, the owner's; the tests and the weekly run hold the same rules without them |
 | The SMTP relay is trusted | whoever controls the relay, or its DNS name inside the network, reads every message Pulse sends; the certificate check stops anyone in between, not the relay itself |
-| One organization can fill the installation's mail minute | its 100 messages an hour are above the installation's 60 a minute, so a burst from one organization holds back every organization's mail for up to a minute; nothing sends mail yet, and email destinations (ticket 33) decide how the minute is shared ([ADR 0045](docs/adr/0045-outgoing-email.md)) |
+| One organization can fill the installation's mail minute | its 100 messages an hour are above the installation's 60 a minute, so a burst of one organization's alert mail holds back every organization's mail, password resets included, for up to a minute; one minute for everything is the choice of [ADR 0054](docs/adr/0054-delivery-per-destination.md), "Slack and email" |
 | Mailpit's page has no login | whoever reaches 127.0.0.1:8025 on a development machine reads its mail; it is in the `demo` profile only, so a production host never runs it, and `mailpit` as the relay outside development is a warning at start (`pulse.W001`) |
 | A relay's refusal may echo the address | Pulse replaces the recipient's full address and the password in what it logs, and the login where it stands alone as a word, not a part of any of them the relay rewrote |
 | A password reset by email leaves API keys and a live recovery proof | keys the person made keep working (they belong to the organization); the proof works only with the new password ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)) |

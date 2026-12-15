@@ -175,9 +175,10 @@ container's host name, and goes into the log line.
   records it": the command calls the transport, which `send` wraps.
 - "The hourly clean-up": the deletions in `public` are daily; this one runs at
   03:20 beside them.
-- "Only from tasks on the `deliveries` queue": no such queue exists yet. This ADR
-  enforces what `core.mail` can (no request, no caller transaction); the queue that
-  routes each mail task is built with email destinations.
+- "Only from tasks on the `deliveries` queue": this ADR enforces what `core.mail`
+  can (no request, no caller transaction). The `deliveries` queue (ADR 0054) takes
+  deliveries only, an email destination's mail among them; account mail stays on
+  the default queue, and a queue of its own for it is not scheduled.
 - "The demo targets read Mailpit's API": no demo step sends mail yet; the first
   one that does reads it.
 
@@ -202,9 +203,9 @@ container's host name, and goes into the log line.
   organization's hour), and reads as "unknown" until it is deleted, 30 days on.
 - One organization can fill the installation's minute: its own limit (100 an
   hour) is above the installation's (60 a minute by default), so a burst from acme
-  holds back every organization's mail for up to a minute. No caller sends mail
-  yet; email destinations (ticket 33) decide between a share of the minute per
-  organization and account mail first.
+  holds back every organization's mail for up to a minute. ADR 0054 ("Slack and
+  email") decides it: one shared minute for now, account mail first when resets
+  are seen waiting on alert mail.
 - `sent` means the relay accepted the message; bounces and complaints after that
   stay in the relay's dashboards.
 - A 5xx answer to the message (not to the recipient) is retried for the caller's
@@ -230,3 +231,14 @@ container's host name, and goes into the log line.
   organization.
 - Mail volume nears `PULSE_EMAIL_MAX_PER_MINUTE`'s ceiling of 10,000: the lock is
   then the bottleneck; count in Redis with Postgres as the record.
+
+## Amended 2026-12-14: alert mail ([ADR 0054](0054-delivery-per-destination.md))
+
+- `send` and `transport` take an optional `message_id` (a UUID): the message's
+  `Message-ID` is then `<that id@the sender's domain>`, the same on every attempt,
+  where every other caller keeps a new one per message. A caller still cannot set
+  the header itself. `message_id_of` gives the same value, for `In-Reply-To`.
+- Email destinations send from the `deliveries` container, `kind` `alert`, for
+  the organization the delivery belongs to.
+- How the installation's minute is shared is decided in ADR 0054, "Slack and
+  email": one minute for everything, as built.

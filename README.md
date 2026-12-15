@@ -1176,9 +1176,24 @@ holds back another.
   application/json`, `webhook-id: <the delivery's id>` and `X-Pulse-Signature:
   <hex HMAC-SHA256 of the raw body with the destination's secret>`. Check the
   signature over the bytes received, before parsing them.
+- **What Slack receives.** `{"text": "<the line>"}` at the destination's URL,
+  with `&`, `<` and `>` escaped, so a monitor named `<!channel>` notifies nobody,
+  and with no link: a dot inside a word (a full-width or ideographic one too) shows
+  as `․` and `://` as `∶//`, so a
+  monitor named `evil.test` reads the same and links nowhere.
+  400, 403, 404 and 410 (a webhook removed, revoked or archived) fail it at once,
+  with Slack's word (`no_service`) as its error; 429 waits its `Retry-After`.
+- **What a mailbox receives.** A plain-text mail from `PULSE_EMAIL_FROM` with the
+  subject and text, `Auto-Submitted: auto-generated`, and a `Message-ID` made from
+  the delivery's id; an incident's ending answers its opening (`In-Reply-To`), so
+  mail clients thread them. It counts against the mail limits (_Sending mail_):
+  over one, it waits for the next slot. A recipient refused for good fails it at
+  once (`email_rejected`, the relay's words kept with every address removed); a relay that says "not now", or mail turned off, is
+  retried within the window.
 - **At least once.** A receiver may get the same delivery twice (a worker
   stopped after sending, before recording); every repeat has the same
-  `webhook-id`. Keep the ids you have handled and drop repeats.
+  `webhook-id`, and a repeated mail the same `Message-ID`. Keep the ids you
+  have handled and drop repeats; Slack shows a repeat twice.
 - **Answers.** 2xx is sent. A redirect, 400, 405, 410, 413, 415 and 422 fail it at
   once: retrying would not change them. Anything else (401, 403, 404, 429, 5xx, no
   answer within `PULSE_DELIVERY_TIMEOUT_S`) is retried for
@@ -2126,6 +2141,14 @@ already stored 200 `{"stored": false, "duplicate": true}`.
 `POST /inboxes/<name>/answer` with `{"status": 503}` makes the inbox answer that
 after verifying, to watch retries; `{"status": 200}` puts it back. Inboxes and
 the ids they have seen are kept in the `catcher-data` volume.
+
+It is also a fake Slack: development's `PULSE_SLACK_WEBHOOK_BASE` is
+`http://catcher:8000/slack/services/`, so a Slack destination's URL there is
+`http://catcher:8000/slack/services/T<team>/B<channel>/<token>`. Its messages are
+in the inbox `slack-<token>`, answered `ok`; `POST /inboxes/slack-<token>/answer`
+with `{"status": 404}` makes it answer `no_service` (429: `rate_limited` with
+`Retry-After: 30`). Mail to an email destination is in Mailpit
+(http://127.0.0.1:8025).
 
 Until alerts go through destinations, `POST /webhook` verifies the signature with
 `PULSE_WEBHOOK_SECRET` and stores the alert; `GET /` (http://localhost:8400/)
@@ -3133,7 +3156,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_WEBHOOK_SECRET` | Shared with the catcher; alerts are HMAC-signed with it. Required.    |
 | `PULSE_ALERT_MAX_ATTEMPTS` | Delivery attempts per alert before it is marked failed. 1–10, default `5`. |
 | `PULSE_WEBHOOK_TIMEOUT_S` | Seconds one delivery attempt may take. 1–30, default `5`. |
-| `PULSE_DELIVERY_TIMEOUT_S` | Seconds each step of one attempt to a destination may take (connecting, sending, reading the answer); a stalled attempt is stopped after twice this plus 5 s. 1–30, default `5` (`pulse.E028`). |
+| `PULSE_DELIVERY_TIMEOUT_S` | Seconds each step of one attempt to a destination may take (connecting, sending, reading the answer; for a mail, each SMTP read, at most 10 s); a stalled attempt is stopped after twice this plus 5 s, a mail after 13 reads plus 5 s. 1–30, default `5` (`pulse.E028`). |
 | `PULSE_DELIVERY_RETRY_MINUTES` | Minutes a delivery that keeps failing is retried, from its first attempt. 5–360, default `30` (`pulse.E029`); at most the age limit below (`pulse.E036`). |
 | `PULSE_DELIVERY_MAX_AGE_HOURS` | Hours after its event that a delivery may still be sent; older ones are `expired`. 1–168, default `48` (`pulse.E030`). |
 | `PULSE_REDIS_URL`      | Redis for the cache and the check locks. Defaults to `redis://redis:6379/1`, a different database from the broker's. |
