@@ -91,7 +91,7 @@ shares. gzip makes it cheaper: httpx decompresses each chunk it receives whole, 
 
 | Option | Gives | Costs |
 | --- | --- | --- |
-| **Stop at the limit, judge what was read; assertions on a cut body fail** (chosen) | a page larger than the limit, monitored by its status, still passes; no migration, no new value in the API | a larger page's `latency_ms` is the time to its first MiB; `assertion_failed` does not say the body was too long |
+| **Stop at the limit, judge what was read; assertions on a cut body fail** (chosen) | a page larger than the limit, monitored by its status, still passes; no migration, no new value in the API | a larger page's `latency_ms` is the time to its first MiB, so one whose whole body came after `timeout_s`, a `timeout` before, can now pass; `assertion_failed` does not say the body was too long |
 | A new `error_type`, `body_too_large`, always `down` | the check says why | a large home page monitored by its status goes down; a new choice in the API, the OpenAPI enum and the hourly `errors` counts (a public API change, ADR 0041) |
 | Stop at the limit, assertions read the cut body as it is | nothing to add | a JSON object followed by padding passes on bytes nobody read: it fails open, against ADR 0023 |
 | Read no body when there are no assertions | the least reading | `latency_ms` changes for every monitor, not only large pages |
@@ -102,9 +102,9 @@ many have come in that decompress to less (a gzip header that never ends). The
 limit is `BODY_LIMIT`, 1 MiB, a constant: the health bodies assertions are written
 for are kilobytes and HTML pages are rarely over 1 MiB, and a setting would add a
 start check and three environment files for a value nobody has asked to change. A
-read holds about three times the limit at most (the body so far, one decompressed
-piece, the copy it returns); the tests send 64 MiB, plain and gzip, and bound the
-peak at 4 MiB. `probe` fails the assertions of a cut body: an object not seen to
+read holds about four times the limit at most (the body so far, one decompressed
+piece, the copy it returns, and bytes after the end of a compressed stream); the
+tests send 64 MiB, plain and gzip, and bound the peak at 4 MiB. `probe` fails the assertions of a cut body: an object not seen to
 its end is not judged to hold.
 
 It decompresses the raw bytes itself with zlib, never more than the limit at a
@@ -124,5 +124,5 @@ does, and alerts through destinations retire it.
 When to revisit: a customer whose assertion endpoint answers more than 1 MiB (its
 checks fail with `assertion_failed` while the body holds): then a bounded
 `PULSE_*` setting with a start check (ADR 0032). Also when a worker runs so many
-checks at once that three times the limit each matters, and when checks are to
+checks at once that four times the limit each matters, and when checks are to
 say why an assertion failed (ADR 0023): the cut is then stored with the check.

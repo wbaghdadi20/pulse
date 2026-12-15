@@ -4214,6 +4214,12 @@ Upgrading from v0.2.0:
   start). To close it, leave it out and create each new organization with
   `make create-organization` (_Onboarding a customer organization_). Undo: change
   the line, then `make up`.
+- A check reads at most 1 MiB of an answer, decompressed
+  ([ADR 0010](docs/adr/0010-check-deadline.md)). A monitor with `assertions`
+  whose body is longer fails with `assertion_failed`, and opens an incident as
+  any failure does. A monitor without `assertions` on a
+  page over 1 MiB is judged once its first MiB has come, so one that was a
+  `timeout` because the whole page came too late can now pass.
 
 ## Development
 

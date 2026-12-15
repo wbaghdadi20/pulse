@@ -121,4 +121,5 @@ which a serializer uses without connecting, stays apart from the transport, and
 `notifications` imports nothing from `monitors`.
 
 When to revisit: as for this ADR, and when a third kind of outbound request needs
-something `judged_request` does not give (redirects, a body size cap).
+something `judged_request` does not give (redirects, for one). The body size cap
+is `read_within`'s (ADR 0010, amended 2026-12-14).
