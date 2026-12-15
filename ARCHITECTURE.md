@@ -784,6 +784,7 @@ erDiagram
     MEMBERSHIP |o--o{ DESTINATION : "owns a personal one, across schemas"
     MONITOR ||--o{ CHECK : "is checked by"
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
+    MONITOR ||--o{ MONITOR_TEAM_PERIOD : "was in teams, by id"
     MONITOR ||--o{ INCIDENT : "has"
     INCIDENT ||--o{ ALERT : "produces"
 
@@ -951,6 +952,13 @@ erDiagram
         jsonb status_counts "status code to count"
         jsonb error_counts "error_type to count"
     }
+    MONITOR_TEAM_PERIOD {
+        bigint id PK
+        bigint monitor_id "no foreign key: outlives the purge"
+        bigint team_id "nullable: organization level; no foreign key"
+        timestamptz since
+        timestamptz until "nullable: the current team"
+    }
     INCIDENT {
         bigint id PK
         bigint monitor_id FK
@@ -1002,6 +1010,7 @@ erDiagram
 | `checks`    | `ck_check_outcome` check `up`, `degraded` or `down`; `ck_check_status_code` check null or 100 to 999 | no writer stores another outcome, or a code no answer can carry |
 | `check_hours` | `uq_check_hour_monitor_hour` unique `(monitor_id, hour)`                   | summing an hour up twice replaces its row; also the index behind a monitor's hours |
 | `check_hours` | index on `(hour)`                                                          | "how far has the roll-up got": the newest hour |
+| `monitor_team_periods` | `uq_monitor_team_open` unique `(monitor_id)` where `until IS NULL`; `ck_monitor_team_period` check `until` null or `>= since`; `team_periods_monitor_since_idx` on `(monitor_id, since)`; triggers `monitor_team_created` and `monitor_team_changed` on `monitors` | one current team per monitor, whoever writes `monitors.team_id` (the previous release and a psql prompt included); "which team was it in at this moment" (ADR 0055) |
 | `incidents` | `uq_one_open_incident_per_kind` unique `(monitor_id, kind)` where `resolved_at IS NULL` | at most one open incident per monitor and kind |
 | `incidents` | `ck_incident_kind` check `availability` or `latency`                         | no writer stores a kind no rule judges          |
 | `incidents` | `ck_incident_closed_reason` check null, or `recovered` or `monitor_deleted` once `resolved_at` is set | how an incident ended is known only once it has; until the next release's contract step, an ended row may have none and reads `recovered` (ADR 0048) |
@@ -1028,6 +1037,14 @@ lifetime, and never more than 20. A check is kept
 for a week and its hour's sums for 91 days, so `checks` and `check_hours` depend on
 the number of monitors and not on how long Pulse has run
 ([ADR 0024](docs/adr/0024-check-retention.md)).
+
+A monitor's team history (`monitor_team_periods`, in the organization's schema)
+is written only by Postgres: after a monitor is inserted, and after its `team_id`
+changes, the function `monitor_team_history()` closes the open period and opens
+the next at one `clock_timestamp()`. Periods reference nothing, so they outlive
+the monitor's purge and the team's deletion; history before the migration that
+added them starts from each monitor's team then
+([ADR 0055](docs/adr/0055-reliability-reporting.md)).
 
 An audit entry (`audit_events`, in the organization's schema) copies who acted (a
 `users` id and email, or `key:<prefix>`, or `system`), their organization and team
@@ -2232,6 +2249,7 @@ table after them lists every record.
 | [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset and, amended, invites by email with a resend route (the create answer's `token` null with mail on: a breaking change, shipped on the 0.3 line by the owner's decision): a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
 | [0052](docs/adr/0052-offsite-backups.md) | Accepted, built: each dump copied off-site with restic to any remote repository the operator chooses (Pulse picks no provider), encrypted before it leaves; secrets in `.env.backup`, read by `backup` alone; `restic check` after each upload, 35 days kept from the newest; `health` fails on a failed or late copy (interval + 2 h), and 39 publishes `.offsite`'s fields; RPO 1 h and RTO 4 h proposed; restore from the copy on a fresh host |
 | [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); a tag on a commit `main` lacks refused by the release's own check (a guard against mistakes, not writers); `pulse-backup` published beside `pulse`; digests in the release notes, compared on the host with `make deployed`; what Pulse ships and tests is Compose on one Linux host with the release images, the platform being the operator's; `compose.release.yaml` as the production overlay (memory limits, worker concurrency, api and worker off `pulse-targets`); Caddy as an optional TLS proxy, off by default, on a network of its own with the api, IPv4 only; `.env` mode 600; a weekly scan of what production runs; `docs/DEPLOY.md`. The timed drill is a step at handover |
+| [0055](docs/adr/0055-reliability-reporting.md) | Accepted, part 1 built (team history; daily figures and the report follow): which team a monitor was in and when, in `monitor_team_periods`, written by a trigger on `monitors` after an INSERT and after a change of `team_id`, so every writer is covered, the previous release included; no foreign keys, so the history outlives the purge and a team's deletion; backfilled from each monitor's current team since its creation |
 | [0056](docs/adr/0056-mfa.md) | Accepted, to be built in parts: a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
@@ -2255,6 +2273,7 @@ request.
 | Deleted monitors are kept past `purge_after` | rows stay, unlisted, until the purge is built; deletion is not erasure (a URL with a token stays, SECURITY.md) | ticket 48 (the purge) |
 | A `closed` alert can arrive before an `opened` attempt in flight at the deletion | one receiver and no per-destination order yet; a skipped alert keeps no reason | ticket 33 (destinations and deliveries), ADR 0048 |
 | A monitor whose team was deleted comes back at organization level | restorable by the owner and admins only | accepted: ADR 0048 |
+| A monitor's team history starts at the migration that added it | a monitor moved before the upgrade counts its earlier time in its current team | accepted: ADR 0055 |
 | The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |
 | An alert whose `send_alert` message is lost stays `pending` | broker down at commit, a worker killed mid-task, or a Redis crash, which loses at most about the last second of queue (append-only file, ADR 0042) | not scheduled: a periodic sweep of old pending alerts |

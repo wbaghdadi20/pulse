@@ -871,6 +871,12 @@ the statements of `orgs/services.py` and `orgs/template.py`. Coverage
 text: the monitors' query and `retention.newest_hour()`'s, whose values stay
 parameters; every value it adds is a `%s` parameter, and its tables are
 unqualified (the connection's schema).
+The trigger function of the team history (`monitor_team_history()`, ADR 0055)
+builds its two statements with `format('%I.monitor_team_periods',
+TG_TABLE_SCHEMA)`: the only identifier is the schema of the row being written,
+quoted by `%I`, and the values (the monitor's id and team, the time) are passed
+with `USING`, never formatted in. It runs with the rights of whoever writes the
+monitor (`SECURITY INVOKER`, the default) and writes only its own schema's table.
 
 **The test.** `tests/monitors/test_sql_injection.py` holds both versions and runs
 the same inputs through each. Through the API, the attack string is stored and
