@@ -1,17 +1,19 @@
 """The one way Pulse requests a URL a customer gave: core.outbound.
 
-`judged_request` is tested on httpx.MockTransport (what is sent, and where); the
+`judged_request` is tested on a fake transport (what is sent, and where); the
 client's connections and cookies against a real socket on loopback (`server`,
 tests/loopback.py), because a mocked transport has none.
 """
 
 import time
+import zlib
 
 import httpx
 import pytest
 
 from core import outbound, ssrf
-from tests.conftest import FakeDNS
+from tests import loopback
+from tests.conftest import FakeDNS, FakeTransport
 
 NO_PRIVATE_HOSTS: frozenset[str] = frozenset()
 
@@ -29,7 +31,7 @@ class Target:
 
     @property
     def client(self) -> httpx.Client:
-        return httpx.Client(transport=httpx.MockTransport(self.handle), trust_env=False)
+        return httpx.Client(transport=FakeTransport(self.handle), trust_env=False)
 
 
 def send(client: httpx.Client, url: str, **kwargs) -> int:
@@ -204,7 +206,7 @@ def test_a_host_header_in_any_spelling_is_replaced_by_the_name(dns):
 )
 def test_a_client_built_another_way_is_refused_before_any_lookup(dns, options):
     target = Target()
-    client = httpx.Client(transport=httpx.MockTransport(target.handle), **options)
+    client = httpx.Client(transport=FakeTransport(target.handle), **options)
 
     with pytest.raises(ValueError):
         send(client, "https://example.com/")
@@ -215,12 +217,26 @@ def test_a_client_built_another_way_is_refused_before_any_lookup(dns, options):
 
 # --- read_within --------------------------------------------------------------------
 
+LIMIT = outbound.BODY_LIMIT
+# What reading may hold at once: the body read so far, one decoded chunk, the copy
+# returned. Reading the whole answer would hold at least the 64 MiB sent.
+MEMORY_BOUND = 4 * LIMIT
+SENT = 64 * 1024 * 1024
+
+
+def read(response: httpx.Response, **kwargs) -> outbound.Body:
+    return outbound.read_within(response, time.perf_counter() + 5, **kwargs)
+
+
+def answered(content: bytes, coding: str | None = None) -> outbound.Body:
+    headers = {"Content-Encoding": coding} if coding else {}
+    target = Target(httpx.Response(200, content=content, headers=headers))
+    with target.client.stream("GET", "http://93.184.216.34/") as response:
+        return read(response)
+
 
 def test_read_within_returns_the_whole_body():
-    target = Target(httpx.Response(200, content=b"all of it"))
-
-    with target.client.stream("GET", "http://93.184.216.34/") as response:
-        assert outbound.read_within(response, time.perf_counter() + 5) == b"all of it"
+    assert answered(b"all of it") == outbound.Body(b"all of it", cut=False)
 
 
 def test_read_within_raises_a_read_timeout_past_its_deadline():
@@ -229,3 +245,107 @@ def test_read_within_raises_a_read_timeout_past_its_deadline():
     with target.client.stream("GET", "http://93.184.216.34/") as response:
         with pytest.raises(httpx.ReadTimeout):
             outbound.read_within(response, time.perf_counter() - 1)
+
+
+def test_a_body_of_exactly_the_limit_is_read_whole():
+    assert answered(b"x" * LIMIT) == outbound.Body(b"x" * LIMIT, cut=False)
+
+
+def test_a_body_over_the_limit_is_cut_at_the_limit():
+    assert answered(b"x" * LIMIT + b"more") == outbound.Body(b"x" * LIMIT, cut=True)
+
+
+def test_the_limit_can_be_lower():
+    target = Target(httpx.Response(200, content=b"no_service and more"))
+
+    with target.client.stream("GET", "http://93.184.216.34/") as response:
+        assert read(response, limit=10) == outbound.Body(b"no_service", cut=True)
+
+
+def deflated(data: bytes, wbits: int) -> bytes:
+    compressor = zlib.compressobj(9, zlib.DEFLATED, wbits)
+    return compressor.compress(data) + compressor.flush()
+
+
+@pytest.mark.parametrize(
+    "coding, wbits",
+    [
+        ("gzip", zlib.MAX_WBITS | 16),
+        ("x-gzip", zlib.MAX_WBITS | 16),
+        ("deflate", zlib.MAX_WBITS),
+        ("deflate", -zlib.MAX_WBITS),  # raw DEFLATE, which httpx also reads
+        ("Gzip", zlib.MAX_WBITS | 16),
+    ],
+    ids=["gzip", "x-gzip", "deflate", "raw deflate", "any case"],
+)
+def test_a_compressed_body_is_read_decompressed(coding, wbits):
+    sent = deflated(b'{"status": "OK"}', wbits)
+
+    assert answered(sent, coding=coding).content == b'{"status": "OK"}'
+
+
+def test_the_limit_counts_decompressed_bytes():
+    sent = deflated(bytes(10 * LIMIT), zlib.MAX_WBITS | 16)
+
+    assert answered(sent, coding="gzip") == outbound.Body(bytes(LIMIT), cut=True)
+
+
+def test_bytes_that_decompress_to_nothing_are_read_up_to_twice_the_limit():
+    """A gzip header whose file name never ends: nothing comes out of it."""
+    header = bytes.fromhex("1f8b0808000000000003")
+    sent = header + b"a" * (3 * LIMIT)
+
+    assert answered(sent, coding="gzip") == outbound.Body(b"", cut=True)
+
+
+@pytest.mark.parametrize("coding", ["identity", "br", "compress, identity"])
+def test_a_coding_it_does_not_decompress_is_read_as_it_came(coding):
+    """As httpx does: a coding it has no decoder for is skipped."""
+    assert answered(b"as sent", coding=coding).content == b"as sent"
+
+
+def test_two_codings_on_one_body_are_a_decoding_error():
+    sent = deflated(deflated(b"twice", zlib.MAX_WBITS | 16), zlib.MAX_WBITS | 16)
+
+    with pytest.raises(httpx.DecodingError):
+        answered(sent, coding="gzip, gzip")
+
+
+def test_a_corrupt_compressed_body_is_a_decoding_error():
+    with pytest.raises(httpx.DecodingError):
+        answered(b"not gzip at all", coding="gzip")
+
+
+def test_it_asks_only_for_the_codings_it_reads(dns):
+    target = Target()
+
+    send(target.client, "https://example.com/")
+
+    (request,) = target.requests
+    assert request.headers["accept-encoding"] == "gzip, deflate"
+
+
+@pytest.mark.parametrize(
+    "body, headers",
+    [
+        (lambda: loopback.zeros(SENT), {}),
+        (lambda: loopback.gzipped_zeros(SENT), {"Content-Encoding": "gzip"}),
+    ],
+    ids=["plain", "gzip"],
+)
+def test_a_large_fast_answer_holds_no_more_than_the_limit_in_memory(body, headers):
+    client = outbound.client()  # built before memory is measured: its TLS context
+
+    with loopback.streaming_server(200, body, headers) as url:
+        with loopback.memory_peak() as peak:
+            with outbound.judged_request(
+                client,
+                "GET",
+                url,
+                allowed_private_hosts=frozenset({"127.0.0.1"}),
+                timeout=5,
+            ) as response:
+                read_body = read(response)
+
+    assert peak[0] < MEMORY_BOUND
+    assert read_body == outbound.Body(bytes(LIMIT), cut=True)

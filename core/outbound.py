@@ -2,12 +2,15 @@
 
 Resolving, judging and connecting happen in one function, so no caller can connect
 to an address that was not judged. Why the client is shared: docs/adr/0001-shared-http-clients.md;
-the address rule: docs/adr/0015-ssrf-guard.md; the total deadline: docs/adr/0010-check-deadline.md.
+the address rule: docs/adr/0015-ssrf-guard.md; the total deadline and the size limit:
+docs/adr/0010-check-deadline.md.
 """
 
 import time
-from collections.abc import Iterator, Mapping, Set
+import zlib
+from collections.abc import Callable, Iterator, Mapping, Set
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import cache
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
@@ -65,6 +68,7 @@ def judged_request(
     target = httpx.URL(url)
     sent = httpx.Headers(headers)
     sent["Host"] = target.netloc.decode("ascii")  # replaces any spelling of it
+    sent["Accept-Encoding"] = ACCEPTED_CODINGS
     with client.stream(
         method,
         target.copy_with(host=address),
@@ -76,19 +80,93 @@ def judged_request(
         yield response
 
 
-def read_within(response: httpx.Response, deadline: float) -> bytes:
-    """The whole body, read before `deadline` (a time.perf_counter() value).
+# The most of an answer Pulse holds in memory, decompressed.
+BODY_LIMIT = 1024 * 1024
+
+# What read_within decompresses, by Content-Encoding, as zlib's window bits.
+# A deflate body without its zlib header is read as raw DEFLATE, as httpx reads it.
+CODINGS = {
+    "gzip": zlib.MAX_WBITS | 16,
+    "x-gzip": zlib.MAX_WBITS | 16,
+    "deflate": zlib.MAX_WBITS,
+}
+ACCEPTED_CODINGS = "gzip, deflate"
+
+Decoder = Callable[[bytes, int], bytes]
+
+
+@dataclass(frozen=True)
+class Body:
+    content: bytes
+    cut: bool  # the answer went on past the limit; `content` is its first part
+
+
+def read_within(
+    response: httpx.Response, deadline: float, limit: int = BODY_LIMIT
+) -> Body:
+    """The body, read before `deadline` (a time.perf_counter() value), up to `limit`
+    bytes once decompressed: reading stops there, with `cut` set. It also stops,
+    with `cut` set, once twice `limit` bytes have come that decompress to less.
 
     httpx's timeout limits each wait for the next bytes, not the request as a whole,
     so a server that keeps sending a little never trips it. The deadline does:
     past it, reading stops with httpx.ReadTimeout.
+
+    The raw bytes are decompressed here, never more than the limit at a time: httpx
+    would decompress each chunk whole, and a small chunk of gzip can hold a thousand
+    times its size. A body in two codings at once raises httpx.DecodingError, as a
+    corrupt one does.
     """
-    chunks = []
-    for chunk in response.iter_bytes():
-        chunks.append(chunk)
+    decode = _decoder(response)
+    body = bytearray()
+    received = 0
+    for raw in response.iter_raw():
+        received += len(raw)
+        body += decode(raw, limit + 1 - len(body))
         if time.perf_counter() > deadline:
             raise httpx.ReadTimeout(
                 "the response took longer than its deadline in total",
                 request=response.request,
             )
-    return b"".join(chunks)
+        if len(body) > limit or received > 2 * limit:
+            del body[limit:]
+            return Body(bytes(body), cut=True)
+    return Body(bytes(body), cut=False)
+
+
+def _decoder(response: httpx.Response) -> Decoder:
+    codings = [
+        coding.strip().lower()
+        for coding in response.headers.get_list("Content-Encoding", split_commas=True)
+    ]
+    known = [CODINGS[coding] for coding in codings if coding in CODINGS]
+    if not known:
+        return _as_it_came
+    if len(known) > 1:
+        raise httpx.DecodingError(
+            "a body in more than one coding is not read", request=response.request
+        )
+    return _Inflater(known[0], response.request)
+
+
+def _as_it_came(data: bytes, max_length: int) -> bytes:
+    return data[:max_length]
+
+
+class _Inflater:
+    """zlib's decompressor, each call giving at most `max_length` bytes."""
+
+    def __init__(self, wbits: int, request: httpx.Request) -> None:
+        self.decompressor = zlib.decompressobj(wbits)
+        self.raw_fallback = wbits == zlib.MAX_WBITS
+        self.request = request
+
+    def __call__(self, data: bytes, max_length: int) -> bytes:
+        try:
+            return self.decompressor.decompress(data, max_length)
+        except zlib.error as exc:
+            if self.raw_fallback:
+                self.raw_fallback = False
+                self.decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+                return self(data, max_length)
+            raise httpx.DecodingError(str(exc), request=self.request) from exc

@@ -1,10 +1,11 @@
 """probe() against a fake HTTP transport: no network, no database. It observes;
 test_verdict.py covers what an observation means.
 
-httpx.MockTransport calls our handler instead of opening a socket. The handler
-either returns a Response or raises the same exception httpx would raise.
+FakeTransport (tests/conftest.py) calls our handler instead of opening a socket. The
+handler either returns a Response or raises the same exception httpx would raise.
 """
 
+import json
 import ssl
 import time
 
@@ -16,6 +17,7 @@ from monitors.checks import probe
 from monitors.models import CheckOutcome, Monitor
 from monitors.verdict import Observation, Verdict, judge
 from tests import loopback
+from tests.conftest import FakeTransport
 
 
 def make_monitor(**overrides) -> Monitor:
@@ -31,7 +33,7 @@ def make_monitor(**overrides) -> Monitor:
 
 
 def fake_client(handler) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(handler), trust_env=False)
+    return httpx.Client(transport=FakeTransport(handler), trust_env=False)
 
 
 def raising(exc_factory):
@@ -271,6 +273,55 @@ def test_assertions_fail_on_a_non_json_body():
     client = fake_client(lambda request: httpx.Response(200, text="<html>fine</html>"))
     result = probe(make_monitor(assertions=DEEP), client)
     assert result.assertions_held is False
+
+
+def test_assertions_fail_on_a_body_cut_at_the_limit():
+    """Whole, this body is a JSON object with the key; only its first part is read,
+    and an object not seen to its end is not judged to hold."""
+    body = json.dumps(DEEP).encode() + b" " * outbound.BODY_LIMIT
+    client = fake_client(lambda request: httpx.Response(200, content=body))
+
+    result = probe(make_monitor(assertions=DEEP), client)
+
+    assert (result.status_code, result.assertions_held) == (200, False)
+    assert result.transport_error is None
+
+
+def test_assertions_still_hold_on_a_body_of_exactly_the_limit():
+    body = json.dumps(DEEP).encode()
+    body += b" " * (outbound.BODY_LIMIT - len(body))
+    client = fake_client(lambda request: httpx.Response(200, content=body))
+
+    assert probe(make_monitor(assertions=DEEP), client).assertions_held is True
+
+
+@pytest.mark.parametrize(
+    "body, headers",
+    [
+        (lambda: loopback.zeros(64 * 1024 * 1024), {}),
+        (
+            lambda: loopback.gzipped_zeros(64 * 1024 * 1024),
+            {"Content-Encoding": "gzip"},
+        ),
+    ],
+    ids=["plain", "gzip"],
+)
+@pytest.mark.parametrize("assertions", [None, DEEP], ids=["status", "assertions"])
+def test_a_large_fast_answer_is_judged_on_its_first_part_in_bounded_memory(
+    settings, body, headers, assertions
+):
+    """A target any team member chose sends 64 MiB as fast as loopback goes: the
+    check holds no more than the limit, and the answer counts as it came."""
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["127.0.0.1"]
+    outbound.client()  # built before memory is measured: its TLS context is large
+
+    with loopback.streaming_server(200, body, headers) as url:
+        with loopback.memory_peak() as peak:
+            result = probe(make_monitor(url=url, assertions=assertions))
+
+    assert peak[0] < 4 * outbound.BODY_LIMIT
+    assert (result.status_code, result.transport_error) == (200, None)
+    assert result.assertions_held is (False if assertions else None)
 
 
 def test_assertions_ask_for_json_and_plain_checks_do_not():

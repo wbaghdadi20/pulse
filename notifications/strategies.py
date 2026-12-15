@@ -6,6 +6,7 @@ are final: docs/adr/0054."""
 import hashlib
 import hmac
 import json
+import math
 import re
 import socket
 import uuid
@@ -321,12 +322,10 @@ def slack_answer(response: httpx.Response) -> Outcome:
 
 def slack_word(response: httpx.Response) -> str:
     """Slack's word for a refusal (`no_service`), or "" for any other body."""
-    read = b""
-    for chunk in response.iter_bytes():
-        read += chunk
-        if len(read) > SLACK_WORD_BYTES:
-            return ""
-    word = read.decode("ascii", errors="replace").strip()
+    body = outbound.read_within(response, math.inf, limit=SLACK_WORD_BYTES)
+    if body.cut:
+        return ""
+    word = body.content.decode("ascii", errors="replace").strip()
     return word if SLACK_WORD.fullmatch(word) else ""
 
 
