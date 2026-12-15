@@ -1709,8 +1709,13 @@ A restore must not hand an organization's data or access to someone else
   replaced since (a leaked sheet) or used since. [docs/RESTORE.md](docs/RESTORE.md)
   A7 says who acts: everyone who removed a factor or replaced or used recovery
   codes since the dump does it again, and someone without the restored factor
-  asks for the operator's reset. A restore of one organization brings an
-  account back without any factor ([ADR 0056](docs/adr/0056-mfa.md)).
+  asks for the operator's reset. A restore of one organization brings each
+  account it adds back with its factor and codes as the dump had them, so the same
+  holds for those; an account still there keeps its own. A restored factor opens
+  only with the secrets key of the dump's time, which the plan names by its key id
+  and B8 checks; without it, a code from the app is refused with a 503, never let
+  through, and the recovery codes, kept as hashes, still work
+  ([ADR 0056](docs/adr/0056-mfa.md), [ADR 0029](docs/adr/0029-backups.md)).
 
 ## What is still open
 
