@@ -28,7 +28,7 @@ BACKUP = Path(__file__).resolve().parents[2] / "backup" / "backup.py"
 # ACCESS, restore_tenant_undo, operator_event).
 NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
     User: {"id", "email", "created_at"},
-    Organization: {"id", "public_id", "slug", "name", "schema_name"},
+    Organization: {"id", "public_id", "slug", "name", "schema_name", "deleted_by_id"},
     Membership: {"id", "role", "user_id", "organization_id"},
     OperatorEvent: {
         "actor",

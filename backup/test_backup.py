@@ -44,6 +44,9 @@ CREATE TABLE organizations (
     slug varchar(40) NOT NULL CONSTRAINT uq_organization_slug UNIQUE,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     public_id uuid NOT NULL CONSTRAINT uq_organization_public_id UNIQUE,
+    deleted_at timestamptz,
+    deleted_by_id bigint CONSTRAINT fk_organization_deleted_by REFERENCES users
+        ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT ck_organization_schema_name_is_id
         CHECK (schema_name = 'public' OR schema_name = 'org_' || id)
 );
@@ -1399,6 +1402,40 @@ def test_a_sequence_never_called_is_moved_past_a_restored_id(db, directory):
     restore_acme(directory, name)
 
     assert sql("SELECT nextval('organizations_id_seq')") == "3"
+
+
+def deleted_by(account: int) -> str:
+    """Acme deleted in Pulse (docs/adr/0061) by `account`, as the dump will hold it."""
+    return (
+        "UPDATE organizations SET deleted_at = now(),"
+        f" deleted_by_id = {account} WHERE id = 1;"
+    )
+
+
+def test_who_deleted_it_is_forgotten_when_that_account_is_not_restored(db, directory):
+    """Bob deleted Acme and is no member of it (he left; ticket 46): the dump has
+    no account of his, and the database has lost it since."""
+    sql(deleted_by(2))
+    name = made(directory)
+    sql(deleted_whole() + "DELETE FROM memberships WHERE user_id = 2;")
+    sql("DELETE FROM users WHERE id = 2;")
+
+    restore_acme(directory, name)
+
+    assert sql(
+        "SELECT deleted_by_id IS NULL, deleted_at IS NOT NULL"
+        " FROM organizations WHERE id = 1"
+    ) == ("t|t")
+
+
+def test_who_deleted_it_is_kept_when_that_account_is_there(db, directory):
+    sql(deleted_by(2))
+    name = made(directory)
+    sql(deleted_whole())
+
+    restore_acme(directory, name)
+
+    assert sql("SELECT deleted_by_id FROM organizations WHERE id = 1") == "2"
 
 
 def test_a_deleted_organization_comes_back_with_its_ids_and_members(db, directory):
