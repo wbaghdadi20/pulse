@@ -165,14 +165,18 @@ new machine with Docker, the commands typed in the repository's folder:
      -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_USER[[:space:]]*[=:].*|PULSE_EMAIL_USER=|" \
      -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_PASSWORD[[:space:]]*[=:].*|PULSE_EMAIL_PASSWORD=|" \
      -e "s|^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES[[:space:]]*[=:].*|COMPOSE_PROFILES=|" \
+     -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_VERSION[[:space:]]*:[[:space:]]*|PULSE_VERSION=|" \
      .env
    ```
 
    `sed -E -i` rewrites `.env` in place. Each `-e` replaces a line that starts
    with the setting's name, after spaces or `export ` if any, followed by `=` or
    `:` with spaces around it if any, with `NAME=<new value>`. A form it does not
-   match is caught by the check below. Every way Pulse reaches outside, and what
-   stops it here:
+   match is caught by the check below. The last `-e` keeps `PULSE_VERSION`'s value
+   and only rewrites `PULSE_VERSION: <tag>` as `PULSE_VERSION=<tag>`: `make` reads
+   `PULSE_VERSION` only with `=`, and without it would run the development stack,
+   built from this checkout, instead of the release. Every way Pulse reaches
+   outside, and what stops it here:
 
    | Way out | Stopped by |
    | --- | --- |
@@ -194,15 +198,17 @@ new machine with Docker, the commands typed in the repository's folder:
    Then ask Compose what the release's stack will use:
 
    ```bash
-   docker compose -f compose.yaml -f compose.release.yaml config --format json | jq '{services: (.services | keys), PULSE_WEBHOOK_URL: .services.worker.environment.PULSE_WEBHOOK_URL, PULSE_EMAIL_HOST: .services.worker.environment.PULSE_EMAIL_HOST, PULSE_EMAIL_USER: .services.worker.environment.PULSE_EMAIL_USER, PULSE_EMAIL_PASSWORD: .services.worker.environment.PULSE_EMAIL_PASSWORD}'
+   docker compose -f compose.yaml -f compose.release.yaml config --format json | jq '.services as $s | ($s.worker.environment // {}) as $w | {proxy_absent: ($s | has("proxy") | not), webhook_is_rehearsal: ($w.PULSE_WEBHOOK_URL == "http://127.0.0.1:9/rehearsal"), mail_host_empty: (($w.PULSE_EMAIL_HOST // "") == ""), mail_user_empty: (($w.PULSE_EMAIL_USER // "") == ""), mail_password_empty: (($w.PULSE_EMAIL_PASSWORD // "") == "")}'
    ```
 
    `config --format json` prints the stack as Compose resolves it from `.env` and
-   this shell, whatever form `.env` uses; `jq` keeps the services' names and the
-   four settings `worker` gets. It must show `services` without `proxy`,
-   `PULSE_WEBHOOK_URL` as `http://127.0.0.1:9/rehearsal`, and `PULSE_EMAIL_HOST`,
-   `PULSE_EMAIL_USER` and `PULSE_EMAIL_PASSWORD` as `""`. Anything else: stop,
-   correct `.env` by hand and run it again; this check is the guard. Then:
+   this shell, whatever form `.env` uses; `jq` turns it into five answers, never
+   a value, so production's addresses and logins are not printed: whether the
+   stack has no `proxy`, whether `worker`'s alert webhook is the rehearsal's
+   address, and whether its mail host, login and password are empty. Each must
+   be `true`. Anything `false`: stop, correct `.env` by hand and run it again;
+   this check is the guard, and it runs once more right before A7's `make up`.
+   Then:
 
    ```bash
    make check-secrets
@@ -213,7 +219,8 @@ new machine with Docker, the commands typed in the repository's folder:
    it should here (a dump with no destination gives `total: ok 0, failing 0` and
    passes); anything above `ok 0` means a key that opens them is still there:
    stop. B2's secrets step fails the same way, after its restore and
-   comparison passed. In A7, skip
+   comparison passed. In A7, run the check above once more, in this shell, right
+   before `make up`, and skip
    `make resend-owner-invite` and every step that tells someone something: the
    people are production's. In A9, an alert shows as `alert <id> attempt <n>
    failed (ConnectError(...))`, then `alert <id> failed after <n> attempts`; a line
@@ -286,7 +293,9 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    Undo: none, and none needed: what it removes belongs to after the dump. After
    A5's undo, the tasks queued before A1 are gone too: an alert whose delivery was
    queued stays `pending`, since nothing sends pending alerts again yet.
-8. **A7. `make up`, then at once `make end-sessions OPERATOR=<your name>`.** `make up` applies the
+8. **A7. `make up`, then at once `make end-sessions OPERATOR=<your name>`.** On a
+   machine that only rehearses this, first run step 4's check of _After a lost
+   host_ again: every answer `true`, or stop. `make up` applies the
    migrations the code has and the dump lacks (`migrate_all`: the release's with
    `PULSE_VERSION`, the checkout's without), then starts Pulse and `backup` (the
    release's `pulse-backup` with `PULSE_VERSION`, built from the checkout
@@ -457,8 +466,8 @@ dump.
   production runs, that machine is a rehearsal: H1 sets
   `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true` with a login that cannot change the copies
   where the storage has one, A3 to A6 are the proof, and Pulse starts there only
-  after step 4's `sed` command, its `docker compose ... config` check showing the
-  rehearsal's values and no proxy, and `make check-secrets` showing `ok 0`, without
+  after step 4's `sed` command and its `docker compose ... config` check answering
+  `true` five times, again right before A7's `make up`, and `make check-secrets` showing `ok 0`, without
   `make resend-owner-invite` or any message to the people in the dump. Check that
   alerts fail and none is sent: in A9 the worker logs `alert <id> failed after
   <n> attempts` for each, never `alert <id> sent`, and production's alert receiver
@@ -581,6 +590,14 @@ the steps, not the RTO (_To do at handover_).
   rehearsal's webhook address and the three mail settings `""`. With
   `COMPOSE_PROFILES=proxy` exported in the shell instead, the check showed `proxy`
   again: the `unset` is needed, and the check sees it.
+- Its later form, five `true`/`false` answers instead of the values, was tried
+  on a copy whose `.env` wrote `PULSE_VERSION: v0.3.0`, the webhook and the
+  proxy profile with `:` and the mail host with `export` and ` = `: before the
+  `sed` command every answer was `false` and `make -n up` ran no release command;
+  after it, with `unset COMPOSE_PROFILES`, every answer was `true`, `.env` held
+  `PULSE_VERSION=v0.3.0` and `make -n up` used `compose.release.yaml`; with
+  `COMPOSE_PROFILES=proxy` exported, `proxy_absent` was `false`. No value from
+  `.env` appeared in its output.
 - Setting up, from an earlier run the same day: `make up` before `make
   backup-offsite-init` left `backup` unhealthy with `no repository at the
   configured address: make backup-offsite-init`, as README's order (init, then
