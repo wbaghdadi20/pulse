@@ -451,7 +451,9 @@ ready_pipeline = extend_schema(
         "For whatever alerts, not for traffic (`/ready` is that). 200 when due checks "
         "are claimed (`scheduler`: none due for more than 60 s), the worker gets "
         "through them (`checking`: no check queued more than 120 s ago without one "
-        "ending since) and Redis answers (`redis`); 503 otherwise. Without the "
+        "ending since), alerts leave (`delivering`: no deliveries overdue with "
+        "none attempted for 5 minutes, and no relay, Slack or webhook receivers in "
+        "3 organizations unreachable) and Redis answers (`redis`); 503 otherwise. Without the "
         "metrics token the answer is the status alone; a wrong or malformed token "
         "gets the same answer as none, never a 401. Computed at most every 10 s per "
         "server process, each signal given up on after 2 s unless the server is set "
@@ -476,7 +478,12 @@ ready_pipeline = extend_schema(
             status_codes=[200],
             value={
                 "status": "ok",
-                "signals": {"scheduler": "ok", "checking": "ok", "redis": "ok"},
+                "signals": {
+                    "scheduler": "ok",
+                    "checking": "ok",
+                    "redis": "ok",
+                    "delivering": "ok",
+                },
             },
         ),
         OpenApiExample(
@@ -491,7 +498,12 @@ ready_pipeline = extend_schema(
             status_codes=[503],
             value={
                 "status": "degraded",
-                "signals": {"scheduler": "ok", "checking": "failed", "redis": "ok"},
+                "signals": {
+                    "scheduler": "ok",
+                    "checking": "failed",
+                    "redis": "ok",
+                    "delivering": "ok",
+                },
             },
         ),
     ],
