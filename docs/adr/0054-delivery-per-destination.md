@@ -2,8 +2,9 @@
 
 - Status: accepted; built in parts. The machine, the webhook's sending, the
   `deliveries` container, the 409 for open incidents and the catcher's inboxes on
-  2026-12-14 (this change). Slack and email sending, and alerts moving from
-  `PULSE_WEBHOOK_URL` to destinations, come next (section "Not done here"). The
+  2026-12-14; Slack and email sending the same day (section "Slack and
+  email"). Alerts moving from `PULSE_WEBHOOK_URL` to destinations come next
+  (section "Not done here"). The
   ticket's choices (at least once, a claim with a lease, a 30-minute retry window,
   pacing, a queue and a container of their own, sanitized reasons, the "resolved"
   rule) were accepted by the owner with the phase 2 plan on 2026-12-10; the
@@ -129,8 +130,15 @@ waits on a receiver.
 ### The lease and an attempt's time bound
 
 `PULSE_DELIVERY_TIMEOUT_S` (T, 5 s, 1 to 30) bounds each network step of an
-attempt. The task's hard time limit is 2T + 5 s and the lease 2T + 10 s, both
-computed from T: as a second setting the lease could be set shorter than an
+attempt. The hard time limit counts each step at its bound, plus 5 s: 2T + 5 s for
+a webhook or Slack (connect, then the answer); for a mail, 13 SMTP reads
+(connect, banner, EHLO, STARTTLS, the handshake, EHLO, AUTH's challenge and its
+answer, MAIL, RCPT, DATA, the end of the message, QUIT), each bounded by T and never
+more than every other mail's 10 s (`core.mail.MAIL_TIMEOUT_S`): 70 s at the default
+T, 135 s at most, so a slow relay that answers is never killed. Each message
+carries its delivery's limit (`time_limit`), a mail's when the delivery cannot be
+read, and the lease is the limit the worker enforces (the message's, else the
+task's) + 5 s, never the type's: a lease shorter than the attempt could send twice; both are computed from T: as a second setting the lease could be set shorter than an
 attempt and send twice. The ticket also asks for a total deadline of T per attempt.
 ADR 0045 (D8) found no sound one for smtplib, and httpx's timeouts are per step
 too. Options: (a) every step bounded by T, the whole attempt by the hard limit,
@@ -209,8 +217,8 @@ connections; (b) priorities in one queue: Redis only emulates them, and an urgen
 alert still waits for a process a check holds; (c) more processes for `worker`:
 moves the limit without removing it. Four processes make at least 48 attempts a
 minute when every receiver hangs to the timeout. `deliveries` runs the `pulse`
-image, with `worker`'s health check, restart policy and an 80 s stop grace period
-(above the hard limit's most, 65 s); its memory limit is `PULSE_DELIVERIES_MEMORY`
+image, with `worker`'s health check, restart policy and a 145 s stop grace period
+(above the hard limit's most, a mail's 135 s); its memory limit is `PULSE_DELIVERIES_MEMORY`
 (768m: four idle processes measured about 570 MiB). It is on the default network
 only: nothing it sends goes to a monitored target.
 
@@ -261,11 +269,54 @@ Receivers may see a repeat: a worker killed after sending and before recording, 
 lease taken over, a manual retry later. Every repeat carries the same `webhook-id`;
 receivers drop repeats by it (README).
 
+## Slack and email
+
+**Slack.** The body is `{"text": <the line>}` with `&`, `<` and `>` escaped, so
+no value mentions anyone (`<!channel>`) or hides a link, and with no URL or domain
+Slack would link by itself: each dot inside a word (the full-width and ideographic
+full stops too, which Slack reads as dots) becomes a one-dot leader (`․`)
+and each `://` a ratio sign (`∶//`), which read the same and link nothing. Options
+were (a) this (chosen); (b) escaping only, saying bare URLs are linked: a monitor's
+name could put a link in every alert; (c) Slack's Block Kit with plain text: Slack
+still links URLs in it; no signature (the URL is
+the credential). Sent through `core.outbound` like a webhook, judged at every
+attempt. 2xx sent. 400, 403, 404 and 410 are Slack's answers for a bad payload,
+a revoked or removed webhook and an archived channel: final, `slack_rejected`,
+with Slack's word (`no_service`) as the error when the body is one, read up to 64
+bytes; anything else in the body leaves the status alone. A redirect is final
+(`redirect_refused`), as for webhooks: it is never followed, so retrying cannot
+change it. 429 waits its `Retry-After`; other statuses and no answer are retried.
+
+**Email.** Sent with `core.mail.send` for the organization the task runs in,
+`kind` `alert`, so its hour and the installation's minute count it (ADR 0045):
+the subject and the text, `Auto-Submitted: auto-generated`, and a `Message-ID`
+made from the delivery's id at the sender's domain, so a repeat has the same one
+and a mail client can drop it. An ending answers its opening: `In-Reply-To` and
+`References` name the `Message-ID` of the first delivery of its ordering key to
+that destination. A recipient refused for good (5xx) is final, `email_rejected`,
+the error the reply code and the relay's words with every address replaced
+(`core.mail.shown`: the recipient's, its ASCII form, any other). A reply with no
+code (smtplib's -1) is retried as `unreadable_reply`, no status. A 4xx, a refused login or sender (`core.mail` logs ERROR),
+no relay (`relay_unavailable`) and mail turned off (`mail_off`: the operator may
+turn it on within the window) are retried; a mail limit (`rate_limited`) waits
+for its slot.
+
+**The installation's mail minute** (ADR 0045 left this to email destinations).
+`PULSE_EMAIL_MAX_PER_MINUTE` (60) keeps Pulse under its relay's rate; alert mail
+and account mail (resets, invites) count in it together.
+
+| Option | Gives | Costs |
+|---|---|---|
+| (a) One shared minute (chosen, as built) | No new setting or count; the whole minute serves whoever needs it; the relay's rate is never passed | One organization's burst (up to its hour, 100) can hold every other mail, a password reset included, for one or two minutes; each waits its slot within its own schedule |
+| (b) Separate budgets, alert and account mail each with a part of the minute | A reset or invite never waits on alerts | One more setting the operator must split to stay under the relay's rate; each part idles while the other waits |
+| (c) Account mail first: a few slots of the minute kept for it | Resets keep moving in an alert storm, the minute still shared otherwise | One more count under the mail lock; alerts wait more often |
+| (d) A share of the minute per organization | One organization cannot hold the others' alerts | One more count under the mail lock; a quiet installation's minute goes unused while one organization waits |
+
+(a) until the signal in "When to revisit" shows; then (c), which protects the mail
+a person waits for at the lowest cost.
+
 ## Not done here
 
-- Slack's and email's sending (their strategies refuse until then; nothing produces
-  a notification yet), and `core.mail` taking a delivery's id as its
-  `Message-ID`.
 - Alerts through destinations: `monitors` producing notifications, the incident
   renderers, `alerts` losing its delivery columns, `PULSE_WEBHOOK_URL`,
   `PULSE_WEBHOOK_SECRET`, `PULSE_ALERT_MAX_ATTEMPTS` and `PULSE_WEBHOOK_TIMEOUT_S`
@@ -279,19 +330,24 @@ receivers drop repeats by it (README).
 ## Consequences
 
 - One more container and four more database connections (README's sum).
-- A slow receiver costs one process for up to 2T + 5 s; the organization's other
+- A slow receiver costs one process for up to its hard limit (2T + 5 s, a mail
+  13 reads); the organization's other
   deliveries and every other organization's keep moving.
 - Every attempt is a row: 600 an hour at most per organization until the purge
   removes old ones.
 
 ## Known limits
 
-- At least once: a receiver may get a repeat, and Slack shows one twice.
+- At least once: a receiver may get a repeat, and Slack shows one twice; a mail
+  repeat has the same `Message-ID`, which most clients, not all, show once.
+- One organization's burst of alert mail can fill the installation's minute:
+  every other organization's mail, password resets included, waits for the next
+  one.
 - Until the sweep: a lost queue message (broker down at the commit, Redis emptied)
   leaves its delivery `pending`, and deliveries no message reaches are never marked
   `expired`.
-- An attempt's wall-clock bound is the task's hard limit (2T + 5 s, 65 s at most),
-  not T: a receiver that trickles bytes costs one killed process.
+- An attempt's wall-clock bound is its hard limit (2T + 5 s, 65 s at most; a
+  mail's 135 s at most), not T: a receiver that trickles bytes costs one killed process.
 - Until the sweep: a delivery whose task dies after the claim (killed at the hard
   limit, out of memory, the container stopped mid-attempt), or whose result cannot
   be recorded (Postgres restarting mid-attempt, so `record` raises), stays `sending`
@@ -321,5 +377,8 @@ receivers drop repeats by it (README).
   claim lock waits): more processes, or pacing per destination only.
 - A customer needs more than 2 deliveries of one organization at once: raise
   `concurrent_deliveries` for it once limits are stored per organization.
+- `rate_limited` email attempts of several organizations in one minute, or
+  password resets waiting on alert mail (`password reset not mailed` lines): account
+  mail first (c), or a share of the minute per organization (d).
 - A paging channel is needed (one more strategy), or the sweep, the delivery log,
   routes and the fallback are built: each reads this machine as it is.

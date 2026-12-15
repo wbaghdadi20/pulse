@@ -184,6 +184,7 @@ flowchart TB
     deliveries -- "takes send_delivery from the queue deliveries,<br/>queues retries and the next in order<br/>[Redis protocol]" --> redis
     deliveries -- "claims and records deliveries<br/>in the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     deliveries -- "signed webhook to a destination<br/>[HTTP POST, HMAC-SHA256]" --> catcher
+    deliveries -- "email destinations, core.mail.send<br/>[SMTP, STARTTLS or TLS]" --> relay
     backup -- "pg_dump, pg_restore<br/>[SQL]" --> postgres
     backup -- "each dump, check, forget, fetch<br/>[restic over HTTPS or SSH, .env.backup's login]" --> offsite
 
@@ -290,7 +291,8 @@ flowchart LR
     worker -- "mail, SMTP on 1025" --> mailpit
     deliveries -- "claims, records" --> postgres
     deliveries -- "takes send_delivery" --> redis
-    deliveries -- "signed webhooks, to an inbox" --> catcher
+    deliveries -- "signed webhooks, to an inbox;<br/>Slack messages, to the fake Slack" --> catcher
+    deliveries -- "email destinations, SMTP on 1025" --> mailpit
     backup -- "dumps, restores" --> postgres
     proxy -- "HTTPS ended, forwarded<br/>with X-Forwarded-*" --> api
     api -. "check now" .-> shop
@@ -426,7 +428,7 @@ form, so PID 1 is the process itself and not a shell that would keep the signal.
 | --------- | ----------------------------------------------------------------------- | ----- |
 | `api`     | gunicorn takes no new request and answers those in flight, for up to 30 s | 35 s  |
 | `worker`  | Celery's warm shutdown: takes no new task, finishes the running ones    | 80 s, above the 75 s limit of a check |
-| `deliveries` | the same: running attempts finish and are recorded                   | 80 s, above an attempt's 65 s limit at most |
+| `deliveries` | the same: running attempts finish and are recorded                   | 145 s, above an attempt's limit at most (a mail's 135 s) |
 | `scheduler` | Celery's warm shutdown: finishes a running tick                       | 80 s, above the 60 s limit of a tick |
 | `beat`    | exits; the tick it misses is caught by the next one                     | Docker's default, 10 s |
 | `backup`  | exits; a dump in progress is stopped and its partial file removed, and a slot missed while stopped is dumped at the next start; a restic call in progress gets SIGTERM and up to 8 s to remove its lock before `backup` exits (a killed restic's lock holds every check and prune until the next copy removes it, once restic counts it stale: 30 minutes at most), and the copy goes on at the next start | Docker's default, 10 s |
@@ -2519,7 +2521,7 @@ request.
 | A message's timeout bounds each read from the relay, not the conversation | a relay, or anyone on the path before STARTTLS, that sends reply lines just inside the timeout holds a sending task until its hard time limit (ADR 0045) | accepted: the calling task's hard time limit is the bound; a task that sends sizes it as a whole-attempt deadline |
 | A message the relay accepted is sent again if recording that fails and its caller retries | a mailbox can get the same mail twice when Postgres fails at that moment | accepted: at least once (ADR 0045) |
 | A worker killed between reserving a message and recording its outcome leaves a `sending` row | it counts like a sent message inside each window (a minute, an hour), and reads as unknown until it is deleted, 30 days on | accepted (ADR 0045); DEBUGGING.md, _Mail is not arriving_, finds them |
-| One organization can fill the installation's mail minute | its 100 an hour is above the installation's 60 a minute, so its burst holds back every organization's mail for up to a minute | before email destinations send (ticket 33): a share of the minute per organization, or account mail first (ADR 0045) |
+| One organization can fill the installation's mail minute | its 100 an hour is above the installation's 60 a minute, so its burst of alert mail holds back every organization's mail for up to a minute | accepted: ADR 0054; `rate_limited` attempts of several organizations in one minute: a share per organization |
 | `sent` means the relay accepted the message | bounces and complaints after that stay in the relay's dashboards | until bounces must reach Pulse: a provider's HTTP API (ADR 0045, _When to revisit_) |
 | Every message's reservation takes one advisory lock | messages are reserved one at a time across the installation | until volume nears the 10,000 a minute `PULSE_EMAIL_MAX_PER_MINUTE` allows (ADR 0045) |
 | The operator's test message is neither limited nor recorded | `make send-test-email` run in a loop is not counted | accepted: it is the operator's tool (ADR 0045) |
@@ -2537,11 +2539,11 @@ request.
 | A reset link is retried about 3.5 minutes | a longer relay outage means asking again | accepted; revisit on `password reset not mailed` lines (ADR 0050) |
 | A whole-database restore brings back passwords a reset replaced | a stolen password works again | the operator tells those people to reset again (docs/RESTORE.md A7, ADR 0050) |
 | Anyone can spend an email's reset requests | the account gets unwanted links, at most 3 an hour by default; its owner's own request that hour mails nothing | accepted: their newest link still arrives (ADR 0050) |
-| Reset mail shares the installation's mail minute with alerts | requests for 20 accounts fill one default minute; alerts wait for the next | email destinations (ticket 33) decide how the minute is shared (ADR 0045, 0050) |
-| Reset mails wait on the default queue | behind a backlog of checks | email destinations' `deliveries` queue (ticket 33) |
+| Reset mail shares the installation's mail minute with alerts | requests for 20 accounts fill one default minute; alerts wait for the next, and the other way round | accepted: one minute for everything (ADR 0054, "Slack and email") |
+| Reset mails wait on the default queue | behind a backlog of checks; the `deliveries` queue takes notifications only | not scheduled: account mail on a queue of its own |
 | Destinations can be sent to, but nothing produces a notification yet | alerts still go to `PULSE_WEBHOOK_URL` | alerts through destinations, the next part of ticket 33 (ADR 0054) |
 | A delivery whose queue message is lost stays `pending` | broker down at the commit, Redis emptied; deliveries no message reaches are never marked `expired` | the sweep, "Unsent deliveries are sent" (ADR 0054) |
-| An attempt is bounded per network step, not in total | a receiver trickling bytes holds a `deliveries` process up to the hard limit (2T + 5 s), which kills it | accepted: ADR 0054, as ADR 0045 for mail |
+| An attempt is bounded per network step, not in total | a receiver trickling bytes holds a `deliveries` process up to the hard limit (2T + 5 s; a mail's 13 reads), which kills it | accepted: ADR 0054, as ADR 0045 for mail |
 | A delivery whose task dies after its claim stays `sending` | killed at the hard limit, out of memory or stopped mid-attempt, or its result not recorded (Postgres restarting mid-attempt): no message comes back for it, and its ordering key's later deliveries to that destination (an incident's ending) wait behind it | the sweep, "Unsent deliveries are sent", takes it over (ADR 0054) |
 | An organization sends at most two deliveries at once, one per destination | a burst to many destinations goes out in turn, each refused claim tried again 2 s later | when a customer needs more: `concurrent_deliveries` per organization (ADR 0054) |
 | Deleted destinations past `purge_after` stay in the table | they can no longer be restored or seen through the API | the purge (ticket 48) |
