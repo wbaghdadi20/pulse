@@ -1,12 +1,13 @@
 """Is Pulse doing its work? What /ready/pipeline asks (docs/adr/0058).
 
 /ready says this process can serve; these say whether due checks are claimed,
-their results arrive and Redis answers. Each signal is one function in SIGNALS;
+their results arrive, alerts leave and Redis answers. Each signal is one function in SIGNALS;
 a new one (a queue, backups, the network) is its function and one line there.
 """
 
 import hmac
 import logging
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -34,10 +35,14 @@ from core.db import (
 
 log = logging.getLogger(__name__)
 
-# Fixed by what they follow from (ADR 0058, "Thresholds"): the 10 s tick, and a
-# check's time limit (75 s) plus margin.
+# Fixed by what they follow from (ADR 0058, "Thresholds"): the 10 s tick, a check's
+# time limit (75 s) plus margin, and the first retries of a delivery (ADR 0054).
 SCHEDULER_LATE = timedelta(seconds=60)
 CHECKS_WAITING_S = 120
+DELIVERY_OVERDUE = timedelta(minutes=5)
+FAILURE_WINDOW = timedelta(minutes=15)
+FAILED_ATTEMPTS = 5
+FAILING_ORGANIZATIONS = 3
 KEPT_FOR_S = 10.0
 NAMED_AT_MOST = 5
 
@@ -157,10 +162,125 @@ def ping(url: str) -> None:
         client.close()
 
 
+def delivering() -> Verdict:
+    """Alerts leave: no organization has overdue deliveries while nothing is
+    attempted there, and no kind of destination fails for a cause no organization
+    can produce (ADR 0058): an unreachable relay or Slack, or webhook receivers
+    unreachable in 3 organizations, with none of that kind sent."""
+    found = _in_each_organization(_deliveries_here)
+    unserved = [slug for slug, (stuck, _) in found if stuck]
+    if unserved:
+        return Verdict(
+            False,
+            "deliveries overdue and none attempted for 5 minutes in "
+            + _named(unserved),
+        )
+    failed: Counter[str] = Counter()
+    sent: Counter[str] = Counter()
+    where: defaultdict[str, set[str]] = defaultdict(set)
+    for slug, (_, kinds) in found:
+        for kind, failures, sends in kinds:
+            failed[kind] += failures
+            sent[kind] += sends
+            if failures:
+                where[kind].add(slug)
+    for kind in sorted(failed):
+        if failed[kind] < FAILED_ATTEMPTS or sent[kind]:
+            continue
+        if kind == "webhook" and len(where[kind]) < FAILING_ORGANIZATIONS:
+            continue
+        return Verdict(
+            False,
+            f"{kind}: {failed[kind]} attempts {UNREACHED.get(kind, 'failed')} in "
+            f"{len(where[kind])} organization(s) in 15 minutes, none sent",
+        )
+    return OK
+
+
+UNREACHED = {
+    "webhook": "reached no receiver",
+    "slack": "could not reach Slack",
+    "email": "failed at the relay",
+}
+
+# What notifications.strategies records for a failure no organization can produce:
+# no answer from the network (webhook, Slack), or from the operator's relay; the
+# relay refusing service or Pulse's login (RFC 5321 421, RFC 4954 454 and 53x).
+# An answer from a receiver or from Slack, and a refused recipient, never count.
+NOT_REACHED = ["name_not_resolved", "timeout", "connection_refused", "connection_error"]
+RELAY_DOWN = ["relay_unavailable", "unreadable_reply"]
+RELAY_REFUSES_SERVICE = [421, 454, 530, 534, 535, 538]
+
+# One statement per organization. Overdue: a pending delivery due 5 minutes ago that
+# waits for no earlier one of its order (ADR 0054), or a lease that expired 5 minutes
+# ago; unserved when no attempt started there since. Then, per kind of destination,
+# the attempts of the last 15 minutes: failed for a cause above, and sent.
+DELIVERIES_HERE = """
+WITH recent AS (
+    SELECT t.type, a.outcome,
+           CASE t.type
+               WHEN 'email' THEN
+                   (a.outcome = 'error' AND a.error = ANY(%(relay_down)s))
+                   OR (a.outcome = 'rejected'
+                       AND a.status_code = ANY(%(relay_refuses)s))
+               ELSE a.outcome = 'error' AND a.error = ANY(%(not_reached)s)
+           END AS failed
+    FROM delivery_attempts a
+    JOIN deliveries d ON d.id = a.delivery_id
+    JOIN destinations t ON t.id = d.destination_id
+    WHERE a.started_at > %(since)s
+),
+kinds AS (
+    SELECT type,
+           count(*) FILTER (WHERE failed) AS failed,
+           count(*) FILTER (WHERE outcome = 'sent') AS sent
+    FROM recent
+    GROUP BY type
+)
+SELECT
+    EXISTS (
+        SELECT 1 FROM deliveries d
+        WHERE (
+            d.status = 'pending'
+            AND d.next_attempt_at <= %(late)s
+            AND NOT EXISTS (
+                SELECT 1 FROM deliveries e
+                WHERE e.destination_id = d.destination_id
+                  AND e.ordering_key = d.ordering_key
+                  AND e.sequence < d.sequence
+                  AND e.status IN ('pending', 'sending')
+            )
+        ) OR (d.status = 'sending' AND d.lease_expires_at <= %(late)s)
+    )
+    AND NOT EXISTS (SELECT 1 FROM delivery_attempts a WHERE a.started_at > %(late)s),
+    k.type, k.failed, k.sent
+FROM (SELECT) AS one
+LEFT JOIN kinds k ON true
+"""
+
+
+def _deliveries_here(now: datetime) -> tuple[bool, list[tuple[str, int, int]]]:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            DELIVERIES_HERE,
+            {
+                "late": now - DELIVERY_OVERDUE,
+                "since": now - FAILURE_WINDOW,
+                "not_reached": NOT_REACHED,
+                "relay_down": RELAY_DOWN,
+                "relay_refuses": RELAY_REFUSES_SERVICE,
+            },
+        )
+        rows = cursor.fetchall()
+    kinds = [(kind, failed, sent) for _, kind, failed, sent in rows if kind is not None]
+    return rows[0][0], kinds
+
+
 SIGNALS: dict[str, Callable[[], Verdict]] = {
     "scheduler": scheduler,
     "checking": checking,
     "redis": redis_answers,
+    "delivering": delivering,
 }
 
 

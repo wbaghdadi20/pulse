@@ -24,7 +24,7 @@ from orgs.tenancy import current_schema
 from tests.conftest import create_monitor
 
 TOKEN = "m" * 32
-SIGNALS = ["scheduler", "checking", "redis"]
+SIGNALS = ["scheduler", "checking", "redis", "delivering"]
 NAMES = (f"monitor {n}" for n in itertools.count())
 
 
@@ -93,7 +93,12 @@ def test_a_monitor_due_61_s_ago_fails_the_scheduler_and_not_checking(redis_up):
     monitor(due_ago_s=61)
     monitor()
 
-    assert signals() == {"scheduler": False, "checking": True, "redis": True}
+    assert signals() == {
+        "scheduler": False,
+        "checking": True,
+        "redis": True,
+        "delivering": True,
+    }
 
 
 @pytest.mark.django_db
@@ -165,7 +170,12 @@ def test_checks_waiting_more_than_120_s_with_none_finished_fail_checking(
 ):
     worker_record[0] = Progress(waiting_s=121, finished_s=300)
 
-    assert signals() == {"scheduler": True, "checking": False, "redis": True}
+    assert signals() == {
+        "scheduler": True,
+        "checking": False,
+        "redis": True,
+        "delivering": True,
+    }
     assert pipeline.checking().reason.startswith(
         "checks queued 121 s ago and none finished since (the last 300 s ago)"
     )
@@ -277,7 +287,12 @@ def test_either_ping_failing_fails_redis(monkeypatch, settings, broken):
 
     monkeypatch.setattr(pipeline, "ping", ping)
 
-    assert signals() == {"scheduler": True, "checking": True, "redis": False}
+    assert signals() == {
+        "scheduler": True,
+        "checking": True,
+        "redis": False,
+        "delivering": True,
+    }
 
 
 @pytest.mark.django_db
@@ -315,7 +330,12 @@ def test_a_signal_that_raises_fails_alone_and_is_logged(redis_up, monkeypatch, c
     monkeypatch.setitem(pipeline.SIGNALS, "checking", broken)
 
     with caplog.at_level(logging.WARNING, logger="core.pipeline"):
-        assert signals() == {"scheduler": True, "checking": False, "redis": True}
+        assert signals() == {
+            "scheduler": True,
+            "checking": False,
+            "redis": True,
+            "delivering": True,
+        }
     assert "relation monitors does not exist" in caplog.text
 
 
@@ -550,7 +570,12 @@ def test_the_token_shows_every_signal_and_nothing_else(anon, settings):
     assert response.status_code == 503
     assert json.loads(response.content) == {
         "status": "degraded",
-        "signals": {"scheduler": "failed", "checking": "ok", "redis": "ok"},
+        "signals": {
+            "scheduler": "failed",
+            "checking": "ok",
+            "redis": "ok",
+            "delivering": "ok",
+        },
     }
     assert response["Cache-Control"] == "no-store"
 
