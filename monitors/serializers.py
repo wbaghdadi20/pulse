@@ -14,7 +14,7 @@ from orgs.policy import MAX_MAINTENANCE
 from orgs.serializers import MemberSerializer
 from teams.serializers import TeamSummarySerializer
 
-from . import breakdown, thresholds
+from . import breakdown, targets, thresholds
 from .models import (
     EXPECTABLE_CODES,
     MAX_EXPECTED_CODES,
@@ -705,6 +705,57 @@ class WorstMonitorSerializer(serializers.Serializer[Any]):
     availability_percent = serializers.CharField(help_text=AVAILABILITY_TEXT_HELP)
 
 
+class ReliabilityTeamTargetSerializer(serializers.Serializer[Any]):
+    """Its availability target judged over the period, with the target set now
+    (docs/adr/0060). Information, not a contractual SLA."""
+
+    availability_target = serializers.DecimalField(
+        max_digits=6, decimal_places=3, help_text="The target, in percent."
+    )
+    met = serializers.BooleanField(
+        allow_null=True,
+        help_text="Whether the exact availability ratio is at or above the target. "
+        "null: no verdict, see `reason`.",
+    )
+    reason = serializers.ChoiceField(
+        choices=[targets.INSUFFICIENT_COVERAGE],
+        allow_null=True,
+        help_text="Why there is no verdict: `low_coverage` is true, or there was no "
+        "judged check. null when `met` is given.",
+    )
+    budget_used_percent = serializers.FloatField(
+        allow_null=True,
+        help_text="The share of judged checks down, as a percent of the share the "
+        "target allows (100 − target): above 100 when overspent. Rounded up to two "
+        "decimals. null with no judged check.",
+    )
+    budget_percent_left = serializers.FloatField(
+        allow_null=True,
+        help_text="100 − `budget_used_percent`: negative when overspent. null with "
+        "no judged check.",
+    )
+
+
+class ReliabilityMonitorTargetSerializer(ReliabilityTeamTargetSerializer):
+    """As a team's, with the budget in minutes of the hours it was observed."""
+
+    budget_minutes = serializers.FloatField(
+        allow_null=True,
+        help_text="The minutes the target allows down: (100 − target)% of the "
+        "observed minutes (hours with a recent result, outside maintenance, × 60). "
+        "Rounded down to two decimals. null with no judged check.",
+    )
+    down_minutes = serializers.FloatField(
+        allow_null=True,
+        help_text="The share of judged checks down, times the observed minutes; not "
+        "incident time. Rounded up to two decimals. null with no judged check.",
+    )
+    unobserved_minutes = serializers.IntegerField(
+        help_text="`hours_without_checks` × 60: time with no recent result, outside "
+        "the budget and never counted as up."
+    )
+
+
 class ReliabilityAggregateSerializer(serializers.Serializer[Any]):
     """The organization's or a team's figures: availability and the slow share are
     means of their monitors'; maintenance and coverage are pooled over
@@ -738,6 +789,11 @@ class ReliabilityTeamSerializer(ReliabilityAggregateSerializer):
     id = serializers.IntegerField()
     name = serializers.CharField(
         allow_null=True, help_text="null for a team deleted since."
+    )
+    target = ReliabilityTeamTargetSerializer(
+        allow_null=True,
+        help_text="Its target judged on its mean availability, percents only. "
+        "null: the team has no target, or was deleted since.",
     )
 
 
@@ -787,6 +843,11 @@ class ReliabilityMonitorSerializer(serializers.Serializer[Any]):
         many=True, help_text="Its three most frequent causes, most first."
     )
     incidents = IncidentFiguresSerializer()
+    target = ReliabilityMonitorTargetSerializer(
+        allow_null=True,
+        help_text="Its own target judged on its figures here; never its team's. "
+        "null: it has none.",
+    )
 
 
 class ReliabilityPeriodSerializer(serializers.Serializer[Any]):

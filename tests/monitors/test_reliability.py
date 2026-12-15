@@ -3,6 +3,7 @@ daily rows and incidents whose every figure is computed by hand below: November
 2026 for five monitors in ERP, Web and no team, one of them moved, one deleted."""
 
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from fractions import Fraction
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,7 @@ from monitors.models import (
     PurgedMonitor,
 )
 from monitors.reliability import NOTES, PURGED_NOTE, percent_text
+from monitors.targets import judge_monitor, judge_team
 from teams.errors import UnknownTeam
 from teams.models import Team
 from tests.conftest import create_monitor, create_team
@@ -246,6 +248,7 @@ def test_each_monitor_over_its_whole_period(november):
                     mean_seconds_to_resolve=4 * 3600,
                 ),  # fmt: skip
             },
+            "target": None,
         },
         {
             "id": m["erp-batch"].pk,
@@ -272,6 +275,7 @@ def test_each_monitor_over_its_whole_period(november):
                 ),  # fmt: skip
                 "latency": NONE,
             },
+            "target": None,
         },
         {
             "id": m["intranet"].pk,
@@ -292,6 +296,7 @@ def test_each_monitor_over_its_whole_period(november):
             "p95_latency_ms": p95(40),
             "top_errors": [],
             "incidents": {"availability": NONE, "latency": NONE},
+            "target": None,
         },
         {
             "id": m["payroll"].pk,
@@ -327,6 +332,7 @@ def test_each_monitor_over_its_whole_period(november):
                     mean_seconds_to_resolve=3600,
                 ),  # fmt: skip
             },
+            "target": None,
         },
         {
             "id": m["shop"].pk,
@@ -362,6 +368,7 @@ def test_each_monitor_over_its_whole_period(november):
                     longest_seconds=3600,
                 ),  # fmt: skip
             },
+            "target": None,
         },
     ]
 
@@ -407,6 +414,7 @@ def test_each_team_from_its_monitors_time_in_it(november):
                     mean_seconds_to_resolve=4 * 3600,
                 ),  # fmt: skip
             },
+            "target": None,
         },
         {
             "id": web.pk,
@@ -443,6 +451,7 @@ def test_each_team_from_its_monitors_time_in_it(november):
                     mean_seconds_to_resolve=3600,
                 ),  # fmt: skip
             },
+            "target": None,
         },
     ]
 
@@ -506,6 +515,10 @@ def test_the_notes_state_the_rules_then_each_low_coverage(november):
 
 def test_the_answer_is_shaped_as_documented(november, api, monkeypatch):
     monkeypatch.setattr(services, "timezone", SimpleNamespace(now=lambda: NOW))
+    Team.objects.filter(pk=november["erp"].pk).update(availability_target=99)
+    Monitor.objects.filter(pk=november["monitors"]["erp-api"].pk).update(
+        availability_target=99
+    )
 
     answer = api.get("/reliability/?month=2026-11")
 
@@ -525,7 +538,11 @@ def test_a_teams_report_holds_its_part_only(november):
 
     assert [each["id"] for each in answer["teams"]] == [erp.pk]
     assert answer["organization"] == {
-        **{k: v for k, v in answer["teams"][0].items() if k not in ("id", "name")}
+        **{
+            k: v
+            for k, v in answer["teams"][0].items()
+            if k not in ("id", "name", "target")
+        }
     }
     payroll = by_name(answer)["payroll"]
     assert (payroll["team"], payroll["judged_checks"], payroll["down_checks"]) == (
@@ -829,10 +846,11 @@ def test_a_month_older_than_the_figures_kept_is_refused(settings):
 @pytest.mark.parametrize("how_many", [1, 50])
 def test_the_queries_do_not_grow_with_monitors(how_many):
     """Stored days and computed ones in one period."""
-    erp = create_team("ERP")
+    erp = create_team("ERP", availability_target=Decimal("99.9"))
     for n in range(how_many):
         monitor = alive_from(
-            create_monitor(name=f"m{n}", team=erp), datetime(2026, 12, 1, tzinfo=UTC)
+            create_monitor(name=f"m{n}", team=erp, availability_target=Decimal("99.5")),
+            datetime(2026, 12, 1, tzinfo=UTC),
         )
         day_row(monitor, date(2026, 12, 5), erp, checks=10, latency_buckets={"48": 10},
                 error_counts={"timeout": 1})  # fmt: skip
@@ -884,7 +902,7 @@ def test_an_incident_opened_in_a_team_the_monitor_left_still_counts_for_it():
     assert left["incidents"]["availability"] == still_open
     assert erps["monitors"] == []
     assert erps["organization"] == {
-        k: v for k, v in erps["teams"][0].items() if k not in ("id", "name")
+        k: v for k, v in erps["teams"][0].items() if k not in ("id", "name", "target")
     }
     assert erps["organization"]["incidents"]["availability"] == still_open
 
@@ -948,3 +966,157 @@ def test_days_before_the_first_monitor_cost_nothing_and_are_never_refused():
     answer = services.get_reliability(days=90, now=NOW)
 
     assert answer["monitors"][0]["name"] == "erp-api"
+
+
+# --- targets and error budgets (docs/adr/0060) -----------------------------------------
+
+
+def a_month_at_99_95(hours_covered_per_day: list[int]) -> Monitor:
+    """One monitor in November: 2,400 checks a day at 36 s, 72,000 in all, 36 of
+    them down on the first day."""
+    monitor = create_monitor(
+        name="erp-api", interval_s=36, availability_target=Decimal("99.9")
+    )
+    for n, covered in enumerate(hours_covered_per_day):
+        day_row(monitor, NOV_1 + timedelta(days=n), checks=2400,
+                failures=36 if n == 0 else 0, hours_covered=covered)  # fmt: skip
+    all_rolled_until(date(2026, 12, 9))
+    return monitor
+
+
+def test_a_target_met_with_half_its_budget_used():
+    a_month_at_99_95([24] * 30)
+
+    (monitor,) = november_report()["monitors"]
+
+    assert monitor["availability_ratio"] == 0.9995
+    assert monitor["target"] == {
+        "availability_target": "99.900",
+        "met": True,
+        "reason": None,
+        "budget_used_percent": 50.0,
+        "budget_percent_left": 50.0,
+        "budget_minutes": 43.2,
+        "down_minutes": 21.6,
+        "unobserved_minutes": 0,
+    }
+
+
+def test_the_same_month_at_85_percent_coverage_has_no_verdict(settings):
+    settings.PULSE_LOW_COVERAGE_PERCENT = 90
+    a_month_at_99_95([24] * 18 + [15] * 12)
+
+    (monitor,) = november_report()["monitors"]
+
+    assert monitor["coverage_percent"] == 85.0
+    assert monitor["target"] == {
+        "availability_target": "99.900",
+        "met": None,
+        "reason": "insufficient_coverage",
+        "budget_used_percent": 50.0,
+        "budget_percent_left": 50.0,
+        "budget_minutes": 36.72,
+        "down_minutes": 18.36,
+        "unobserved_minutes": 6480,
+    }
+
+
+def test_a_teams_target_judges_its_mean_and_each_monitor_only_its_own(november):
+    erp = november["erp"]
+    Team.objects.filter(pk=erp.pk).update(availability_target=Decimal("99"))
+    erp_mean = (Fraction(5520, 5760) + 1 + Fraction(444, 456)) / 3
+
+    answer = november_report()
+
+    teams = {each["name"]: each for each in answer["teams"]}
+    assert teams["ERP"]["target"] == judge_team(erp_mean, Decimal("99"), low=False)
+    assert teams["ERP"]["target"] == {
+        "availability_target": "99.000",
+        "met": False,
+        "reason": None,
+        "budget_used_percent": 226.61,
+        "budget_percent_left": -126.61,
+    }
+    assert teams["Web"]["target"] is None
+    assert all(each["target"] is None for each in answer["monitors"])
+    assert "target" not in answer["organization"]
+
+
+def test_a_deleted_monitor_keeps_its_target_and_a_deleted_team_has_none(november):
+    m, erp = november["monitors"], november["erp"]
+    Monitor.all_objects.filter(pk=m["shop"].pk).update(
+        availability_target=Decimal("99.5")
+    )
+    Team.objects.filter(pk=erp.pk).update(availability_target=Decimal("99"))
+    for monitor in Monitor.objects.filter(team=erp):
+        moved(monitor, None, NOW - timedelta(days=1))
+    Team.objects.filter(pk=erp.pk).delete()
+
+    answer = november_report()
+
+    (gone,) = [each for each in answer["teams"] if each["id"] == erp.pk]
+    assert gone["target"] is None
+    shop = by_name(answer)["shop"]
+    assert shop["deleted_at"] is not None
+    assert shop["target"] is not None
+    assert shop["target"]["availability_target"] == "99.500"
+
+
+def test_a_monitor_moved_between_teams_is_judged_on_its_part_in_the_team_asked(
+    november,
+):
+    m, web = november["monitors"], november["web"]
+    Monitor.objects.filter(pk=m["payroll"].pk).update(
+        availability_target=Decimal("99.9")
+    )
+
+    whole = by_name(november_report())["payroll"]
+    in_web = by_name(november_report(team=web.pk))["payroll"]
+
+    # 564 of 576 up in all; 120 of 120 in Web.
+    assert whole["target"] == judge_monitor(
+        Fraction(564, 576),
+        Decimal("99.9"),
+        low=False,
+        hours_covered=48,
+        hours_counted=48,
+    )
+    assert whole["target"]["met"] is False
+    assert in_web["target"]["met"] is True
+    assert in_web["target"]["budget_minutes"] == 0.6
+
+
+def test_a_purged_monitor_loses_its_target_and_keeps_its_figures(november):
+    shop = november["monitors"]["shop"]
+    Monitor.all_objects.filter(pk=shop.pk).update(availability_target=Decimal("99.5"))
+    before = by_id(november_report())[shop.pk]
+
+    purged_by_hand(shop)
+
+    after = by_id(november_report())[shop.pk]
+    assert before["target"] is not None
+    assert after["target"] is None
+    assert {**after, "name": None, "target": None} == {
+        **before,
+        "name": None,
+        "target": None,
+    }
+
+
+def test_changing_a_target_changes_only_the_target_objects(november):
+    m, erp = november["monitors"], november["erp"]
+    before = november_report()
+
+    Team.objects.filter(pk=erp.pk).update(availability_target=Decimal("95"))
+    Monitor.objects.filter(pk=m["erp-api"].pk).update(availability_target=Decimal("90"))
+    after = november_report()
+
+    def without_targets(answer: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **answer,
+            "teams": [{**each, "target": None} for each in answer["teams"]],
+            "monitors": [{**each, "target": None} for each in answer["monitors"]],
+        }
+
+    assert without_targets(after) == without_targets(before) == before
+    assert by_name(after)["erp-api"]["target"]["met"] is True

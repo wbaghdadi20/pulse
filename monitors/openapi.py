@@ -1206,7 +1206,13 @@ reliability_report = extend_schema(
         "checks; a team's and the organization's is the mean of their monitors'. "
         "Time without checks is never counted as up, maintenance is left out and "
         "shown, and a monitor's past stays with the team it was in then. `notes` "
-        "says each rule in a sentence, and names each low coverage."
+        "says each rule in a sentence, and names each low coverage.\n\n"
+        "A team or a monitor with an availability target has `target`: whether it "
+        "was met, and how much of its error budget, the share of judged checks the "
+        "target allows down, was used. No verdict below the coverage line or with "
+        "no judged check (`reason`: `insufficient_coverage`). The target set now "
+        "judges every period. A monitor is judged by its own target only, never its "
+        "team's. Information, not a contractual SLA."
     ),
     tags=["monitors"],
     parameters=[
@@ -1278,7 +1284,20 @@ reliability_report = extend_schema(
                 },
                 "notes": NOTES,
                 "organization": ERP_FIGURES,
-                "teams": [{"id": 3, "name": "ERP", **ERP_FIGURES}],
+                "teams": [
+                    {
+                        "id": 3,
+                        "name": "ERP",
+                        **ERP_FIGURES,
+                        "target": {
+                            "availability_target": "98.500",
+                            "met": True,
+                            "reason": None,
+                            "budget_used_percent": 92.6,
+                            "budget_percent_left": 7.4,
+                        },
+                    }
+                ],
                 "monitors_without_team": 0,
                 "monitors": [
                     {
@@ -1306,6 +1325,16 @@ reliability_report = extend_schema(
                             "availability": ONE_OUTAGE,
                             "latency": NO_INCIDENTS,
                         },
+                        "target": {
+                            "availability_target": "99.500",
+                            "met": False,
+                            "reason": None,
+                            "budget_used_percent": 555.56,
+                            "budget_percent_left": -455.56,
+                            "budget_minutes": 216.0,
+                            "down_minutes": 1200.0,
+                            "unobserved_minutes": 0,
+                        },
                     },
                     {
                         "id": 6,
@@ -1329,6 +1358,7 @@ reliability_report = extend_schema(
                             "availability": NO_INCIDENTS,
                             "latency": NO_INCIDENTS,
                         },
+                        "target": None,
                     },
                 ],
             },

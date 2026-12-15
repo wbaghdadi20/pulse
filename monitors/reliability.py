@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Literal
 
@@ -22,7 +23,7 @@ from django.db.models.functions import Coalesce, Least
 from core.errors import InvalidInputError
 from teams.models import Team
 
-from . import daily, latency
+from . import daily, latency, targets
 from .errors import DaysNotStoredYet
 from .models import (
     CheckDay,
@@ -62,6 +63,12 @@ NOTES = [
     "A monitor's past stays with the team it was in then: checks by the hour, "
     "incidents by the moment they opened.",
     "Days and months are UTC.",
+    "A target is met when availability is at or above it; below the coverage line, "
+    "or with no judged check, there is no verdict.",
+    "Targets are the ones set now: changing one changes the verdict of past periods.",
+    "A monitor's budget minutes are the down share of its observed minutes, not "
+    "incident time; a team's budget is a share of its mean availability.",
+    "A missed target is information, not a contractual SLA.",
 ]
 PURGED_NOTE = (
     "A monitor shown without a name was purged after its deletion: its figures and "
@@ -335,9 +342,9 @@ def _incidents(period: Period, team: TeamFilter) -> list[IncidentSpan]:
 
 
 def _monitors(ids: Iterable[int], period: Period) -> dict[int, dict[str, Any]]:
-    """Name, deletion and teams of each monitor, deleted or purged or neither: the
-    teams of its periods started before the period's end, newest first. A purged
-    monitor has no name."""
+    """Name, deletion, target and teams of each monitor, deleted or purged or
+    neither: the teams of its periods started before the period's end, newest first.
+    A purged monitor has no name and no target."""
     teams = ArraySubquery(
         MonitorTeamPeriod.objects.filter(
             monitor_id=OuterRef("pk"),
@@ -350,18 +357,28 @@ def _monitors(ids: Iterable[int], period: Period) -> dict[int, dict[str, Any]]:
     )
     wanted = list(ids)
     found: dict[int, dict[str, Any]] = {
-        pk: {"name": None, "deleted_at": deleted_at, "teams": newest_first}
+        pk: {
+            "name": None,
+            "deleted_at": deleted_at,
+            "availability_target": None,
+            "teams": newest_first,
+        }
         for pk, deleted_at, newest_first in PurgedMonitor.objects.filter(pk__in=wanted)
         .annotate(teams=teams)
         .values_list("id", "deleted_at", "teams")
     }
     found |= {
-        pk: {"name": name, "deleted_at": deleted_at, "teams": newest_first}
-        for pk, name, deleted_at, newest_first in Monitor.all_objects.filter(
+        pk: {
+            "name": name,
+            "deleted_at": deleted_at,
+            "availability_target": target,
+            "teams": newest_first,
+        }
+        for pk, name, deleted_at, target, newest_first in Monitor.all_objects.filter(
             pk__in=wanted
         )
         .annotate(teams=teams)
-        .values_list("id", "name", "deleted_at", "teams")
+        .values_list("id", "name", "deleted_at", "availability_target", "teams")
     }
     return found
 
@@ -460,7 +477,8 @@ class Group:
 
 def _aggregate(
     group: Group, names: dict[int, str | None], period: Period
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Fraction | None]:
+    """Its figures, and its exact availability: the mean a team's target judges."""
     ratios = {
         pk: figures.ratio
         for pk, figures in group.members.items()
@@ -472,7 +490,7 @@ def _aggregate(
     covered = sum(each.hours_covered for each in group.members.values())
     maintenance = sum(each.hours_maintenance for each in group.members.values())
     slow = [each.slow for each in group.members.values() if each.slow is not None]
-    return {
+    shown = {
         "monitors": len(group.members),
         "availability_ratio": _ratio(availability),
         "availability_percent": percent_text(availability),
@@ -490,6 +508,25 @@ def _aggregate(
         "low_coverage": _low(covered, counted),
         "incidents": incident_figures(group.incidents, period),
     }
+    return shown, availability
+
+
+def _team(
+    pk: int,
+    group: Group,
+    row: tuple[str, Decimal | None] | None,
+    names: dict[int, str | None],
+    period: Period,
+) -> dict[str, Any]:
+    """A team deleted since has no row: no name, no target."""
+    name, target = row or (None, None)
+    figures, availability = _aggregate(group, names, period)
+    return {
+        "id": pk,
+        "name": name,
+        **figures,
+        "target": targets.judge_team(availability, target, figures["low_coverage"]),
+    }
 
 
 def _monitor(
@@ -501,6 +538,7 @@ def _monitor(
     period: Period,
 ) -> dict[str, Any]:
     buckets = figures.latency_buckets
+    low = _low(figures.hours_covered, figures.hours_counted)
     return {
         "id": pk,
         "name": about["name"] if about else None,
@@ -521,7 +559,7 @@ def _monitor(
         "coverage_percent": floored(
             _share(figures.hours_covered, figures.hours_counted)
         ),
-        "low_coverage": _low(figures.hours_covered, figures.hours_counted),
+        "low_coverage": low,
         "hours_without_checks": figures.hours_counted - figures.hours_covered,
         "checks": figures.checks,
         "p95_latency_ms": round(latency.percentile(buckets, 0.95)) if buckets else None,
@@ -532,6 +570,13 @@ def _monitor(
             )[:TOP_ERRORS]
         ],
         "incidents": incident_figures(incidents, period),
+        "target": targets.judge_monitor(
+            figures.ratio,
+            about["availability_target"] if about else None,
+            low,
+            hours_covered=figures.hours_covered,
+            hours_counted=figures.hours_counted,
+        ),
     }
 
 
@@ -600,16 +645,15 @@ def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
         if incident.team_id is not None:
             by_team[incident.team_id].incidents.append(incident)
 
-    team_names = dict(
-        Team.objects.filter(pk__in=list(by_team)).values_list("id", "name")
-    )
+    team_rows = {
+        pk: (name, target)
+        for pk, name, target in Team.objects.filter(pk__in=list(by_team)).values_list(
+            "id", "name", "availability_target"
+        )
+    }
     teams = _ordered(
         (
-            {
-                "id": team_id,
-                "name": team_names.get(team_id),
-                **_aggregate(group, names, period),
-            }
+            _team(team_id, group, team_rows.get(team_id), names, period)
             for team_id, group in by_team.items()
         ),
         name=lambda each: each["name"],
@@ -630,7 +674,7 @@ def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
         name=lambda each: each["name"],
         pk=lambda each: each["id"],
     )
-    organization = _aggregate(Group(dict(whole), incidents), names, period)
+    organization, _ = _aggregate(Group(dict(whole), incidents), names, period)
     notes = [*NOTES, *_low_coverage_notes(organization, teams, monitors)]
     if without_team:
         notes.append(

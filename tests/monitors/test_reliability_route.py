@@ -2,6 +2,7 @@
 organization's report never showing another's monitors or teams."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
 
@@ -109,8 +110,13 @@ def test_another_organizations_team_is_unknown_and_its_monitors_never_appear(
 ):
     create_monitor(name="acme-shop")
     with globex:
-        theirs = create_team("Globex ERP")
-        create_monitor(None, name="globex-erp", team=theirs)
+        theirs = create_team("Globex ERP", availability_target=Decimal("99.456"))
+        create_monitor(
+            None,
+            name="globex-erp",
+            team=theirs,
+            availability_target=Decimal("99.123"),
+        )
         CheckDay.objects.create(
             monitor_id=1_000_000,
             day=datetime.now(UTC).date().replace(day=1),
@@ -131,7 +137,9 @@ def test_another_organizations_team_is_unknown_and_its_monitors_never_appear(
     assert refused.status_code == 400
     assert refused.json() == {"team": [UNKNOWN_TEAM]}
     assert [each["name"] for each in answer["monitors"]] == ["acme-shop"]
+    assert answer["monitors"][0]["target"] is None
     assert answer["teams"] == []
+    assert "99.123" not in str(answer) and "99.456" not in str(answer)
 
 
 def test_days_not_stored_yet_answer_503_with_retry_after(api, monkeypatch):
