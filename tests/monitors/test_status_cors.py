@@ -7,7 +7,7 @@ import pytest
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from monitors import incident_rules, tasks
+from monitors import incident_rules
 from monitors.models import Monitor
 from tests.conftest import create_monitor, membership_of
 
@@ -196,13 +196,8 @@ def test_a_preflight_costs_no_query(origin, django_assert_num_queries):
 # Per organization: the page, its ETag, the live page
 
 
-@pytest.fixture
-def no_alerts(monkeypatch) -> None:
-    monkeypatch.setattr(tasks.send_alert, "apply_async", lambda **kwargs: None)
-
-
 def test_an_incident_in_acme_changes_its_etag_and_leaves_globexs(
-    globex, no_alerts, django_capture_on_commit_callbacks
+    globex, django_capture_on_commit_callbacks
 ):
     globex_monitor(globex)
     acme_before = status().headers["ETag"]

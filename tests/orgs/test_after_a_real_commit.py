@@ -11,6 +11,7 @@ from django.db import transaction
 
 from core import logs
 from monitors import tasks
+from notifications.tasks import send_delivery
 from orgs import tenancy
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_schema
 from tests.conftest import organization, schema_of
@@ -90,11 +91,11 @@ def test_a_rolled_back_transaction_runs_nothing_and_queues_nothing(
     committed, published
 ):
     ran, work = recorder()
-    send_alert: Any = tasks.send_alert  # typed as a plain Celery task
+    delivery: Any = send_delivery  # typed as a plain Celery task
 
     with pytest.raises(Boom), transaction.atomic():
         tenancy.on_commit(work("rolled back"))
-        send_alert.delay_on_commit(7)
+        delivery.delay_on_commit(7)
         raise Boom
     with transaction.atomic():
         pass  # a later commit does not pick them up either
@@ -106,18 +107,18 @@ def test_a_rolled_back_transaction_runs_nothing_and_queues_nothing(
 def test_a_task_queued_on_commit_in_globex_and_committed_from_acme_names_globex(
     committed, published
 ):
-    send_alert: Any = tasks.send_alert
+    delivery: Any = send_delivery
     run_check: Any = tasks.run_check
     globex = organization("globex")
 
     with transaction.atomic():
         with globex:
-            send_alert.delay_on_commit(7)
+            delivery.delay_on_commit(7)
             run_check.apply_async_on_commit(args=(5,))
         assert published == []
 
     assert [(m.task, m.args, m.schema) for m in published] == [
-        (tasks.send_alert.name, (7,), schema_of("globex")),
+        (send_delivery.name, (7,), schema_of("globex")),
         (tasks.run_check.name, (5,), schema_of("globex")),
     ]
 

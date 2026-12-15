@@ -76,10 +76,10 @@ def test_celerys_own_after_commit_methods_queue_from_the_schema_they_were_called
     globex, published, django_capture_on_commit_callbacks
 ):
     """Celery's Django task class has them, and they call Django's on_commit."""
-    send_alert: Any = tasks.send_alert  # typed as a plain Celery task
+    delivery: Any = send_delivery  # typed as a plain Celery task
     run_check: Any = tasks.run_check
     with django_capture_on_commit_callbacks() as callbacks, globex:
-        send_alert.delay_on_commit(7)
+        delivery.delay_on_commit(7)
         run_check.apply_async_on_commit(args=(5,))
     assert published == []
 
@@ -87,7 +87,7 @@ def test_celerys_own_after_commit_methods_queue_from_the_schema_they_were_called
         callback()
 
     assert [(m.task, m.args, m.schema) for m in published] == [
-        (tasks.send_alert.name, (7,), globex.schema_name),
+        (send_delivery.name, (7,), globex.schema_name),
         (tasks.run_check.name, (5,), globex.schema_name),
     ]
 
@@ -144,9 +144,9 @@ def test_ruff_fails_on_a_module_that_calls_transaction_on_commit(source):
 
 def test_ruff_lets_a_module_call_a_tasks_delay_on_commit():
     source = (
-        "from monitors.tasks import send_alert\n\n"
-        "send_alert.delay_on_commit(7)\n"
-        "send_alert.apply_async_on_commit(args=(7,))\n"
+        "from notifications.tasks import send_delivery\n\n"
+        "send_delivery.delay_on_commit(7)\n"
+        "send_delivery.apply_async_on_commit(args=(7,))\n"
     )
 
     assert "All checks passed!" in ruff(source, "monitors/anywhere.py")
