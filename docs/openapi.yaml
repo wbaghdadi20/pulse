@@ -11806,6 +11806,8 @@ components:
         name:
           type: string
           nullable: true
+          description: 'null for a monitor purged after its deletion: its figures
+            and incidents are kept, its name is not.'
         team:
           type: integer
           nullable: true
@@ -11815,6 +11817,7 @@ components:
           type: string
           format: date-time
           nullable: true
+          description: null while it is not deleted; kept after a purge.
         availability_ratio:
           type: number
           format: double
@@ -12610,6 +12613,8 @@ components:
         name:
           type: string
           nullable: true
+          description: 'null for a monitor purged after its deletion: its figures
+            and incidents are kept, its name is not.'
         availability_ratio:
           type: number
           format: double

@@ -17,7 +17,14 @@ from core.db import delete_at_once
 
 from . import retention, uptime
 from .latency import BUCKET_SQL
-from .models import CheckDay, CheckOutcome, Monitor, MonitorTeamPeriod
+from .models import (
+    CheckDay,
+    CheckOutcome,
+    IncidentSummary,
+    Monitor,
+    MonitorTeamPeriod,
+    PurgedMonitor,
+)
 
 DAY = timedelta(days=1)
 # The first run after an upgrade rolls up to 400 days, in 13 hourly runs; reports
@@ -281,8 +288,12 @@ def roll_up_days(now: datetime | None = None) -> int:
 
 
 def forget_days(now: datetime | None = None) -> int:
-    """Delete the days older than the horizon, and the team periods that ended
-    before it: no day kept reads them. Returns the days deleted."""
+    """Delete the days older than the horizon, and the team periods, purged
+    monitors and incident summaries that ended before it: no day kept reads them.
+    Returns the days deleted."""
     oldest_kept = horizon(now or timezone.now())
-    delete_at_once(MonitorTeamPeriod.objects.filter(until__lt=start_of(oldest_kept)))
+    start = start_of(oldest_kept)
+    delete_at_once(MonitorTeamPeriod.objects.filter(until__lt=start))
+    delete_at_once(IncidentSummary.objects.filter(resolved_at__lt=start))
+    delete_at_once(PurgedMonitor.objects.filter(deleted_at__lt=start))
     return delete_at_once(CheckDay.objects.filter(day__lt=oldest_kept))

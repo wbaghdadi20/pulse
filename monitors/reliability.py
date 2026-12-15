@@ -30,6 +30,7 @@ from .models import (
     IncidentKind,
     Monitor,
     MonitorTeamPeriod,
+    PurgedMonitor,
 )
 
 WINDOWS_DAYS = [7, 30, 90]
@@ -62,6 +63,10 @@ NOTES = [
     "incidents by the moment they opened.",
     "Days and months are UTC.",
 ]
+PURGED_NOTE = (
+    "A monitor shown without a name was purged after its deletion: its figures and "
+    "incidents are kept, its name is not."
+)
 
 
 # --- the period ------------------------------------------------------------------
@@ -206,13 +211,18 @@ CROSS JOIN LATERAL jsonb_each_text(kinds.counts) AS entry
 GROUP BY 1, 2, 3, 4
 """
 
-# Each incident overlapping the period, with the team its monitor was in when it
-# opened: the newest period started by then, else the monitor's first (a monitor's
-# first period starts a moment after its creation).
+# Each incident overlapping the period, a purged monitor's included, with the team
+# its monitor was in when it opened: the newest period started by then, else the
+# monitor's first (a monitor's first period starts a moment after its creation).
 INCIDENTS = """
 SELECT i.monitor_id, i.kind, i.opened_at, i.resolved_at, i.closed_reason,
        period.team_id
-FROM incidents AS i
+FROM (
+    SELECT monitor_id, kind, opened_at, resolved_at, closed_reason FROM incidents
+    UNION ALL
+    SELECT monitor_id, kind, opened_at, resolved_at, closed_reason
+    FROM incident_summaries
+) AS i
 LEFT JOIN LATERAL (
     SELECT p.team_id FROM monitor_team_periods AS p
     WHERE p.monitor_id = i.monitor_id
@@ -325,9 +335,10 @@ def _incidents(period: Period, team: TeamFilter) -> list[IncidentSpan]:
 
 
 def _monitors(ids: Iterable[int], period: Period) -> dict[int, dict[str, Any]]:
-    """Name, deletion and teams of each monitor, deleted or not: the teams of its
-    periods started before the period's end, newest first."""
-    teams = (
+    """Name, deletion and teams of each monitor, deleted or purged or neither: the
+    teams of its periods started before the period's end, newest first. A purged
+    monitor has no name."""
+    teams = ArraySubquery(
         MonitorTeamPeriod.objects.filter(
             monitor_id=OuterRef("pk"),
             since__lt=Least(
@@ -337,14 +348,22 @@ def _monitors(ids: Iterable[int], period: Period) -> dict[int, dict[str, Any]]:
         .order_by("-since")
         .values("team_id")
     )
-    return {
+    wanted = list(ids)
+    found: dict[int, dict[str, Any]] = {
+        pk: {"name": None, "deleted_at": deleted_at, "teams": newest_first}
+        for pk, deleted_at, newest_first in PurgedMonitor.objects.filter(pk__in=wanted)
+        .annotate(teams=teams)
+        .values_list("id", "deleted_at", "teams")
+    }
+    found |= {
         pk: {"name": name, "deleted_at": deleted_at, "teams": newest_first}
         for pk, name, deleted_at, newest_first in Monitor.all_objects.filter(
-            pk__in=list(ids)
+            pk__in=wanted
         )
-        .annotate(teams=ArraySubquery(teams))
+        .annotate(teams=teams)
         .values_list("id", "name", "deleted_at", "teams")
     }
+    return found
 
 
 # --- what is shown ---------------------------------------------------------------
@@ -618,6 +637,8 @@ def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
             f"{len(without_team)} of the monitors were in no team for some or all of "
             "the period: they count in the organization's figures only."
         )
+    if any(each["name"] is None for each in monitors):
+        notes.append(PURGED_NOTE)
     return {
         "period": period.shown(),
         "notes": notes,

@@ -690,11 +690,17 @@ class IncidentFiguresSerializer(serializers.Serializer[Any]):
     latency = IncidentKindFiguresSerializer()
 
 
+PURGED_NAME_HELP = (
+    "null for a monitor purged after its deletion: its figures and incidents are "
+    "kept, its name is not."
+)
+
+
 class WorstMonitorSerializer(serializers.Serializer[Any]):
     """The monitor with the lowest availability, the lowest id first on a tie."""
 
     id = serializers.IntegerField()
-    name = serializers.CharField(allow_null=True)
+    name = serializers.CharField(allow_null=True, help_text=PURGED_NAME_HELP)
     availability_ratio = serializers.FloatField(help_text=RATIO_HELP)
     availability_percent = serializers.CharField(help_text=AVAILABILITY_TEXT_HELP)
 
@@ -744,12 +750,14 @@ class ReliabilityMonitorSerializer(serializers.Serializer[Any]):
     """One monitor's figures over its time in the period (in the team asked for)."""
 
     id = serializers.IntegerField()
-    name = serializers.CharField(allow_null=True)
+    name = serializers.CharField(allow_null=True, help_text=PURGED_NAME_HELP)
     team = serializers.IntegerField(
         allow_null=True,
         help_text="Its team at the end of its time in the period; null: in no team.",
     )
-    deleted_at = serializers.DateTimeField(allow_null=True)
+    deleted_at = serializers.DateTimeField(
+        allow_null=True, help_text="null while it is not deleted; kept after a purge."
+    )
     availability_ratio = serializers.FloatField(allow_null=True, help_text=RATIO_HELP)
     availability_percent = serializers.CharField(
         allow_null=True, help_text=AVAILABILITY_TEXT_HELP
