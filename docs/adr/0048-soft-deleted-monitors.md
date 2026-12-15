@@ -261,7 +261,8 @@ already reads every monitor.
   succeeds.
 - Until ticket 33: one receiver; a "closed" can arrive before an "opened" attempt
   that was in flight at the deletion; a skipped alert keeps no reason; a lost
-  `send_alert` message leaves the "closed" alert pending (no sweep until 34).
+  `send_alert` message leaves the "closed" alert pending. Since ticket 34, a lost
+  delivery message is queued again by the sweep ([ADR 0062](0062-unsent-deliveries.md)).
 - Until ticket 48 (the purge): deleted monitors past `purge_after` stay in the
   database, unlisted. Deletion is not erasure: a URL that held a token stays in
   the database and in backups (SECURITY.md).

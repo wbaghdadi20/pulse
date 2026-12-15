@@ -153,7 +153,7 @@ flowchart TB
 
     subgraph pulse ["Pulse"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup with an invitation, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page, API keys"]
-        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10,<br/>delete_ended_keys at 03:15<br/>and delete_old_outgoing_mail at 03:20"]
+        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, sweep_deliveries every minute,<br/>roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10,<br/>delete_ended_keys at 03:15<br/>and delete_old_outgoing_mail at 03:20"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The session cleanup runs in public"]
         deliveries["<b>deliveries</b><br/>[Container: Celery worker, queue deliveries]<br/>Sends each delivery to its destination,<br/>one attempt under a lease, retried on<br/>its own (ADR 0054)"]
         scheduler["<b>scheduler</b><br/>[Container: Celery worker, queue scheduler, one process]<br/>Runs the tick alone: visits every<br/>organization, claims its due monitors<br/>and queues one run_check each"]
@@ -173,14 +173,14 @@ flowchart TB
     api -- "public, then SET search_path to the<br/>organization's schema [SQL, psycopg]" --> postgres
     api -- "queues send_delivery, the schema<br/>in a header [Redis protocol]" --> redis
     api -- "check now<br/>[HTTP]" --> targets
-    beat -- "queues enqueue_due_checks,<br/>roll_up_checks and<br/>the daily deletions<br/>[Redis protocol]" --> redis
+    beat -- "queues enqueue_due_checks,<br/>sweep_deliveries, roll_up_checks and<br/>the daily deletions<br/>[Redis protocol]" --> redis
     worker -- "takes tasks, queues send_delivery,<br/>locks a monitor while checking it,<br/>drops the cached page [Redis protocol]" --> redis
     scheduler -- "takes the tick, queues run_check<br/>[Redis protocol]" --> redis
     scheduler -- "claims due monitors in each<br/>organization's schema [SQL, psycopg]" --> postgres
     worker -- "the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     worker -- "scheduled checks<br/>[HTTP]" --> targets
     worker -- "core.mail.send from a task<br/>[SMTP, STARTTLS or TLS]" --> relay
-    deliveries -- "takes send_delivery from the queue deliveries,<br/>queues retries and the next in order<br/>[Redis protocol]" --> redis
+    deliveries -- "takes send_delivery and sweep_deliveries<br/>from the queue deliveries, queues retries,<br/>the next in order and what the sweep finds<br/>[Redis protocol]" --> redis
     deliveries -- "claims and records deliveries<br/>in the task's organization's schema<br/>[SQL, psycopg]" --> postgres
     deliveries -- "signed webhook to a destination<br/>[HTTP POST, HMAC-SHA256]" --> catcher
     deliveries -- "email destinations, core.mail.send<br/>[SMTP, STARTTLS or TLS]" --> relay
@@ -472,7 +472,7 @@ flowchart TB
         destviews["<b>notifications/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/destinations/,<br/>GET .../deleted/, GET, PATCH and DELETE<br/>.../{id}/, POST .../{id}/restore/;<br/>RecentPassword on create, restore<br/>and DELETE, in the service for a new URL;<br/>GET /t/{slug}/deliveries/ and .../{id}/,<br/>newest first (ADR 0063)"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
-        tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert (one release:<br/>an earlier release's alert handed over);<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public; notifications/tasks.py send_delivery,<br/>on the queue deliveries"]
+        tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert (one release:<br/>an earlier release's alert handed over);<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public; notifications/tasks.py send_delivery<br/>and sweep_deliveries (every organization),<br/>on the queue deliveries"]
         recoverycmd["<b>accounts/management/commands/<br/>issue_recovery_proof.py</b><br/>[Django command]<br/>checks --operator and --ran-by,<br/>prints the proof once; --end"]
         oplogcmd["<b>orgs/management/commands/<br/>operator_log.py</b><br/>[Django command]<br/>prints operator events oldest first,<br/>--org, --since"]
     end
@@ -1174,7 +1174,7 @@ erDiagram
 | `alerts`    | `uq_alert_incident_kind` unique `(incident_id, kind)`                        | one alert per incident event, however often it is queued |
 | `notifications` | `uq_notification_dedup_key` unique `(dedup_key)`; `uq_notification_public_id` | a producer's repeat creates no second notification; the event id is never shared |
 | `deliveries` | `uq_delivery_notification_destination` unique `(notification_id, destination_id)`; `ck_delivery_status`; `ck_delivery_lease` (`sending` has a token and an expiry, other statuses none); `ck_delivery_sent` (`sent` with `sent_at`); `ck_delivery_reason` (`failed`, `expired`, `skipped` with a reason) | one delivery per destination and event; no lease without its expiry; an ended delivery says why (ADR 0054) |
-| `deliveries` | `ix_delivery_destination_order` on `(destination_id, ordering_key, sequence)`; `ix_delivery_sending` on `(destination_id)` where `sending`; `ix_delivery_due` and `ix_delivery_age` on the waiting ones; `ix_delivery_destination_recent` | the order and pacing reads at each claim; the sweep's reads to come |
+| `deliveries` | `ix_delivery_destination_order` on `(destination_id, ordering_key, sequence)`; `ix_delivery_sending` on `(destination_id)` where `sending`; `ix_delivery_due` and `ix_delivery_age` on the waiting ones; `ix_delivery_destination_recent` | the order and pacing reads at each claim; the sweep's reads (ADR 0062) |
 | `delivery_attempts` | `uq_attempt_delivery_number` unique `(delivery_id, number)`; `ck_attempt_finished` (`outcome` with `finished_at`); `ix_attempt_started_at` | one row per attempt; the hourly count reads the last hour |
 | `deliveries` | `ix_delivery_not_sent` on `(id DESC)` where `failed`, `expired` or `skipped`; `ix_delivery_created` on `(created_at)`, both built concurrently | the delivery log's dead-letter filter and its time window (ADR 0063) |
 | `audit_events` | `ck_audit_event_actor_role` check `owner`, `admin`, `member` or `system`; `ck_audit_event_team_role` check empty, `lead` or `member`; `ck_audit_event_changes_object` check `jsonb_typeof(changes) = 'object'`; no check on `action` (every ticket adds actions) | no writer stores a role the role table has not, or changes that are not field to before and after |
@@ -1701,6 +1701,34 @@ was written in and queues from there once the transaction commits, whichever
 schema the connection is in by then, so the message names it. The payload, read
 from the organization's row when the alert is made, is stored once; each attempt
 words the message again from the incident.
+
+A delivery whose message is lost (the broker down at the commit, Redis emptied, a
+worker killed mid-attempt) is found by the sweep (ADR 0062):
+
+```mermaid
+sequenceDiagram
+    participant B as beat
+    participant R as Redis db 0, queues
+    participant D as deliveries
+    participant DB as Postgres
+
+    loop every 60 s
+        B->>R: sweep_deliveries on queue deliveries, expires after 60 s
+    end
+    R->>D: sweep_deliveries, in public
+    loop each organization
+        D->>DB: SELECT clock_timestamp()
+        D->>DB: SELECT pending deliveries 2 minutes past due, waiting for no earlier one (at most 1000)
+        D->>DB: SELECT sending deliveries whose lease ran out (at most 1000)
+        D->>R: send_delivery(delivery_id) for each, the schema in a header
+    end
+    R->>D: send_delivery(delivery_id): the claim sends, takes over, skips or expires it
+```
+
+The sweep takes no lock and writes no row. A message for a delivery that was only
+slow finds it in flight, ended or not due, and does nothing. A claim refused for
+pacing or a busy lock sets the delivery's `next_attempt_at` to its own time, its
+message coming again in 2 s, so the sweep never queues a second one beside it.
 
 Deleting a monitor writes in the same way, in its own transaction: it locks the
 monitor, closes its open incidents (`monitor_deleted`), skips the monitor's
@@ -2261,7 +2289,7 @@ stateDiagram-v2
     [*] --> pending: notify, in the producer's transaction
     [*] --> skipped: an ending owed to a deleted or inactive destination
     pending --> sending: claimed (due, its order and pacing allow), an attempt row, a lease
-    pending --> expired: claimed past PULSE_DELIVERY_MAX_AGE_HOURS
+    pending --> expired: claimed past PULSE_DELIVERY_MAX_AGE_HOURS, also when the sweep queues it
     pending --> skipped: destination deleted or switched off
     pending --> failed: hourly limit past its window
     sending --> sent: 2xx
@@ -2531,7 +2559,7 @@ table after them lists every record.
 | [0059](docs/adr/0059-purge.md) | Accepted, built in parts (part 1: what a purged monitor leaves for the report; the purge itself next; organizations after ticket 45): a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null and a note, and deleted with the daily figures at their horizon |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period |
 | [0061](docs/adr/0061-deleted-organizations.md) | Accepted, built in parts: a deleted organization keeps its row and schema with `deleted_at`, `purge_after` (from `PULSE_GRACE_DAYS`, on the database clock), who deleted it and why; it is left out of `active()`, so of routing, serving and every loop over organizations; each of its tasks stops where it starts; `migrate_all` migrates it, one organization per call, and skips a deleted one whose schema is gone |
-| [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built in parts (part 1: work after a commit; part 2, the sweep of unsent deliveries, next): a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail` |
+| [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each |
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in parts (the delivery log and a monitor's alerts first; ping and health, then manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
@@ -2671,9 +2699,10 @@ request.
 | Incidents open across the upgrade to destinations get no ending | their opening went to `PULSE_WEBHOOK_URL`, so no destination is owed it; after a rollback alerts go there again and pending deliveries wait | accepted for one upgrade (ADR 0054) |
 | A `closed` alert names who deleted the monitor | the email, or the API key's prefix, in Slack and mail, which leave Pulse | accepted: the text approved for ticket 47 (ADR 0054) |
 | `alerts.status`, `attempts` and `sent_at` stay unused | the previous release still writes them | dropped by the next release (ADR 0054, ADR 0041) |
-| A delivery whose queue message is lost stays `pending` | broker down at the commit, Redis emptied; deliveries no message reaches are never marked `expired` | the sweep, "Unsent deliveries are sent" (ADR 0054) |
+| A lost delivery message is sent about 3 minutes late | broker down at the commit, Redis emptied, a worker killed mid-attempt: the sweep queues it 2 minutes after it was due, or once its lease ran out, within a minute, plus its wait in the queue | accepted: ADR 0062 |
+| No sweep runs while the `deliveries` queue is more than a minute deep | its message expires unread, so a lost message waits until the backlog drains | a column saying when a row was last swept, if the queue stays deep (ADR 0062) |
 | An attempt is bounded per network step, not in total | a receiver trickling bytes holds a `deliveries` process up to the hard limit (2T + 5 s; a mail's 13 reads), which kills it | accepted: ADR 0054, as ADR 0045 for mail |
-| A delivery whose task dies after its claim stays `sending` | killed at the hard limit, out of memory or stopped mid-attempt, or its result not recorded (Postgres restarting mid-attempt): no message comes back for it, and its ordering key's later deliveries to that destination (an incident's ending) wait behind it | the sweep, "Unsent deliveries are sent", takes it over (ADR 0054) |
+| A delivery past its age limit with a future `next_attempt_at` expires when due | a `Retry-After` or an hourly slot, up to 60 minutes after the limit | accepted: the claim is the one decider (ADR 0062) |
 | An organization sends at most two deliveries at once, one per destination | a burst to many destinations goes out in turn, each refused claim tried again 2 s later | when a customer needs more: `concurrent_deliveries` per organization (ADR 0054) |
 | Deleted destinations past `purge_after` stay in the table | they can no longer be restored or seen through the API | the purge (ticket 48) |
 | A destination's private host is trusted whatever it resolves to, for every organization | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` is one list; empty in production | per-organization grants (ticket 54) |

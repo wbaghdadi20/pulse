@@ -60,7 +60,8 @@ and no retry (ADR 0061); loops over organizations (`in_each_organization`) leave
 5. README "Scheduled checks and alerts" or "Data retention" says what it does and how to run it by hand.
 
 Queues (`CELERY_TASK_ROUTES`): the tick, `monitors.tasks.enqueue_due_checks`, goes to `scheduler`, taken only by the
-`scheduler` container (one process; ADR 0058); `notifications.tasks.*` to `deliveries` (ADR 0054); every other task
+`scheduler` container (one process; ADR 0058); `notifications.tasks.*` to `deliveries` (ADR 0054), the sweep
+`sweep_deliveries` included (every 60 s, `expires` 60 s: it runs only while that queue is short, ADR 0062); every other task
 to the default queue, which `worker` takes. A
 message's queue follows its own task's route, never the queue of the task that sent it. A task on a new queue needs
 the container that consumes it, in every list that names Pulse's services (`tests/test_project_files.py`, the
@@ -107,6 +108,7 @@ end (ADR 0045, D8).
 
 ## Known gaps
 
-ARCHITECTURE.md "Known limits": a lost `send_delivery` message leaves the delivery `pending`, and one whose task
-died after its claim `sending`, with no sweep; a crash between claim and queue loses that slot's check. From the code: "check now" (`services.check_monitor_now`) runs in
+ARCHITECTURE.md "Known limits": a lost `send_delivery` message, or a task that died after its claim, is queued
+again by `notifications.tasks.sweep_deliveries` (every minute, ADR 0062) about 3 minutes late, and not while the
+`deliveries` queue is more than a minute deep; a crash between claim and queue loses that slot's check. From the code: "check now" (`services.check_monitor_now`) runs in
 the request without the Redis lock, so it can overlap a scheduled check of the same monitor.

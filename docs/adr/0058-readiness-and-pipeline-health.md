@@ -142,13 +142,13 @@ everything works as designed.
 A lease expired counts only for email and Slack, whose transport is the
 installation's (the operator's relay, Slack's host). A webhook receiver is the
 organization's, and one that trickles its answer a byte at a time is killed at the hard
-limit with its delivery left `sending` past its lease, which nothing takes over until a
-sweep exists (ADR 0054, Known limits; ticket 34). Counted, that one receiver would fail
-every installation's answer. A due webhook delivery still `pending` does count: no
-receiver acts on a delivery before it is claimed, and the receiver's slot frees when
-its lease expires (`_paced` counts only live leases), so the next one is claimed. That
-is how an installation whose destinations are all webhooks sees a stopped `deliveries`
-container.
+limit with its delivery left `sending` past its lease until the sweep takes it over
+([ADR 0062](0062-unsent-deliveries.md)), and the next attempt trickles the same way.
+Counted, that one receiver would fail every installation's answer. A due webhook
+delivery still `pending` does count: no receiver acts on a delivery before it is
+claimed, and the receiver's slot frees when its lease expires (`_paced` counts only
+live leases), so the next one is claimed. That is how an installation whose
+destinations are all webhooks sees a stopped `deliveries` container.
 
 | Option | Gives | Costs |
 |---|---|---|
@@ -368,11 +368,13 @@ logged at WARNING. `/ready` is unchanged.
 - A revoked or refused Slack token, and a relay refusing a recipient (or not
   answering once it has one), are seen per delivery only, never by `delivering`.
 - A webhook delivery stuck `sending` past its lease (its process killed, for example
-  by a receiver that trickles bytes) is not seen by `delivering` until a sweep takes
-  it over (ticket 34); the organization sees it in its delivery log.
+  by a receiver that trickles bytes) is not seen by `delivering`; the sweep takes it
+  over within a minute of its lease running out
+  ([ADR 0062](0062-unsent-deliveries.md)), and the organization sees it in its
+  delivery log.
 - A queue message lost in an organization whose other deliveries keep starting
-  attempts leaves its delivery waiting unseen until a sweep re-queues lost deliveries
-  (ticket 34).
+  attempts is not seen by `delivering`; the sweep queues its delivery again about
+  2 minutes after it was due ([ADR 0062](0062-unsent-deliveries.md)).
 
 ## When to revisit
 

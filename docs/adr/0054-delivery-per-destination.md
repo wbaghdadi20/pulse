@@ -118,16 +118,16 @@ again 2 s later):
    `failed` (`retry_window_ended`, `last_error` `lease_lost`): a lost attempt is an
    attempt.
 5. Older than `PULSE_DELIVERY_MAX_AGE_HOURS` from `age_from`: `expired`
-   (`not_sent_in_time`), no attempt. The ticket leaves marking old deliveries
-   `expired` to the sweep ("Unsent deliveries are sent"); the claim already reads
-   the age, so one it meets ends here, and the sweep adds those no message
-   reaches.
+   (`not_sent_in_time`), no attempt. A delivery no message reaches is queued by
+   the sweep ([ADR 0062](0062-unsent-deliveries.md)), and its claim ends it here:
+   the claim is the only writer of a delivery's state.
 6. The destination deleted or inactive: `skipped` with that reason.
 7. A delivery to the same destination with the same ordering key and a lower
    sequence still `pending` or `sending`: wait; it is queued when that one ends.
 8. Pacing: another delivery to this destination in flight, or
    `concurrent_deliveries` (2) of the organization's: queued again in 2 s, not an
-   attempt.
+   attempt; its `next_attempt_at` set to the claim's time, so the sweep sees a
+   message on its way ([ADR 0062](0062-unsent-deliveries.md) D9).
 9. `deliveries_per_hour` (600) attempts started in the last hour: due when the
    oldest leaves the hour (`last_error` `rate_limited`), or `failed`
    (`rate_limited`) if that is past its retry window.
@@ -391,8 +391,7 @@ release drops the three columns and the stub (the contract half).
 
 - Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
   next release.
-- Queuing again what was never queued, and expiring what no message reaches
-  ("Unsent deliveries are sent"); timestamped signatures and the body's ids
+- Timestamped signatures and the body's ids
   ("Signed time and payload version"); ping, the delivery log and manual retry;
   routes; the fallback; purging deliveries.
 
@@ -412,19 +411,16 @@ release drops the three columns and the stub (the contract half).
 - One organization's burst of alert mail can fill the installation's minute:
   every other organization's mail, password resets included, waits for the next
   one.
-- Until the sweep: a lost queue message (broker down at the commit, Redis emptied)
-  leaves its delivery `pending`, and deliveries no message reaches are never marked
-  `expired`.
+- Resolved by [ADR 0062](0062-unsent-deliveries.md): a lost queue message
+  (broker down at the commit, Redis emptied) no longer leaves its delivery
+  `pending`: the sweep queues it about 2 minutes after it was due.
 - An attempt's wall-clock bound is its hard limit (2T + 5 s, 65 s at most; a
   mail's 135 s at most), not T: a receiver that trickles bytes costs one killed process.
-- Until the sweep: a delivery whose task dies after the claim (killed at the hard
-  limit, out of memory, the container stopped mid-attempt), or whose result cannot
-  be recorded (Postgres restarting mid-attempt, so `record` raises), stays `sending`
-  past its lease. Its message is gone (no Celery retry, acknowledged early), and a takeover
-  happens only when a message for it arrives, so nothing takes it over. Its ordering
-  key's later deliveries to that destination wait behind it: an incident's ending is
-  held back for that destination, not only delayed. The sweep, "Unsent deliveries
-  are sent", takes it over (first attempt `lease_lost`).
+- Resolved by [ADR 0062](0062-unsent-deliveries.md): a delivery whose task dies
+  after the claim (killed at the hard limit, out of memory, the container stopped
+  mid-attempt), or whose result cannot be recorded (Postgres restarting
+  mid-attempt), is queued by the sweep once its lease runs out and taken over
+  (first attempt `lease_lost`).
 - `DELETE /destinations/<id>/` answers 404 for an unknown destination before it
   reads `?confirm`, as every route answers the object before the input.
 - An organization sends at most 2 deliveries at once, one per destination: a burst
@@ -461,7 +457,7 @@ release drops the three columns and the stub (the contract half).
 - `rate_limited` email attempts of several organizations in one minute, or
   password resets waiting on alert mail (`password reset not mailed` lines): account
   mail first (c), or a share of the minute per organization (d).
-- A paging channel is needed (one more strategy), or the sweep, the delivery log,
+- A paging channel is needed (one more strategy), or the delivery log,
   routes and the fallback are built: each reads this machine as it is.
 - Organizations that are not alerted because they have no destination (an
   opening with no delivery): a fallback destination.

@@ -80,3 +80,12 @@ is the message itself: lost with Redis, or never queued because the broker was d
 at the commit. The sweep in "Consequences" is ADR 0054's "Unsent deliveries are
 sent", not built yet. `deliveries` has a 145 s stop grace period, above the longest
 hard limit (a mail's 135 s), compared by `tests/test_project_files.py`.
+
+## Amended 2026-12-15: the sweep ([ADR 0062](0062-unsent-deliveries.md))
+
+The sweep in "Consequences" is built for deliveries: every minute it queues again a
+`pending` delivery 2 minutes past due and a `sending` one whose lease ran out, and the
+claim sends, takes over, skips or expires it. Acknowledgement stays early. A message
+lost with Redis, or never queued because the broker was down at the commit, now
+delays its delivery by about 3 minutes; it no longer loses it. Late acknowledgement
+is still not used.

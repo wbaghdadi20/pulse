@@ -119,3 +119,10 @@ changes:
   alert_id)` rule of the amendment of 2026-11-27.
 
 When to revisit: ADR 0054's.
+
+## Amended 2026-12-15: the sweep ([ADR 0062](0062-unsent-deliveries.md))
+
+The periodic task in "Consequences" is built: every minute, in each organization, it
+queues again a delivery whose message was lost (2 minutes past due, or a lease that
+ran out). What can still be lost is what was never a row: a check missed while the
+broker was down is not recreated.
