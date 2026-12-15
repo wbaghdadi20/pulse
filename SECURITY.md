@@ -131,7 +131,10 @@ credentials at all.
   signal: a shorter interval makes a monitor due now at the earliest, never in the
   past, and `checking` reads the worker's record of the check tasks it ends, never
   monitors' freshness, so neither slow targets nor a shorter interval let a member
-  turn every installation's answer `degraded` (`tests/monitors/test_progress.py`). Each
+  turn every installation's answer `degraded` (`tests/monitors/test_progress.py`).
+  `delivering` counts only failures no organization produces (the relay, Slack, or
+  receivers unreachable in 3 organizations), so a member's own receivers answering 500
+  or refusing connections never fail it (`tests/core/test_pipeline_delivering.py`). Each
   organization is read in a transaction of its own, so no lock outlives its visit.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
