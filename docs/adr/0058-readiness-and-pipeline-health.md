@@ -1,8 +1,8 @@
 # 58. Readiness and pipeline health
 
 - Status: accepted; the `scheduler` container and `GET /ready/pipeline` with the
-  signals `scheduler`, `checking` and `redis` built 2026-12-15; `delivering` follows
-  delivery per destination ([ADR 0054](0054-delivery-per-destination.md)). The ticket's choices
+  signals `scheduler`, `checking`, `redis` and `delivering` (over delivery per
+  destination, [ADR 0054](0054-delivery-per-destination.md)) built 2026-12-15. The ticket's choices
   (pipeline health on its own endpoint, apart from `/ready`; the status code public and
   the details behind the metrics token; the tick in its own container; fixed
   thresholds as constants; delivery failure judged installation-wide; no outbound
@@ -91,7 +91,7 @@ so the cache needs no lock.
 
 | Option | Gives | Costs |
 |---|---|---|
-| **`PULSE_DEPENDENCY_TIMEOUT_S` per signal**, chosen: each statement gets what is left (`statement_timeout`, local to its transaction); organizations not reached in time are skipped and the signal fails "over budget" | a slow signal cannot fail another; the worst case is known: 2 s for `scheduler`, 2 s for `checking`'s Redis read and 2 s more for its count of stale monitors once it fails, two Redis pings of 2 s: 10 s in all. Measured with Redis stopped: about 8 s, since a stopped container's name is slow to fail to resolve, as for `/ready` | a large installation could fail a signal by size alone (When to revisit) |
+| **`PULSE_DEPENDENCY_TIMEOUT_S` per signal**, chosen: each statement gets what is left (`statement_timeout`, local to its transaction); organizations not reached in time are skipped and the signal fails "over budget" | a slow signal cannot fail another; the worst case is known: 2 s each for `scheduler` and `delivering`, 2 s for `checking`'s Redis read and 2 s more for its count of stale monitors once it fails, two Redis pings of 2 s: 12 s in all. Measured with Redis stopped: about 8 s, since a stopped container's name is slow to fail to resolve, as for `/ready` | a large installation could fail a signal by size alone (When to revisit) |
 | One budget for every signal | a shorter worst case | one slow signal fails the others and hides which part broke |
 | A statement timeout only (the ticket's words) | simple | with N organizations the loop takes up to N times the timeout |
 
@@ -114,12 +114,70 @@ The ticket fixes them as constants, and the README lists them: `scheduler` fails
 monitor is due since more than 60 s (the 10 s tick plus margin); `checking` when checks
 were queued more than 120 s ago and none has finished since (a check's 75 s hard limit
 plus margin); `redis` when the broker's or the cache's Redis does not
-answer a PING within `PULSE_DEPENDENCY_TIMEOUT_S`.
+answer a PING within `PULSE_DEPENDENCY_TIMEOUT_S`; `delivering` when work is overdue by
+5 minutes with nothing attempted (past the first retries of ADR 0054), or when 5
+attempts of one type fail in 15 minutes for a cause no organization produces, with
+none of that type sent (webhooks: in 3 organizations).
 
 | Option | Gives | Costs |
 |---|---|---|
 | **Constants**, chosen (the ticket's decision) | each follows from the tick or a check's time limit: changing one alone makes the signal wrong rather than tuned | an installation cannot make them more or less patient without a release |
 | Settings with bounds | what the rule for every ticket asks of a value people may want to change | a setting, a start check and a README line each, for values derived from code |
+
+### What "a delivery overdue" means
+
+The ticket: `delivering` fails "when a delivery has been due for more than 5 minutes",
+and one organization's broken destination must not fail it. Read literally, the two
+contradict each other: a delivery waits behind an earlier one of its order while that
+one retries (up to `PULSE_DELIVERY_RETRY_MINUTES`, 30), and deliveries to one hanging
+receiver go one at a time (ADR 0054), so both stay due for longer than 5 minutes while
+everything works as designed.
+
+| Option | Gives | Costs |
+|---|---|---|
+| Any delivery due for more than 5 minutes (the literal rule) | simple | fails on one broken destination's queued followers, and on the queue behind one slow receiver: the ticket's own criterion fails |
+| Heads only: due, and waiting for no earlier delivery of its order | followers are not counted | many incidents to one hanging receiver still fail it |
+| **Heads, or a lease expired, overdue by 5 minutes, in an organization where no attempt started in those 5 minutes**, chosen | a stopped `deliveries` container (nothing attempted anywhere) fails it in every organization with due work; one organization's broken or slow receiver keeps attempts starting, or waits for a retry time in the future, so it holds | a queue message lost in an organization whose other deliveries keep flowing is not seen (Known limits) |
+
+A delivery rate limited by `deliveries_per_hour` is due at its slot, in the future, so
+it is not overdue. Ended deliveries (sent, failed, expired, skipped) never are.
+
+### Failing everywhere
+
+The ticket judges delivery failure installation-wide, so one client's broken receiver
+never fails Pulse's signal; the coordinator's ruling (no value an organization can
+write moves a signal) narrows what counts as failing. An organization chooses its
+receivers, its Slack token and its email addresses, so a refusal from any of them is
+its own: it never counts. What counts, over the attempts started in the last 15
+minutes, per type of destination, summed over organizations, from what
+`notifications.strategies` records:
+
+| Type | Counts | Never counts |
+|---|---|---|
+| email | the operator's relay unreachable, timing out or unreadable (`relay_unavailable`, `unreadable_reply`); the relay refusing service or Pulse's login (421, 454, 530, 534, 535, 538: RFC 5321 and 4954 codes that are never about one recipient) | a refused recipient, temporary or permanent; Pulse's own mail limits (`rate_limited`); mail switched off (`mail_off`, the operator's choice) |
+| Slack | no answer from the network (`name_not_resolved`, `timeout`, `connection_refused`, `connection_error`): every Slack URL starts with `PULSE_SLACK_WEBHOOK_BASE`, so that is Slack's host | any HTTP answer from Slack: a revoked token (404), a refusal (403), Slack's own errors (5xx) |
+| webhook | no answer from the network, only when it happens in at least 3 organizations | any HTTP answer; network failures in fewer than 3 organizations |
+
+It fails when at least 5 attempts of a type count and none of that type was sent by
+any organization. `blocked` (one destination's address refused by the allow list),
+`lease_lost` (a dead process, which overdue work shows) and unfinished attempts never
+count.
+
+| Option | Gives | Costs |
+|---|---|---|
+| 5 failed attempts (`rejected` or `error`) to 3 destinations, none sent (the first build) | sees a relay, Slack or network outage, and receivers broken everywhere | one organization's 3 receivers answering 500 fail every installation's answer whenever nothing else of that type was sent |
+| Failing destinations in 3 organizations, any cause | one organization cannot trip it | three organizations' broken receivers still read as Pulse's failure; a relay or Slack outage in an installation of fewer organizations is never seen |
+| **Only causes no organization produces**, chosen (the coordinator's ruling) | a relay or Slack outage fails it from one destination; a receiver's answer never does | a single-organization installation never trips the webhook rule; a revoked Slack token is seen per delivery only (Known limits) |
+
+Two causes the records cannot separate are left out or kept on the safe side: a
+relay refusing Pulse's sender address is recorded like a temporary refusal of one
+recipient, so it does not count; `relay_unavailable` also covers the mail limits'
+lock being busy, a passing cause inside Pulse, which counts with the relay.
+
+Both parts are one statement per organization (the ticket: one query per
+organization), under the same budget. They read `ix_delivery_due`,
+`ix_delivery_destination_order` and `ix_attempt_started_at`: about 1 ms on 10,000
+deliveries and their attempts (`EXPLAIN ANALYZE`, 2026-12-15, with the rule above).
 
 ### No organization can move a signal
 
@@ -131,6 +189,7 @@ its answer. A signal reads only what Pulse's own processes write:
 | `scheduler` | each monitor's `next_check_at` and `deleted_at` | the tick, and the services, which never put `next_check_at` in the past (below) |
 | `checking` | two Redis keys | the tick and the worker (below) |
 | `redis` | a PING to each Redis | nobody |
+| `delivering` | each organization's deliveries and the last 15 minutes of attempts, of which only the causes no organization produces (above) | `notifications.deliveries` and its strategies |
 
 `next_check_at` is read-only in the API; the one write by a member that moved it
 backwards was a shorter interval, which made a monitor due one new interval after its
@@ -242,7 +301,8 @@ logged at WARNING. `/ready` is unchanged.
   queue, `worker` runs it, and `scheduler` waits idle on a queue nobody sends to.
 
 - `/ready/pipeline` reads one indexed query per organization and signal (`scheduler`
-  uses the index on `next_check_at`), and `checking` one Redis script, counting the
+  uses the index on `next_check_at`; `delivering` one statement over its deliveries
+  and the last 15 minutes of attempts), and `checking` one Redis script, counting the
   monitors past their freshness limit only once it fails; at most every 10 s per API
   process.
 - Each check task ends with one Redis write, and each tick that queued checks with one.
@@ -261,6 +321,14 @@ logged at WARNING. `/ready` is unchanged.
   pages and in the reason once `checking` fails.
 - Pulse cannot report its own complete outage, nor its API being down: something
   outside it has to poll (README, _Health and readiness_).
+- An installation of fewer than 3 organizations never trips `delivering`'s webhook
+  rule: a network failure that stops every webhook is seen only as each delivery
+  fails at the end of its retry window (ADR 0054).
+- A revoked or refused Slack token, and a relay refusing Pulse's sender address, are
+  seen per delivery only, never by `delivering`.
+- A queue message lost in an organization whose other deliveries keep starting
+  attempts leaves its delivery waiting unseen until a sweep re-queues lost deliveries
+  (ticket 34).
 
 ## When to revisit
 
@@ -276,6 +344,12 @@ logged at WARNING. `/ready` is unchanged.
   `/ready/pipeline`: an outbound heartbeat, its target the operator's setting.
 - A signal flaps: more than a few `is now failed` lines a month that no stopped part
   explains. Then the thresholds become settings with bounds.
+- An installation of one or two organizations relies on webhooks, or a webhook outage
+  is found only from failed deliveries: then a check of the network from Pulse's own
+  side (ticket 43's `network` signal) rather than a lower `FAILING_ORGANIZATIONS`.
+- A revoked Slack token goes unnoticed for a day (a team's alerts end failed and no
+  one asks): then a per-destination health view for each organization, not a
+  pipeline signal.
 - The number of organizations makes an uncached computation exceed its budget (`over
   budget after` in the log): one statement over every schema, or verdicts computed by
   a task with their age checked by the reader.
