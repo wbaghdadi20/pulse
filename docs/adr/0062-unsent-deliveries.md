@@ -32,9 +32,12 @@ and a client that retries a "check now" or a password reset does it twice.
 
 **D5. A callback that raises is logged and swallowed.** `orgs.tenancy.on_commit`
 runs each callback inside its own `try`, the schema switch included, and logs one
-ERROR line, `after_commit_failed: <module>.<qualified name> <exception type>`, with
-the traceback and the organization's log fields (the organization the work was
-registered for). It also registers the callback with Django's `robust=True`, which
+ERROR line, `after_commit_failed: <name> <exception type>`, with the traceback and
+the organization's log fields (the organization the work was registered for). The
+name is the callable's module and qualified name, its type's for a callable without
+one (a `functools.partial`: never its repr, which shows its arguments), or the task's
+for `delay_on_commit` and `apply_async_on_commit`
+(`notifications.tasks.send_delivery.delay`). It also registers the callback with Django's `robust=True`, which
 catches what Pulse's own `try` cannot reach. The committer carries on and the
 callbacks after it run, each in its own schema.
 
@@ -45,9 +48,12 @@ callbacks after it run, each in its own schema.
 | Each caller wraps its own callback | precise ids in each line | every future callback must remember; the one place that registers them is the place to do it |
 
 What the line carries: every callback registered today queues a task, drops a
-cache entry or logs a line. None holds a customer's URL, an address or a secret.
-The exception's text (in the traceback) is a library's, for example
-`Error 111 connecting to redis:6379`.
+cache entry or logs a line, with ids and cache keys. None holds a customer's URL,
+an address or a secret. The exception's message and traceback are in the line too:
+today a library's connection error, for example `Error 111 connecting to
+redis:6379`, which names a host and port, never a password. A callback whose
+exception could carry a value (a URL with a token, an address) catches it itself and
+logs its type only, as sending a delivery does.
 
 What a swallowed failure leaves:
 
@@ -55,9 +61,9 @@ What a swallowed failure leaves:
   part 2 queues it; until then it waits (ADR 0054, "Known limits");
 - the status page's cached copy not dropped: the page shows the previous state
   until the entry expires (`PULSE_STATUS_CACHE_SECONDS`);
-- a mail not queued (an invitation, a password notice): not sent. The invitation
-  stays `queued` until someone resends it (ADR 0050, "Known limits"); the password was changed and every
-  session ended, only the notice is missing.
+- a mail not queued (an invitation, a password or second-factor notice): not sent. The invitation
+  stays `queued` until someone resends it (ADR 0050, "Known limits"); the password or the second factor
+  changed (and, where the change ends them, every session ended), only the notice is missing.
 
 **D6. Tests fail when work after a commit fails, unless they say they expect it.**
 With D5, a callback that raises in a test (`django_capture_on_commit_callbacks`
@@ -73,6 +79,15 @@ watches the `orgs.tenancy` logger and fails the test at teardown when an
 | **A guard fixture and a marker** (chosen) | the suite fails as it did before D5; a test that means it says so | one fixture, one marker |
 | A setting that raises in tests | the old behaviour in tests | tests run different code from production |
 
+**Account notices are best effort.** The mails that tell a person of a change to
+their account (the password changed, a second factor set up, removed, reset or a
+recovery code used, an invitation) are queued after the commit. When
+that queueing fails, the change stands and the mail is not sent: Pulse's ERROR line
+is the only record, and no sweep finds it. Before, the request answered 500 and the
+mail was lost just the same. A row per notice and a sweep, as deliveries have, would
+make them as reliable as alerts, at the cost of a table and a job; the change itself
+is in the account's activity (`/me/activity`) whether or not its notice was mailed.
+
 ### Consequences
 
 - A request, task or command that committed answers what it would have, whatever
@@ -86,5 +101,8 @@ watches the `orgs.tenancy` logger and fails the test at teardown when an
 
 - `after_commit_failed` lines outside known Redis or broker outages: a callback is
   broken, find it.
+- An operator finds an `after_commit_failed` line for an account notice, or a
+  customer asks why a password or second-factor change or an invitation was never mailed: a row per
+  notice and a sweep.
 - A callback that must not be lost (a payment, a contractual notice): it needs a
   row of its own and a sweep, as deliveries have, not an after-commit call.
