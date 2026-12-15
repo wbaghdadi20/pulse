@@ -271,7 +271,7 @@ class MyMfaView(APIView):
     def delete(self, request: Request) -> Response:
         enrolment.remove(
             current_user(request),
-            current_access(request).claims.session_id,
+            current_access(request),
             address=client_address(request),
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -290,7 +290,7 @@ class MyMfaConfirmView(APIView):
         serializer.is_valid(raise_exception=True)
         codes = enrolment.confirm(
             current_user(request),
-            current_access(request).claims.session_id,
+            current_access(request),
             serializer.validated_data["code"],
             address=client_address(request),
         )
@@ -305,7 +305,9 @@ class MyRecoveryCodesView(APIView):
     @openapi.me_mfa_recovery_codes
     def post(self, request: Request) -> Response:
         codes = enrolment.replace_recovery_codes(
-            current_user(request), address=client_address(request)
+            current_user(request),
+            current_access(request),
+            address=client_address(request),
         )
         return recovery_codes_answer(codes)
 

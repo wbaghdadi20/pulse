@@ -153,6 +153,7 @@ class AccountEvent(models.Model):
         RECOVERY_LOGIN = "recovery_login"
         PASSWORD_RESET = "password_reset"
         MFA_ENROLLED = "mfa_enrolled"
+        MFA_REPLACED = "mfa_replaced"
         MFA_REMOVED = "mfa_removed"
         MFA_CODE_FAILED = "mfa_code_failed"
         MFA_RECOVERY_CODE_USED = "mfa_recovery_code_used"

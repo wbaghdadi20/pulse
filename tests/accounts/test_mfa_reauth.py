@@ -152,14 +152,22 @@ def with_factor(claims: tokens.Claims, factor: SecondFactor) -> Access:
     return Access(claims, None, factor)
 
 
-@pytest.mark.parametrize("factor", [SecondFactor.PROVEN, SecondFactor.NOT_PROVEN])
-def test_with_a_factor_a_recent_password_needs_a_code_typed_for_the_token(factor):
-    coded = tokens.Claims(
-        7, LOGIN.session_id, LOGIN.auth_time, "password", None, 1_800_000_000
-    )
+CODED = tokens.Claims(
+    7, LOGIN.session_id, LOGIN.auth_time, "password", None, 1_800_000_000
+)
 
-    assert not services.password_is_recent(with_factor(LOGIN, factor), AT_LOGIN)
-    assert services.password_is_recent(with_factor(coded, factor), AT_LOGIN)
+
+def test_with_a_factor_a_recent_password_needs_a_code_typed_for_the_token():
+    proven = SecondFactor.PROVEN
+
+    assert not services.password_is_recent(with_factor(LOGIN, proven), AT_LOGIN)
+    assert services.password_is_recent(with_factor(CODED, proven), AT_LOGIN)
+
+
+def test_a_code_typed_before_the_factor_was_replaced_counts_for_nothing():
+    replaced = with_factor(CODED, SecondFactor.NOT_PROVEN)
+
+    assert not services.password_is_recent(replaced, AT_LOGIN)
 
 
 def test_a_code_counts_for_five_minutes_like_the_password():

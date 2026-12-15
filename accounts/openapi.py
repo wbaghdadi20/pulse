@@ -754,16 +754,19 @@ SECOND_FACTOR_TEXT = (
 
 me_mfa_create = extend_schema(
     operation_id="me_mfa_create",
-    summary="Set up a second factor: a new secret for your authenticator app",
+    summary="Set up or replace your second factor: a new secret for your app",
     description=(
         f"{SECOND_FACTOR_TEXT}\n\n"
         "Answers a new TOTP secret, and the same as an `otpauth://` URI to show as "
         "a QR code: shown this once. Add it to your app, then send the code the app "
         "shows to `POST /me/mfa/confirm`; until then nothing changes. Asked again "
         "before confirming, it answers a new secret and the first stops working. "
-        "Once one is confirmed, 409 `mfa_already_enrolled`. No request body.\n\n"
+        "With a factor already confirmed, this starts its replacement (a new "
+        "phone): the old factor and its recovery codes keep working until the new "
+        "one is confirmed. No request body.\n\n"
         "Needs your password typed in the last 5 minutes: right after `POST "
-        "/login`, or confirm it with `POST /reauth`."
+        "/login`, or confirm it with `POST /reauth`; with a factor, also a code "
+        "from it or a recovery code, in the same `POST /reauth`."
     ),
     tags=["accounts"],
     request=None,
@@ -772,13 +775,6 @@ me_mfa_create = extend_schema(
         201: EnrolmentSerializer,
         **openapi.TOKEN_ERRORS,
         403: REAUTH_REQUIRED,
-        409: openapi.coded_error(
-            "This account already has a confirmed second factor.",
-            mfa_already_enrolled=(
-                "A second factor is already set up for this account.",
-                "mfa_already_enrolled",
-            ),
-        ),
     },
     examples=[
         OpenApiExample(
@@ -799,7 +795,13 @@ me_mfa_confirm = extend_schema(
     summary="Confirm your second factor: its first code",
     description=(
         "Confirms the secret `POST /me/mfa` answered with the code your app shows "
-        "for it, and answers ten recovery codes: shown this once. This session is "
+        "for it, and answers ten recovery codes: shown this once. A factor confirmed "
+        "before is replaced: it and its recovery codes stop working, the account is "
+        "mailed, and its other sessions confirm with a code of the new one before "
+        "acting as an owner or admin or taking an action that needs a recent "
+        "password. Confirming a replacement needs what starting it did: your "
+        "password and a code of the old factor or a recovery code, typed in the last "
+        "5 minutes. This session is "
         "then proven: the actions only owners and admins take work from it. Actions "
         "that need a recent password then also need a recent code: confirm both "
         "with `POST /reauth`.\n\n"
@@ -818,6 +820,7 @@ me_mfa_confirm = extend_schema(
             not_a_code={"code": ["Enter the 6 digits your app shows."]},
         ),
         401: openapi.UNAUTHORIZED,
+        403: REAUTH_REQUIRED,
         404: openapi.error(
             "No secret waiting to be confirmed: start with `POST /me/mfa`.",
             not_found="Not found.",
@@ -844,8 +847,9 @@ me_mfa_destroy = extend_schema(
         "session of yours: one that proved the factor is not trusted any more. "
         "This session goes on, no longer proven. No request body.\n\n"
         "Owners and admins keep theirs: 409 `mfa_required_for_role` while you hold "
-        "either role in any organization. A lost phone is reset by the server's "
-        "operator after checking it is you.\n\n"
+        "either role in any organization: `POST /me/mfa` moves it to a new phone. "
+        "A phone lost with every recovery code is reset by the server's operator "
+        "after checking it is you.\n\n"
         "Needs your password and a code typed in the last 5 minutes: confirm both "
         "with `POST /reauth`."
     ),

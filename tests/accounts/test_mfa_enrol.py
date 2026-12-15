@@ -95,16 +95,6 @@ def test_starting_again_replaces_the_waiting_secret(carol):
     assert refused.status_code == 400
 
 
-def test_an_account_with_a_confirmed_factor_cannot_start_another(carol):
-    response = client_with(token_for(carol, factor="proven")).post("/me/mfa")
-
-    assert response.status_code == 409
-    assert response.json() == {
-        "detail": "A second factor is already set up for this account.",
-        "code": "mfa_already_enrolled",
-    }
-
-
 def test_starting_needs_a_recent_password(carol):
     issued = services.start_session(carol)
     refreshed = services.refresh(issued.refresh_token)
