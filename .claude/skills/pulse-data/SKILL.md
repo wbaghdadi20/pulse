@@ -63,7 +63,7 @@ applied migration, and never add to that list to make a new migration pass.
    limit, ARCHITECTURE.md).
 7. **`DB_CASCADE` / `DB_SET_NULL`** where rows are deleted by SQL outside Django (`delete_at_once`, a restore's undo).
    `Monitor`'s children cascade in Python. A monitor is deleted by `services.delete_monitor`, which keeps the row
-   (`deleted_at`); only the purge removes rows, with `monitor.delete()`.
+   (`deleted_at`); only the purge removes rows, with `delete_at_once`, children first (`monitors/purge.py`, ADR 0059).
    `Monitor.objects` leaves deleted monitors out, `Monitor.all_objects` does not; a join through `monitor__` is not
    filtered by either, so a query that must leave them out says `monitor__deleted_at__isnull=True` (ADR 0048).
 8. **Raw SQL**: values as `%s` parameters, names through `psycopg.sql.Identifier`. An ORM subquery is inlined only with

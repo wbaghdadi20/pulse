@@ -153,7 +153,7 @@ flowchart TB
 
     subgraph pulse ["Pulse"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup with an invitation, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page, API keys"]
-        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, sweep_deliveries every minute,<br/>roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10,<br/>delete_ended_keys at 03:15<br/>and delete_old_outgoing_mail at 03:20"]
+        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, sweep_deliveries every minute,<br/>roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10,<br/>delete_ended_keys at 03:15,<br/>delete_old_outgoing_mail at 03:20<br/>and purge_deleted at 03:30"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The session cleanup runs in public"]
         deliveries["<b>deliveries</b><br/>[Container: Celery worker, queue deliveries]<br/>Sends each delivery to its destination,<br/>one attempt under a lease, retried on<br/>its own (ADR 0054)"]
         scheduler["<b>scheduler</b><br/>[Container: Celery worker, queue scheduler, one process]<br/>Runs the tick alone: visits every<br/>organization, claims its due monitors<br/>and queues one run_check each"]
@@ -2228,6 +2228,35 @@ The report runs the same statement for the days not stored yet, so a day reads t
 same before and after it is stored. A lock not granted skips the whole run; the
 next one catches up.
 
+### The purge (ADR 0059)
+
+At 03:30 UTC, in each organization, for each deleted monitor past `purge_after`
+(oldest first), in a transaction of its own:
+
+```mermaid
+sequenceDiagram
+    participant B as beat
+    participant W as worker
+    participant DB as Postgres, org_17
+
+    B->>W: purge_deleted, from public
+    W->>DB: deleted monitors past purge_after (clock_timestamp())
+    loop each monitor
+        W->>DB: BEGIN; the monitor FOR UPDATE SKIP LOCKED, still past purge_after
+        W->>DB: its notifications' deliveries FOR UPDATE, in id order
+        Note over W: waits (nothing changed) if its last day is not in check_days or a delivery is pending or sending
+        W->>DB: INSERT incident_summaries from its incidents, INSERT purged_monitors, close its team period
+        W->>DB: DELETE alerts, attempts, deliveries, notifications, incidents, checks, check_hours, the monitor
+        W->>DB: INSERT audit_events monitor.purged (system); COMMIT
+    end
+    Note over W: one line per monitor purged or waiting, one summary; the task fails naming each monitor that failed
+```
+
+A restore needs `purge_after` later than the clock and the purge not later, both
+under the monitor's row lock: at most one of them applies. A monitor someone holds
+(a restore, a team deletion, another run) is skipped and taken by the next run.
+`PULSE_PURGE_ENABLED=false` lists what would go and changes nothing.
+
 ## State machines
 
 ### Incident, per monitor and kind
@@ -2354,7 +2383,7 @@ stateDiagram-v2
     [*] --> live: POST /monitors/
     live --> deleted: DELETE, sets deleted_at and purge_after
     deleted --> live: POST restore/, before purge_after
-    deleted --> [*]: purged after purge_after (ticket 48, not built)
+    deleted --> [*]: purged the night after purge_after (ADR 0059)
 ```
 
 A deleted monitor is left out of every read through `Monitor.objects`, its
@@ -2598,7 +2627,7 @@ table after them lists every record.
 | [0056](docs/adr/0056-mfa.md) | Accepted, built in parts (enrolment, the two-step login, enforcement, the operator's reset and the notices; to come: the restore and replacing a phone): a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
 | [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart. `GET /ready/pipeline` built with `scheduler`, `checking`, `redis` and `delivering` (overdue work with nothing attempted, or a relay, Slack or receivers in 3 organizations unreachable): `ok` or `degraded` to anyone, the signals to `PULSE_METRICS_TOKEN`, computed in the API at most every 10 s, each within `PULSE_DEPENDENCY_TIMEOUT_S`; thresholds are constants; no outbound heartbeat |
-| [0059](docs/adr/0059-purge.md) | Accepted, built in parts (part 1: what a purged monitor leaves for the report; the purge itself next; organizations after ticket 45): a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null and a note, and deleted with the daily figures at their horizon |
+| [0059](docs/adr/0059-purge.md) | Accepted, built in parts (monitors; destinations next; organizations after ticket 45): a daily job (`orgs.tasks.purge_deleted`, 03:30 UTC, `PULSE_PURGE_ENABLED`, `make purge`, `make purge-dry-run`) removes each deleted monitor past `purge_after`, one per transaction on the database clock, `SKIP LOCKED`, with its checks, hours, incidents, alerts and notifications, by raw DELETEs children first; it waits while the monitor's last days are not stored or a delivery about it is in flight; a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null, deleted with the daily figures at their horizon; one `monitor.purged` audit entry by the system |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period |
 | [0061](docs/adr/0061-deleted-organizations.md) | Accepted, built: a deleted organization keeps its row and schema with `deleted_at`, `purge_after` (from `PULSE_GRACE_DAYS`, on the database clock), who deleted it and why; it is left out of `active()`, so of routing, serving and every loop over organizations; each of its tasks stops where it starts; `migrate_all` migrates it, one organization per call, and skips a deleted one whose grace period is over and whose schema is gone; every request under its slug answers as an unknown slug; the owner deletes it (`DELETE /t/<slug>/`, 202) and restores it before `purge_after` (`POST /me/organizations/<slug>/restore`, everyone else 404), the restore ending every delivery still waiting |
 | [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each |
@@ -2631,7 +2660,8 @@ request.
 | Under the previous release, deleted monitors are listed as live | during a roll or after a rollback: listed, a public one on the status page, a DELETE erases it, no restore; none is claimed (`NEVER_DUE`), but a check now, an incident opened by hand or an interval change still checks one, and an incident opened that way never gets a closing alert; a previous-release worker can send an `opened` the deletion just skipped | accepted: ADR 0048 |
 | A check in flight at a deletion can be saved after it | one more check row in the history; no incident opens or ends | accepted: ADR 0048 |
 | Deleting a team while its last live monitor is being deleted | can answer 409 for a monitor nobody sees any more; a retry succeeds | accepted: ADR 0048 |
-| Deleted monitors are kept past `purge_after` | rows stay, unlisted, until the purge is built; deletion is not erasure (a URL with a token stays, SECURITY.md) | ticket 48 (the purge) |
+| A deleted monitor can stay past `purge_after` | the purge waits while its last days are not stored or a delivery about it is in flight; a stopped hourly job delays every purge; purged rows stay in dumps until they are removed | accepted: ADR 0059 (DEBUGGING.md, _A deleted monitor is not purged_) |
+| A purged monitor's name and URL stay in its audit entries | `monitor.created` and `monitor.updated` keep them as written | audit retention, ticket 60 (ADR 0059) |
 | A monitor whose team was deleted comes back at organization level | restorable by the owner and admins only | accepted: ADR 0048 |
 | A day is stored once and never again | a check saved for a stored day after it was stored (none in normal operation) is not in its figures | accepted: ADR 0055 |
 | Checks are given to a team by the hour | a monitor moved at 14:30 counts that hour in the team it left | accepted: ADR 0055 |

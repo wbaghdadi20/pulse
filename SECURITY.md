@@ -1516,9 +1516,12 @@ every dump.
 - The URL is in the audit entries of the monitor's creation, its changes and its
   deletion, as written: whoever reads the organization's audit log (ticket 60)
   reads it, and it stays there after the URL is changed. Entries are not masked.
-- Deleting the monitor does not remove its URL. A deleted monitor stays in the
-  organization's schema, and in every dump, until its `purge_after` and the purge
-  (ticket 48, not built yet). A token that was in a URL is rotated at the service
+- Deleting the monitor does not remove its URL at once. A deleted monitor stays in
+  the organization's schema until the purge the night after its `purge_after`
+  ([ADR 0059](docs/adr/0059-purge.md)), and in every dump taken meanwhile until
+  `PULSE_BACKUP_KEEP_DAYS` and the off-site retention remove it. The purge keeps
+  ids, times and counts only; the audit entries keep the URL as written (above).
+  A token that was in a URL is rotated at the service
   it opens; deleting the monitor is not a way to take it back
   ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)). Until `purge_after`,
   `GET /monitors/deleted/` returns a deleted monitor's URL to every member and
@@ -1712,6 +1715,7 @@ A restore must not hand an organization's data or access to someone else
 
 | Limit | Effect |
 | ----- | ------ |
+| A purged monitor's name and URL stay in the audit log | the purge removes the monitor's rows and keeps ids, times and counts only, but `monitor.created` and `monitor.updated` keep its name, URL and assertions, and a hand-opened incident's entry its cause, until audit retention (ticket 60; ADR 0059) |
 | A release tag on a commit outside `main` is refused only by the tagged commit's own workflow | GitHub runs a tag's `release.yml` from the tagged commit, so `version`'s check catches a mistaken tag on a commit that carries it, not a tag on an older commit without it, a branch that removes it, or a commit merged and later reverted. Anyone with write access can publish. What holds is the release procedure and who may push tags; a GitHub tag ruleset limiting who may create `v*` tags would narrow that further ([ADR 0053](docs/adr/0053-deployment-artefact.md), D2) |
 | The shipped proxy sees each client's address over IPv4 only | Docker hands an IPv6 connection to a published port through its userland proxy, so Caddy would see Docker's gateway and every IPv6 client would share one rate limit. The proxy publishes on IPv4 only and the host name gets no AAAA record. That a remote IPv4 client keeps its address is Docker's documented NAT behaviour, not tried on a real host; docs/DEPLOY.md, _The proxy check_, step 4 checks it ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | A release's digests are compared with its notes by hand | a tag overwritten in the registry by someone with package write is caught only when the host runs `make deployed` and compares with the notes' _Images_ (docs/DEPLOY.md, _Running one_, step 6); nothing on the host refuses it. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
@@ -1747,7 +1751,7 @@ A restore must not hand an organization's data or access to someone else
 | A stolen owner's token can delete the organization | within 5 minutes of the owner's password and second factor, the token counts as both: `DELETE /t/<slug>/` answers 202, and every member loses access. Nothing is erased until `purge_after` (`PULSE_GRACE_DAYS`), and the owner restores it with their own login; the audit entry and the operator event name the account ([ADR 0061](docs/adr/0061-deleted-organizations.md)) |
 | Only the owner restores a deleted organization | an owner who can no longer log in (a lost mailbox, gone from the client) leaves it unrestorable, and nobody else can, the operator included; whether the operator should is an open product question ([ADR 0061](docs/adr/0061-deleted-organizations.md), Part 3) |
 | Deleting an organization is not erasing it | everything in its schema stays in the database and in backups until `purge_after`, and past it until the purge is built (ticket 48); its slug stays taken, so sign-up's 409 tells that it existed |
-| Deleting a monitor is not erasing it | its URL, checks and incidents stay in the schema and in backups until `purge_after`, and past it until the purge is built (ticket 48). Until `purge_after`, `GET /monitors/deleted/` returns its URL to every member and every key that may read monitors. A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
+| Deleting a monitor is not erasing it at once | its URL, checks and incidents stay in the schema until the purge after `purge_after` (later while the purge waits for its daily figures or a delivery in flight), and in backups until they are removed; its audit entries keep its name, URL and assertions until audit retention (ticket 60; ADR 0059). Until `purge_after`, `GET /monitors/deleted/` returns its URL to every member and every key that may read monitors. A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
 | Under the previous release, a deleted public monitor is on the status page | during a roll or after a rollback: that release does not know `deleted_at`, so it lists the monitor as live, on the status page too. It never claims it, but a member can still check it now, open an incident by hand or change its interval, which checks it again. Such an incident opens and its `opened` alert goes out; this release never evaluates a deleted monitor, so once it runs again that incident stays open with no closing alert (ADR 0048) |
 | A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |
 | A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: every member of the organization. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
