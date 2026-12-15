@@ -2204,6 +2204,12 @@ BEGIN
     END IF;
 END $$;
 {inserts}
+-- Who deleted it (docs/adr/0061) may be an account neither the dump nor the
+-- database holds: forgotten, as deleting that account would.
+UPDATE public.organizations o SET deleted_by_id = NULL
+    FROM pg_temp.restored_organizations r
+    WHERE o.id = r.id AND o.deleted_by_id IS NOT NULL
+    AND NOT EXISTS (SELECT FROM public.users u WHERE u.id = o.deleted_by_id);
 {event}
 DO $$
 DECLARE
