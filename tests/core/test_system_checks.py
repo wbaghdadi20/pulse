@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 from django.conf import settings as django_settings
-from django.core.checks import Warning, run_checks
+from django.core.checks import Info, Warning, run_checks
 
 from core.system_checks import MIN_DAILY_ROLLUP_DAYS
 from monitors.retention import HOURS_KEPT
@@ -55,20 +55,21 @@ def test_a_retired_alert_setting_still_set_is_a_warning(settings, name, instead,
     assert warning.msg == f"{name} is no longer read; set {instead}."
 
 
-def test_the_single_alert_url_still_set_is_a_warning_naming_destinations(settings):
-    """An upgrade that kept it, as the note says, and made no destination yet."""
+def test_the_single_alert_url_still_set_is_an_info_naming_destinations(settings):
+    """An upgrade that kept it, as the note says, and made no destination yet. Not a
+    warning: the note asks to keep it, and deploy-check fails on warnings."""
     settings.PULSE_RETIRED_SETTINGS = ["PULSE_WEBHOOK_URL"]
 
-    [warning] = pulse_errors()
+    [info] = pulse_errors()
 
-    assert isinstance(warning, Warning)
-    assert warning.id == "pulse.W005"
-    assert warning.msg == (
+    assert isinstance(info, Info)
+    assert info.id == "pulse.I001"
+    assert info.msg == (
         "PULSE_WEBHOOK_URL is no longer read: alerts go to each organization's "
         "destinations."
     )
-    assert warning.hint is not None
-    assert "destinations" in warning.hint and "rollback" in warning.hint
+    assert info.hint is not None
+    assert "destinations" in info.hint and "rollback" in info.hint
 
 
 def test_every_bad_setting_gets_its_own_error(settings):

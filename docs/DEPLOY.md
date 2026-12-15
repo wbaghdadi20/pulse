@@ -206,7 +206,10 @@ development build under `runserver`.
 3. `make deploy-check`: `.env`'s mode, then Django's deployment checklist, in a one-off container of
    the new image (`--no-deps`, so nothing else starts). It prints
    `System check identified no issues (2 silenced).` when `.env` is fit for
-   production. Nothing to undo.
+   production. From v0.2.0 to v0.3.0, with `PULSE_WEBHOOK_URL` kept in `.env` as
+   the README's upgrade note asks, it shows the information `pulse.I001` (the URL
+   is no longer read) and ends `System check identified 1 issue (2 silenced).`:
+   that passes too. Nothing to undo.
 4. `make preflight`: in a one-off container of the new image (`run --rm`), while
    the running version stays up, `migrate_all --preflight` reads every
    organization and changes nothing. It prints
