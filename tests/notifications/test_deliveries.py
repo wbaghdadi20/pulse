@@ -156,21 +156,30 @@ def test_without_an_ordering_key_a_notification_is_its_own_last(general):
     assert (notification.sequence, notification.closes) == (1, True)
 
 
-def test_a_failed_publish_is_logged_and_the_delivery_stays_pending(
-    general, monkeypatch, caplog, django_capture_on_commit_callbacks
+def test_a_failed_publish_ends_the_batch_with_one_line_and_the_deliveries_stay_pending(
+    general, oncall, monkeypatch, caplog, django_capture_on_commit_callbacks
 ):
+    tried = []
+
     def broker_down(*args, **kwargs):
+        tried.append(kwargs["args"])
         raise ConnectionError("redis is down")
 
     monkeypatch.setattr(tasks.send_delivery, "apply_async", broker_down)
+    third = webhook("third", "third.example")
 
     with django_capture_on_commit_callbacks(execute=True):
-        notification = notify([general])
+        notification = notify([general, oncall, third])
 
-    assert only(notification).status == DeliveryStatus.PENDING
-    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
-        f"delivery_publish_failed: {only(notification).pk}"
-    ]
+    made = sorted(notification.deliveries.values_list("pk", flat=True))
+    assert set(notification.deliveries.values_list("status", flat=True)) == {
+        DeliveryStatus.PENDING
+    }
+    assert len(tried) == 1, "the broker is not asked again for the rest"
+    (line,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert line.getMessage() == f"delivery_publish_failed: {made[0]}, 3 not queued"
+    assert (line.not_queued, line.not_queued_ids) == (3, made)
+    assert line.exc_info is not None
 
 
 def test_a_failure_inside_the_producers_transaction_leaves_nothing(general):

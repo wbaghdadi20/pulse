@@ -596,26 +596,35 @@ def _queue_after_commit(ids: Iterable[int], *, at: datetime | None = None) -> No
         on_commit(lambda: queue(ids, at=at))
 
 
-def queue(ids: Iterable[int], *, at: datetime | None = None) -> None:
-    """Queue each delivery now, or for `at`. A failed publish is logged and swallowed:
-    the row stays pending, and its next message or the sweep sends it."""
+def queue(ids: Iterable[int], *, at: datetime | None = None) -> int:
+    """Queue each delivery now, or for `at`. The first failed publish ends the batch,
+    in one line: the rows stay pending, and the sweep queues them (docs/adr/0062).
+    How many were queued."""
     from .tasks import send_delivery  # tasks imports this module: bind at call time
 
     ids = list(ids)
     limits = _time_limits(ids)
-    for pk in ids:
+    for n, pk in enumerate(ids):
         try:
             if at is None:
                 send_delivery.apply_async(args=(pk,), time_limit=limits[pk])
             else:
                 send_delivery.apply_async(args=(pk,), eta=at, time_limit=limits[pk])
         except Exception:
+            not_queued = ids[n:]
             log.warning(
-                "delivery_publish_failed: %s",
+                "delivery_publish_failed: %s, %s not queued",
                 pk,
+                len(not_queued),
                 exc_info=True,
-                extra={"delivery": pk},
+                extra={
+                    "delivery": pk,
+                    "not_queued": len(not_queued),
+                    "not_queued_ids": not_queued[:50],
+                },
             )
+            return n
+    return len(ids)
 
 
 def _time_limits(ids: list[int]) -> dict[int, int]:
