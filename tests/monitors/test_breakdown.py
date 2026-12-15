@@ -43,6 +43,7 @@ NO_ERRORS = {
     "wrong_status": 0,
     "assertion_failed": 0,
     "blocked": 0,
+    "tls": 0,
     "error": 0,
 }
 
@@ -351,6 +352,7 @@ def a_fortnight(monitor: Monitor, seed: int) -> None:
         ("down", None, "dns"),
         ("down", None, "connection_refused"),
         ("down", None, "blocked"),
+        ("down", None, "tls"),
         ("down", None, "error"),
     ]
     Check.objects.bulk_create(

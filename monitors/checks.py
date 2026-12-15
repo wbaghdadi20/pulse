@@ -1,5 +1,6 @@
 import json
 import socket
+import ssl
 import time
 
 import httpx
@@ -7,7 +8,7 @@ from django.conf import settings
 
 from core import outbound, ssrf
 
-from .models import Monitor
+from .models import Check, Monitor
 from .verdict import Observation
 
 
@@ -41,11 +42,11 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
             status_code = response.status_code
             body = outbound.read_within(response, started + monitor.timeout_s)
     except ssrf.BlockedAddress:
-        return _failed(started, "blocked")
+        return _failed(started, Check.ErrorType.BLOCKED)
     except socket.gaierror:
-        return _failed(started, "dns")
+        return _failed(started, Check.ErrorType.DNS)
     except httpx.InvalidURL:
-        return _failed(started, "error")
+        return _failed(started, Check.ErrorType.ERROR)
     except httpx.HTTPError as exc:
         return _failed(started, _classify(exc))
 
@@ -81,11 +82,13 @@ def _elapsed_ms(started: float) -> int:
 
 def _classify(exc: httpx.HTTPError) -> str:
     if isinstance(exc, httpx.TimeoutException):
-        return "timeout"
+        return Check.ErrorType.TIMEOUT
     # httpx wraps the real OS error; walk the chain to find what actually failed.
     cause: BaseException | None = exc
     while cause is not None:
+        if isinstance(cause, ssl.SSLError):
+            return Check.ErrorType.TLS
         if isinstance(cause, ConnectionRefusedError):
-            return "connection_refused"
+            return Check.ErrorType.CONNECTION_REFUSED
         cause = cause.__cause__ or cause.__context__
-    return "error"  # anything else: TLS failure, protocol error, ...
+    return Check.ErrorType.ERROR  # anything else: a reset, a protocol error, ...

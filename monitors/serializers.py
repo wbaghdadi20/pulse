@@ -548,7 +548,10 @@ class CheckResultSerializer(serializers.Serializer[Any]):
             "`expected_status` does not list, or one from 600 to 999; "
             "`assertion_failed`: a key "
             "of `assertions` missing or different; `blocked`: the host is on a "
-            "private or internal address; `error`: anything else, such as TLS."
+            "private or internal address; `tls`: the TLS handshake failed or the "
+            "certificate was refused (expired, self-signed, another name); "
+            "`error`: anything else, such as a connection reset. Values may be "
+            "added."
         ),
     )
 
@@ -614,7 +617,7 @@ class StatusClassCountsSerializer(serializers.Serializer[Any]):
 
 class ErrorCountsSerializer(serializers.Serializer[Any]):
     """Checks per cause of failure, by `error_type`. Every cause is there, 0
-    included."""
+    included. Causes may be added."""
 
     def get_fields(self) -> Fields:
         return {cause: serializers.IntegerField() for cause in Check.ErrorType.values}
