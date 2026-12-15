@@ -421,6 +421,37 @@ one first). Undo: `DELETE` it again (`curl -s -X DELETE -H "Authorization:
 Bearer $TOKEN" localhost:8100/t/acme/monitors/<id>/`), which starts a new grace
 period.
 
+## An organization's checks and alerts stopped
+
+Its monitors are no longer checked, nothing of it is sent, and the worker's lines
+for it read `task_not_run_organization_deleted: <task>`. The organization is
+deleted ([ADR 0061](docs/adr/0061-deleted-organizations.md)): every task of it
+stops where it starts, whenever it was queued, and beat's tick, the roll-up and
+the key cleanup leave it out. Its data stays until its `purge_after`.
+
+**Which organizations are deleted.** On the host, in the checkout the stack runs
+from:
+
+```bash
+make psql
+```
+
+then, in `psql`:
+
+```sql
+SELECT slug, public_id, deleted_at, purge_after, delete_reason FROM organizations WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC;
+```
+
+One line per deleted organization, newest deletion first: when, until when it can
+be restored, and why (`deleted` by its owner, `last_member_left`). `\q` leaves.
+Nothing here changes anything.
+
+**`make migrate` printed `not migrated: deleted, and its schema no longer
+exists`**, with a WARNING `schema_missing_not_migrated` naming the organization:
+its schema was dropped by the purge and its row kept. The run went on with the
+others; nothing is to be done. The same line for an organization that is not
+deleted is a failure instead: `migrate_all` stops there, naming it.
+
 ## Mail is not arriving
 
 Pulse hands each message to one SMTP relay and records what the relay said

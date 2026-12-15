@@ -906,6 +906,10 @@ erDiagram
         varchar slug UK "in every URL, never changes"
         varchar schema_name UK "org_ and the id (check)"
         timestamptz created_at
+        timestamptz deleted_at "nullable, set with purge_after (check)"
+        timestamptz purge_after "nullable, the grace period's end"
+        bigint deleted_by_id FK "nullable, ON DELETE SET NULL"
+        varchar delete_reason "nullable: deleted or last_member_left"
     }
     MEMBERSHIP {
         bigint id PK
@@ -1126,6 +1130,7 @@ erDiagram
 | `users`     | `uq_user_email` unique `(email)`                                             | signing up twice is a 409, decided by Postgres |
 | `users`     | `ck_user_email_lowercase` check `email = lower(email)`                       | one account per address whatever its case      |
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
+| `organizations` | `ck_organization_deleted` check `deleted_at` and `purge_after` both null or both set; `ck_organization_delete_reason` check null, or `deleted`/`last_member_left` on a deleted row; `fk_organization_deleted_by` `ON DELETE SET NULL`, added in SQL (ADR 0061) | a deleted organization always has the end of its grace period; who deleted it empties when that account goes |
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
 | `memberships` | `ck_membership_role` check `owner`, `admin` or `member`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner (sign-up makes the first; at least one is the services' to keep) |
 | `invites`   | `uq_invite_token_hash` unique `(token_hash)`, NULLs apart; `ck_invite_email_lowercase`; `ck_invite_role` check `owner`, `admin` or `member`; `ck_invite_mail_status` check `queued`, `sent`, `refused` or `not_sent`; `ck_invite_mail_round` check `>= 0`; `uq_invite_one_pending_owner` unique `(organization_id)` where role is `owner` and neither used nor revoked; indexes on `(organization_id)` and `(created_by_id)` | a token finds its invite by hash, and two invites never share one; an organization's pending invites; a demoted admin's pending invites, revoked; at most one pending invitation of a new organization's first owner, the operator's (ADR 0049) |
@@ -2284,6 +2289,22 @@ the monitor row; a monitor that took its name meanwhile makes it 409, through th
 same partial unique index. The incidents its deletion closed stay closed, and it
 sets `restored_at`: the incident rules count only checks made since.
 
+### Organization (ADR 0061)
+
+```mermaid
+stateDiagram-v2
+    [*] --> active: created by the operator, or signup
+    active --> deleted: sets deleted_at, purge_after, deleted_by_id, delete_reason
+    deleted --> active: restored by its owner, before purge_after
+    deleted --> purged: after purge_after (ticket 48, not built)
+```
+
+A deleted organization keeps its row, its schema and its memberships. It is left
+out of `Organization.objects.active()`, so of routing, `lookup.serving` and every
+loop over organizations (beat's tick, the roll-up, the key cleanup); each of its
+tasks stops where it starts, whenever it was queued; `migrate_all` still migrates
+it, and skips one whose schema is gone. It holds its slug.
+
 ## Decisions
 
 The six that shape Pulse most, in short. Each links to its full record, and the
@@ -2500,6 +2521,8 @@ table after them lists every record.
 | [0059](docs/adr/0059-purge.md) | Accepted, built in parts (part 1: what a purged monitor leaves for the report; the purge itself next; organizations after ticket 45): a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null and a note, and deleted with the daily figures at their horizon |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period |
 
+| [0061](docs/adr/0061-deleted-organizations.md) | Accepted, built in parts: a deleted organization keeps its row and schema with `deleted_at`, `purge_after` (from `PULSE_GRACE_DAYS`, on the database clock), who deleted it and why; it is left out of `active()`, so of routing, serving and every loop over organizations; each of its tasks stops where it starts; `migrate_all` migrates it, one organization per call, and skips a deleted one whose schema is gone |
+
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
 request.
@@ -2516,6 +2539,7 @@ request.
 | A crash between claiming a monitor and queueing its check | that interval's check is lost, the next one runs | accepted: at most once per interval |
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
 | p95 over 30 and 90 days is read from latency buckets | within 5% of the real one, and the window starts at the top of an hour | accepted: ADR 0024 |
+| The previous release does not know deleted organizations | while a release rolls, and after a rollback to a release before ADR 0061, its processes serve, check and alert for a deleted organization | accepted: README, _Releases_ |
 | Incidents ended by the previous release have no `closed_reason` | during a roll or after a rollback; every answer reads them `recovered`, the only way that release ends one | the next release's contract step: backfill again, then a constraint (ADR 0048) |
 | Under the previous release, deleted monitors are listed as live | during a roll or after a rollback: listed, a public one on the status page, a DELETE erases it, no restore; none is claimed (`NEVER_DUE`), but a check now, an incident opened by hand or an interval change still checks one, and an incident opened that way never gets a closing alert; a previous-release worker can send an `opened` the deletion just skipped | accepted: ADR 0048 |
 | A check in flight at a deletion can be saved after it | one more check row in the history; no incident opens or ends | accepted: ADR 0048 |

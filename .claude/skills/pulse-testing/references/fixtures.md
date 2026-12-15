@@ -24,6 +24,7 @@ In `tests/conftest.py` unless named otherwise. Read a fixture's docstring there 
 | `fake_check` | Replaces `monitors.services.probe`: `fake_check(ok=False)`, `fake_check(error_type="dns")`, `fake_check(status_code=503)`; `.calls` |
 | `published` | Records each Celery message instead of sending it; `.task`, `.args`, `.schema`, `.options` |
 | `as_the_worker(task, schema, *args)` | Runs one message as the worker does, header included |
+| `mark_deleted(org)`, `mark_restored(org)` | The organization's row as a deletion leaves it (`deleted_at`, `purge_after` from `PULSE_GRACE_DAYS`, the reason), or cleared again, without the services' checks or records; in the test's transaction |
 | `one_clock_minute` | Every request lands in the same rate-limit window |
 | `open_signup` | `PULSE_SIGNUP=open`: `POST /signup` without an invitation creates an organization again (closed by default, 403 `signup_closed`) |
 | `create_api_key(role="admin", team=None, **fields)`, `client_with_key(secret, slug="acme")` | A saved key and its secret, without the services' checks, created by the default owner unless `created_by=` names one; a client that sends it as Bearer |
