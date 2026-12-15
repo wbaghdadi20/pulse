@@ -461,7 +461,7 @@ flowchart TB
     end
 
     subgraph entry ["Entry points: no business rules"]
-        coreviews["<b>core/views.py</b><br/>[PublicAPIView]<br/>GET /health, GET /ready"]
+        coreviews["<b>core/views.py</b><br/>[PublicAPIView]<br/>GET /health, GET /ready,<br/>GET /ready/pipeline"]
         docs["<b>core/docs.py</b><br/>[drf-spectacular views]<br/>GET /schema, /docs (Swagger UI):<br/>public, rate limited,<br/>the page under a CSP"]
         openapi["<b>core/openapi.py, each app's openapi.py</b><br/>[drf-spectacular]<br/>extend_schema on every view method;<br/>shared errors (core), the slug (orgs);<br/>the generator over config/urls_schema.py"]
         accviews["<b>accounts/views.py, serializers.py</b><br/>[PublicAPIView, DRF APIView]<br/>POST /signup (with an invite's token too), POST /login,<br/>POST /token/refresh (public);<br/>POST /reauth, POST /logout, POST /logout/all,<br/>GET /me/sessions, DELETE /me/sessions/{id},<br/>GET /me/activity; RecentPassword (permissions.py)"]
@@ -495,6 +495,7 @@ flowchart TB
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back;<br/>peek: read without counting"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
+        pipeline["<b>core/pipeline.py</b><br/>[Registry]<br/>SIGNALS: scheduler, checking, redis;<br/>checking from the worker's record in Redis,<br/>scheduler over every organization, each within<br/>PULSE_DEPENDENCY_TIMEOUT_S, kept 10 s<br/>per process, changes logged"]
         services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor (Check now and the scheduler),<br/>open_incident_by_hand, uptime, the breakdown"]
         incidentrules["<b>monitors/incident_rules.py</b><br/>The incident rules' I/O: the window and the<br/>open incidents read again, the latest checks,<br/>decide once per kind (around maintenance<br/>windows too), then open or resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; teams_of a person;<br/>create_team, change_team; under the<br/>organization's lock, then the team's row:<br/>delete_team, add_team_member,<br/>change_team_member, remove_team_member"]
@@ -544,6 +545,7 @@ flowchart TB
     http --> throttling
     http --> coreviews
     coreviews --> readiness
+    coreviews --> pipeline
     http --> docs
     docs --> openapi
     authn --> tokens
@@ -715,6 +717,7 @@ flowchart TB
 | Every log line can be tied to the request or task it came from, and to its organization | one handler with `ContextFilter`; the middlewares, the task class, the loop over organizations and Celery's signals set what it reads, so no call site passes an id |
 | Mail is sent only from a task: never while serving a request, never inside the caller's transaction, and within the installation's and the organization's limits | `core.mail.send` raises in a request (a flag the request id middleware sets and clears) and opens its reservation `durable`; the limits are counted in `outgoing_mail` under one advisory lock (`MAIL_LOCK`), so two workers never take the same last slot (ADR 0045) |
 | `/health` never depends on Postgres or Redis                | it calls nothing; `/ready` is where `core/readiness.py` is asked, and a test fails if `/health` runs a query |
+| `/ready/pipeline` tells anyone only `ok` or `degraded`, and never answers 500 | the signals only to the metrics token; a wrong token answers as none; a signal that times out or raises is `failed` (`tests/core/test_pipeline.py`) |
 | Every endpoint is in the OpenAPI schema, with its errors and an example | `extend_schema` on every view method (missing on a plain `APIView`, it is a schema warning); CI regenerates `docs/openapi.yaml` and fails on a warning or a difference; `tests/core/test_openapi.py` walks the URLconfs and fails naming a route that is not in it, and fails for an operation without its summary, description, example or listed id (ADR 0028) |
 
 `core/` holds what any app could use (errors, pagination, the exception handler,
@@ -722,7 +725,7 @@ database helpers, startup checks of settings (which read the apps' limits, such
 as `MAX_INTERVAL_S`), the public view base class, rate limiting, the logging
 setup, the request id middleware, outgoing mail (`core/mail.py`, which reads an
 organization's `emails_per_hour` through `orgs.limits`, and its `outgoing_mail`
-table in `public`), `/health` and `/ready`, and the API's
+table in `public`), `/health`, `/ready` and `/ready/pipeline` (`core/pipeline.py`), and the API's
 documentation: `core/docs.py` serves it, `core/openapi.py` holds what
 every operation shares). Each app's `openapi.py` documents its own views;
 `orgs/openapi.py` also holds the `slug` parameter of every `/t/<slug>/` operation.
@@ -2493,7 +2496,7 @@ table after them lists every record.
 | [0055](docs/adr/0055-reliability-reporting.md) | Accepted, built: which team a monitor was in and when, in `monitor_team_periods`, written by a trigger on `monitors` after an INSERT and after a change of `team_id`, so every writer is covered, the previous release included; each monitor's complete UTC days summed up once into `check_days` by the hourly job (a row per team, hours given to the team at the hour's start, coverage judged by the uptime endpoint's SQL), never changed, kept `PULSE_DAILY_ROLLUP_DAYS` (400); no foreign keys, so both outlive the purge and a team's deletion; the report, `GET /t/<slug>/reliability/`, per monitor, team and organization over 7, 30 or 90 UTC days or a UTC month: availability by checks, a team's as the mean of its monitors', time without checks never up, low coverage flagged (`PULSE_LOW_COVERAGE_PERCENT`), incidents per kind to the team of their opening |
 | [0056](docs/adr/0056-mfa.md) | Accepted, to be built in parts: a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
-| [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart |
+| [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart. `GET /ready/pipeline` built with `scheduler`, `checking` and `redis` (`delivering` next): `ok` or `degraded` to anyone, the signals to `PULSE_METRICS_TOKEN`, computed in the API at most every 10 s, each within `PULSE_DEPENDENCY_TIMEOUT_S`; thresholds are constants; no outbound heartbeat |
 | [0059](docs/adr/0059-purge.md) | Accepted, built in parts (part 1: what a purged monitor leaves for the report; the purge itself next; organizations after ticket 45): a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null and a note, and deleted with the daily figures at their horizon |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period |
 
@@ -2505,6 +2508,8 @@ request.
 
 | Limit | Effect | Where it is addressed |
 | ----- | ------ | --------------------- |
+| `/ready/pipeline`'s verdicts and their log lines are each API process's own, made only when someone asks | with nobody polling nothing is logged; two processes can answer from verdicts up to 10 s apart, and a change can be logged once per process | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)) |
+| `checking` sees check tasks end, not results recorded | a worker whose database writes fail, or that lets messages expire unrun, stays `ok`; monitors turn `unknown` on the status pages | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)): a backlog signal from the broker if it happens |
 | A slot waits for the next 10 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (15 s: 20 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 10 s, or a `timeout_s` more than 10 s below `interval_s` |
 | The check deadline is only looked at between reads | a connect and a first read can add up to twice `timeout_s`, and trickled headers run to the 75 s kill, which records no check; either can skip slots (ADR 0010) | not scheduled: an async client under one deadline |
 | A worker that crashes mid-check leaves its lock for up to 90 s | that monitor is not checked until the lock expires | accepted: the price of a TTL that never expires under a live check |

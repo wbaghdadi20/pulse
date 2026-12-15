@@ -495,6 +495,44 @@ normal.
 nothing reaches a real mailbox. No page: `make up` (`mailpit` is in the `demo`
 profile).
 
+## `/ready/pipeline` answers 503
+
+It says only that Pulse is not doing its work. Which part, and why, is in the API's
+log: each change of a signal is one WARNING. In the checkout the stack runs from:
+
+```bash
+docker compose logs --no-log-prefix api | jq -R -c 'fromjson? | select(.message | startswith("pipeline signal")) | [.time, .message]'
+```
+
+prints, for example,
+`["2026-12-15T01:20:55.725857+00:00","pipeline signal scheduler is now failed: a monitor due more than 60 s ago in drill-0, drill-1, drill-2, drill-3, drill-4"]`.
+Nothing is logged while nobody asks `/ready/pipeline`, and each API process logs its
+own changes, so a line can come twice. With `PULSE_METRICS_TOKEN` set, the answer
+itself names the signals (README, _Health and readiness_).
+
+Read them in this order: a failure higher up explains the ones below it. Not the
+other way: while `scheduler` is failed nothing is queued, so `checking`'s `ok` says
+nothing about `worker`. Check `worker` too, or expect `checking` to fail once
+`scheduler` is back.
+
+| Failed | First look | What it usually is |
+| --- | --- | --- |
+| `/ready` too (503) | its `checks` | Postgres or Redis is down: fix that first. A signal that could not reach Postgres says `could not be computed (OperationalError)` |
+| `redis` | the reason names the broker's Redis (`CELERY_BROKER_URL`) or the cache's (`PULSE_REDIS_URL`); `docker compose ps redis` | Redis stopped, or out of memory. `checking` fails with it (`could not be computed (ConnectionError)`: it reads Redis), and nothing is queued meanwhile, so `scheduler` may follow |
+| `scheduler` | `docker compose ps scheduler beat`, then `docker compose logs --no-log-prefix scheduler \| jq -R -c 'fromjson? \| select(.message \| startswith("queued")) \| [.time, .message]'`: a line every 10 s per organization | no line: `scheduler` or `beat` stopped (a healthy `beat` only means its loop runs). Lines, but the reason names one organization: that organization's tick fails, its error is in `scheduler`'s log |
+| `checking` | `docker compose ps worker`, then `docker compose exec redis redis-cli -n 0 llen celery` | a growing number: checks are queued and not run, `worker` is stopped or stuck (with `worker` stopped 40 s on a development stack: 100). Near 0 while the reason says no check ended: `worker` takes messages but its processes hang; `docker compose restart worker` |
+
+`checking` stays `ok` while checks end without recording a result (the worker's
+database writes fail): monitors then turn `unknown` on the status pages. Look for
+errors in `worker`'s log.
+
+`over budget after N organization(s), M not visited` means one signal did not finish
+within `PULSE_DEPENDENCY_TIMEOUT_S`: Postgres is slow, or the installation outgrew the
+budget ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md), _When to
+revisit_). When Postgres cancelled a statement for it, the line before is
+`pipeline: the budget ran out in <organization>`, with the cancelled statement's
+error.
+
 ## An alert did not reach a destination
 
 Every notification becomes one delivery per destination, and every try of a
