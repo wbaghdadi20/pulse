@@ -58,8 +58,11 @@ Django refuses a model in such a chain whose own reference uses either kind
 - (c) A plain id with no constraint, as across schemas. Keeps the id of an
   account that no longer exists.
 
-The constraint is checked at each statement, not deferred. `makemigrations` does
-not see it; the migration test asserts it.
+The constraint is checked at commit (`DEFERRABLE INITIALLY DEFERRED`), as every
+foreign key Django creates: `restore-tenant` inserts organizations before users,
+so a restored deleted organization can name an account the same restore adds.
+Its `SET NULL` still happens at the delete (Postgres never defers an action).
+`makemigrations` does not see it; the migration tests assert it.
 
 #### Which code leaves deleted organizations out
 

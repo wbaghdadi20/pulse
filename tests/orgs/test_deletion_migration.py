@@ -116,11 +116,33 @@ def test_deleting_the_account_that_deleted_it_empties_the_column(acme):
         assert acme.deleted_by_id is None
 
 
-def test_the_column_names_an_existing_account(acme):
+def test_the_column_names_an_existing_account_at_commit(acme):
     with pytest.raises(IntegrityError) as refused, transaction.atomic():
         raw("UPDATE organizations SET deleted_by_id = -1 WHERE id = %s", acme.pk)
+        check_now()
 
     assert violated_constraint(refused.value) == DELETED_BY_FOREIGN_KEY
+
+
+def test_the_account_may_come_after_the_organization_in_one_transaction(acme):
+    """As restore-tenant inserts them: organizations, then users."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT nextval(pg_get_serial_sequence('users', 'id'))")
+        (later,) = cursor.fetchone()
+
+    with transaction.atomic():
+        raw("UPDATE organizations SET deleted_by_id = %s WHERE id = %s", later, acme.pk)
+        User(id=later, email="later@example.com").save()
+        check_now()
+
+    acme.refresh_from_db()
+    assert acme.deleted_by_id == later
+
+
+def check_now() -> None:
+    """The test's transaction never commits: run the deferred check here."""
+    with connection.cursor() as cursor:
+        cursor.execute(f"SET CONSTRAINTS {DELETED_BY_FOREIGN_KEY} IMMEDIATE")
 
 
 def raw(statement: str, *params: int) -> None:
