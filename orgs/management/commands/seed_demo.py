@@ -1,12 +1,16 @@
 from typing import Any
 
+import httpx
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from accounts.models import User
+from core import mail
 from monitors import services as monitors
 from monitors.models import Monitor
+from notifications import services as notifications
+from notifications.models import Destination
 from orgs import lookup, members, services
 from orgs.models import Membership, Organization
 from orgs.policy import Actor
@@ -57,11 +61,14 @@ TEAM_MONITOR: dict[str, Any] = {
     "timeout_s": 5,
     "interval_s": 30,
 }
+# Each organization's destinations, at the catcher (README, catcher) and Mailpit.
+CATCHER = "http://catcher:8000"
 
 
 class Command(BaseCommand):
     help = (
-        "Two development organizations with an owner each; in acme an admin, a lead "
+        "Two development organizations with an owner each and a webhook, a Slack and "
+        "an email destination at the catcher and Mailpit; in acme an admin, a lead "
         "and a member of team ERP and a member in no team, the shop monitors and "
         "flaky."
     )
@@ -73,6 +80,7 @@ class Command(BaseCommand):
         for slug, name, email, password in ORGANIZATIONS:
             owner = self._organization(slug, name, email, password)
             self.stdout.write(f"/t/{slug}/  owner {email}  password {password!r}")
+            self._destinations(owner)
             if slug == DEMO_ORG:
                 self._demo(owner)
 
@@ -102,6 +110,46 @@ class Command(BaseCommand):
             for fields in DEMO_MONITORS:
                 self._monitor(Actor.of(owner), fields)
             self._monitor(Actor.of(people["dev"]), {**TEAM_MONITOR, "team_id": team.pk})
+
+    def _destinations(self, owner: Membership) -> None:
+        slug = owner.organization.slug
+        wanted: list[dict[str, Any]] = [
+            {
+                "name": "general",
+                "type": "webhook",
+                "url": f"{CATCHER}/hooks/{slug}-general",
+            },
+            {
+                "name": "chat",
+                "type": "slack",
+                "url": f"{settings.PULSE_SLACK_WEBHOOK_BASE}T{slug}/BCHAT/{slug}chat",
+            },
+            {"name": "on-call", "type": "email", "to": f"oncall@{slug}.test"},
+        ]
+        with owner.organization:
+            for fields in wanted:
+                if Destination.objects.alive().filter(name=fields["name"]).exists():
+                    continue
+                if fields["type"] == "email" and not mail.mail_on():
+                    self.stdout.write("  destination 'on-call' left out: mail is off")
+                    continue
+                created = notifications.create_destination(Actor.of(owner), fields)
+                self.stdout.write(f"  destination {fields['name']!r}")
+                if created.secret is not None:
+                    self._inbox(f"{slug}-general", created.secret)
+
+    def _inbox(self, name: str, secret: str) -> None:
+        """The catcher checks this inbox's deliveries against the new secret."""
+        try:
+            httpx.put(
+                f"{CATCHER}/inboxes/{name}", json={"secrets": [secret]}, timeout=5
+            ).raise_for_status()
+        except httpx.HTTPError as exc:
+            self.stderr.write(
+                f"  warning: the catcher did not take inbox {name!r} ({exc!r}); "
+                "its deliveries will be refused. Run make up, then delete the "
+                "destination and run make seed again."
+            )
 
     def _monitor(self, actor: Actor, fields: dict[str, Any]) -> None:
         if not Monitor.objects.filter(name=fields["name"]).exists():
