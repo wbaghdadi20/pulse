@@ -166,7 +166,7 @@ cache against none and kept it.
   slug's 404 when it is None. Gives: a member's and a key's request cost no extra
   query, a cached status page still none; the slug cache stays. Costs: four
   places to hold, each with its test; a 401, 405 or 429 under a cached slug costs
-  one primary-key read (the unknown slug's 404 already costs one).
+  one indexed read by schema (the unknown slug's 404 already costs one).
 - **(b) The middleware reads `deleted_at` on every request served from the slug
   cache.** Gives: one place. Costs: one query on every tenant request, and a
   cached status page is no longer free, against ADR 0033's measurement.
@@ -185,9 +185,10 @@ four places, and a later authentication path can forget one. **Chosen: (a) with
 Two answers come from Django's middleware before any view, so neither the join
 nor the handler sees them: a refused CSRF token (`/status/live` is the one view
 outside DRF) and the 301 to a path with its slash. Both are failure paths and get
-the same rule: the CSRF failure view, and the tenant middleware on a 404 for a
-path without its slash, read the organization once and answer the unknown slug's
-404 when it is no longer served (`lookup.no_longer_served`). The middleware then
+the same rule: the CSRF failure view, and the tenant middleware on a 404 that the
+slash would redirect (the path with its slash is a route), read the organization
+once and answer the unknown slug's 404 when it is no longer served
+(`lookup.no_longer_served`). The middleware then
 matches the path against the URLs an unknown slug is matched against, so the
 redirect does not happen.
 
@@ -238,7 +239,7 @@ an invitation that never existed.
   organization is not served.
 - `core.exception_handler`: a 401, 405 or 429 under a slug whose organization is
   not served is the unknown slug's 404; so are a refused CSRF token
-  (`core.views.csrf_failure`) and a 404 for a path without its slash (the tenant
+  (`core.views.csrf_failure`) and a 404 that the slash would redirect (the tenant
   middleware).
 - `monitors.status_page`: the marker, `served_page()`, `is_served()`,
   `forget_for_deletion()` (Part 3 calls it), pages stored with `cache.add`.
@@ -251,10 +252,11 @@ an invitation that never existed.
   _Releases_). Nothing deletes an organization yet in Parts 1 and 2.
 - A request that passed its checks before the deletion's commit finishes, and
   what it wrote is kept.
-- A 401, 405 or 429, a refused CSRF token, or a 404 for a path without its slash,
-  under a cached slug, costs one primary-key read of `organizations`; a wrong API key costs two, since the key path reads the
-  organization before the key's row, so no table of a deleted organization is
-  read.
+- A 401, 405 or 429, a refused CSRF token, or a 404 the slash would redirect,
+  under a cached slug, costs one indexed read of `organizations` by schema (a status
+  answer from the marker still costs none); a wrong API key costs two, since the
+  key path reads the organization before the key's row, so no table of a deleted
+  organization is read.
 - If Redis fails at the deletion's commit, the marker is not set: a page cached
   before the deletion is served until it expires (at most
   `PULSE_STATUS_CACHE_SECONDS`), and every other path still answers 404.
