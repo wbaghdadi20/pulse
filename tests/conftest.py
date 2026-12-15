@@ -53,7 +53,7 @@ from accounts import services as accounts
 from accounts.models import User
 from apikeys import keys
 from apikeys.models import ApiKey
-from core import ssrf, throttling
+from core import connectivity, ssrf, throttling
 from core.ratelimit import fixed_window
 from monitors import clients
 from monitors.models import Monitor
@@ -849,6 +849,35 @@ class FakeDNS:
             return [str(ipaddress.ip_address(host))]  # a literal is its own address
         except ValueError:
             return [self.PUBLIC]
+
+
+class Paths:
+    """Stands in for connectivity.connect, the references' TCP connections: an
+    address in `down` refuses ("*": every one), any other answers. `opened` lists
+    every (address, port) tried."""
+
+    def __init__(self) -> None:
+        self.down: set[str] = set()
+        self.opened: list[tuple[str, int]] = []
+
+    def connect(self, address: str, port: int, timeout: float) -> None:
+        self.opened.append((address, port))
+        if address in self.down or "*" in self.down:
+            raise ConnectionRefusedError(address)
+
+
+@pytest.fixture
+def paths(monkeypatch: pytest.MonkeyPatch) -> Paths:
+    fake = Paths()
+    monkeypatch.setattr(connectivity, "connect", fake.connect)
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def connectivity_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with no answer cached and nothing logged yet: the probe's
+    state lives as long as the process (core/connectivity.py)."""
+    monkeypatch.setattr(connectivity, "_state", connectivity._State())
 
 
 @pytest.fixture(autouse=True)

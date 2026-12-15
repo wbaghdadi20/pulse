@@ -8,6 +8,8 @@ import logging
 from django.core.checks import run_checks
 from django.core.exceptions import ImproperlyConfigured
 
+from core import connectivity
+
 logger = logging.getLogger(__name__)
 
 # The tag core/system_checks.py registers its checks under. Configuration only:
@@ -23,6 +25,10 @@ def check_settings_at_start() -> None:
     for message in others:
         # Check levels are the logging module's (checks.WARNING == logging.WARNING).
         logger.log(message.level, "%s", message)
+    # Logged, not a check's Warning: `check --deploy --fail-level WARNING` would
+    # refuse every deploy without references, which are optional (docs/adr/0057).
+    if (warning := connectivity.missing_references_warning()) is not None:
+        logger.warning("%s", warning)
     if errors:
         raise ImproperlyConfigured(
             "Pulse's settings are out of their bounds:\n"

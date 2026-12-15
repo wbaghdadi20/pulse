@@ -17,6 +17,7 @@ from django.apps import AppConfig
 from django.conf import settings
 from django.core.checks import CheckMessage, Error, Warning, register
 
+from core import connectivity
 from core.mail import sender_address
 from core.startup import SETTINGS_TAG
 from monitors.models import MAX_INTERVAL_S
@@ -105,6 +106,39 @@ def check_destination_settings(
                 id="pulse.E035",
             )
         )
+    return errors
+
+
+@register(SETTINGS_TAG)
+def check_connectivity_targets(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[Error]:
+    """Only the spelling: references are resolved when a probe needs them, never at
+    start (docs/adr/0057)."""
+    errors: list[Error] = []
+    for name in connectivity.SETTINGS.values():
+        values = getattr(settings, name)
+        problems = []
+        for value in values:
+            try:
+                connectivity.parse(value)
+            except ValueError as exc:
+                problems.append(f"{value!r}: {exc}")
+        if len(values) > connectivity.MAX_REFERENCES:
+            problems.append(
+                f"{len(values)} values, {connectivity.MAX_REFERENCES} at most"
+            )
+        if len({value.strip().lower() for value in values}) < len(values):
+            problems.append("a value is there twice")
+        errors += [
+            Error(
+                f"{name}: {problem}.",
+                hint=f"Set {name} in .env to up to {connectivity.MAX_REFERENCES} "
+                "host:port values, comma-separated, an IPv6 address as [addr]:port.",
+                id="pulse.E039",
+            )
+            for problem in problems
+        ]
     return errors
 
 

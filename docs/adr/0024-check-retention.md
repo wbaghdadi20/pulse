@@ -1,7 +1,7 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"); the thresholds line
-  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02 (an hour keeps status codes and causes, ADR 0038), built 2026-12-03; amended 2026-12-03 (each deletion is one statement)
+  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02 (an hour keeps status codes and causes, ADR 0038), built 2026-12-03; amended 2026-12-03 (each deletion is one statement); the late arrival of a check grows to 81 s, 2026-12-14 ([0057](0057-pulse-side-network-failures.md))
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -224,3 +224,9 @@ check dated in an hour can therefore arrive up to 75 s after that hour ends;
 `SETTLE` (5 minutes) still covers it, so the roll-up's rule does not change.
 
 When to revisit: if `CHECK_TIME_LIMIT_S` ever exceeds `SETTLE`.
+
+## Amended 2026-12-14: a check can arrive up to 81 s late ([ADR 0057](0057-pulse-side-network-failures.md))
+
+`CHECK_TIME_LIMIT_S` is 81 s (was 75 s): a check that fails to connect may wait
+6 s for its scope's reference targets. A check dated in an hour can therefore
+arrive up to 81 s after that hour ends; `SETTLE` (5 minutes) still covers it.

@@ -1,7 +1,8 @@
 # 8. One check per interval: claim in Postgres, lock in Redis
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-22
-  (`timeout_s` below `interval_s`). Supersedes the due-detection part of
+  (`timeout_s` below `interval_s`), and 2026-12-14 (the limit, the lock and the
+  grace period grow by a reference probe, [0057](0057-pulse-side-network-failures.md)). Supersedes the due-detection part of
   [0005](0005-scheduling.md)
 - Date: 2026-11-11 (D7)
 
@@ -156,3 +157,13 @@ monitor is queued again:
   late, and two slots can come closer still.
 - A check can run past `timeout_s` ([0010](0010-check-deadline.md)): a connect and a
   first read can add up to twice it, and trickled headers run to the 75 s kill.
+
+## Amended 2026-12-14: the limit grows by a reference probe ([ADR 0057](0057-pulse-side-network-failures.md))
+
+A check that fails to connect may wait up to 6 s for its scope's reference
+targets. The numbers above change with it, the reasoning does not:
+`CHECK_TIME_LIMIT_S` is twice the longest `timeout_s`, plus the probe's 6 s, plus
+15 s: 81 s (was 75 s). The lock's TTL stays 15 s above it: 96 s (was 90 s). The
+worker's `stop_grace_period` is 90 s (was 80 s), so a crash costs up to 96 s of
+lock per monitor it was checking. `tests/test_project_files.py` still fails if the
+grace period drops below the limit.

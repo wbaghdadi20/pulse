@@ -427,7 +427,7 @@ form, so PID 1 is the process itself and not a shell that would keep the signal.
 | Container | On SIGTERM                                                              | Given |
 | --------- | ----------------------------------------------------------------------- | ----- |
 | `api`     | gunicorn takes no new request and answers those in flight, for up to 30 s | 35 s  |
-| `worker`  | Celery's warm shutdown: takes no new task, finishes the running ones    | 80 s, above the 75 s limit of a check |
+| `worker`  | Celery's warm shutdown: takes no new task, finishes the running ones    | 90 s, above the 81 s limit of a check |
 | `deliveries` | the same: running attempts finish and are recorded                   | 145 s, above an attempt's limit at most (a mail's 135 s) |
 | `scheduler` | Celery's warm shutdown: finishes a running tick                       | 80 s, above the 60 s limit of a tick |
 | `beat`    | exits; the tick it misses is caught by the next one                     | Docker's default, 10 s |
@@ -511,6 +511,7 @@ flowchart TB
         incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide: open, resolve or nothing"]
         alerting["<b>monitors/alerting.py</b><br/>Record an alert, sign it, deliver it,<br/>retry policy"]
         checks["<b>monitors/checks.py</b><br/>probe: one HTTP call with a deadline,<br/>what came back as an Observation,<br/>no verdict"]
+        connectivity["<b>core/connectivity.py</b><br/>[socket, threads]<br/>reachable(scope): the reference targets,<br/>resolved and connected to, nothing sent;<br/>the answer kept 30 s per process"]
         audit["<b>audit/recording.py</b><br/>record: one entry in the organization's<br/>schema, in the change's transaction;<br/>the actor's email or key prefix read once;<br/>only the fields that changed"]
         oplog["<b>orgs/operator_log.py</b><br/>record: one operator event in public,<br/>in the act's transaction"]
         sealed["<b>orgs/sealed.py</b><br/>reencrypt_secrets, check_secrets: public,<br/>then every organization; batches of 500<br/>under FOR NO KEY UPDATE, 2 s lock bound"]
@@ -687,6 +688,8 @@ flowchart TB
     alerting --> models
     alerting -. "queues send_alert<br/>after commit" .-> tasks
     checks --> outbound
+    services -- "after a failed connection" --> connectivity
+    connectivity -- "resolve, is_forbidden" --> ssrf
     outbound --> ssrf
     alerting --> clients
 ```
@@ -1554,8 +1557,8 @@ sequenceDiagram
 From `services.check_monitor` onward this is the same code path as "check now".
 Ids repeat across organizations, so the lock key carries the schema.
 Task arguments are ids, never objects: they cross Redis as JSON and the row is
-loaded fresh when the task runs. Celery kills a `run_check` after 75 s, so a lock
-(90 s) cannot expire under a check that is still running.
+loaded fresh when the task runs. Celery kills a `run_check` after 81 s, so a lock
+(96 s) cannot expire under a check that is still running.
 
 ### Alert delivery
 
@@ -1992,7 +1995,26 @@ flowchart TD
 ```
 
 An answer that came after `timeout_s` is `down` with `timeout`, its status code
-kept. A code passes when it is in the monitor's `expected_status_codes`, or its
+kept.
+
+A check that failed to make its TCP connection (`dns`, or httpx's `ConnectError`
+or `ConnectTimeout` before TCP connected: `timeout`, `connection_refused` or
+`error`) is judged once more, by `verdict.pulse_side`, against
+its scope's reference targets (ADR 0057). The scope is the class of the address it
+connected to, else of the monitor's `last_address`, else public.
+
+```mermaid
+flowchart TD
+    F["down: failed to connect"] --> R{"references set<br/>for its scope?"}
+    R -- no --> DOWN["down"]
+    R -- yes --> P{"one answered<br/>(cached 30 s)?"}
+    P -- yes --> DOWN
+    P -- "no: every one failed" --> INV["invalid: saved, judges nothing"]
+```
+
+`tls`, `blocked`, an unreadable URL and every answer stay as judged above. An
+`invalid` check is saved but leaves `last_checked_at` and the incident rules
+alone. A code passes when it is in the monitor's `expected_status_codes`, or its
 class (`f"{code // 100}xx"`) is in `expected_status_classes`. An answer that
 passed is `degraded` when its `latency_ms` is above the threshold that
 `thresholds.degraded_latency` resolves: the monitor's `degraded_latency_ms`, else
@@ -2347,7 +2369,7 @@ table after them lists every record.
   the next slot in the same transaction, so an interval is queued once.
   `run_check` takes a Redis lock (`SET NX EX` with a random token, released by a
   Lua script that checks the token), so two checks of one monitor never run
-  together. A check is killed at 75 s; the lock lives 90 s.
+  together. A check is killed at 81 s; the lock lives 96 s.
 - **Alternatives considered.** The lock alone: duplicates are still queued and
   delivered, only then dropped, and it is correct only while the TTL outlasts
   every check. The claim alone: it cannot stop a check that outlasts its own
@@ -2357,7 +2379,7 @@ table after them lists every record.
 - **Consequences.** Better: measured with three workers for ten minutes, no
   duplicate and no overlap, and a 10 s monitor is checked every 10.0 s. Worse:
   checks are at most once per interval, so a crash between claiming and queueing
-  loses that one; a worker that dies mid-check leaves its lock for up to 90 s;
+  loses that one; a worker that dies mid-check leaves its lock for up to 96 s;
   the lock is a bet on time, and a process paused for longer than the TTL would
   still write. Acceptable for a check row, not for a payment.
 - Full record: [0008](docs/adr/0008-one-check-per-interval.md).
@@ -2420,7 +2442,7 @@ table after them lists every record.
 | [0054](docs/adr/0054-delivery-per-destination.md) | Accepted, built in parts (Slack and email sending, and alerts through destinations, follow): notifications, deliveries per destination and one row per attempt in each organization; a claim in one short transaction (the organization's advisory lock, the destination `FOR SHARE`, the delivery `FOR NO KEY UPDATE`) and a lease of 2T + 10 s; the attempt outside any transaction, recorded only under its lease; a 30-minute retry window with capped backoff and `Retry-After`; order per destination and incident; one attempt at a time per destination, two per organization, 600 an hour; the queue and the container `deliveries`; reasons as codes; 409 `open_incidents` before a destination's address changes or it is deleted |
 | [0055](docs/adr/0055-reliability-reporting.md) | Accepted, built: which team a monitor was in and when, in `monitor_team_periods`, written by a trigger on `monitors` after an INSERT and after a change of `team_id`, so every writer is covered, the previous release included; each monitor's complete UTC days summed up once into `check_days` by the hourly job (a row per team, hours given to the team at the hour's start, coverage judged by the uptime endpoint's SQL), never changed, kept `PULSE_DAILY_ROLLUP_DAYS` (400); no foreign keys, so both outlive the purge and a team's deletion; the report, `GET /t/<slug>/reliability/`, per monitor, team and organization over 7, 30 or 90 UTC days or a UTC month: availability by checks, a team's as the mean of its monitors', time without checks never up, low coverage flagged (`PULSE_LOW_COVERAGE_PERCENT`), incidents per kind to the team of their opening |
 | [0056](docs/adr/0056-mfa.md) | Accepted, to be built in parts: a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
-| [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
+| [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, built but for the `network` signal and the metric, which come with readiness and metrics (the readers one release before the references, the probe and the writer): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
 | [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
@@ -2432,8 +2454,8 @@ request.
 | Limit | Effect | Where it is addressed |
 | ----- | ------ | --------------------- |
 | A slot waits for the next 10 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (15 s: 20 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 10 s, or a `timeout_s` more than 10 s below `interval_s` |
-| The check deadline is only looked at between reads | a connect and a first read can add up to twice `timeout_s`, and trickled headers run to the 75 s kill, which records no check; either can skip slots (ADR 0010) | not scheduled: an async client under one deadline |
-| A worker that crashes mid-check leaves its lock for up to 90 s | that monitor is not checked until the lock expires | accepted: the price of a TTL that never expires under a live check |
+| The check deadline is only looked at between reads | a connect and a first read can add up to twice `timeout_s`, and trickled headers run to the 81 s kill, which records no check; either can skip slots (ADR 0010) | not scheduled: an async client under one deadline |
+| A worker that crashes mid-check leaves its lock for up to 96 s | that monitor is not checked until the lock expires | accepted: the price of a TTL that never expires under a live check |
 | A crash between claiming a monitor and queueing its check | that interval's check is lost, the next one runs | accepted: at most once per interval |
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
 | p95 over 30 and 90 days is read from latency buckets | within 5% of the real one, and the window starts at the top of an hour | accepted: ADR 0024 |
@@ -2571,4 +2593,5 @@ request.
 | After a rollback, an hour of invalid checks only reads as maintenance | the previous release's coverage calls an hour whose `checks` are all in maintenance a maintenance hour, and such an hour has `checks = 0`: coverage moves, uptime does not | accepted: rollbacks are rare and short (ADR 0057) |
 | A failure that spares the references is the service's | with every reference of the scope answering, a connection failure is `down`, so a failure of another path Pulse takes still opens an incident | later: checks from several locations (ADR 0057) |
 | A real outage during Pulse's own network failure shows as `unknown` | while a scope's references fail, its failed checks are `invalid`, and the monitor turns `unknown` at the freshness limit, not `down` | accepted: Pulse cannot judge then (ADR 0057) |
+| One location cannot always tell where a connection failure lies | Pulse probes from its own worker; a failure on a path to one service that spares every reference is the service's, and one that fails every reference is Pulse's | not scheduled: checks from several locations agreeing (ADR 0057, When to revisit) |
 | A scope without references is judged as before | with no reference set, every connection failure is `down`, Pulse's own included | accepted: references are the operator's choice (ADR 0057) |

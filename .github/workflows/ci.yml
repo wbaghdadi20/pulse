@@ -562,6 +562,13 @@ jobs:
           env | grep -E '^(DJANGO|POSTGRES|CELERY|PULSE)_' > compat.env
           .github/compat_drill.sh "$base" pulse:head compat.env
 
+      # Last, so the checks above still run and report while it is red.
+      - name: The baseline reads what this code writes
+        if: steps.baseline.outputs.tag != ''
+        env:
+          TAG: ${{ steps.baseline.outputs.tag }}
+        run: python .github/compat_needs.py "$TAG"
+
   catcher:
     runs-on: ubuntu-latest
     steps:

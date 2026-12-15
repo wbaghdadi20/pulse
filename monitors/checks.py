@@ -11,6 +11,14 @@ from core import outbound, ssrf
 from .models import Check, Monitor
 from .verdict import Observation
 
+# Failures to make the TCP connection, which Pulse's own network could cause as
+# well. Once TCP connected, the path works and the rest is the service's, the TLS
+# handshake included; never tls either (docs/adr/0057).
+NOT_CONNECTED = (httpx.ConnectError, httpx.ConnectTimeout)
+CONNECTION_LEVEL = frozenset(
+    {Check.ErrorType.TIMEOUT, Check.ErrorType.CONNECTION_REFUSED, Check.ErrorType.ERROR}
+)
+
 
 def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
     """Call the monitor's URL once and say what came back; verdict.judge() decides
@@ -28,6 +36,7 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
     if monitor.assertions:
         # django-health-check and friends only return JSON when asked for it.
         headers["Accept"] = "application/json"
+    address: str | None = None
     try:
         # The address is judged on every check, not only when the monitor was
         # created: DNS can change.
@@ -39,16 +48,25 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
             timeout=monitor.timeout_s,
             headers=headers,
         ) as response:
+            address = outbound.address_of(response.request)
             status_code = response.status_code
             body = outbound.read_within(response, started + monitor.timeout_s)
     except ssrf.BlockedAddress:
         return _failed(started, Check.ErrorType.BLOCKED)
     except socket.gaierror:
-        return _failed(started, Check.ErrorType.DNS)
+        return _failed(started, Check.ErrorType.DNS, connection_failed=True)
     except httpx.InvalidURL:
         return _failed(started, Check.ErrorType.ERROR)
     except httpx.HTTPError as exc:
-        return _failed(started, _classify(exc))
+        error = _classify(exc)
+        return _failed(
+            started,
+            error,
+            address=address or _sent_to(exc),
+            connection_failed=isinstance(exc, NOT_CONNECTED)
+            and error in CONNECTION_LEVEL
+            and not _tcp_connected(exc),
+        )
 
     return Observation(
         status_code=status_code,
@@ -56,6 +74,7 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
         assertions_held=(
             _assertions_hold(body, monitor.assertions) if monitor.assertions else None
         ),
+        address=address,
     )
 
 
@@ -70,10 +89,34 @@ def _assertions_hold(body: bytes, assertions: dict[str, str]) -> bool:
     return all(parsed.get(key) == expected for key, expected in assertions.items())
 
 
-def _failed(started: float, error: str) -> Observation:
+def _failed(
+    started: float,
+    error: str,
+    *,
+    address: str | None = None,
+    connection_failed: bool = False,
+) -> Observation:
     return Observation(
-        status_code=None, latency_ms=_elapsed_ms(started), transport_error=error
+        status_code=None,
+        latency_ms=_elapsed_ms(started),
+        transport_error=error,
+        address=address,
+        connection_failed=connection_failed,
     )
+
+
+def _sent_to(exc: httpx.HTTPError) -> str | None:
+    try:
+        return outbound.address_of(exc.request)
+    except RuntimeError:  # httpx raises it when the error carries no request
+        return None
+
+
+def _tcp_connected(exc: httpx.HTTPError) -> bool:
+    try:
+        return outbound.tcp_connected(exc.request)
+    except RuntimeError:  # httpx raises it when the error carries no request
+        return False
 
 
 def _elapsed_ms(started: float) -> int:

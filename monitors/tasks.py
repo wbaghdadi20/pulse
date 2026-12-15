@@ -11,6 +11,7 @@ from celery import Task, shared_task
 from celery.utils.log import get_task_logger
 from django.conf import settings
 
+from core import connectivity
 from core.system_checks import MAX_ALERT_ATTEMPTS
 from orgs.tenancy import current_organization, current_schema, in_each_organization
 
@@ -22,9 +23,10 @@ log = get_task_logger(__name__)
 
 # probe gives up once timeout_s has passed in total, but only between reads: a
 # connect and a first read that each take almost timeout_s add up to twice that.
-# Celery kills anything slower, and the lock outlives the kill, so a lock can
-# never expire under a check that is still running.
-CHECK_TIME_LIMIT_S = 2 * MAX_TIMEOUT_S + 15
+# A connection failure can then wait for its scope's references. Celery kills
+# anything slower, and the lock outlives the kill, so a lock can never expire
+# under a check that is still running.
+CHECK_TIME_LIMIT_S = 2 * MAX_TIMEOUT_S + connectivity.PROBE_MAX_S + 15
 CHECK_LOCK_TTL_S = CHECK_TIME_LIMIT_S + 15
 
 

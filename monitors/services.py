@@ -9,6 +9,7 @@ take no actor. Everything here runs in the current organization's schema: other
 organizations' monitors are not in reach at all.
 """
 
+import ipaddress
 import logging
 from datetime import datetime, timedelta
 from typing import Any, Literal, TypedDict
@@ -35,6 +36,7 @@ from django.utils import timezone
 from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
+from core import connectivity
 from core.db import check_at_each_statement, database_clock, violated_constraint
 from orgs import policy
 from orgs.members import active_member_with_email, require_active_member
@@ -60,7 +62,14 @@ from .errors import (
     MonitorNotFound,
     TimeoutNotBelowInterval,
 )
-from .models import NEVER_DUE, TEAM_FOREIGN_KEY, Check, Incident, Monitor
+from .models import (
+    NEVER_DUE,
+    TEAM_FOREIGN_KEY,
+    Check,
+    CheckOutcome,
+    Incident,
+    Monitor,
+)
 
 # How long a claim waits for a lock on the monitors table before its organization's
 # tick gives up; the next tick tries again.
@@ -518,7 +527,7 @@ def open_incident_by_hand(
 
 
 # What an audit entry keeps of a monitor (docs/adr/0044); never Pulse's own
-# bookkeeping (created_at, last_checked_at, next_check_at).
+# bookkeeping (created_at, last_checked_at, last_address, next_check_at).
 AUDITED_FIELDS = (
     "name",
     "url",
@@ -609,6 +618,10 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     found = verdict.judge(
         observation, monitor, None if threshold is None else threshold.ms
     )
+    scope = None
+    if observation.connection_failed:
+        scope = connectivity.scope_of(observation.address or monitor.last_address)
+        found = verdict.pulse_side(found, observation, connectivity.reachable(scope))
     # Before the check is saved: in a window, the open outage decides its mark.
     open_now = incident_rules.reread_window(monitor)
     if open_now is None:
@@ -624,8 +637,18 @@ def check_monitor(monitor: Monitor) -> CheckResult:
             monitor, checked_at, open_now.get(Incident.Kind.AVAILABILITY)
         ),
     )
-    _checked(monitor.pk, checked_at)
-    incident_rules.evaluate(monitor, open_now, checked_at, threshold)
+    _remember_address(monitor, observation.address)
+    if found.outcome == CheckOutcome.INVALID:
+        # Judged nothing: the monitor's freshness and incidents stay as they were.
+        log.info(
+            "monitor %d: invalid, cause=pulse_network scope=%s error=%s",
+            monitor.pk,
+            scope,
+            found.error_type,
+        )
+    else:
+        _checked(monitor.pk, checked_at)
+        incident_rules.evaluate(monitor, open_now, checked_at, threshold)
     return {
         "outcome": found.outcome,
         "ok": verdict.passed(found.outcome),
@@ -633,6 +656,18 @@ def check_monitor(monitor: Monitor) -> CheckResult:
         "latency_ms": observation.latency_ms,
         "error_type": found.error_type,
     }
+
+
+def _remember_address(monitor: Monitor, address: str | None) -> None:
+    """One UPDATE, only when the address changed; the last writer wins, both real."""
+    if address is None or (
+        monitor.last_address is not None
+        and ipaddress.ip_address(monitor.last_address) == ipaddress.ip_address(address)
+    ):
+        return
+    Monitor.objects.filter(pk=monitor.pk).exclude(last_address=address).update(
+        last_address=address
+    )
 
 
 def _checked(monitor_id: int, checked_at: datetime) -> None:

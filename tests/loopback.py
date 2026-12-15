@@ -5,7 +5,8 @@ accepts, sets a cookie on every response and keeps the Cookie header of every
 request. The `server` fixture in tests/conftest.py starts one per test.
 
 expired_tls_server() offers TLS with a certificate no client trusts, for the
-probe's TLS class."""
+probe's TLS class. stalled_handshake_server() lets TCP connect and never answers
+the handshake, and closed_port() refuses TCP: where a connection failed."""
 
 import socket
 import ssl
@@ -60,6 +61,20 @@ def counting_server() -> Iterator[CountingServer]:
         yield httpd
         httpd.shutdown()
         thread.join()
+
+
+@contextmanager
+def stalled_handshake_server() -> Iterator[int]:
+    """A loopback port that never accepts: the kernel completes the TCP connection
+    from the backlog, and nothing ever answers. Yields the port."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        yield listener.getsockname()[1]
+
+
+def closed_port() -> int:
+    """A loopback port nothing listens on, so TCP is refused."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        return int(listener.getsockname()[1])
 
 
 @contextmanager
