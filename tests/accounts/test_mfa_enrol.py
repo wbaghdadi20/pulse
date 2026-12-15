@@ -15,6 +15,7 @@ from orgs.policy import SecondFactor
 from tests.conftest import (
     TenantClient,
     enrol,
+    mark_deleted,
     membership_of,
     organization,
     session_id_of,
@@ -230,6 +231,19 @@ def test_an_admin_of_another_organization_cannot_remove_their_factor(carol, glob
         "removed while you hold it.",
         "code": "mfa_required_for_role",
     }
+
+
+def test_an_admin_of_a_deleted_organization_cannot_remove_their_factor(carol, globex):
+    """Its memberships come back with its restore (docs/adr/0061), and the role
+    with them."""
+    membership_of(carol, globex, Membership.Role.ADMIN)
+    mark_deleted(globex)
+
+    response = client_with(token_for(carol, factor="proven")).delete("/me/mfa")
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "mfa_required_for_role"
+    assert MfaFactor.objects.filter(user=carol).exists()
 
 
 def test_a_member_removes_theirs_and_their_other_sessions_end(carol):

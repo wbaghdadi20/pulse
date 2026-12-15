@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 from accounts.models import User
 from orgs.models import Membership, Organization
 from orgs.tenancy import in_public
-from tests.conftest import membership_of, organization_row, token_for
+from tests.conftest import mark_deleted, membership_of, organization_row, token_for
 
 pytestmark = pytest.mark.django_db
 
@@ -51,6 +51,15 @@ def test_only_the_callers_own_organizations(acme, globex):
     membership_of(gina, globex)
 
     assert as_user(gina).get("/me/organizations").json() == [answer(globex)]
+
+
+def test_a_deleted_organization_is_left_out(acme, globex):
+    alice = User.objects.create_user("alice@example.com")
+    for org in (acme, globex):
+        membership_of(alice, org)
+    mark_deleted(acme)
+
+    assert as_user(alice).get("/me/organizations").json() == [answer(globex)]
 
 
 def test_each_organization_shows_the_callers_role_there(acme, globex):

@@ -137,6 +137,7 @@ EXEMPT: dict[str, str] = {
     "orgs.members.log_change": "a log line, not a change",
     "orgs.members.members_of": READS,
     "orgs.members.memberships_of": READS,
+    "orgs.members.roles_held_by": READS,
     "orgs.members.read_again": LOCKS,
     "orgs.members.read_again_by_id": LOCKS,
     "orgs.members.require_active_member": READS,

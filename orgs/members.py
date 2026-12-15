@@ -49,26 +49,40 @@ def add_member(
 def active_membership(
     user_id: int, schema: str, session_id: uuid.UUID, now: datetime
 ) -> Membership | None:
-    """The user's active membership in the organization of this schema, with the user
-    and the organization, while the user's session `session_id` is open at `now`, and
-    where that session stands with a second factor (accounts.mfa.state_of): one
-    query, the session joined."""
+    """The user's active membership in the organization of this schema, in an
+    organization that is not deleted, with the user and the organization, while the
+    user's session `session_id` is open at `now`, and where that session stands
+    with a second factor (accounts.mfa.state_of): one query, the session joined."""
     open_session = (
         Membership.objects.active()
         .select_related("user", "organization")
-        .filter(user_id=user_id, organization__schema_name=schema)
+        .filter(
+            user_id=user_id,
+            organization__schema_name=schema,
+            organization__deleted_at__isnull=True,
+        )
         .filter(session_is_open(session_id, now, through="user__sessions__"))
     )
     return with_second_factor(open_session, through="user__sessions__").first()
 
 
 def memberships_of(user: User) -> QuerySet[Membership]:
-    """The user's active memberships with their organizations, by name: one query."""
+    """The user's active memberships with their organizations, by name, in
+    organizations that are not deleted: one query. What the user holds is
+    roles_held_by."""
     return (
         Membership.objects.active()
         .select_related("organization")
-        .filter(user=user)
+        .filter(user=user, organization__deleted_at__isnull=True)
         .order_by("organization__name", "organization__slug")
+    )
+
+
+def roles_held_by(user: User) -> list[str]:
+    """The user's role in each organization they belong to, a deleted one too: its
+    memberships come back with its restore (docs/adr/0061)."""
+    return list(
+        Membership.objects.active().filter(user=user).values_list("role", flat=True)
     )
 
 
@@ -110,8 +124,8 @@ def lock_organization(org_id: int) -> Organization:
 
 
 def lock_organization_if_any(org_id: int) -> Organization | None:
-    """As lock_organization, or None for an organization deleted before the lock
-    was granted."""
+    """As lock_organization, or None for an organization whose row was dropped
+    before the lock was granted."""
     assert connection.in_atomic_block, "a lock lasts one transaction"
     org: Organization | None = (
         Organization.objects.select_for_update().filter(pk=org_id).first()
