@@ -550,6 +550,10 @@ How it decides:
 5. Redirects are not followed.
 6. Cookies are never stored or sent. Checks connect to an address (4). A cookie kept
    from one site could go to any other site on that address.
+7. A check reads at most 1 MiB of the answer, decompressed, and stops once 2 MiB
+   have come that decompress to less: a target that answers with gigabytes, or
+   with a small gzip that expands to them, cannot make the worker or an api process
+   hold more ([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-14).
 
 The gap in the five properties, measured on Python 3.14:
 
@@ -607,7 +611,9 @@ escaped, so a monitor's name cannot mention `<!channel>` or hide a link, and wit
 each dot inside a word (full-width and ideographic full stops included) and each
 `://` replaced by a look-alike, so Slack links no
 bare URL or domain either (`tests/notifications/test_channels.py`); only up to 64
-bytes of a Slack refusal are read, and kept only when they are one lowercase word.
+bytes of a Slack refusal are read, decompressed, and kept only when they are one
+lowercase word (`tests/notifications/test_receiver_answers.py`: 64 MiB answered
+to a webhook or Slack, plain or gzip, and the attempt holds under 1 MiB).
 A mail goes through `core.mail.send` like any other (one address, no header a
 value can add, the mail limits), and its error keeps the relay's words with every
 address replaced, the recipient's ASCII form included (`tests/core/test_mail_smtp.py`).
@@ -623,7 +629,9 @@ called, the connection goes to the judged address after exactly one lookup, and 
 302 to `127.0.0.1` is not followed. Every other test runs with a fake resolver, so
 none depends on real DNS. `tests/core/test_outbound.py`: of two sites on one
 address, the second is not sent the first one's cookie; one lookup, then the judged
-address with the name in `Host` and SNI; no redirect, no proxy variable;
+address with the name in `Host` and SNI; no redirect, no proxy variable; 64 MiB
+sent as fast as loopback goes, plain or gzip, held under 4 MiB (and
+`tests/monitors/test_checks.py` through a check);
 `tests/core/test_imports.py`: the guard and the transport import no Pulse app.
 
 ## 4. Guessing passwords

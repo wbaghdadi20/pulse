@@ -1,6 +1,6 @@
 # 23. A deep health check is judged by the keys asked for, not by its status code
 
-- Status: accepted
+- Status: accepted; amended 2026-12-14 (a body over 1 MiB fails, ADR 0010)
 - Date: 2026-11-09 (D5), recorded 2026-11-15
 
 ## Context
@@ -60,3 +60,11 @@ The serializer accepts a non-empty flat object of at most 20 string values.
 - A 500 with the asserted keys at `OK` is a passing check. That is the intent,
   and it is also how an outage the assertions did not anticipate goes unnoticed:
   a component that turns out to matter has to be added to the list by hand.
+
+## Amended 2026-12-14: a body over 1 MiB fails ([ADR 0010](0010-check-deadline.md))
+
+A check reads at most 1 MiB of a body, decompressed. A body longer than that fails
+its assertions, `assertion_failed`, whatever its first MiB holds: it fails closed,
+as a missing key does. ADR 0010's amendment of the same day has the options.
+
+When to revisit: as ADR 0010's amendment says.
