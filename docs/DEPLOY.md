@@ -6,7 +6,7 @@ deploy account, in the checkout's directory, unless a step says otherwise.
 
 ## What Pulse ships and tests
 
-Pulse ships two images per release, `pulse` (api, worker and beat) and
+Pulse ships two images per release, `pulse` (api, worker, deliveries and beat) and
 `pulse-backup` (the backup service), and the Compose files that run them. What it
 tests is Docker Compose on one Linux host with those images: CI's `compose` job
 starts that stack on every pull request, with the shipped TLS proxy, the memory
@@ -20,6 +20,7 @@ What runs on the host, from `compose.yaml` and `compose.release.yaml`:
 |---|---|---|---|
 | `api` | `pulse` | `PULSE_API_MEMORY`, 512m | `pulse_default`, `pulse_edge`; `127.0.0.1:8100` on the host |
 | `worker` | `pulse` | `PULSE_WORKER_MEMORY`, 960m; `PULSE_WORKER_CONCURRENCY`, 4 | `pulse_default` |
+| `deliveries` | `pulse` | `PULSE_DELIVERIES_MEMORY`, 768m; 4 processes | `pulse_default` |
 | `beat` | `pulse` | `PULSE_BEAT_MEMORY`, 192m | `pulse_default` |
 | `backup` | `pulse-backup` | `PULSE_BACKUP_MEMORY`, 128m | `pulse_default` |
 | `redis` | `redis`, by digest | `PULSE_REDIS_MEMORY`, 128m | `pulse_default` |

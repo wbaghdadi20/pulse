@@ -60,6 +60,30 @@ services:
       - default
       - monitoring
 
+  # Deliveries to destinations, on their own queue (CELERY_TASK_ROUTES), so a check
+  # never holds a process an alert needs (docs/adr/0054). Not on pulse-targets:
+  # nothing it sends goes to a monitored target.
+  deliveries:
+    build: .
+    command: celery -A config --quiet worker -Q deliveries --concurrency 4
+    env_file: .env
+    # Longer than an attempt's 65 s hard limit at most (2 x PULSE_DELIVERY_TIMEOUT_S
+    # + 5 s, the timeout at its 30 s bound): on stop, attempts finish and are recorded.
+    stop_grace_period: 80s
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config --quiet inspect ping --destination celery@$$HOSTNAME --timeout 10 > /dev/null"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   beat:
     build: .
     command: celery -A config --quiet beat --schedule /tmp/celerybeat-schedule
@@ -140,6 +164,9 @@ services:
     profiles: ["demo"]
     environment:
       PULSE_WEBHOOK_SECRET: ${PULSE_WEBHOOK_SECRET:?set PULSE_WEBHOOK_SECRET in .env}
+    # Inboxes and the delivery ids each has seen, across restarts.
+    volumes:
+      - catcher-data:/data
     ports:
       - "8400:8000"
 
@@ -225,3 +252,5 @@ volumes:
   backups:
   # The proxy's certificates and ACME account.
   caddydata:
+  # The catcher's inboxes (development only).
+  catcher-data:

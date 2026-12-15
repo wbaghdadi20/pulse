@@ -10,6 +10,7 @@ from typing import Any
 
 import yaml
 
+from core.system_checks import MAX_DELIVERY_TIMEOUT_S
 from monitors.tasks import CHECK_TIME_LIMIT_S
 from tests.test_supply_chain import ComposeLoader
 
@@ -30,6 +31,19 @@ def stop_grace_seconds(service: str) -> int:
 def test_the_worker_gets_longer_to_stop_than_a_check_may_run():
     """Shorter, and `docker compose stop` kills a check that Celery was letting finish."""
     assert stop_grace_seconds("worker") > CHECK_TIME_LIMIT_S
+
+
+def test_deliveries_get_longer_to_stop_than_an_attempt_may_run_at_most():
+    """The hard limit is 2 x PULSE_DELIVERY_TIMEOUT_S + 5 s, the timeout at most 30."""
+    assert stop_grace_seconds("deliveries") > 2 * MAX_DELIVERY_TIMEOUT_S + 5
+
+
+def test_deliveries_take_their_queue_only_and_the_worker_takes_the_default():
+    deliveries = shlex.split(compose_service("deliveries")["command"])
+    worker = shlex.split(compose_service("worker")["command"])
+
+    assert deliveries[deliveries.index("-Q") + 1] == "deliveries"
+    assert "-Q" not in worker
 
 
 def test_the_api_gets_longer_to_stop_than_gunicorn_waits_for_requests():
@@ -70,7 +84,16 @@ def test_ruff_sorts_every_package_as_first_party():
     assert packages() - first_party == set()
 
 
-PULSE_SERVICES = ["api", "worker", "beat", "redis", "postgres", "backup", "proxy"]
+PULSE_SERVICES = [
+    "api",
+    "worker",
+    "deliveries",
+    "beat",
+    "redis",
+    "postgres",
+    "backup",
+    "proxy",
+]
 
 
 def compose_service(service: str) -> dict[str, Any]:
@@ -136,8 +159,8 @@ def test_development_mail_goes_to_mailpit():
     )
 
 
-def test_the_api_worker_and_beat_have_health_checks_that_wait_for_their_start():
-    for name in ("api", "worker", "beat"):
+def test_the_api_workers_and_beat_have_health_checks_that_wait_for_their_start():
+    for name in ("api", "worker", "deliveries", "beat"):
         healthcheck = compose_service(name).get("healthcheck")
 
         assert healthcheck, name
@@ -154,9 +177,10 @@ def test_the_apis_health_check_asks_health_never_ready():
 
 def test_the_workers_health_check_pings_its_own_node():
     """With several workers, one stuck worker must not pass on another's answer."""
-    probe = " ".join(compose_service("worker")["healthcheck"]["test"])
+    for name in ("worker", "deliveries"):
+        probe = " ".join(compose_service(name)["healthcheck"]["test"])
 
-    assert "inspect ping --destination celery@$$HOSTNAME" in probe
+        assert "inspect ping --destination celery@$$HOSTNAME" in probe, name
 
 
 def test_beats_health_check_reads_every_file_of_the_schedule_beat_writes():
@@ -191,6 +215,7 @@ def test_redis_keeps_its_queue_in_a_named_volume_with_an_append_only_file():
 RELEASED = {
     "api": "pulse",
     "worker": "pulse",
+    "deliveries": "pulse",
     "beat": "pulse",
     "backup": "pulse-backup",
 }
@@ -220,7 +245,7 @@ def test_a_release_pulls_every_image_pulse_builds_and_builds_none():
     for name, image in RELEASED.items():
         assert services[name]["build"] == "null", f"{name}: `build: !reset null`"
         assert services[name]["image"].startswith(f"{REGISTRY}{image}:"), name
-    for name in ("api", "worker", "beat"):
+    for name in ("api", "worker", "deliveries", "beat"):
         assert services[name]["image"] == f"{REGISTRY}pulse:{RELEASE_TAG}"
 
 
@@ -251,6 +276,7 @@ def test_every_production_service_but_postgres_has_a_memory_limit():
     assert production - {"postgres"} == {
         "api",
         "worker",
+        "deliveries",
         "beat",
         "redis",
         "backup",
@@ -364,6 +390,7 @@ PRODUCTION_ONLY = {
     "PULSE_PROXY_TLS",
     "PULSE_API_MEMORY",
     "PULSE_WORKER_MEMORY",
+    "PULSE_DELIVERIES_MEMORY",
     "PULSE_BEAT_MEMORY",
     "PULSE_REDIS_MEMORY",
     "PULSE_BACKUP_MEMORY",
