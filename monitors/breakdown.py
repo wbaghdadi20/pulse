@@ -55,7 +55,8 @@ def name_of(code: int) -> str | None:
 @dataclass
 class Counts:
     """What some checks add up to: one UTC day's, or the whole window's. The buckets
-    are those of monitors/latency.py, of every check and of correct answers."""
+    are those of monitors/latency.py, of every check and of correct answers. Every
+    count but `invalid` is of judged checks (docs/adr/0057)."""
 
     checks: int = 0
     degraded: int = 0
@@ -67,6 +68,7 @@ class Counts:
     causes: Counter[str] = field(default_factory=Counter)
     buckets: Counter[int] = field(default_factory=Counter)
     passing_buckets: Counter[int] = field(default_factory=Counter)
+    invalid: int = 0
 
     def __iadd__(self, other: Self) -> Self:
         for name, value in vars(other).items():
@@ -78,7 +80,12 @@ class Counts:
         return self.checks - self.degraded - self.down
 
     def outcomes(self) -> dict[str, int]:
-        return {"up": self.up, "degraded": self.degraded, "down": self.down}
+        return {
+            "up": self.up,
+            "degraded": self.degraded,
+            "down": self.down,
+            "invalid": self.invalid,
+        }
 
     def status_classes(self) -> dict[str, int]:
         classes = dict.fromkeys(STATUS_CLASSES, 0)
@@ -92,13 +99,13 @@ def read(monitor: Monitor, days: int, per_day: bool, now: datetime) -> dict[str,
     of = Q(monitor=monitor)
     if window.rolled is None:
         checks = window.checks(of)
-        by_day = _counted(checks)
+        by_day = _counted(window.every_check(of))
         whole = _whole(by_day)
         p95_all, p95_passing = _p95(checks)
         p95_per_day = _p95_passing_per_day(checks) if per_day else {}
     else:
         by_day = _summed_up(window.hours(of))
-        for day, counts in _counted(window.checks(of), buckets=True).items():
+        for day, counts in _counted(window.every_check(of), buckets=True).items():
             by_day[day] += counts
         whole = _whole(by_day)
         p95_all = _percentile(whole.buckets)
@@ -200,6 +207,9 @@ def _counted(
     by_day: defaultdict[date, Counts] = defaultdict(Counts)
     for row in rows.values(*columns).annotate(n=Count("*")):
         counts, n = by_day[row["day"]], row["n"]
+        if row["outcome"] == CheckOutcome.INVALID:
+            counts.invalid += n
+            continue
         down = row["outcome"] == CheckOutcome.DOWN
         counts.checks += n
         counts.down += n if down else 0
@@ -231,6 +241,7 @@ def _summed_up(hours: QuerySet[CheckHour]) -> defaultdict[date, Counts]:
         in_maintenance=Sum("maintenance_checks"),
         failed_in_maintenance=Sum("maintenance_failures"),
         coded=Sum("checks", filter=KEEPS_CODES),
+        not_judged=Sum("invalid_checks"),
     ):
         counts = by_day[row["day"]]
         counts.checks = row["total"]
@@ -238,6 +249,7 @@ def _summed_up(hours: QuerySet[CheckHour]) -> defaultdict[date, Counts]:
         counts.degraded = row["slow"]
         counts.maintenance = row["in_maintenance"]
         counts.maintenance_down = row["failed_in_maintenance"]
+        counts.invalid = row["not_judged"]
         coded[row["day"]] = row["coded"] or 0
 
     inner, params = hours.values(

@@ -465,7 +465,12 @@ def test_each_role_field_has_its_own_enum_by_name(schema):
 def test_both_outcome_fields_share_the_enum_of_its_decided_name(schema):
     components = schema["components"]["schemas"]
 
-    assert components["CheckOutcomeEnum"]["enum"] == ["up", "degraded", "down"]
+    assert components["CheckOutcomeEnum"]["enum"] == [
+        "up",
+        "degraded",
+        "down",
+        "invalid",
+    ]
     for component in ("LatestCheck", "CheckResult"):
         outcome = components[component]["properties"]["outcome"]
         assert outcome["allOf"] == [

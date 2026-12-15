@@ -222,6 +222,9 @@ class CheckOutcome(models.TextChoices):
     UP = "up"
     DEGRADED = "degraded"  # answered as expected, slower than its threshold
     DOWN = "down"
+    # Judged nothing: the connection failed while Pulse's own path to that network
+    # failed too (docs/adr/0057). Left out of incidents, uptime and coverage.
+    INVALID = "invalid"
 
 
 class Check(models.Model):
@@ -306,6 +309,8 @@ class CheckHour(models.Model):
     status_counts = models.JSONField(default=dict, db_default={})
     # {"<error_type>": <how many checks>}
     error_counts = models.JSONField(default=dict, db_default={})
+    # Invalid checks: in none of the columns above, which count judged checks only.
+    invalid_checks = models.PositiveIntegerField(default=0, db_default=0)
 
     class Meta:
         db_table = "check_hours"

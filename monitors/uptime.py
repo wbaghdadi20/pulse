@@ -74,6 +74,10 @@ class Window:
         return cls(retention.start_of_hour(since), rolled)
 
     def checks(self, of: Q) -> QuerySet[Check]:
+        """The judged checks: an invalid one judged nothing (docs/adr/0057)."""
+        return self.every_check(of).exclude(outcome=CheckOutcome.INVALID)
+
+    def every_check(self, of: Q) -> QuerySet[Check]:
         if self.rolled is None:
             return Check.objects.filter(of, checked_at__gt=self.start)
         return Check.objects.filter(of, checked_at__gte=self.rolled)
@@ -106,7 +110,8 @@ class Coverage:
 NO_COVERAGE = Coverage(0, 0, 0)
 
 # One statement. An hour has a result when check_hours holds one for it (hours
-# before the roll-up's end) or a raw check falls in it (from there on). An hour is
+# before the roll-up's end) or a raw check falls in it (from there on); an invalid
+# check is no result, so an hour row counts only with a judged check. An hour is
 # covered when it or one of the hours before it within the freshness limit has a
 # result: for an interval up to 20 minutes, the hour itself. The running max finds
 # the newest hour with a result at or before each one; the series starts that many
@@ -136,6 +141,7 @@ COVERAGE = """
                        AS outside_maintenance
             FROM check_hours
             WHERE check_hours.monitor_id = picked.id
+              AND check_hours.checks > 0
               AND check_hours.hour
                   >= picked.first_hour - picked.lookback * interval '1 hour'
               AND check_hours.hour < (SELECT until FROM rolled)
@@ -148,6 +154,7 @@ COVERAGE = """
             SELECT checks.checked_at, checks.during_maintenance
             FROM checks
             WHERE checks.monitor_id = picked.id
+              AND checks.outcome <> 'invalid'
               AND checks.checked_at >= greatest(
                   picked.first_hour - picked.lookback * interval '1 hour',
                   (SELECT until FROM rolled)
@@ -330,6 +337,7 @@ def _summed(hours: QuerySet[CheckHour], recent: QuerySet[Check]) -> dict[int, To
             **total, p95_latency_ms=latency.percentile(buckets[monitor_id], P95)
         )
         for monitor_id, total in counts.items()
+        if total["checks"]  # hours of invalid checks only: none judged
     }
 
 

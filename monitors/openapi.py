@@ -775,6 +775,7 @@ def breakdown_day(
             "up": checks - degraded - failed,
             "degraded": degraded,
             "down": failed,
+            "invalid": 0,
         },
         "status_classes": {**NO_CLASS, "2xx": checks - failed, "5xx": failed},
         "p95_latency_ms": {"passing": passing_p95},
@@ -799,6 +800,9 @@ monitors_breakdown = extend_schema(
         "before codes and causes were kept (only in development and load-test "
         "databases) have no codes, causes or `passing` latencies: they count in "
         "`checks`, `outcomes`, the percentages and `p95_latency_ms.all` only.\n\n"
+        "`invalid` checks judged nothing: Pulse's own network failed at the same "
+        "time. They are counted in `outcomes.invalid` and nowhere else, not in "
+        "`checks`, the percentages, codes, causes or latencies.\n\n"
         "A code from 600 to 999 is counted under `other`. A code's name is "
         "Python's, never the text the server sent with it.\n\n"
         "Pulse's own requests, one every `interval_s`, from Pulse's host: not the "
@@ -835,7 +839,7 @@ monitors_breakdown = extend_schema(
                 "from": "2026-11-01T10:00:00Z",
                 "to": "2026-12-01T10:20:31Z",
                 "checks": 43212,
-                "outcomes": {"up": 41990, "degraded": 820, "down": 402},
+                "outcomes": {"up": 41990, "degraded": 820, "down": 402, "invalid": 6},
                 "uptime_percent": 99.07,
                 "maintenance_percent": 0.0,
                 "coverage_percent": 99.86,
@@ -876,7 +880,7 @@ monitors_breakdown = extend_schema(
                 "from": "2026-11-24T10:20:31Z",
                 "to": "2026-12-01T10:20:31Z",
                 "checks": 10080,
-                "outcomes": {"up": 9901, "degraded": 96, "down": 83},
+                "outcomes": {"up": 9901, "degraded": 96, "down": 83, "invalid": 0},
                 "uptime_percent": 99.18,
                 "maintenance_percent": 0.0,
                 "coverage_percent": 100.0,

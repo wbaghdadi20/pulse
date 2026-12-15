@@ -51,7 +51,7 @@ def judge(
 
 
 def passed(outcome: str) -> bool:
-    return outcome != CheckOutcome.DOWN
+    return outcome in (CheckOutcome.UP, CheckOutcome.DEGRADED)
 
 
 def fast_answers(outcomes: Sequence[str]) -> list[bool]:

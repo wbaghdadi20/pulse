@@ -29,9 +29,12 @@ ROLL_UP_LOCK_TIMEOUT_MS = 1000
 UP = CheckOutcome.UP.value
 DEGRADED = CheckOutcome.DEGRADED.value
 DOWN = CheckOutcome.DOWN.value
+INVALID = CheckOutcome.INVALID.value
 
 # One statement, so the sums never leave Postgres and are taken from one snapshot.
 # Run again over the same hours it replaces their rows with the same numbers.
+# Every column counts judged checks only, invalid_checks the rest (docs/adr/0057):
+# an hour of invalid checks only gets a row with checks = 0.
 ROLL_UP = f"""
     WITH hour_checks AS MATERIALIZED (
         SELECT monitor_id,
@@ -40,6 +43,9 @@ ROLL_UP = f"""
                outcome, during_maintenance, status_code, error_type
         FROM checks
         WHERE checked_at >= %s AND checked_at < %s
+    ),
+    judged AS (
+        SELECT * FROM hour_checks WHERE outcome <> '{INVALID}'
     ),
     per_bucket AS (
         SELECT monitor_id, hour, bucket,
@@ -54,7 +60,7 @@ ROLL_UP = f"""
                count(*) FILTER (
                    WHERE during_maintenance AND outcome = '{DEGRADED}'
                ) AS maintenance_degraded
-        FROM hour_checks
+        FROM judged
         GROUP BY 1, 2, 3
     ),
     per_hour AS (
@@ -72,7 +78,7 @@ ROLL_UP = f"""
         SELECT monitor_id, hour, jsonb_object_agg(status_code, n) AS status_counts
         FROM (
             SELECT monitor_id, hour, status_code, count(*) AS n
-            FROM hour_checks
+            FROM judged
             WHERE status_code IS NOT NULL
             GROUP BY 1, 2, 3
         ) AS codes
@@ -82,24 +88,35 @@ ROLL_UP = f"""
         SELECT monitor_id, hour, jsonb_object_agg(error_type, n) AS error_counts
         FROM (
             SELECT monitor_id, hour, error_type, count(*) AS n
-            FROM hour_checks
+            FROM judged
             WHERE error_type IS NOT NULL
             GROUP BY 1, 2, 3
         ) AS causes
+        GROUP BY 1, 2
+    ),
+    per_invalid AS (
+        SELECT monitor_id, hour, count(*) AS invalid_checks
+        FROM hour_checks
+        WHERE outcome = '{INVALID}'
         GROUP BY 1, 2
     )
     INSERT INTO check_hours (
         monitor_id, hour, checks, failures, degraded,
         maintenance_checks, maintenance_failures, maintenance_degraded,
-        latency_buckets, passing_latency_buckets, status_counts, error_counts
+        latency_buckets, passing_latency_buckets, status_counts, error_counts,
+        invalid_checks
     )
-    SELECT monitor_id, hour, checks, failures, degraded,
-           maintenance_checks, maintenance_failures, maintenance_degraded,
-           latency_buckets,
+    SELECT monitor_id, hour,
+           coalesce(checks, 0), coalesce(failures, 0), coalesce(degraded, 0),
+           coalesce(maintenance_checks, 0), coalesce(maintenance_failures, 0),
+           coalesce(maintenance_degraded, 0),
+           coalesce(latency_buckets, '{{}}'),
            coalesce(passing_latency_buckets, '{{}}'),
            coalesce(status_counts, '{{}}'),
-           coalesce(error_counts, '{{}}')
+           coalesce(error_counts, '{{}}'),
+           coalesce(invalid_checks, 0)
     FROM per_hour
+    FULL JOIN per_invalid USING (monitor_id, hour)
     LEFT JOIN per_code USING (monitor_id, hour)
     LEFT JOIN per_cause USING (monitor_id, hour)
     ON CONFLICT (monitor_id, hour) DO UPDATE
@@ -112,7 +129,8 @@ ROLL_UP = f"""
         latency_buckets = EXCLUDED.latency_buckets,
         passing_latency_buckets = EXCLUDED.passing_latency_buckets,
         status_counts = EXCLUDED.status_counts,
-        error_counts = EXCLUDED.error_counts
+        error_counts = EXCLUDED.error_counts,
+        invalid_checks = EXCLUDED.invalid_checks
 """
 
 
