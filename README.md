@@ -1410,6 +1410,78 @@ Its last entry, today's so far:
 }
 ```
 
+### The reliability report
+
+`GET /t/<slug>/reliability/` answers, for each monitor, each team and the whole
+organization, the share of checks that were up, how many were slow, how much time
+was in maintenance or had no recent result, and the incidents, over the last 7, 30
+or 90 days or a calendar month. It is the hand count acksession used to make for
+its monthly reliability notes. Every member and every API key may read it; what it
+counts and why: [ADR 0055](docs/adr/0055-reliability-reporting.md).
+
+```bash
+curl -s "localhost:8100/t/my-team/reliability/?month=2026-11&team=3" -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+- `days` is `7`, `30` or `90`, 30 when neither it nor `month` is given: that many
+  UTC days, today included up to now. `month` is `YYYY-MM`: the current UTC month
+  (up to now) or one of the 12 before it. Not both; anything else answers 400 on
+  that field, naming the months that may be asked for.
+- `team` is a team's id: only that team's part, each of its monitors over its time
+  in the team. `none`: the part of the monitors in no team. An id that is no team
+  of this organization now answers 400.
+- **Days and months are UTC**, for every organization (the owner's decision,
+  2026-12-15): a team in UTC-8 sees November start on 31 October at 16:00.
+
+What the figures mean:
+
+- **Availability counts checks.** Of a monitor's checks outside maintenance that
+  judged something (`judged_checks`), the share not `down`. `degraded` counts as
+  up; `slow_percent` is the share of the passing ones that were `degraded`.
+  `invalid` checks (ADR 0057) are in neither; they count in `invalid_checks`.
+- `availability_ratio` is that share, from 0 to 1, never rounded.
+  `availability_percent` is a string: floored to two decimals, `"99.99+"` above
+  99.99% and below 100%, and `"100.00"` only when no judged check was down. Every
+  other percent is floored to two decimals. A ratio is `null` with no judged check.
+- **A team's and the organization's availability is the mean of their
+  monitors'**, each monitor counting once whatever its interval, so a monitor
+  checked every 30 s does not outweigh one checked every 5 minutes. The slow
+  share is a mean of monitors too; `maintenance_percent` and `coverage_percent`
+  are pooled over monitor-hours. `worst_monitor` is the one with the lowest
+  availability.
+- **Time without checks is never up.** `coverage_percent` is the share of the
+  monitor-hours alive outside maintenance that had a recent result, as the uptime
+  endpoint judges it (_Status page_, Coverage), and `hours_without_checks` the
+  rest. `low_coverage` is true below `PULSE_LOW_COVERAGE_PERCENT` (90), or with no
+  hour to judge, and `notes` names each such monitor and team.
+- **Each monitor over its own lifetime**: from its creation, to its deletion if it
+  was deleted (with `deleted_at`). A deleted monitor still counts for the time it
+  existed.
+- **The past stays with the team of the time.** A monitor moved from ERP to Web
+  on 14 November counts in ERP until then and in Web after, checks by the hour and
+  incidents by the moment they opened; in the organization it counts once. `team`
+  on a monitor is the last team it has figures in for the period. A team the
+  monitor left keeps the incidents opened in it, and is listed for them even with
+  no monitor-hour in the period (`monitors` 0).
+- **Incidents** are given per kind. `count` is those open at any time in the
+  period, `open` those still open at its end; `total_seconds` and
+  `longest_seconds` their time inside it, in monitor-seconds (two monitors down
+  for an hour make two hours). `recovered` and `closed_by_deletion` ended in the
+  period, and `mean_seconds_to_resolve` is the mean whole length of the
+  recovered ones.
+- `notes` says these rules in sentences, then each low coverage, then how many
+  monitors were in no team for part of the period.
+
+Complete days are read from each monitor's daily figures (_Data retention_), and
+the days not stored yet, today's and until about 00:10 UTC yesterday's, are
+computed by the same statement, so a day reads the same either way. Up to three
+days not stored yet are computed in the request; when more are missing (in the
+hours after the upgrade, while the roll-up stores 400 days oldest first, or after
+the hourly job stopped) the answer is 503 with `Retry-After: 900` until it has
+stored them. A month older than the daily figures kept (`PULSE_DAILY_ROLLUP_DAYS`)
+answers 400. Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a
+development laptop.
+
 ### Incidents and flap protection
 
 Every check result feeds a small state machine (`monitors/incidents.py`):
@@ -3118,6 +3190,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |
 | `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365 and at least both thresholds, default `7`. |
 | `PULSE_DAILY_ROLLUP_DAYS` | Days each monitor's daily figures (`check_days`) are kept: the reliability report reads no older period. 92–3660 (below 92, a day could go before the hourly rows it is summed from), default `400`, the current month and the 12 before it. Lowering it deletes the older days at the next hourly run; raising it keeps more from then on, never brings back what was deleted. Each day costs one row per monitor (200,000 rows for 500 monitors at 400 days). |
+| `PULSE_LOW_COVERAGE_PERCENT` | The reliability report flags a monitor, a team or the organization whose coverage is below this percent (`low_coverage`, and a note). 50–100 (`pulse.E040`), default `90`. |
 | `PULSE_BACKUP_INTERVAL_HOURS` | Hours between dumps, counted from 02:00 UTC (_Backups_). 1–168, default `24`. Up to this much data can be lost. With a number that divides 24 the dumps are at the same hours every day. `1` in `.env.production.example`, the proposed RPO (ADR 0052). Read by `backup` only, which refuses to start, naming it, outside the range. |
 | `PULSE_BACKUP_KEEP_DAYS` | Days of dumps kept. 1–365, default `7`. After each dump, those older than the newest dump at least this many days older than it are removed, so one that old always stays: with daily dumps, 8. Read by `backup` only. |
 | `PULSE_SIGNUP` | `closed` (default): `POST /signup` works only with an invitation, and the operator creates each organization (_Onboarding a customer organization_); without one it answers 403 `signup_closed`. `open`: anyone who reaches `/signup` creates an account and an organization, with no email verification, bounded only by `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` ([SECURITY.md](SECURITY.md), _1_). Which one an installation runs is the operator's choice; any other value stops api, worker, deliveries, scheduler and beat at start (pulse.E024). |

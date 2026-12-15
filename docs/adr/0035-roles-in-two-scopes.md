@@ -480,6 +480,9 @@ The time `public_since` takes:
 | The process's clock, read after the row lock is granted | no query | an incident's `opened_at` is its own process's clock: on several API hosts, the order holds only while their clocks differ by less than the time between the incident's commit and the lock's grant, a few milliseconds |
 | **The database's `clock_timestamp()`, read after the row lock is granted, for `public_since` and for an incident opened by hand** (chosen) | one clock for both, whatever host each request runs on: an incident opened while the member held the lock is older than `public_since` | one query more when a monitor is made public and when an incident is opened by hand; incidents the checks open keep the worker's clock, but their cause is Pulse's own text |
 
+Amended 2026-12-15 ([ADR 0055](0055-reliability-reporting.md)): incidents the checks open take the
+database's `clock_timestamp()` after the row lock too, so a team move and an incident are dated on one clock.
+
 Where the seed's team comes from: written through the ORM, since no service
 creates a team or adds a person to one yet ("Team leads and team members"); the
 seed's monitors go through `create_monitor` with their creator's `Actor`, as a
