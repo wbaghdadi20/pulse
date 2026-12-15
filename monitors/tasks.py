@@ -14,7 +14,7 @@ from django.conf import settings
 from core.system_checks import MAX_ALERT_ATTEMPTS
 from orgs.tenancy import current_organization, current_schema, in_each_organization
 
-from . import alerting, locks, retention, services
+from . import alerting, locks, retention, rollup, services
 from .errors import MonitorNotFound
 from .models import MAX_TIMEOUT_S, Alert, Monitor
 
@@ -90,26 +90,24 @@ def _check(monitor_id: int) -> None:
 
 @shared_task
 def roll_up_checks() -> None:
-    """Sum up the hours that are over, then delete the checks kept long enough.
-    Beat calls this hourly. Safe to run twice, or twice at once: see retention.py."""
+    """Sum up the hours that are over and the days they complete, then delete the
+    checks, hours and days kept long enough (rollup.hourly). Beat calls this hourly.
+    Safe to run twice, or twice at once: hours are upserted (retention.py), days
+    inserted once (daily.py)."""
     done = [
         counts
         for counts in in_each_organization("roll_up_checks", _roll_up)
         if counts is not None
     ]
-    rolled = sum(counts[0] for counts in done)
-    checks = sum(counts[1] for counts in done)
-    hours = sum(counts[2] for counts in done)
     log.info(
-        "rolled up %d monitor hours, deleted %d checks and %d old hours",
-        rolled,
-        checks,
-        hours,
+        "rolled up %d monitor hours and %d monitor days, deleted %d checks, %d old "
+        "hours and %d old days",
+        *(sum(counts[column] for counts in done) for column in range(5)),
     )
 
 
-def _roll_up() -> tuple[int, int, int] | None:
-    counts = retention.hourly()
+def _roll_up() -> tuple[int, int, int, int, int] | None:
+    counts = rollup.hourly()
     if counts is None:
         org = current_organization()
         log.warning(

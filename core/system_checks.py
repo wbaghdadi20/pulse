@@ -55,6 +55,10 @@ MAX_NUM_PROXIES = 5
 MAX_DEPENDENCY_TIMEOUT_S = 10
 # Hourly sums are a twelfth of the rows or less; a year of raw checks is no retention.
 MAX_RAW_CHECK_DAYS = 365
+# Below this, a day could be deleted before the hourly rows it was summed from
+# (retention.HOURS_KEPT, 91 days); a test holds the two together.
+MIN_DAILY_ROLLUP_DAYS = 92
+MAX_DAILY_ROLLUP_DAYS = 3660
 # A signup waiting longer than gunicorn's 30 s worker timeout is killed anyway.
 MIN_SIGNUP_LOCK_TIMEOUT_MS = 100
 MAX_SIGNUP_LOCK_TIMEOUT_MS = 30_000
@@ -211,6 +215,14 @@ def check_bounded_settings(
         MAX_RAW_CHECK_DAYS,
         id="pulse.E011",
         hint="Set it in .env. Days a check is kept before only its hour's sums remain.",
+    )
+    errors += _in_range(
+        "PULSE_DAILY_ROLLUP_DAYS",
+        MIN_DAILY_ROLLUP_DAYS,
+        MAX_DAILY_ROLLUP_DAYS,
+        id="pulse.E037",
+        hint="Set it in .env. Days each monitor's daily figures are kept; the "
+        "reliability report reads no period older.",
     )
     errors += _in_range(
         "PULSE_SIGNUP_LOCK_TIMEOUT_MS",

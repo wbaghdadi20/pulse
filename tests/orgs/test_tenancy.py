@@ -22,7 +22,7 @@ from accounts.authentication import Access, JWTAuthentication
 from accounts.models import User
 from core import views
 from monitors import locks, retention, services, tasks
-from monitors.models import Check, CheckHour, Monitor
+from monitors.models import Check, CheckDay, CheckHour, Monitor, MonitorTeamPeriod
 from orgs import middleware
 from orgs.models import Membership, Organization
 from orgs.permissions import IsMember
@@ -653,6 +653,7 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
         "monitors",
         "checks",
         "check_hours",
+        "check_days",
         "monitor_team_periods",
         "incidents",
         "alerts",
@@ -702,3 +703,26 @@ def test_the_default_account_is_made_a_member_of_acme_only(globex):
     ):
         default_owner()
     assert not Membership.objects.filter(organization=globex).exists()
+
+
+@pytest.mark.starts_in_public
+def test_the_daily_roll_up_stores_each_organizations_days_in_its_own_schema(
+    acme, globex
+):
+    """Ids repeat across schemas: acme has one monitor, globex three."""
+    started = timezone.now() - timedelta(days=2)
+    monitors: dict[str, set[int]] = {}
+    for org, how_many in ((acme, 1), (globex, 3)):
+        with org:
+            created = [create_monitor(None, name=f"m{n}") for n in range(how_many)]
+            ids = {monitor.pk for monitor in created}
+            Monitor.objects.filter(pk__in=ids).update(created_at=started)
+            MonitorTeamPeriod.objects.filter(monitor_id__in=ids).update(since=started)
+            monitors[org.slug] = ids
+
+    tasks.roll_up_checks()
+
+    for org in (acme, globex):
+        with org:
+            stored = set(CheckDay.objects.values_list("monitor_id", flat=True))
+            assert stored == monitors[org.slug], f"only its own in {org.slug}"

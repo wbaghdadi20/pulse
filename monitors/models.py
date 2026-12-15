@@ -329,6 +329,57 @@ class CheckHour(models.Model):
         return f"{self.monitor_id} @ {self.hour:%Y-%m-%d %H}h: {self.checks} checks"
 
 
+class CheckDay(models.Model):
+    """One monitor's UTC day in one team, summed up from its hours by the daily
+    roll-up (monitors/daily.py) and never changed after: the reliability report
+    reads periods older than the hourly rows from these (docs/adr/0055).
+
+    The counts are those of CheckHour. The hours are the day's clock hours the
+    monitor was alive in, judged as uptime.Coverage judges them: `hours_counted`,
+    `hours_maintenance` (left out of the counted ones), `hours_covered`."""
+
+    # No foreign keys: the purge (docs/adr/0048) keeps a monitor's days, and a
+    # deleted team's history still counts in the organization's figures.
+    monitor_id = models.BigIntegerField()
+    team_id = models.BigIntegerField(null=True)  # null: the organization's own
+    day = models.DateField()
+    checks = models.PositiveIntegerField()
+    failures = models.PositiveIntegerField()
+    degraded = models.PositiveIntegerField()
+    maintenance_checks = models.PositiveIntegerField()
+    maintenance_failures = models.PositiveIntegerField()
+    maintenance_degraded = models.PositiveIntegerField()
+    # Checks with no outcome to judge: counted apart, and they cover no hour.
+    invalid_checks = models.PositiveIntegerField(default=0, db_default=0)
+    hours_counted = models.PositiveSmallIntegerField()
+    hours_maintenance = models.PositiveSmallIntegerField()
+    hours_covered = models.PositiveSmallIntegerField()
+    latency_buckets = models.JSONField(default=dict, db_default={})
+    passing_latency_buckets = models.JSONField(default=dict, db_default={})
+    status_counts = models.JSONField(default=dict, db_default={})
+    error_counts = models.JSONField(default=dict, db_default={})
+
+    class Meta:
+        db_table = "check_days"
+        constraints = [
+            # Rolling a day up twice adds nothing: the roll-up's ON CONFLICT names it.
+            models.UniqueConstraint(
+                fields=["monitor_id", "day", "team_id"],
+                nulls_distinct=False,
+                name="uq_check_day",
+            ),
+        ]
+        indexes = [
+            # The report's period, and how far the daily roll-up has got.
+            models.Index(fields=["day"], name="check_days_day_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"{self.monitor_id} on {self.day} in {self.team_id}: {self.checks} checks"
+        )
+
+
 class MonitorTeamPeriod(models.Model):
     """Which team a monitor was in, from `since` until `until` (open while it still
     is). Written only by the trigger of migration 0030, on every write of
