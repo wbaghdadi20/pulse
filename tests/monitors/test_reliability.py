@@ -21,10 +21,12 @@ from monitors.models import (
     CheckDay,
     CheckHour,
     Incident,
+    IncidentSummary,
     Monitor,
     MonitorTeamPeriod,
+    PurgedMonitor,
 )
-from monitors.reliability import NOTES, percent_text
+from monitors.reliability import NOTES, PURGED_NOTE, percent_text
 from teams.errors import UnknownTeam
 from teams.models import Team
 from tests.conftest import create_monitor, create_team
@@ -579,6 +581,79 @@ def test_deleting_a_monitor_later_changes_none_of_the_periods_figures(november):
     assert by_name(after)["erp-api"]["deleted_at"] == NOW
 
 
+def purged_by_hand(monitor: Monitor) -> None:
+    """What the purge keeps of a monitor, written as it writes it, and the monitor
+    gone with its incidents (docs/adr/0059)."""
+    gone = Monitor.all_objects.get(pk=monitor.pk)
+    summaries = []
+    for each in Incident.objects.filter(monitor_id=gone.pk):
+        assert each.resolved_at is not None and each.ending is not None
+        summaries.append(
+            IncidentSummary(
+                id=each.pk,
+                monitor_id=each.monitor_id,
+                kind=each.kind,
+                opened_at=each.opened_at,
+                resolved_at=each.resolved_at,
+                closed_reason=each.ending,
+            )
+        )
+    IncidentSummary.objects.bulk_create(summaries)
+    assert gone.deleted_at is not None and gone.purge_after is not None
+    PurgedMonitor.objects.create(
+        id=gone.pk,
+        team_id=gone.team_id,
+        deleted_at=gone.deleted_at,
+        purge_after=gone.purge_after,
+        purged_at=NOW,
+    )
+    gone.delete()
+
+
+def by_id(answer: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    return {each["id"]: each for each in answer["monitors"]}
+
+
+def without_name(answer: dict[str, Any], monitor: Monitor) -> dict[str, Any]:
+    """The answer with the monitor's name taken out wherever it is shown, and
+    without the notes."""
+
+    def unnamed(each: dict[str, Any]) -> dict[str, Any]:
+        worst = each["worst_monitor"]
+        if worst and worst["id"] == monitor.pk:
+            return {**each, "worst_monitor": {**worst, "name": None}}
+        return each
+
+    return {
+        **answer,
+        "notes": None,
+        "organization": unnamed(answer["organization"]),
+        "teams": [unnamed(each) for each in answer["teams"]],
+        "monitors": {
+            pk: {**each, "name": None} if pk == monitor.pk else each
+            for pk, each in by_id(answer).items()
+        },
+    }
+
+
+@pytest.mark.parametrize("team", [None, "web"])
+def test_a_purged_monitor_keeps_its_figures_and_incidents_but_not_its_name(
+    november, team
+):
+    shop = november["monitors"]["shop"]
+    team_id = november[team].pk if team else None
+    before = november_report(team=team_id)
+
+    purged_by_hand(shop)
+
+    after = november_report(team=team_id)
+    assert not Monitor.all_objects.filter(pk=shop.pk).exists()
+    assert without_name(after, shop) == without_name(before, shop)
+    assert by_id(after)[shop.pk]["name"] is None
+    assert by_id(after)[shop.pk]["deleted_at"] == at(2, 10)
+    assert after["notes"] == [*before["notes"], PURGED_NOTE]
+
+
 def test_moving_a_monitor_later_changes_neither_teams_past(november):
     erp, web = november["erp"], november["web"]
     before = {team: november_report(team=team.pk) for team in (erp, web)}
@@ -768,8 +843,8 @@ def test_the_queries_do_not_grow_with_monitors(how_many):
         services.get_reliability(days=7, team=erp.pk, now=NOW)
 
     # the team, the newest stored day, stored sums, stored counts, the oldest
-    # monitor, computed days, incidents, monitors, teams
-    assert len(queries) == 9
+    # monitor, computed days, incidents, monitors, purged monitors, teams
+    assert len(queries) == 10
 
 
 # --- a monitor's team, and incidents, at the edges of a move ---------------------------

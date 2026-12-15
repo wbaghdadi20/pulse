@@ -510,6 +510,59 @@ class Incident(models.Model):
         return self.closed_reason or IncidentClosedReason.RECOVERED
 
 
+class PurgedMonitor(models.Model):
+    """A monitor the purge removed, by its ids and times only: the reliability
+    report still counts its days and incidents. Forgotten when its deletion falls
+    before the daily figures' horizon (docs/adr/0059)."""
+
+    id = models.BigIntegerField(primary_key=True)  # the monitor's
+    team_id = models.BigIntegerField(null=True)  # its team at the purge
+    deleted_at = models.DateTimeField()
+    purge_after = models.DateTimeField()
+    purged_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "purged_monitors"
+
+    def __str__(self) -> str:
+        return f"Purged monitor {self.pk}"
+
+
+class IncidentSummary(models.Model):
+    """An incident of a purged monitor, without its cause: what the reliability
+    report counts. Forgotten when it ended before the daily figures' horizon
+    (docs/adr/0059)."""
+
+    id = models.BigIntegerField(primary_key=True)  # the incident's
+    monitor_id = models.BigIntegerField()
+    kind = models.CharField(max_length=32, choices=IncidentKind.choices)
+    opened_at = models.DateTimeField()
+    resolved_at = models.DateTimeField()
+    closed_reason = models.CharField(
+        max_length=16, choices=IncidentClosedReason.choices
+    )
+
+    class Meta:
+        db_table = "incident_summaries"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(kind__in=IncidentKind.values),
+                name="ck_incident_summary_kind",
+            ),
+            models.CheckConstraint(
+                condition=Q(closed_reason__in=IncidentClosedReason.values),
+                name="ck_incident_summary_ending",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["resolved_at"], name="summaries_resolved_at_idx"),
+            models.Index(fields=["monitor_id"], name="summaries_monitor_id_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"Incident {self.pk} of purged monitor {self.monitor_id}"
+
+
 class Alert(models.Model):
     """One webhook per incident event. The unique constraint makes "send the opened
     alert" idempotent at the database: a second attempt to create it is a no-op."""
