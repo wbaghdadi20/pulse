@@ -543,8 +543,9 @@ one email (`PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR`); over that the answer is s
 ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)).
 
 **A second factor** ([ADR 0056](docs/adr/0056-mfa.md)). Anyone may add an
-authenticator app (TOTP: 30-second codes of 6 digits) to their account; owners and
-admins will need one for the actions only they take.
+authenticator app (TOTP: 30-second codes of 6 digits) to their account. Owners and
+admins need one: inside an organization they change nothing until their session
+has proven it (_Roles_).
 
 - **Setting it up.** `POST /me/mfa` (with a recent password) answers
   `{"secret", "otpauth_uri"}` once: show the URI as a QR code, or type the secret
@@ -946,6 +947,14 @@ kind to try (_Shortcuts_).
 A change the caller's roles do not allow answers 403
 `{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`, after
 the 404 of a monitor or a team that is not there and the 400 of an invalid body.
+An owner or admin acts only from a session that proved their second factor,
+in a team they lead too (_A second factor_): until then every change, and the
+member list, invites, keys and destinations, answer 403 `mfa_required` (prove it
+with `POST /reauth` and a code, or log in with the code), or
+`mfa_enrollment_required` while they have none (`POST /me/mfa`). It comes where
+the role's 403 would, after it, and before `reauth_required`. Members, leads and
+API keys are not asked.
+
 Putting someone in a team is the one exception among changes to monitors and
 teams: an email that no active member has is a 400 only for a caller who may put
 people in that team, after the 403, so nobody else learns from it who is a member
@@ -3970,6 +3979,12 @@ page is http://127.0.0.1:8025 (_Development_).
   those 5 minutes.
   `POST /reauth` with the password (and `code`), then send it again with the new
   token.
+- **403 `mfa_required`** or **`mfa_enrollment_required`** inside an organization:
+  you are its owner or an admin, and this session has not proven your second
+  factor (`mfa_required`: `POST /reauth` with the password and a code, then send it
+  again with the new token), or you have none (`mfa_enrollment_required`:
+  `POST /me/mfa`, then `POST /me/mfa/confirm` with the app's code; that token then
+  acts). A token from a refresh keeps its session's proof.
 - **403 `role_not_allowed`** on a monitor you can read: your roles do not allow
   this change on it. `GET /t/<slug>/` gives your organization role and, under
   `teams`, your role in each team you are in; the monitor's `team` is its team; a

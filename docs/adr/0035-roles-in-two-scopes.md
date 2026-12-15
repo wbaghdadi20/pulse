@@ -9,7 +9,8 @@
   actions of creating, renaming and deleting teams and moving monitors, each
   checked in its service (below); then the routes that manage a team's people
   (below). 2026-12-10: the key constructor and `KEY_RULES`, as planned (in
-  the Decision). The shape, two
+  the Decision). 2026-12-15: an owner or admin acts only from a session that
+  proved their second factor (below, and [ADR 0056](0056-mfa.md)). The shape, two
   scopes (option A below), was decided by the project owner on 2026-12-01
   (question Q1 of the design); what a member in no team, a team member and a
   lead may do on 2026-12-02 (question Q6). A review of the open choices the
@@ -697,3 +698,19 @@ The rule becomes: an organization with any membership has exactly one active own
 one with no membership row at all is unclaimed. `uq_membership_one_owner` still
 allows at most one; joining by the owner invitation makes the only one.
 `tests/conftest.py` `owner_problems()` checks it that way.
+
+## Amended 2026-12-15: a second factor before an owner or admin acts
+
+The role table is unchanged. `Actor` gains `factor`, where a person's session stands
+with their second factor (`orgs.policy.SecondFactor`: proven, not proven, none set
+up); a key has none. `allows` and `require` refuse an owner or admin every action
+their role allows, in a team they lead too, unless the session has proven the
+factor: `MfaEnrollmentRequired` (403 `mfa_enrollment_required`) with none set up,
+`MfaRequired` (403 `mfa_required`) with one not proven here. The role is asked
+first, so a member is never told about a factor. A change to one's own place
+(stepping down as a monitor's contact, leaving a team) needs no role, and the same
+factor through `require_own_change`. Members, leads and keys are not asked. The
+services that take the caller's membership take the session's factor with it
+(`factor=`), from `orgs.permissions.current_factor`, and keep it when they read the
+caller again under a lock. The owner's decision, 2026-12-15, is ADR 0056's Q2;
+`MFA_ACTIONS`, the actions no team role holds, decide which roles keep a factor.

@@ -662,6 +662,34 @@ and `total: ok <n>, failing <n>`. Reads only.
 (`no configured key opens notifications.Destination <id> in organization <public
 id>`) and fails; the other rows are moved all the same.
 
+## An owner or admin gets 403 mfa_required
+
+Inside an organization, an owner or admin acts only from a session that proved
+their second factor ([ADR 0056](docs/adr/0056-mfa.md)). Two 403s say which step is
+missing, and only for someone whose role allows the action (a member gets
+`role_not_allowed`, as before; an admin inviting an admin, or revoking or resending
+an admin's invite, too, since the role is decided from the body or the invite
+before the factor is asked):
+
+| Answer | What happened | What they do |
+| --- | --- | --- |
+| `mfa_enrollment_required` | the account has no confirmed second factor, or only one still waiting for its first code | `POST /me/mfa`, then `POST /me/mfa/confirm` with the app's code; that token then acts |
+| `mfa_required` | the account has one, and this session has not proven it: logged in before setting it up, before the deploy, or with a factor set up again since | `POST /reauth` with the password and a code, then the action again with the new token |
+
+**Where each of their sessions stands.** `make psql`, then, with their email:
+
+```sql
+SELECT s.id, s.created_at, s.mfa_at, f.confirmed_at, CASE WHEN f.confirmed_at IS NULL THEN 'no factor: mfa_enrollment_required' WHEN s.mfa_at >= f.confirmed_at THEN 'proven' ELSE 'not proven: mfa_required' END AS state FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN mfa_factors f ON f.user_id = u.id AND f.confirmed_at IS NOT NULL WHERE u.email = 'admin@acme.test' AND s.revoked_at IS NULL AND s.expires_at > now() ORDER BY s.created_at DESC;
+```
+
+`id` is the `sid` claim of the session's access tokens. A session is proven when
+its `mfa_at` (the last code proven in it) is at or after the factor's
+`confirmed_at`: a factor set up again after the proof is a new factor. `\q` leaves
+`psql`. Someone who lost both the phone and the recovery codes cannot prove one
+and cannot remove it: that is the operator's reset.
+
+An API key is never asked for a factor: a script with an admin key keeps working.
+
 ## Backups unhealthy: the off-site copy
 
 `docker compose ps` shows `backup` as `unhealthy` and the dumps are fine. The

@@ -50,7 +50,10 @@ list disagree, the code and its ADR win, and the disagreement goes in the review
   the caller.
 - A new `Action` goes through all five steps (`pulse-django` policy-and-visibility.md, "Adding an action"), including
   whether a key may do it.
-- People changes check again under the organization's row lock (`members.require_again(caller)`, or for an actor that
+- An `Actor` of a person is built with the session's `factor` (`current_factor(request)`, or the caller's kept across a
+  re-read); a change that skips `policy.require` (one's own place) calls `require_own_change`. Nothing outside
+  `orgs.policy` reads `factor`.
+- People changes check again under the organization's row lock (`members.require_again(caller, action, factor)`, or for an actor that
   may be a key `lock_this_organization()` + `again(actor)` + `policy.require`, logging `key_ids_of(actor)`); monitor changes re-read
   the team, name and `is_public` under the row lock, so the state judged is the committed one.
 - New routes go into `test_every_route.py`'s cases, not into an exception list.
