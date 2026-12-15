@@ -17,6 +17,7 @@ from orgs.views import ActionsByMethod
 
 from . import openapi, services
 from .serializers import (
+    ConfirmSerializer,
     DeletedDestinationSerializer,
     DestinationChangeSerializer,
     DestinationCreateSerializer,
@@ -113,6 +114,7 @@ class DestinationDetailView(ActionsByMethod):
             pk,
             serializer.validated_data,
             recent_password=accounts.password_is_recent(current_access(request).claims),
+            confirm=_confirmed(request),
         )
         return Response(
             DestinationSerializer(services.destination_by_id(pk)).data,
@@ -121,8 +123,18 @@ class DestinationDetailView(ActionsByMethod):
 
     @openapi.destinations_destroy
     def delete(self, request: Request, pk: int) -> Response:
-        services.delete_destination(current_actor(request), pk)
+        services.destination_by_id(pk)
+        services.delete_destination(
+            current_actor(request), pk, confirm=_confirmed(request)
+        )
         return Response(status=status.HTTP_204_NO_CONTENT, headers=NO_STORE)
+
+
+def _confirmed(request: Request) -> bool:
+    query = ConfirmSerializer(data=request.query_params)
+    query.is_valid(raise_exception=True)
+    confirm: bool = query.validated_data["confirm"]
+    return confirm
 
 
 class DestinationRestoreView(ActionsByMethod):

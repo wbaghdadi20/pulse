@@ -4,6 +4,7 @@ from drf_spectacular.utils import (
     OpenApiExample,
     OpenApiParameter,
     OpenApiResponse,
+    PolymorphicProxySerializer,
     extend_schema,
 )
 
@@ -11,12 +12,14 @@ from core import openapi
 from orgs.openapi import SAME_404, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .serializers import (
+    ConfirmSerializer,
     DeletedDestinationPageSerializer,
     DestinationChangeSerializer,
     DestinationCreateSerializer,
     DestinationPageSerializer,
     DestinationSerializer,
     NewDestinationSerializer,
+    OpenIncidentsSerializer,
 )
 
 TAGS = ["destinations"]
@@ -56,6 +59,17 @@ NAME_TAKEN = openapi.error(
     "A live destination of the organization has this name.",
     name_taken='A destination named "On-call" exists.',
 )
+OPEN_INCIDENTS = {
+    "detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.",
+    "code": "open_incidents",
+    "count": 2,
+}
+OPEN_INCIDENTS_TEXT = (
+    "`open_incidents`: the destination was told of incidents that have not ended, "
+    "and the change would send their end elsewhere or nowhere; `count` says how "
+    "many. Send the request again with `?confirm=true` to go ahead."
+)
+BAD_CONFIRM = {"confirm": ["Must be a valid boolean."]}
 BAD_AFTER = {"after": ["Must be the id of the last row seen, or 0 to start."]}
 
 WEBHOOK = {
@@ -258,34 +272,44 @@ destinations_update = extend_schema(
         "Any of `name`, `status` and the type's `url` or `to`. A new URL or address "
         "is judged as on create, then needs a recent password: it redirects every "
         "alert. A webhook keeps its secret. `status` `inactive` stops everything "
-        "going to it, as after a leaked URL; switching it back to `active` needs a "
-        "recent password too. The type cannot change. Order of "
-        "answers: 404, then 409 for a URL no key opens, then 400, then 403 "
-        "`reauth_required`. "
+        "going to it, as after a leaked URL: its deliveries not yet sent are "
+        "skipped. Switching it back to `active` needs a recent password too, and "
+        "sends none of them. The type cannot change. Order of answers: 404, then 409 "
+        "for a URL no key opens, then 400, then 403 `reauth_required`, then 409 "
+        "`open_incidents` for a new URL or address. "
         f"{FOR_OWNER_AND_ADMINS}"
     ),
     tags=TAGS,
-    parameters=[NO_STORE, *TENANT_PARAMETERS, ID],
+    parameters=[NO_STORE, *TENANT_PARAMETERS, ID, ConfirmSerializer],
     request=DestinationChangeSerializer,
     responses={
         200: DestinationSerializer,
         400: openapi.field_errors(
             "A field is refused or does not apply to the type, the URL or address "
-            "is refused, or `type` was sent.",
+            "is refused, `type` was sent, or `confirm` is not a boolean.",
             **URL_REFUSALS,
+            bad_confirm=BAD_CONFIRM,
             type_cannot_change={
                 "type": ["The type of a destination cannot change. Create another one."]
             },
         ),
         403: ROLE_KEY_OR_REAUTH,
-        409: openapi.error(
+        409: OpenApiResponse(
+            PolymorphicProxySerializer(
+                component_name="DestinationChangeConflict",
+                serializers=[openapi.ErrorSerializer, OpenIncidentsSerializer],
+                resource_type_field_name=None,
+            ),
             "A live destination of the organization has this name, or a new URL was "
             "sent for a webhook whose sealed URL no configured key opens: delete it "
-            "and create it again.",
-            name_taken='A destination named "On-call" exists.',
-            credentials_unreadable=(
-                "Destination 6 was sealed with a key Pulse no longer has, so its URL "
-                "cannot be changed. Delete it and create it again."
+            f"and create it again. {OPEN_INCIDENTS_TEXT}",
+            openapi.examples(
+                name_taken={"detail": 'A destination named "On-call" exists.'},
+                credentials_unreadable={
+                    "detail": "Destination 6 was sealed with a key Pulse no longer "
+                    "has, so its URL cannot be changed. Delete it and create it again."
+                },
+                open_incidents=OPEN_INCIDENTS,
             ),
         ),
         **openapi.TENANT_TOKEN_ERRORS,
@@ -311,15 +335,25 @@ destinations_destroy = extend_schema(
     summary="Delete a destination",
     description=(
         "It stops receiving anything and can be restored until `purge_after`, "
-        "`PULSE_GRACE_DAYS` later. Needs a recent password, asked before the "
-        f"lookup. No body. {FOR_OWNER_AND_ADMINS}"
+        "`PULSE_GRACE_DAYS` later; its deliveries not yet sent are skipped, and "
+        "restoring it brings none back. Needs a recent password, asked before the "
+        "lookup. Order of answers: 403 `reauth_required`, then 400 for `confirm`, "
+        f"then 404, then 409 `open_incidents`. No body. {FOR_OWNER_AND_ADMINS}"
     ),
     tags=TAGS,
-    parameters=[*TENANT_PARAMETERS, ID],
+    parameters=[*TENANT_PARAMETERS, ID, ConfirmSerializer],
     request=None,
     responses={
         204: OpenApiResponse(description="Deleted. No body."),
+        400: openapi.field_errors(
+            "`confirm` is not a boolean.", bad_confirm=BAD_CONFIRM
+        ),
         403: ROLE_KEY_OR_REAUTH,
+        409: OpenApiResponse(
+            OpenIncidentsSerializer,
+            OPEN_INCIDENTS_TEXT,
+            openapi.examples(open_incidents=OPEN_INCIDENTS),
+        ),
         **openapi.TENANT_TOKEN_ERRORS,
         404: NOT_FOUND,
     },

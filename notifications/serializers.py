@@ -181,3 +181,24 @@ class DeletedDestinationPageSerializer(serializers.Serializer[Any]):
         allow_null=True, help_text="null on the last page. Follow it until then."
     )
     results = DeletedDestinationSerializer(many=True)
+
+
+class ConfirmSerializer(serializers.Serializer[Any]):
+    """The query of a change that would cut a destination off its open incidents."""
+
+    confirm = serializers.BooleanField(
+        default=False,
+        help_text="`true` to go ahead while the destination has open incidents; "
+        "without it, 409 `open_incidents`.",
+    )
+
+
+class OpenIncidentsSerializer(serializers.Serializer[Any]):
+    """The 409 of a destination with open incidents."""
+
+    detail = serializers.CharField()
+    code = serializers.CharField(help_text="`open_incidents`.")
+    count = serializers.IntegerField(
+        help_text="The incidents this destination was told of and not yet told the "
+        "end of.",
+    )

@@ -34,6 +34,7 @@ from .errors import (
     CredentialsUnreadable,
     DestinationNameTaken,
     DestinationNotFound,
+    OpenIncidents,
     TypeCannotChange,
 )
 from .models import (
@@ -115,11 +116,18 @@ def create_destination(actor: Actor, data: Mapping[str, Any]) -> Created:
 
 
 def change_destination(
-    actor: Actor, pk: int, data: Mapping[str, Any], *, recent_password: bool
+    actor: Actor,
+    pk: int,
+    data: Mapping[str, Any],
+    *,
+    recent_password: bool,
+    confirm: bool = False,
 ) -> None:
     """`data` holds any of `name`, `status` and the type's field. A new URL or
     address, after it is judged, and switching an inactive one back on ask for a
-    recent password: each adds a live receiver. A webhook keeps its secret."""
+    recent password: each adds a live receiver. A new URL or address also asks for
+    `confirm` while the destination has open incidents. A webhook keeps its secret.
+    Switched off, its pending deliveries are skipped."""
     policy.require(actor, Action.MANAGE_DESTINATIONS)
     current = destination_by_id(pk)
     if "type" in data:
@@ -163,6 +171,8 @@ def change_destination(
         after = _audited(row)
         if after == before and not resealed:
             return
+        if resealed and not confirm:
+            _refuse_while_open(row)
         with _name_taken_as_conflict(row.name):
             row.save(
                 update_fields=[
@@ -180,14 +190,26 @@ def change_destination(
             before,
             after,
         )
-        _log_after_commit("destination_updated", row)
+        skipped = []
+        if (before["status"], after["status"]) == (
+            DestinationStatus.ACTIVE,
+            DestinationStatus.INACTIVE,
+        ):
+            skipped = deliveries.skip_pending(
+                row.deliveries.all(), Reason.DESTINATION_INACTIVE
+            )
+        _log_after_commit("destination_updated", row, skipped)
 
 
-def delete_destination(actor: Actor, pk: int) -> None:
-    """Restorable for PULSE_GRACE_DAYS, on the database's clock."""
+def delete_destination(actor: Actor, pk: int, *, confirm: bool = False) -> None:
+    """Restorable for PULSE_GRACE_DAYS, on the database's clock. While it has open
+    incidents, only with `confirm`. Its pending deliveries are skipped; restoring it
+    brings none back."""
     policy.require(actor, Action.MANAGE_DESTINATIONS)
     with transaction.atomic():
         row = _locked(_alive(), pk)
+        if not confirm:
+            _refuse_while_open(row)
         row.deleted_at = database_clock()
         row.purge_after = row.deleted_at + timedelta(days=settings.PULSE_GRACE_DAYS)
         row.save(update_fields=["deleted_at", "purge_after"])
@@ -197,7 +219,10 @@ def delete_destination(actor: Actor, pk: int) -> None:
             Target.destination(row),
             before=_audited(row),
         )
-        _log_after_commit("destination_deleted", row)
+        skipped = deliveries.skip_pending(
+            row.deliveries.all(), Reason.DESTINATION_DELETED
+        )
+        _log_after_commit("destination_deleted", row, skipped)
 
 
 def restore_destination(actor: Actor, pk: int) -> Destination:
@@ -228,6 +253,12 @@ def _locked(found: QuerySet[Destination], pk: int) -> Destination:
     return row
 
 
+def _refuse_while_open(row: Destination) -> None:
+    count = deliveries.open_count(row)
+    if count:
+        raise OpenIncidents(count)
+
+
 def _opened_or_none(row: Destination) -> dict[str, Any] | None:
     """The row's credentials as they are now, read under its lock: whether a new
     URL differs is decided on the URL itself, not its shown fingerprint. None when
@@ -254,14 +285,18 @@ def _name_taken_as_conflict(name: str) -> Iterator[None]:
         raise
 
 
-def _log_after_commit(action: str, destination: Destination) -> None:
+def _log_after_commit(
+    action: str, destination: Destination, skipped: list[int] | None = None
+) -> None:
     """Never a URL, an address or a secret: the id, the type and, for a URL, its
-    fingerprint."""
+    fingerprint; the deliveries it skipped, by id."""
     fields: dict[str, Any] = {
         "action": action,
         "destination_id": destination.pk,
         "type": destination.type,
     }
+    if skipped:
+        fields["skipped_deliveries"] = skipped
     if "url_fingerprint" in destination.config:
         fields["url_fingerprint"] = destination.config["url_fingerprint"]
     on_commit(
