@@ -148,6 +148,7 @@ def claim(
             delivery_id,
             extra={"delivery": delivery_id},
         )
+        _comes_again(delivery_id)
         return Refused.BUSY
 
 
@@ -196,6 +197,9 @@ def _claim(
         log.info("delivery_waits_for_order: %s", delivery.pk, extra=_about(delivery))
         return Refused.WAIT_ORDER
     if _paced(org, delivery, now):
+        # Its message comes again in AGAIN_IN_S: the sweep leaves a row due so recently.
+        delivery.next_attempt_at = now
+        delivery.save(update_fields=["next_attempt_at"])
         log.info("delivery_paced: %s", delivery.pk, extra=_about(delivery))
         return Refused.WAIT_PACING
     slot = _hourly_slot(org, now)
@@ -203,6 +207,24 @@ def _claim(
         return _wait_for_a_slot(delivery, slot)
     limit = time_limit_s or attempt_time_limit_s(destination.type)
     return _start(org, delivery, destination, now, lease_for(limit))
+
+
+def _comes_again(delivery_id: int) -> None:
+    """A busy claim wrote nothing. As a paced one does, the row now says it is due now,
+    its message coming again in AGAIN_IN_S, so the sweep queues no second one. A row
+    another transaction holds is left to it."""
+    with transaction.atomic():
+        held = (
+            Delivery.objects.select_for_update(no_key=True, skip_locked=True)
+            .filter(pk=delivery_id, status=DeliveryStatus.PENDING)
+            .values_list("pk", flat=True)
+        )
+        if held.first() is None:
+            return
+        now = database_clock()
+        Delivery.objects.filter(pk=delivery_id, next_attempt_at__lt=now).update(
+            next_attempt_at=now
+        )
 
 
 def _not_due(delivery: Delivery, now: datetime) -> Refused:
