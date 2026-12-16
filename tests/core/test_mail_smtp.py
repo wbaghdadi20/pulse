@@ -257,6 +257,25 @@ def test_no_answer_says_whether_the_relay_had_the_recipient(relay, holds, at_rec
     assert unavailable.value.at_recipient is at_recipient
 
 
+@pytest.mark.parametrize("step", ["rcpt", "data"])
+def test_a_secure_connection_broken_once_the_relay_had_the_recipient_says_so(
+    relay, caplog, monkeypatch, step
+):
+    def breaks(self, *args, **kwargs):
+        raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+
+    monkeypatch.setattr(f"smtplib.SMTP.{step}", breaks)
+    relay()
+
+    with pytest.raises(MailUnavailable) as unavailable:
+        send_one()
+
+    assert unavailable.value.at_recipient is True
+    (line,) = [r for r in caplog.records if r.name == "core.mail"]
+    assert line.levelname == "WARNING", "not the operator's TLS settings"
+    assert "no secure connection" not in line.getMessage()
+
+
 def test_a_relay_that_refuses_at_its_greeting_is_unavailable(relay):
     relay(greeting="421 4.3.2 Service not available")
 
