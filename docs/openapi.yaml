@@ -10847,8 +10847,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -11033,8 +11045,20 @@ paths:
                     detail: An API key cannot do this.
                     code: key_not_allowed
                   summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
           description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
-            an API key never does this.'
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
