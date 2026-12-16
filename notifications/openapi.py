@@ -444,7 +444,7 @@ WAITING_DELIVERY = {
     "reason": "",
     "attempts": 1,
     "last_status_code": 421,
-    "last_error": "421",
+    "last_error": "recipient_refused",
     "next_attempt_at": "2026-12-14T03:12:31Z",
     "retry_until": "2026-12-14T03:42:00Z",
     "expires_at": "2026-12-16T03:12:00Z",

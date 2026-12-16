@@ -6780,7 +6780,7 @@ paths:
                         reason: ''
                         attempts: 1
                         last_status_code: 421
-                        last_error: '421'
+                        last_error: recipient_refused
                         sent_at: null
                         confirmed_by: null
                         next_attempt_at: '2026-12-14T03:12:31Z'
@@ -10753,7 +10753,7 @@ paths:
                       reason: ''
                       attempts: 1
                       last_status_code: 421
-                      last_error: '421'
+                      last_error: recipient_refused
                       created_at: '2026-12-14T03:12:00Z'
                       sent_at: null
                       confirmed_by: null
