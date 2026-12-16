@@ -27,7 +27,8 @@ from notifications.models import (
 from tests.conftest import create_destination
 
 KEYS = (f"report:{n}" for n in itertools.count())
-# Overdue work counts only where the transport is the installation's (ADR 0058).
+# A lease left past its expiry counts only where the transport is the
+# installation's (ADR 0058).
 SHARED = DestinationType.SLACK
 
 
@@ -120,9 +121,10 @@ def answered(to: Destination, times: int, code: int) -> None:
 # --- work nobody serves -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", [DestinationType.SLACK, DestinationType.EMAIL])
+@pytest.mark.parametrize("kind", DestinationType.values)
 @pytest.mark.django_db
 def test_a_delivery_due_6_minutes_with_no_attempt_since_fails(kind):
+    """A stopped deliveries container, whatever the kind of destination."""
     delivery(destination(kind), due_ago_min=6)
 
     verdict = delivering()
@@ -228,19 +230,19 @@ def test_ended_deliveries_are_never_overdue():
 
 
 @pytest.mark.django_db
-def test_a_webhook_overdue_or_stuck_past_its_lease_never_fails_it():
+def test_a_webhook_stuck_past_its_lease_never_fails_it():
     """A receiver that trickles bytes is killed at the hard limit and leaves its row
-    sending (ADR 0054): one organization's receiver, so never the installation's."""
+    sending (ADR 0054): one organization's receiver, so never the installation's.
+    The next delivery of its order waits behind it."""
     to = destination(DestinationType.WEBHOOK)
-    delivery(to, due_ago_min=60)
     delivery(
         to,
         due_ago_min=60,
-        ordering_key=next(KEYS),
         status=DeliveryStatus.SENDING,
         lease_token=uuid.uuid4(),
         lease_expires_at=database_clock() - timedelta(minutes=30),
     )
+    delivery(to, due_ago_min=60, sequence=2)
 
     assert delivering().ok
 

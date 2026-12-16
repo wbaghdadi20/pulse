@@ -114,8 +114,8 @@ The ticket fixes them as constants, and the README lists them: `scheduler` fails
 monitor is due since more than 60 s (the 10 s tick plus margin); `checking` when checks
 were queued more than 120 s ago and none has finished since (a check's 75 s hard limit
 plus margin); `redis` when the broker's or the cache's Redis does not
-answer a PING within `PULSE_DEPENDENCY_TIMEOUT_S`; `delivering` when email or Slack work
-is overdue by 5 minutes with nothing attempted (past the first retries of ADR 0054), or when 5
+answer a PING within `PULSE_DEPENDENCY_TIMEOUT_S`; `delivering` when work is overdue
+by 5 minutes with nothing attempted (past the first retries of ADR 0054), or when 5
 attempts of one type fail in 15 minutes for a cause no organization produces, with
 none of that type sent (webhooks: in 3 organizations).
 
@@ -139,12 +139,22 @@ everything works as designed.
 | Heads only: due, and waiting for no earlier delivery of its order | followers are not counted | many incidents to one hanging receiver still fail it |
 | **Heads, or a lease expired, overdue by 5 minutes, in an organization where no attempt started in those 5 minutes**, chosen | a stopped `deliveries` container (nothing attempted anywhere) fails it in every organization with due work; one organization's broken or slow receiver keeps attempts starting, or waits for a retry time in the future, so it holds | a queue message lost in an organization whose other deliveries keep flowing is not seen (Known limits) |
 
-Only deliveries to email and Slack count: their transport is the installation's (the
-operator's relay, Slack's host). A webhook receiver is the organization's, and one that
-trickles its answer a byte at a time is killed at the hard limit with its delivery left
-`sending` past its lease, which nothing takes over until a sweep exists (ADR 0054,
-Known limits; ticket 34). Counted, that one receiver would fail every installation's
-answer; webhooks move `delivering` only through the rule below.
+A lease expired counts only for email and Slack, whose transport is the
+installation's (the operator's relay, Slack's host). A webhook receiver is the
+organization's, and one that trickles its answer a byte at a time is killed at the hard
+limit with its delivery left `sending` past its lease, which nothing takes over until a
+sweep exists (ADR 0054, Known limits; ticket 34). Counted, that one receiver would fail
+every installation's answer. A due webhook delivery still `pending` does count: no
+receiver acts on a delivery before it is claimed, and the receiver's slot frees when
+its lease expires (`_paced` counts only live leases), so the next one is claimed. That
+is how an installation whose destinations are all webhooks sees a stopped `deliveries`
+container.
+
+| Option | Gives | Costs |
+|---|---|---|
+| Every kind, pending heads and expired leases | the simplest rule | one organization's trickling receiver fails every installation's answer, for as long as its lease stays expired |
+| Email and Slack only (the first fix) | no receiver of an organization's can move it | a stopped `deliveries` container is not seen while all due work goes to webhooks: never, on an installation with only webhooks |
+| **Pending heads of every kind, expired leases for email and Slack only**, chosen | a stopped container is seen whatever the destinations; a trickling receiver is not counted | a webhook stuck `sending` is not seen (Known limits) |
 
 A delivery rate limited by `deliveries_per_hour` is due at its slot, in the future, so
 it is not overdue. Ended deliveries (sent, failed, expired, skipped) never are.
@@ -198,7 +208,7 @@ its answer. A signal reads only what Pulse's own processes write:
 | `scheduler` | each monitor's `next_check_at` and `deleted_at` | the tick, and the services, which never put `next_check_at` in the past (below) |
 | `checking` | two Redis keys | the tick and the worker (below) |
 | `redis` | a PING to each Redis | nobody |
-| `delivering` | each organization's email and Slack deliveries, and the last 15 minutes of attempts, of which only the causes no organization produces (above) | `notifications.deliveries` and its strategies, from the SMTP step `core.mail` reports |
+| `delivering` | each organization's due deliveries (leases expired: email and Slack only), and the last 15 minutes of attempts, of which only the causes no organization produces (above) | `notifications.deliveries` and its strategies, from the SMTP step `core.mail` reports |
 
 `next_check_at` is read-only in the API; the one write by a member that moved it
 backwards was a shorter interval, which made a monitor due one new interval after its
