@@ -209,14 +209,13 @@ def delivering() -> Verdict:
 # refusing before it has the recipient.
 NOT_REACHED = ["name_not_resolved", "timeout", "connection_refused", "connection_error"]
 RELAY_DOWN = ["relay_unavailable", "unreadable_reply", "relay_refused"]
-# Where the transport is the installation's, not a receiver an organization runs.
 SHARED_TRANSPORTS = ["email", "slack"]
 
-# One statement per organization. Overdue, to a shared transport: a pending delivery
-# due 5 minutes ago that waits for no earlier one of its order (ADR 0054), or a lease
-# that expired 5 minutes ago; unserved when no attempt started there since. Then, per
-# kind of destination, the attempts of the last 15 minutes: failed for a cause above,
-# and sent.
+# One statement per organization. Overdue: a pending delivery due 5 minutes ago that
+# waits for no earlier one of its order (ADR 0054), or, to a shared transport, a
+# lease that expired 5 minutes ago; unserved when no attempt started there since.
+# Then, per kind of destination, the attempts of the last 15 minutes: failed for a
+# cause above, and sent.
 DELIVERIES_HERE = """
 WITH recent AS (
     SELECT t.type, a.outcome,
@@ -240,21 +239,22 @@ SELECT
     EXISTS (
         SELECT 1 FROM deliveries d
         JOIN destinations t ON t.id = d.destination_id
-        WHERE t.type = ANY(%(shared)s)
-          AND (
-            (
-                d.status = 'pending'
-                AND d.next_attempt_at <= %(late)s
-                AND NOT EXISTS (
-                    SELECT 1 FROM deliveries e
-                    WHERE e.destination_id = d.destination_id
-                      AND e.ordering_key = d.ordering_key
-                      AND e.sequence < d.sequence
-                      AND e.status IN ('pending', 'sending')
-                )
+        WHERE (
+            d.status = 'pending'
+            AND d.next_attempt_at <= %(late)s
+            AND NOT EXISTS (
+                SELECT 1 FROM deliveries e
+                WHERE e.destination_id = d.destination_id
+                  AND e.ordering_key = d.ordering_key
+                  AND e.sequence < d.sequence
+                  AND e.status IN ('pending', 'sending')
             )
-            OR (d.status = 'sending' AND d.lease_expires_at <= %(late)s)
-          )
+        )
+        OR (
+            d.status = 'sending'
+            AND d.lease_expires_at <= %(late)s
+            AND t.type = ANY(%(shared)s)
+        )
     )
     AND NOT EXISTS (SELECT 1 FROM delivery_attempts a WHERE a.started_at > %(late)s),
     k.type, k.failed, k.sent

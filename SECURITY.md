@@ -133,8 +133,8 @@ credentials at all.
   monitors' freshness, so neither slow targets nor a shorter interval let a member
   turn every installation's answer `degraded` (`tests/monitors/test_progress.py`).
   `delivering` counts only failures no organization produces (the relay before it has
-  the recipient, Slack, or receivers unreachable in 3 organizations) and overdue work
-  only to email and Slack, so a member's own receivers answering 500, refusing
+  the recipient, Slack, or receivers unreachable in 3 organizations) and an expired
+  lease only to email and Slack, so a member's own receivers answering 500, refusing
   connections or trickling their answer, and a relay refusing a member's address, never
   fail it (`tests/core/test_pipeline_delivering.py`,
   `tests/notifications/test_channels.py`). Each
