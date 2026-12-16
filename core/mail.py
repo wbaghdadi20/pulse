@@ -544,7 +544,7 @@ def failure(exc: Exception, to: str, *, at_recipient: bool = False) -> Failure |
                 "PULSE_EMAIL_PORT, or leave PULSE_EMAIL_USER and PULSE_EMAIL_PASSWORD "
                 "blank",
             )
-        case smtplib.SMTPNotSupportedError() | ssl.SSLError():
+        case smtplib.SMTPNotSupportedError() | ssl.SSLError() if not at_recipient:
             return unavailable(exc, to, logging.ERROR, "no secure connection")
         case OSError():
             return unavailable(exc, to, logging.WARNING, at_recipient=at_recipient)
