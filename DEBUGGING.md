@@ -529,6 +529,41 @@ name, while a delivery names it (README, _The purge_).
 To see what the next run would do, without changing anything: `make
 purge-dry-run`. To run it now: `make purge` (README, _The purge_).
 
+## A process stops at start with pulse.E042
+
+api, worker, deliveries, scheduler and beat stop at start, and the log names a
+table: `(pulse.E042) public.monitors has the name of a tenant app's table`. A table
+(or view) of that name is in `public`. Postgres skips a schema of `search_path` that
+does not exist, so a statement in a dropped organization's schema would read and
+write it instead of failing; Pulse refuses to serve until it is gone
+([ADR 0059](docs/adr/0059-purge.md), _Part 3_). A migration run in a schema that did
+not exist, or a statement typed in `make psql` without `SET search_path`, makes one.
+
+**What it is.** In `make psql`, typed in the checkout on the host (the table's name
+from the log):
+
+```sql
+SELECT c.relname, c.relkind, pg_get_userbyid(c.relowner) AS owner, (SELECT count(*) FROM public.monitors) AS rows FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = 'monitors';
+```
+
+`relkind` is `r` for a table, `v` for a view; `rows` says whether anything was
+written to it. Rows there belong to no organization: find out which statement
+wrote them before going on.
+
+**Fix.** Rename it out of the way, in `make psql`:
+
+```sql
+ALTER TABLE public.monitors RENAME TO monitors_found_in_public;
+```
+
+(`ALTER VIEW` for a view.) Then `make up`: the processes start. Undo: `ALTER TABLE
+public.monitors_found_in_public RENAME TO monitors;`. Drop it once nothing in it is
+needed: `DROP TABLE public.monitors_found_in_public;`, no undo but a backup.
+
+`pulse.W005` at start (`public was not checked for tenant tables`) means the
+database did not answer: the process starts, and the check runs at its next start.
+`manage.py check --database default` runs the same check on demand.
+
 ## Mail is not arriving
 
 Pulse hands each message to one SMTP relay and records what the relay said

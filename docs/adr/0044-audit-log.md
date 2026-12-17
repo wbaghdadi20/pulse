@@ -253,3 +253,11 @@ not members, and their names stay in the operator log.
 transaction as the reset; never the email, the factor's secret or a recovery code.
 The person's own activity gets `mfa_reset_by_operator`. No organization's audit log
 records it: the factor belongs to the account, which is in no organization.
+
+## Amended 2026-12-17: the operator's hold on a slug
+
+`make hold-slug` ([ADR 0059](0059-purge.md), Part 3) writes the operator event
+`slug.held` {reason, slug_held_until_before}, with the operator's name and login
+and the organization's id and slug, in the same transaction as the hold. A hold
+asked for a slug held for ever already writes nothing. The organization's own audit
+log records nothing: the hold changes nothing its members see.

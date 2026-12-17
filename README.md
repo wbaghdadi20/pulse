@@ -289,6 +289,8 @@ the released images, and leave `shop` alone.
 | `make rollup` | Queues the hourly roll-up of checks now (_Data retention_) |
 | `make purge-dry-run` | `manage.py purge_dry_run` in the running `worker` container: one line per object past its `purge_after`, what the purge would do and the rows it would remove or strip. Reads only, takes no lock (_The purge_) |
 | `make purge` | `manage.py purge` in the running `worker` container: purges now what is past its `purge_after`, as the night's run does, and prints the summary. No undo: restore from a backup ([docs/RESTORE.md](docs/RESTORE.md)). Run twice, the second purges nothing more |
+| `make hold-slug SLUG=<slug> REASON="<why>" OPERATOR=<your name>` | `manage.py hold_slug` in the running `api` container: holds the slug for ever on the organization that has it, whatever its state, so that no one else gets it after its purge, and writes `slug.held` to the operator log (_Deleting and restoring an organization_). `SLUG` and `REASON` count only when typed on the command line. Refused, changing nothing, for a malformed or reserved slug and for one no organization has. **No undo: lifting a hold is not built** |
+| `make slug-holds` | `manage.py slug_holds` in the running `api` container: one line per slug held and not released, with its public id, its organization's state (`active`, `deleted`, `purged`) and `for ever` or until when. Reads only |
 | `make backup` | One dump of the whole database now, into the `backups` volume (_Backups_) |
 | `make backups` | Lists the dumps, oldest first, with their time and size |
 | `make backup-export DIR=<folder>` | Copies the dumps the folder lacks into it, each mode 0600 and owned by the folder's owner: the folder a copy elsewhere is made from |
@@ -1198,6 +1200,23 @@ with the organization as `GET /me/organizations` lists it (`organization_id`,
 
 Only the owner restores: if the owner can no longer log in, nobody can. Why, and
 the other choices: [ADR 0061](docs/adr/0061-deleted-organizations.md).
+
+**Holding a slug.** An operator can keep a slug from ever going to anyone else
+once its organization is purged (abuse, impersonation). Typed in the checkout on
+the host:
+
+```bash
+make hold-slug SLUG=acme REASON="impersonation report" OPERATOR="Ops Carol"
+```
+
+It holds the slug for ever on the organization that has it, active, deleted or
+purged, prints `acme (<public id>) is held for ever.` and writes `slug.held`, with
+the reason, to the operator log; the organization works as before. A malformed or
+reserved slug, or one no organization has, is refused and nothing changes; a slug
+held for ever already stays as it is. No undo: lifting a hold is not built. A hold
+lives on the organization's row: dropping an organization nobody joined removes it
+with the row. `make slug-holds` lists each held slug, `acme <public id> active for
+ever`, and changes nothing ([ADR 0059](docs/adr/0059-purge.md), _Part 3_).
 
 ### API keys
 
@@ -3167,7 +3186,8 @@ concern: an organization created (`organization.created`, actor `signup`,
 (`owner_invite.issued`: its id, its end and the one it replaced, never the email or
 the token), an organization nobody joined dropped
 (`organization.dropped_unclaimed`), a recovery proof issued or ended (`recovery.issued`,
-`recovery.ended`), every session ended (`sessions.ended`), an organization restored
+`recovery.ended`), every session ended (`sessions.ended`), a slug held for ever (`slug.held`, with
+its reason), an organization restored
 from a dump or its restore undone (`organization.restored_from_dump`,
 `organization.restore_undone`). Each names the operator (`OPERATOR=`, else the
 login) and the login that ran it. `make operator-log` prints them; on a fresh
@@ -4551,6 +4571,13 @@ purges no destination, and an emptied one stays as it is: past its `purge_after`
 it cannot be restored or seen there either, and a delivery to it is skipped.
 Unapplying `notifications` 0007 is not part of a rollback: its way back refuses
 while an emptied destination exists.
+
+Rolling back the release that brought slug holds (`orgs` 0014, [ADR
+0059](docs/adr/0059-purge.md), _Part 3_): the previous version does not read
+`slug_held_until`, so it neither lists nor sets holds; the holds stay and count
+again once this release runs. It does not check `public` for tenant tables at
+start. Unapplying `orgs` 0014 is not part of a rollback: its way back refuses
+while an organization has no slug or no creation time.
 
 ### First install, or upgrading from v0.1.0
 
