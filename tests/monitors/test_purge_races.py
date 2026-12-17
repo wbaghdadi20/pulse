@@ -23,7 +23,7 @@ from notifications.models import (
 )
 from notifications.strategies import Outcome
 from orgs.policy import Actor, SecondFactor
-from orgs.purge import Gone, Purged, Waiting
+from orgs.purge import DELIVERIES_IN_FLIGHT, Gone, Purged, Waiting
 from teams import services as teams
 from teams.models import Team
 from tests.conftest import client_for, create_team
@@ -227,7 +227,7 @@ def test_a_late_result_waits_for_the_purge_then_changes_nothing(claimed):
 def test_a_worker_under_its_lease_holds_the_purge(claimed):
     it, taken = claimed
 
-    assert purge.purge(it.monitor.pk) == Waiting(purge.DELIVERIES_IN_FLIGHT)
+    assert purge.purge(it.monitor.pk) == Waiting(DELIVERIES_IN_FLIGHT)
 
     assert Delivery.objects.get(pk=taken.delivery.pk).status == DeliveryStatus.SENDING
     assert history() == {"whole"}

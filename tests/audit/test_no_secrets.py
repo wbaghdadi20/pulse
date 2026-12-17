@@ -24,6 +24,7 @@ from accounts.models import MfaFactor, User
 from audit.actions import Action
 from monitors import purge as monitor_purge
 from monitors.models import Monitor
+from notifications import purge as destination_purge
 from notifications.models import Destination
 from notifications.secrets import generate, seal_credentials
 from orgs import invite_mail, onboarding
@@ -250,6 +251,12 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     ok(owner.patch(place, {"url": second}, format="json"))
     ok(owner.delete(place))
     ok(owner.post(f"{place}restore/"))
+    ok(owner.delete(place))
+    with Organization.objects.get(slug=SLUG):
+        Destination.objects.filter(pk=hook["id"]).update(
+            purge_after=timezone.now() - timedelta(minutes=1)
+        )
+        assert isinstance(destination_purge.purge(hook["id"]), Purged)
 
     # The operator's acts.
     issued = recovery.issue(SIGNUP["email"], "Ops Carol", "carol")
