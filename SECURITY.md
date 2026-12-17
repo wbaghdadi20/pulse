@@ -1259,9 +1259,14 @@ What runs in Pulse and builds it is pinned, watched and scanned
 - **Scanned.** The runtime image and the backup image (which holds every dump
   and the database login) are scanned with Grype; a High or Critical with a fix
   fails. The backup image installs Debian's security updates at build time, as
-  the official Postgres image lags them. Its restic binary is downloaded with
-  `ADD --checksum`, the sha256 of its release's signed checksums; a test fails on
-  a download without one. Dependabot cannot bump it ([ADR 0052](docs/adr/0052-offsite-backups.md)).
+  the official Postgres image lags them. Its restic is built from the release's
+  source, downloaded with `ADD --checksum`, the sha256 of its release's signed
+  checksums (a test fails on a download without one), in a `golang` stage pinned
+  by digest, so a Go fix arrives as a Dependabot PR; a fix in a Go module, or a
+  new restic release, is bumped by hand ([ADR 0052](docs/adr/0052-offsite-backups.md),
+  [ADR 0043](docs/adr/0043-supply-chain-checks.md) amendment 2026-12-17). The
+  runtime image installs no updates, except a Debian fix pinned to its version
+  while no base digest carries it yet (the same amendment).
   Every Monday, `released-images` runs the
   same scan on what production runs: the newest release's two images, and the
   postgres, redis and caddy digests of `compose.yaml` (ADR 0053, D8). It is off
