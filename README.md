@@ -3959,7 +3959,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_PURGE_ENABLED` | The daily purge of what is past its grace period (_The purge_). `true` (default) or `false`: off, it logs what it would remove and removes nothing, and every start warns (`pulse.W004`) outside development. |
 | `PULSE_SLUG_REUSE_DAYS` | Days a purged organization's slug stays held before anyone may take it (_The purge_). 30–3,650, default `90`. Stored on the row at the purge: changing it changes no hold already given. |
 | `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
-| `PULSE_SECRETS_KEY`    | Seals the secrets Pulse keeps in the database: a webhook's or Slack destination's URL and a webhook's signing secret. Required, a Fernet key (32 bytes in URL-safe base64); a process with a malformed one stops at start (`pulse.E026`), and with `DJANGO_DEBUG` off one with a placeholder key published in this repository, such as `.env.example`'s (`pulse.E033`). Kept apart from the dumps: without it a restored database's destinations cannot be read (_The secrets key_). |
+| `PULSE_SECRETS_KEY`    | Seals the secrets Pulse keeps in the database: a webhook's or Slack destination's URL, a webhook's signing secret, and every account's second-factor (TOTP) secret. Required, a Fernet key (32 bytes in URL-safe base64); a process with a malformed one stops at start (`pulse.E026`), and with `DJANGO_DEBUG` off one with a placeholder key published in this repository, such as `.env.example`'s (`pulse.E033`). Kept apart from the dumps: without it a restored database's destinations cannot be read, nor its second factors checked (_The secrets key_). |
 | `PULSE_SECRETS_KEY_PREVIOUS` | The key before a change, only to open what it sealed, until `make reencrypt-secrets` reports none remaining. Blank by default; set and not a Fernet key, it stops every process at start (`pulse.E027`). |
 | `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login`, `/token/refresh` or `/reauth`. 60–86400, default `900`. The session itself lasts 30 days, fixed. A session used within this time is spared by the limit of 10 sessions a person (up to 20). |
 | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` | Comma-separated hostnames on private addresses that alert destinations may point at (`catcher` in development). Default: none, and empty in production (`.env.production.example`). A separate list from monitors': a host monitors may check is not thereby allowed to receive alerts. A name here is trusted whatever it resolves to, so never list `api`, `postgres` or `redis` ([SECURITY.md](SECURITY.md), _3_). |
@@ -4027,8 +4027,10 @@ destinations_), and 60 deliveries sent again by hand a clock hour
 
 ### The secrets key
 
-`PULSE_SECRETS_KEY` seals every secret Pulse keeps in the database
-([ADR 0046](docs/adr/0046-destinations.md)). Each installation makes its own, once,
+`PULSE_SECRETS_KEY` seals every secret Pulse keeps in the database: the
+destinations' webhook URLs, webhook secrets and Slack URLs, and every account's
+second-factor (TOTP) secret ([ADR 0046](docs/adr/0046-destinations.md),
+[ADR 0056](docs/adr/0056-mfa.md)). Each installation makes its own, once,
 on the host, with the host's own Python (no stack or package needed):
 
 ```bash
@@ -4041,9 +4043,15 @@ paste into `.env` as `PULSE_SECRETS_KEY=`. Keep a copy where the other keys are 
 dumps: the dumps hold the sealed secrets, and the two together open them.
 
 **Lost.** With every copy of the key gone, no webhook or Slack destination can
-be read or sent to. A new key lets Pulse start; each of those destinations is
-then entered again, and a webhook's receiver given its new secret.
-`make check-secrets` counts the ones that do not open.
+be read or sent to, and no authenticator app's code can be checked: `/login/mfa`
+and `/reauth` answer 503 to an app's code, and the api logs `mfa secret
+unreadable` at ERROR. A new key lets Pulse start; each of those destinations is
+then entered again, and a webhook's receiver given its new secret. Each person
+with a second factor logs in with one of their recovery codes, which are not
+sealed, and moves the factor to their phone again (_API_, _A second factor_, "A new
+phone"); one with no recovery code left asks the operator for
+`make mfa-reset` (_Resetting someone's second factor_). `make check-secrets`
+counts the secrets that do not open.
 
 **Changing it**, after a leak or on a schedule. Each step on the host, in the
 checkout:
@@ -4056,8 +4064,9 @@ checkout:
    undo of step 1, then `make up`; nothing sealed under the new key yet opens
    without it, so do this only before step 3.
 3. `make reencrypt-secrets OPERATOR=<your name>`. Seals every secret again with
-   the new key, organization by organization, and prints
-   `<public id>: reencrypted <n>` for each, then
+   the new key, first the accounts' second factors in `public`, then organization
+   by organization, and prints `public: reencrypted <n>`, then
+   `<public id>: reencrypted <n>` for each organization, then
    `remaining under another key: <n>`; each batch of up to 500 secrets moved
    gets a `secrets.reencrypted` entry in the operator log, with your name and
    its count, written with the batch. Safe to run
@@ -4077,7 +4086,9 @@ database or the host, treat every webhook URL, webhook secret and Slack URL as
 known: replace each at its source (a new Slack incoming webhook; for a webhook, a
 new signing secret, which until secrets can be rotated means deleting the
 destination and creating it again, and a new URL when its token is in the URL),
-then change the key as above.
+then change the key as above. Treat every second-factor secret as known too: the
+factor then stands only on the password, so ask every person with one to move it
+to a new secret (_API_, _A second factor_, "A new phone", with the same app).
 
 **Upgrading to the release that brings it.** `PULSE_SECRETS_KEY` is required
 from that release on: set it in `.env` before the new release starts, or `api`,
