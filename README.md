@@ -3617,6 +3617,15 @@ Slack channel beside the email, say. It is a setup, not code (ADR 0058).
     -d '{"name": "pulse-pipeline", "url": "http://api:8000/ready/pipeline", "team_id": null, "interval_s": 60, "timeout_s": 15}'
   ```
 
+- **Not behind HTTPS yet.** With `PULSE_HTTPS=true` (every host behind a TLS proxy),
+  `http://api:8000/ready/pipeline` answers `301` to `https://api:8000/ready/pipeline`
+  before the endpoint runs: only `/health` and `/ready` are exempt from the
+  redirect (`SECURE_REDIRECT_EXEMPT` in `config/settings.py`), and checks never
+  follow redirects, so this monitor is `down` at every check, whatever the
+  pipeline does. Until `/ready/pipeline` is exempt too (not built), the self-watch
+  works only where `PULSE_HTTPS` is `false`, such as development; behind a proxy,
+  only the independent monitor below, which polls `https://<pulse>/ready/pipeline`
+  through the proxy, watches the pipeline.
 - **Pulse may check `api`.** In development `api` is in `PULSE_ALLOWED_PRIVATE_HOSTS`
   and `DJANGO_ALLOWED_HOSTS` (`.env.example`). The production template leaves both
   without it, because that allow-list is shared by every organization: adding `api`
