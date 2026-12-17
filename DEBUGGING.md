@@ -517,8 +517,14 @@ docker compose logs worker | grep "purge"
   ```
 
   (_An alert did not reach a destination_).
+- `purge of destination 4 in acme (<public id>) waits: deliveries in flight`: the
+  same for a deleted destination, with `destination_deleted`; the query above
+  finds the delivery by its `destination_id`.
 - `purge failed for monitor 12 in acme (<public id>)` with a traceback just
   before it: that monitor's transaction rolled back; the others were purged.
+
+An emptied destination (`purged_at` set) that stays is not stuck: it is kept, by
+name, while a delivery names it (README, _The purge_).
 
 To see what the next run would do, without changing anything: `make
 purge-dry-run`. To run it now: `make purge` (README, _The purge_).

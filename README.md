@@ -1308,7 +1308,11 @@ alerted.
   to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
   with its `purge_after`, 7 days later (`PULSE_GRACE_DAYS`), and
   `POST /t/<slug>/destinations/<id>/restore/` brings it back as it was until then;
-  `409` when a live one took its name meanwhile.
+  `409` when a live one took its name meanwhile. The night after `purge_after` the
+  purge clears its deliveries' error text and shown targets, then deletes it, or,
+  while a delivery still names it, removes its URL, secret and configuration from
+  its row and keeps its name for the delivery log (_The purge_). Its audit entries
+  keep the address or shown URL they recorded.
 - Names are unique among an organization's live destinations (`409`). Every
   change is in the audit log, without the URL or the secret.
 
@@ -3054,6 +3058,25 @@ backup: [docs/RESTORE.md](docs/RESTORE.md)):
 make purge
 ```
 
+A deleted destination past its `purge_after` goes the same night, after the
+monitors. Its deliveries stay in the delivery log, stripped the same way: each
+delivery's last error and each attempt's error and shown target are cleared,
+their status, reason, counts and times kept. The notifications they belong to are
+not touched: other destinations share them, and their deliveries are still sent
+and retried as before. The row is deleted when no delivery names it, else emptied
+(its sealed URL and secret, its key id and its configuration removed) and kept by
+name, type and scope while a delivery names it, then deleted by the run after the
+last one is gone (the deliveries' retention, not built yet, removes them; until
+then it stays). Its name stays with it, and can say more than it should ("CEO
+personal mail"): name a destination for its purpose. It waits, as a monitor does,
+while a delivery to it is being sent under its lease; one still waiting to be
+tried ends `skipped`, `destination_deleted`. Its audit entries keep its
+configuration (SECURITY.md, _What is still open_). Lines read `deleted destination
+4 in acme (<public id>): deliveries_stripped 0, ...` or `emptied destination 5 in
+acme (<public id>): deliveries_stripped 3, attempts_stripped 4, deliveries_ended
+0, deliveries_failed 1, deliveries_expired 0`; the dry run says `delete`, `empty`
+or `wait:` for each.
+
 Run twice, or twice at once, the second purges nothing more.
 `PULSE_PURGE_ENABLED=false` (_Configuration_) switches it off without a release:
 it then logs `purge off: monitor 12 in acme (<public id>) left as it is` for each,
@@ -4521,6 +4544,13 @@ deleted; once this release runs again, they are left out again. The same holds
 while a release rolls: do not delete an organization until the new release
 serves alone. Unapplying `0013` is not part of a rollback: its way back drops the
 columns, and every deleted organization becomes active for good.
+
+Rolling back the release that brought the purge of deleted destinations
+(`notifications` 0007, [ADR 0059](docs/adr/0059-purge.md)): the previous version
+purges no destination, and an emptied one stays as it is: past its `purge_after`,
+it cannot be restored or seen there either, and a delivery to it is skipped.
+Unapplying `notifications` 0007 is not part of a rollback: its way back refuses
+while an emptied destination exists.
 
 ### First install, or upgrading from v0.1.0
 

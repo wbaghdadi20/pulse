@@ -980,6 +980,7 @@ erDiagram
         timestamptz created_at
         timestamptz deleted_at "nullable"
         timestamptz purge_after "set with deleted_at"
+        timestamptz purged_at "nullable: emptied by the purge, kept as a name"
     }
     NOTIFICATION {
         bigint id PK
@@ -2262,13 +2263,24 @@ sequenceDiagram
         W->>DB: UPDATE notifications (payload {}, content_purged_at), deliveries (last_error), attempts (error, target_shown)
         W->>DB: INSERT audit_events monitor.purged (system); COMMIT
     end
+    W->>DB: deleted destinations past purge_after, but emptied ones a delivery names
+    loop each destination
+        W->>DB: BEGIN; the destination FOR UPDATE SKIP LOCKED, its deliveries FOR NO KEY UPDATE, in id order
+        Note over W: waits if one is sending under a lease that holds
+        W->>DB: pending and abandoned deliveries end skipped (destination_deleted)
+        W->>DB: UPDATE its deliveries (last_error), their attempts (error, target_shown); notifications untouched
+        W->>DB: DELETE the destination when no delivery names it, else empty it (purged_at)
+        W->>DB: INSERT audit_events destination.purged (system); COMMIT
+    end
     Note over W: one line per monitor purged or waiting, one summary; the task fails naming each monitor that failed
 ```
 
 A restore needs `purge_after` later than the clock and the purge not later, both
 under the monitor's row lock: at most one of them applies. A monitor someone holds
 (a restore, a team deletion, another run) is skipped and taken by the next run.
-`PULSE_PURGE_ENABLED=false` lists what would go and changes nothing. A worker
+`PULSE_PURGE_ENABLED=false` lists what would go and changes nothing. A
+destination's purge strips its own deliveries and never a notification, which
+other destinations share; the two steps leave the same rows in either order. A worker
 reads its delivery once more right before the request (`deliveries.still_holds`):
 a stripped notification, a deleted destination or a lease that passed sends
 nothing.
@@ -2643,7 +2655,7 @@ table after them lists every record.
 | [0056](docs/adr/0056-mfa.md) | Accepted, built in parts (enrolment, the two-step login, enforcement, the operator's reset and the notices; to come: the restore and replacing a phone): a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
 | [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart. `GET /ready/pipeline` built with `scheduler`, `checking`, `redis` and `delivering` (overdue work with nothing attempted, or a relay, Slack or receivers in 3 organizations unreachable): `ok` or `degraded` to anyone, the signals to `PULSE_METRICS_TOKEN`, computed in the API at most every 10 s, each within `PULSE_DEPENDENCY_TIMEOUT_S`; thresholds are constants; no outbound heartbeat |
-| [0059](docs/adr/0059-purge.md) | Accepted, built in parts (monitors; destinations next; organizations after ticket 45): a daily job (`orgs.tasks.purge_deleted`, 03:30 UTC, `PULSE_PURGE_ENABLED`, `make purge`, `make purge-dry-run`) removes each deleted monitor past `purge_after`, one per transaction on the database clock, `SKIP LOCKED`, with its checks, hours, incidents and alerts, by raw DELETEs children first; it waits while the monitor's last days are not stored or a delivery about it is being sent under its lease, and ends the rest `skipped`; amended 2026-12-16: its notifications, deliveries and attempts stay, stripped to an allowlist (`notifications/history.py`), `content_purged_at` set and never sent again (the claim, the sweep, a check right before the request); a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null, deleted with the daily figures at their horizon; one `monitor.purged` audit entry by the system |
+| [0059](docs/adr/0059-purge.md) | Accepted, built in parts (monitors and destinations; organizations after ticket 45): a daily job (`orgs.tasks.purge_deleted`, 03:30 UTC, `PULSE_PURGE_ENABLED`, `make purge`, `make purge-dry-run`) removes each deleted monitor past `purge_after`, one per transaction on the database clock, `SKIP LOCKED`, with its checks, hours, incidents and alerts, by raw DELETEs children first; it waits while the monitor's last days are not stored or a delivery about it is being sent under its lease, and ends the rest `skipped`; amended 2026-12-16: its notifications, deliveries and attempts stay, stripped to an allowlist (`notifications/history.py`), `content_purged_at` set and never sent again (the claim, the sweep, a check right before the request); a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null, deleted with the daily figures at their horizon; a destination past `purge_after` has its deliveries stripped the same way, never a shared notification, and is deleted when no delivery names it, else emptied (`purged_at`, no secret or configuration) and kept as a name; one `monitor.purged` or `destination.purged` audit entry by the system |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period |
 | [0061](docs/adr/0061-deleted-organizations.md) | Accepted, built: a deleted organization keeps its row and schema with `deleted_at`, `purge_after` (from `PULSE_GRACE_DAYS`, on the database clock), who deleted it and why; it is left out of `active()`, so of routing, serving and every loop over organizations; each of its tasks stops where it starts; `migrate_all` migrates it, one organization per call, and skips a deleted one whose grace period is over and whose schema is gone; every request under its slug answers as an unknown slug; the owner deletes it (`DELETE /t/<slug>/`, 202) and restores it before `purge_after` (`POST /me/organizations/<slug>/restore`, everyone else 404), the restore ending every delivery still waiting |
 | [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each |
@@ -2796,7 +2808,7 @@ request.
 | An attempt is bounded per network step, not in total | a receiver trickling bytes holds a `deliveries` process up to the hard limit (2T + 5 s; a mail's 13 reads), which kills it | accepted: ADR 0054, as ADR 0045 for mail |
 | A delivery past its age limit with a future `next_attempt_at` expires when due | a `Retry-After` or an hourly slot, up to 60 minutes after the limit | accepted: the claim is the one decider (ADR 0062) |
 | An organization sends at most two deliveries at once, one per destination | a burst to many destinations goes out in turn, each refused claim tried again 2 s later | when a customer needs more: `concurrent_deliveries` per organization (ADR 0054) |
-| Deleted destinations past `purge_after` stay in the table | they can no longer be restored or seen through the API | the purge (ticket 48) |
+| An emptied destination stays while a delivery names it | the purge removes its secret, its configuration and its deliveries' text but keeps its name, type and scope for the delivery log; no delivery is deleted before the deliveries' retention, so until then it stays, and its name can say who it reaches | the deliveries' retention (ADR 0063); accepted: ADR 0059 |
 | A destination's private host is trusted whatever it resolves to, for every organization | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` is one list; empty in production | per-organization grants (ticket 54) |
 | The delivery log is for the owner and admins only | a member gets 403 on `/deliveries/`, though the alerts view shows them each alert's deliveries by destination name | personal destinations (ADR 0063) |
 | `fallback` and `fallback_used` are always false | nothing routes to a fallback yet | fallback routes (ADR 0063) |

@@ -1622,7 +1622,13 @@ URL or a secret. The key is required at start and checked to be a Fernet key
 it (`tests/test_project_files.py`). A key change keeps the old key as
 `PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` has moved every
 secret (README, _The secrets key_); `make check-secrets` and `make restore-check`
-say how many secrets do not open with the configured keys.
+say how many secrets do not open with the configured keys. A deleted destination
+past `purge_after` loses its sealed credentials and its configuration from its
+row at the purge: deleted, or emptied and kept by name while a delivery names it
+([ADR 0059](docs/adr/0059-purge.md)); dumps taken before keep them sealed. Its
+deliveries stay, their error text and their attempts' shown targets cleared; the
+notifications they belong to are left whole, since other destinations share them.
+Its audit entries keep its configuration (_What is still open_).
 
 Through the API a webhook's signing secret is answered once, in the `201` that
 makes it, with `Cache-Control: no-store`; no later answer, log line, audit entry
@@ -1716,6 +1722,7 @@ A restore must not hand an organization's data or access to someone else
 
 | Limit | Effect |
 | ----- | ------ |
+| A purged destination's address or shown URL stays in the audit log, and its name in the delivery log | the purge removes the sealed credentials and the configuration from its row and its deliveries' error text and shown targets, but its `destination.*` audit entries keep `config` (an email address; a webhook's or Slack's origin, team and channel ids, URL fingerprint) until audit retention, and the row keeps its display name while a delivery names it; none is a credential (tickets 60, 61; ADR 0059) |
 | A purged monitor's name and URL stay in the audit log | the purge removes the monitor's rows and keeps ids, times and counts only, but `monitor.created` and `monitor.updated` keep its name, URL and assertions, and a hand-opened incident's entry its cause, until audit retention (ticket 60; ADR 0059) |
 | A purged monitor's delivery history is kept, stripped | its notifications, deliveries and attempts stay until delivery retention (ticket 61, not built: until then without limit) or their organization's deletion, with ids, codes, counts and times; the payload (name, cause, who deleted it), the last error (a relay's reply can hold an address) and each attempt's error and shown target are cleared, and the database refuses content on a stripped notification and a reason that is not a code. Stripped is not anonymous: the ids and times can be joined to other records. A destination's display name stays while deliveries reference it (ADR 0059, "Delivery history after a purge") |
 | A worker can send once after its last check | right before a request the worker checks its lease, the notification and the destination; one that pauses between that check and the request can still send a delivery whose monitor was purged or whose destination was deleted meanwhile. No transaction is held across a network call (ADRs 0054, 0059) |

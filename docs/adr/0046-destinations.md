@@ -244,8 +244,9 @@ rows are listed or found.
   and `judged_request`), never through a client of its own, so every alert is
   judged at send time against the destination allow list, follows no redirect and
   ignores proxy settings, as checks do.
-- Purging rows past `purge_after`; rotating a webhook's secret; the personal and
-  monitor layers; caps per organization. Each has its ticket.
+- Rotating a webhook's secret; the personal and monitor layers; caps per
+  organization. Each has its ticket. Purging rows past `purge_after`: built,
+  [ADR 0059](0059-purge.md) (amended 2026-12-15).
 
 ## Consequences
 
@@ -275,8 +276,13 @@ rows are listed or found.
 - `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` trusts a name whatever it resolves
   to, and nothing stops an operator listing `api` there (the README warns), until
   private hosts are granted per organization.
-- Deleted destinations past `purge_after` stay in the table until the purge is
-  built; they cannot be restored or seen through the API.
+- A deleted destination past `purge_after` is deleted by the purge when no
+  delivery names it; otherwise it is emptied (no secret, key id or
+  configuration; `purged_at` set, `ck_destination_credentials` allowing it) and
+  kept by name, type and scope for the delivery log until none does
+  ([ADR 0059](0059-purge.md)). No delivery is deleted before the deliveries'
+  retention (ticket 61), so until then an emptied destination stays. Its deliveries stay, their error text
+  and their attempts' shown targets cleared; its audit entries keep `config`.
 
 ## When to revisit
 
