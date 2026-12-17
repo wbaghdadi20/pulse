@@ -23,6 +23,8 @@ from rest_framework.test import APIClient
 from accounts.models import User
 from monitors.models import Monitor
 from notifications import ping
+from notifications import services as notifications
+from notifications.models import Delivery, DeliveryStatus, Destination, Reason
 from orgs import invites
 from orgs.limits import Limits
 from orgs.models import Membership
@@ -478,6 +480,13 @@ ORGANIZATION_USES = [
         202,
         path=lambda rows: {"pk": rows.destination},
     ),
+    OrganizationUse(
+        "delivery-retry",
+        "post",
+        frozenset({C.MANAGE_DESTINATIONS}),
+        202,
+        path=lambda rows: {"pk": rows.failed_delivery},
+    ),
 ]
 
 
@@ -548,6 +557,7 @@ class Rows:
     key: int  # a key no caller holds
     destination: int
     deleted_destination: int
+    failed_delivery: int  # to `destination`
 
 
 @pytest.fixture
@@ -605,6 +615,7 @@ def rows(acme, fake_check, monkeypatch) -> Rows:
         ).pk
         for role in (Membership.Role.MEMBER, Membership.Role.ADMIN)
     }
+    destination = create_destination("On-call")
     return Rows(
         clients,
         monitors,
@@ -613,9 +624,25 @@ def rows(acme, fake_check, monkeypatch) -> Rows:
         {"ERP": erp.pk, "Payroll": payroll.pk, "Spare": spare.pk},
         {role: membership.pk for role, membership in in_erp.items()},
         other_key.pk,
-        create_destination("On-call").pk,
+        destination.pk,
         create_destination("Old", deleted=True).pk,
+        failed_delivery_to(destination),
     )
+
+
+def failed_delivery_to(destination: Destination) -> int:
+    notification = notifications.notify(
+        kind="report.ready",
+        payload={},
+        destination_ids=[destination.pk],
+        dedup_key="report:refused",
+        occurred_at=timezone.now(),
+    )
+    failed = notification.deliveries.get()
+    Delivery.objects.filter(pk=failed.pk).update(
+        status=DeliveryStatus.FAILED, reason=Reason.RECEIVER_REFUSED
+    )
+    return failed.pk
 
 
 def call(client: APIClient, use: Use, monitor: Monitor) -> Any:

@@ -11295,6 +11295,7 @@ paths:
                       event_id: 9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408
                       notification_id: 40
                       kind: incident.opened
+                      monitor_id: 12
                       destination:
                         id: 7
                         name: '#ops'
@@ -11312,11 +11313,13 @@ paths:
                       retry_until: null
                       expires_at: null
                       fallback: false
+                      content_purged_at: null
                     - id: 42
                       delivery_id: c4d7e0a2-58b1-4f39-8e6a-2b9d1f07c3e5
                       event_id: 9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408
                       notification_id: 40
                       kind: incident.opened
+                      monitor_id: 12
                       destination:
                         id: 8
                         name: Ops mailbox
@@ -11334,11 +11337,13 @@ paths:
                       retry_until: '2026-12-14T03:42:00Z'
                       expires_at: '2026-12-16T03:12:00Z'
                       fallback: false
+                      content_purged_at: null
                     - id: 41
                       delivery_id: 2f1c8a4e-6b0d-4c7e-9a51-0d3f6e2b7c19
                       event_id: 9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408
                       notification_id: 40
                       kind: incident.opened
+                      monitor_id: 12
                       destination:
                         id: 6
                         name: On-call
@@ -11356,6 +11361,7 @@ paths:
                       retry_until: null
                       expires_at: null
                       fallback: false
+                      content_purged_at: null
                   summary: Failed, waiting and sent
           description: ''
         '400':
@@ -11538,6 +11544,7 @@ paths:
                     event_id: 9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408
                     notification_id: 40
                     kind: incident.opened
+                    monitor_id: 12
                     destination:
                       id: 6
                       name: On-call
@@ -11555,6 +11562,7 @@ paths:
                     retry_until: null
                     expires_at: null
                     fallback: false
+                    content_purged_at: null
                     attempt_list:
                     - number: 1
                       started_at: '2026-12-14T03:12:00Z'
@@ -11683,6 +11691,229 @@ paths:
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
             `limit` for any key.
+  /t/{slug}/deliveries/{id}/retry/:
+    post:
+      operationId: deliveries_retry
+      description: 'Sends a `failed` or `expired` delivery again: it is `pending`
+        at once, queued for the worker, and starts a new cycle of attempts with a
+        new retry window, its earlier attempts kept and numbered on, sent with the
+        same `webhook-id`. An incident''s opening sent again brings its ending after
+        it: a failed or expired ending is sent again too, and one the destination
+        was never owed is made. Checked in this order: the delivery, then its destination
+        (deleted: 404), then the 409 codes as listed, then the hour''s count. At most
+        60 an hour per organization. Takes no body. For the owner and admins; the
+        role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.'
+      summary: Send a delivery again
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The delivery's `id`, from `GET /t/<slug>/deliveries/`.
+        required: true
+        examples:
+          '41':
+            value: 41
+      tags:
+      - deliveries
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryRetried'
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoDelivery:
+                  value:
+                    detail: Delivery 41 not found.
+                  summary: no delivery
+                DestinationDeleted:
+                  value:
+                    detail: Delivery 41 went to destination 6, which was deleted.
+                  summary: destination deleted
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no delivery of this
+            organization has this id, or its destination was deleted.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                InProgress:
+                  value:
+                    detail: 'Delivery 41 is not sent again. It is still being sent:
+                      retry it once it has failed or expired.'
+                    code: in_progress
+                  summary: in progress
+                AlreadySent:
+                  value:
+                    detail: Delivery 41 is not sent again. It was sent.
+                    code: already_sent
+                  summary: already sent
+                NotRetryable:
+                  value:
+                    detail: 'Delivery 41 is not sent again. It was cancelled (skipped):
+                      only a failed or expired delivery is sent again.'
+                    code: not_retryable
+                  summary: not retryable
+                ContentPurged:
+                  value:
+                    detail: 'Delivery 41 is not sent again. A purge removed what it
+                      said: there is nothing to send.'
+                    code: content_purged
+                  summary: content purged
+                DestinationInactive:
+                  value:
+                    detail: Delivery 41 is not sent again. Its destination is inactive.
+                      Switch it on first.
+                    code: destination_inactive
+                  summary: destination inactive
+                Superseded:
+                  value:
+                    detail: 'Delivery 41 is not sent again. A later notification of
+                      the same incident was sent, or is being sent, to this destination:
+                      this one would arrive after it.'
+                    code: superseded
+                  summary: superseded
+          description: 'Not sent again: `in_progress` (pending or being sent), `already_sent`,
+            `not_retryable` (skipped: cancelled), `content_purged` (a purge removed
+            what it said), `destination_inactive`, `superseded` (a later notification
+            of the same incident was sent or is being sent to this destination).'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+                RetriedTooOftenThisHour:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: manual_retries_per_hour
+                  summary: retried too often this hour
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key. Or the organization sent 60 deliveries again this
+            clock hour: `limit` is `manual_retries_per_hour`.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+          description: The retries cannot be counted right now. Try again after `Retry-After`
+            seconds.
 components:
   schemas:
     AccessToken:
@@ -12407,7 +12638,9 @@ components:
         retried_by:
           type: string
           nullable: true
-          description: Who sent it again after this cycle; null for the last one.
+          description: 'Who sent it again after this cycle: an email, or `system`
+            for an incident''s ending sent again with its opening. null for the last
+            one, and once a purge stripped the delivery.'
         retried_at:
           type: string
           format: date-time
@@ -12834,6 +13067,13 @@ components:
           type: string
           readOnly: true
           description: What it announces, as `incident.opened`.
+        monitor_id:
+          type: integer
+          nullable: true
+          readOnly: true
+          description: The monitor it is about, still given once a purge removed the
+            monitor (then shown as "deleted monitor <id>"); null for a notification
+            about no monitor.
         destination:
           allOf:
           - $ref: '#/components/schemas/DeliveryDestination'
@@ -12905,9 +13145,18 @@ components:
           readOnly: true
           description: 'Whether it went to a fallback destination. Always false: fallback
             routes are not built yet.'
+        content_purged_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: 'When a purge of its monitor removed what it said: its error
+            texts and where each attempt went are blank from then, and it is never
+            sent again. null otherwise.'
       required:
       - attempts
       - confirmed_by
+      - content_purged_at
       - created_at
       - delivery_id
       - destination
@@ -12918,6 +13167,7 @@ components:
       - kind
       - last_error
       - last_status_code
+      - monitor_id
       - next_attempt_at
       - notification_id
       - reason
@@ -12974,6 +13224,13 @@ components:
           type: string
           readOnly: true
           description: What it announces, as `incident.opened`.
+        monitor_id:
+          type: integer
+          nullable: true
+          readOnly: true
+          description: The monitor it is about, still given once a purge removed the
+            monitor (then shown as "deleted monitor <id>"); null for a notification
+            about no monitor.
         destination:
           allOf:
           - $ref: '#/components/schemas/DeliveryDestination'
@@ -13045,6 +13302,14 @@ components:
           readOnly: true
           description: 'Whether it went to a fallback destination. Always false: fallback
             routes are not built yet.'
+        content_purged_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: 'When a purge of its monitor removed what it said: its error
+            texts and where each attempt went are blank from then, and it is never
+            sent again. null otherwise.'
         attempt_list:
           type: array
           items:
@@ -13062,6 +13327,7 @@ components:
       - attempt_list
       - attempts
       - confirmed_by
+      - content_purged_at
       - created_at
       - cycles
       - delivery_id
@@ -13073,6 +13339,7 @@ components:
       - kind
       - last_error
       - last_status_code
+      - monitor_id
       - next_attempt_at
       - notification_id
       - reason
@@ -13094,6 +13361,23 @@ components:
       required:
       - next
       - results
+    DeliveryRetried:
+      type: object
+      properties:
+        id:
+          type: integer
+          description: The delivery sent again.
+        status:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryRetriedStatusEnum'
+          description: '`pending`: queued for its first attempt of a new cycle.'
+      required:
+      - id
+      - status
+    DeliveryRetriedStatusEnum:
+      enum:
+      - pending
+      type: string
     DeliveryStatusEnum:
       enum:
       - pending
@@ -13791,7 +14075,8 @@ components:
           description: '`api_key_requests_per_minute`: this key''s own; `organization_requests_per_minute`:
             every key of the organization''s together; `invite_resends_per_hour`:
             the resends of one invite; `destination_pings_per_minute`, `destination_pings_per_hour`:
-            the tests of one destination.'
+            the tests of one destination; `manual_retries_per_hour`: the deliveries
+            sent again by hand.'
       required:
       - detail
       - limit

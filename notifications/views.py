@@ -15,12 +15,14 @@ from orgs.permissions import current_actor
 from orgs.policy import Action
 from orgs.views import ActionsByMethod
 
-from . import log, openapi, ping, services
+from . import log, openapi, ping, resend, services
+from .models import DeliveryStatus
 from .serializers import (
     ConfirmSerializer,
     DeletedDestinationSerializer,
     DeliveryDetailSerializer,
     DeliveryFilterSerializer,
+    DeliveryRetriedSerializer,
     DeliverySerializer,
     DestinationChangeSerializer,
     DestinationCreateSerializer,
@@ -201,3 +203,21 @@ class DeliveryDetailView(ActionsByMethod):
     def get(self, request: Request, pk: int) -> Response:
         delivery = log.delivery_by_id(pk)
         return Response(DeliveryDetailSerializer(delivery).data, headers=NO_STORE)
+
+
+class DeliveryRetryView(ActionsByMethod):
+    """/t/<slug>/deliveries/<pk>/retry/ : send a failed or expired delivery again, in
+    the worker."""
+
+    actions = {"POST": MANAGE}
+
+    @openapi.deliveries_retry
+    def post(self, request: Request, pk: int) -> Response:
+        resend.retry_delivery(current_actor(request), pk)
+        return Response(
+            DeliveryRetriedSerializer(
+                {"id": pk, "status": DeliveryStatus.PENDING}
+            ).data,
+            status=status.HTTP_202_ACCEPTED,
+            headers=NO_STORE,
+        )

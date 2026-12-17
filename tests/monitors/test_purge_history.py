@@ -19,7 +19,7 @@ from core.db import database_clock
 from monitors import alerting, purge, services
 from monitors.alerting import group_key_for_monitor
 from monitors.models import Alert, Check, Incident, Monitor
-from notifications import deliveries, history, sweep
+from notifications import deliveries, history, resend, sweep
 from notifications.models import (
     AttemptOutcome,
     Delivery,
@@ -484,6 +484,22 @@ def test_the_audit_entry_and_log_hold_no_content(due, caplog):
     written = json.dumps(entry.changes) + caplog.text
     for value in SEEDED:
         assert value not in written
+
+
+def test_a_retried_delivery_leaves_no_error_text_after_the_purge(due, send):
+    """The retry's audit entry keeps the cycle that ended, which the purge never
+    reads again: only its codes, never its error."""
+    opening = Delivery.objects.filter(
+        destination__name="bad", status=DeliveryStatus.FAILED
+    ).earliest("sequence")
+    resend.retry_delivery(owner_actor(), opening.pk)
+    send_all(send)
+
+    assert isinstance(purge.purge(due.pk), Purged)
+
+    left = text_of((*TABLES, "audit_events"))
+    assert RELAY_ERROR not in left
+    assert "oncall@client-x.example" not in left
 
 
 # --- the delivery log -------------------------------------------------------------------

@@ -25,7 +25,8 @@ from audit.actions import Action
 from monitors import purge as monitor_purge
 from monitors.models import Monitor
 from notifications import purge as destination_purge
-from notifications.models import Destination
+from notifications import services as notifications
+from notifications.models import Delivery, DeliveryStatus, Destination, Reason
 from notifications.secrets import generate, seal_credentials
 from orgs import invite_mail, onboarding
 from orgs import purge as organization_purge
@@ -250,6 +251,21 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     run.seen |= {first, second, hook["secret"]}
     place = f"/destinations/{hook['id']}/"
     ok(owner.patch(place, {"url": second}, format="json"))
+    with Organization.objects.get(slug=SLUG):
+        refused = notifications.notify(
+            kind="report.ready",
+            payload={},
+            destination_ids=[hook["id"]],
+            dedup_key="report:refused",
+            occurred_at=timezone.now(),
+        ).deliveries.get()
+        Delivery.objects.filter(pk=refused.pk).update(
+            status=DeliveryStatus.FAILED,
+            reason=Reason.RECEIVER_REFUSED,
+            last_status_code=401,
+            last_error="401",
+        )
+    ok(owner.post(f"/deliveries/{refused.pk}/retry/"))
     ok(owner.delete(place))
     ok(owner.post(f"{place}restore/"))
     ok(owner.delete(place))

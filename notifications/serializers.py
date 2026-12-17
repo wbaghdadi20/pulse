@@ -361,6 +361,12 @@ _DELIVERY_HELP = {
     "notification_id": "The notification it delivers: one per event, to every "
     "destination told.",
     "kind": "What it announces, as `incident.opened`.",
+    "monitor_id": "The monitor it is about, still given once a purge removed the "
+    'monitor (then shown as "deleted monitor <id>"); null for a notification about '
+    "no monitor.",
+    "content_purged_at": "When a purge of its monitor removed what it said: its "
+    "error texts and where each attempt went are blank from then, and it is never "
+    "sent again. null otherwise.",
     "status": "`pending` (waiting for its next attempt), `sending`, `sent`, "
     "`failed`, `expired` (not sent in time) or `skipped` (cancelled).",
     "reason": "Why it was not sent, a code: set for `failed`, `expired` and "
@@ -411,6 +417,9 @@ class DeliverySerializer(serializers.ModelSerializer[Delivery]):
     kind = serializers.CharField(
         source="notification.kind", read_only=True, help_text=_DELIVERY_HELP["kind"]
     )
+    monitor_id = serializers.SerializerMethodField(
+        help_text=_DELIVERY_HELP["monitor_id"]
+    )
     destination = DeliveryDestinationSerializer(read_only=True)
     # A string, not an enum: blank while it is not ended unsent, and codes may be added.
     reason = serializers.CharField(read_only=True, help_text=_DELIVERY_HELP["reason"])
@@ -427,6 +436,12 @@ class DeliverySerializer(serializers.ModelSerializer[Delivery]):
         help_text=_DELIVERY_HELP["expires_at"]
     )
     fallback = serializers.SerializerMethodField(help_text=_DELIVERY_HELP["fallback"])
+    content_purged_at = serializers.DateTimeField(
+        source="notification.content_purged_at",
+        read_only=True,
+        allow_null=True,
+        help_text=_DELIVERY_HELP["content_purged_at"],
+    )
 
     class Meta:
         model = Delivery
@@ -436,6 +451,7 @@ class DeliverySerializer(serializers.ModelSerializer[Delivery]):
             "event_id",
             "notification_id",
             "kind",
+            "monitor_id",
             "destination",
             "status",
             "reason",
@@ -449,6 +465,7 @@ class DeliverySerializer(serializers.ModelSerializer[Delivery]):
             "retry_until",
             "expires_at",
             "fallback",
+            "content_purged_at",
         ]
         read_only_fields: list[Any] = fields
         extra_kwargs = {
@@ -471,6 +488,9 @@ class DeliverySerializer(serializers.ModelSerializer[Delivery]):
     )
     def get_confirmed_by(self, delivery: Delivery) -> str | None:
         return log.confirmed_by(delivery)
+
+    def get_monitor_id(self, delivery: Delivery) -> int | None:
+        return log.monitor_id(delivery)
 
     def get_next_attempt_at(self, delivery: Delivery) -> datetime | None:
         return log.next_attempt_at(delivery)
@@ -554,7 +574,9 @@ class CycleSerializer(serializers.Serializer[Any]):
     error = serializers.CharField(help_text=_DELIVERY_HELP["last_error"])
     retried_by = serializers.CharField(
         allow_null=True,
-        help_text="Who sent it again after this cycle; null for the last one.",
+        help_text="Who sent it again after this cycle: an email, or `system` for an "
+        "incident's ending sent again with its opening. null for the last one, and "
+        "once a purge stripped the delivery.",
     )
     retried_at = serializers.DateTimeField(
         allow_null=True,
@@ -584,6 +606,14 @@ class DeliveryDetailSerializer(DeliverySerializer):
             list[dict[str, Any]],
             CycleSerializer(log.cycles_of(delivery), many=True).data,
         )
+
+
+class DeliveryRetriedSerializer(serializers.Serializer[Any]):
+    id = serializers.IntegerField(help_text="The delivery sent again.")
+    status = serializers.ChoiceField(
+        choices=[DeliveryStatus.PENDING.value],
+        help_text="`pending`: queued for its first attempt of a new cycle.",
+    )
 
 
 # core.pagination.BeforeIdPagination.

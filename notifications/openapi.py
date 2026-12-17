@@ -11,12 +11,14 @@ from drf_spectacular.utils import (
 from core import openapi
 from orgs.openapi import SAME_404, TENANT_ERRORS, TENANT_PARAMETERS
 
+from .errors import NotRetried, RetryRefused
 from .serializers import (
     ConfirmSerializer,
     DeletedDestinationPageSerializer,
     DeliveryDetailSerializer,
     DeliveryFilterSerializer,
     DeliveryPageSerializer,
+    DeliveryRetriedSerializer,
     DestinationChangeSerializer,
     DestinationCreateSerializer,
     DestinationPageSerializer,
@@ -487,6 +489,7 @@ FAILED_DELIVERY = {
     "event_id": "9b2e5d17-3a4f-4e8c-b6d0-71c5a9e2f408",
     "notification_id": 40,
     "kind": "incident.opened",
+    "monitor_id": 12,
     "destination": {
         "id": 6,
         "name": "On-call",
@@ -505,6 +508,7 @@ FAILED_DELIVERY = {
     "retry_until": None,
     "expires_at": None,
     "fallback": False,
+    "content_purged_at": None,
 }
 WAITING_DELIVERY = {
     **FAILED_DELIVERY,
@@ -629,6 +633,70 @@ deliveries_retrieve = extend_schema(
                     }
                 ],
             },
+        )
+    ],
+)
+
+
+deliveries_retry = extend_schema(
+    operation_id="deliveries_retry",
+    summary="Send a delivery again",
+    description=(
+        "Sends a `failed` or `expired` delivery again: it is `pending` at once, "
+        "queued for the worker, and starts a new cycle of attempts with a new retry "
+        "window, its earlier attempts kept and numbered on, sent with the same "
+        "`webhook-id`. An incident's opening sent again brings its ending after it: "
+        "a failed or expired ending is sent again too, and one the destination was "
+        "never owed is made. Checked in this order: the delivery, then its "
+        "destination (deleted: 404), then the 409 codes as listed, then the hour's "
+        "count. At most 60 an hour per organization. Takes no body. "
+        f"{FOR_OWNER_AND_ADMINS}"
+    ),
+    tags=DELIVERY_TAGS,
+    parameters=[NO_STORE, *TENANT_PARAMETERS, DELIVERY_ID],
+    request=None,
+    responses={
+        202: DeliveryRetriedSerializer,
+        403: ROLE_OR_KEY,
+        **openapi.TENANT_TOKEN_ERRORS,
+        404: openapi.error(
+            f"{SAME_404} Or no delivery of this organization has this id, or its "
+            "destination was deleted.",
+            no_organization="Not found.",
+            no_delivery="Delivery 41 not found.",
+            destination_deleted="Delivery 41 went to destination 6, which was deleted.",
+        ),
+        409: openapi.coded_error(
+            "Not sent again: `in_progress` (pending or being sent), `already_sent`, "
+            "`not_retryable` (skipped: cancelled), `content_purged` (a purge removed "
+            "what it said), `destination_inactive`, `superseded` (a later "
+            "notification of the same incident was sent or is being sent to this "
+            "destination).",
+            **{
+                code.value: (
+                    f"Delivery 41 is not sent again. {RetryRefused.MESSAGES[code]}",
+                    code.value,
+                )
+                for code in NotRetried
+            },
+        ),
+        429: openapi.tenant_throttled(
+            "Or the organization sent 60 deliveries again this clock hour: `limit` "
+            "is `manual_retries_per_hour`.",
+            retried_too_often_this_hour={
+                "detail": openapi.THROTTLED_TEXT,
+                "limit": "manual_retries_per_hour",
+            },
+        ),
+        503: openapi.error(
+            "The retries cannot be counted right now. Try again after `Retry-After` "
+            "seconds.",
+            unavailable="Rate limits cannot be counted right now; try again shortly.",
+        ),
+    },
+    examples=[
+        OpenApiExample(
+            "Sent again", response_only=True, value={"id": 41, "status": "pending"}
         )
     ],
 )

@@ -36,7 +36,7 @@ from apikeys.models import ApiKey
 from monitors.models import Incident, Monitor
 from notifications import ping
 from notifications import services as notifications
-from notifications.models import Delivery, Destination
+from notifications.models import Delivery, DeliveryStatus, Destination, Reason
 from orgs import invites, middleware
 from orgs.limits import Limits
 from orgs.models import Invite, Membership, Organization
@@ -225,6 +225,8 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("delivery-detail", "get"): Case(200),
     ("delivery-detail", "head"): Case(200),
     ("delivery-detail", "options"): Case(200),
+    ("delivery-retry", "post"): Case(202),
+    ("delivery-retry", "options"): Case(200),
     ("status-page", "get"): Case(200, public=True),
     ("status-page", "head"): Case(200, public=True),
     ("status-page", "options"): Case(204, public=True),
@@ -337,6 +339,8 @@ class Rows:
     deleted: Monitor
     # To acme-hook.
     delivery: Delivery
+    # To acme-hook, refused by it: what the retry route takes.
+    failed: Delivery
 
 
 # Path parameters, by name, or by route and name where routes give one name
@@ -356,6 +360,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "destination-restore pk": lambda rows: rows.deleted_destination.pk,
     "destination-ping pk": lambda rows: rows.destination.pk,
     "delivery-detail pk": lambda rows: rows.delivery.pk,
+    "delivery-retry pk": lambda rows: rows.failed.pk,
     "session_id": lambda rows: rows.member_session,
     "slug": lambda rows: "acme",
 }
@@ -455,6 +460,16 @@ def rows(callers, acme, globex, fake_check, monkeypatch) -> Rows:
         dedup_key="acme-alert",
         occurred_at=timezone.now(),
     ).deliveries.all()
+    (failed,) = notifications.notify(
+        kind="incident.opened",
+        payload={},
+        destination_ids=[destination.pk],
+        dedup_key="acme-refused-alert",
+        occurred_at=timezone.now(),
+    ).deliveries.all()
+    Delivery.objects.filter(pk=failed.pk).update(
+        status=DeliveryStatus.FAILED, reason=Reason.RECEIVER_REFUSED
+    )
     with globex:
         theirs = Membership.objects.get(organization=globex)
         create_team("globex-payroll", {theirs: TeamRole.LEAD})
@@ -517,6 +532,7 @@ def rows(callers, acme, globex, fake_check, monkeypatch) -> Rows:
         },
         deleted=deleted,
         delivery=delivery,
+        failed=failed,
     )
 
 

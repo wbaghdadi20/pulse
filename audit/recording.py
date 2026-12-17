@@ -19,7 +19,7 @@ from .models import AuditEvent
 
 if TYPE_CHECKING:
     from monitors.models import Monitor
-    from notifications.models import Destination
+    from notifications.models import Delivery, Destination
     from orgs.models import Invite
 
 
@@ -64,6 +64,10 @@ class Target:
     @classmethod
     def destination(cls, destination: Destination) -> Target:
         return cls("destination", destination.pk)
+
+    @classmethod
+    def delivery(cls, delivery: Delivery) -> Target:
+        return cls("delivery", delivery.pk)
 
     @classmethod
     def organization(cls) -> Target:
