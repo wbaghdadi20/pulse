@@ -2222,14 +2222,18 @@ server. How to restore: [docs/RESTORE.md](docs/RESTORE.md).
   takes to read: 0.7 s for 8 MB (500,000 checks) on a laptop, and `make
   restore-check` of that dump 2.3 s. Requests, checks and signups go on during it.
 - **Locks.** A dump holds a share lock on every table and sequence until it ends:
-  16 per organization (its 8 tables and their 8 sequences) and 197 more, 229
-  with two organizations. Postgres has `max_locks_per_transaction` times
-  `max_connections` lock slots for the whole server, 6,400 by default, about 390
-  organizations. `compose.yaml` runs `postgres` with
-  `max_locks_per_transaction=512`: 51,200 slots, about 3,200 organizations, for
+  34 per organization (its 18 tables, `django_migrations` included, and 16
+  sequences) and 232 more, for `public`, the template and Postgres's catalog.
+  Measured on 2026-12-17 with the dump held on its output (Postgres 16): 266 locks
+  with one organization, 606 with eleven. Postgres has `max_locks_per_transaction`
+  times `max_connections` lock slots for the whole server, 6,400 by default, about
+  180 organizations. `compose.yaml` runs `postgres` with
+  `max_locks_per_transaction=512`: 51,200 slots, about 1,500 organizations, for
   20 MB of shared memory. Every session's locks share those slots, so raise it well
-  before a dump's count (16 per organization, plus 197) nears them; the new value
-  takes effect when `postgres` restarts.
+  before a dump's count (34 per organization, plus 232) nears them; the new value
+  takes effect when `postgres` restarts. Each new table or sequence in an
+  organization's schema adds one lock per organization: measure again then
+  (ADR 0029, amended 2026-12-17).
 - **What waits on a dump.** Only a migration that changes a table, and everything
   queued behind it on that table. So `migrate_all` gives up on a lock after 5 s
   (`MIGRATE_LOCK_TIMEOUT_MS`), naming the schema it was migrating, and is run again
