@@ -13,7 +13,8 @@
   cache never decides "active"), [ADR 0041](0041-releases-that-stay-compatible.md)
   (expand, then contract), [ADR 0048](0048-soft-deleted-monitors.md) (soft
   deletion, the one grace period `PULSE_GRACE_DAYS`).
-- The purge after the grace period is ticket 48's (ADR 0059).
+- The purge after the grace period is ticket 48's, built 2026-12-17
+  ([ADR 0059](0059-purge.md), Part 4).
 
 ## Part 1: what a deleted organization keeps, and what stops
 
@@ -389,7 +390,8 @@ from either request.
   restore (a monitor restore resets its window, ADR 0048; an organization's does
   not), and an incident open at the deletion stays open until checks resolve it.
 - The days an organization was deleted show as not observed in its daily figures.
-- A deleted organization holds its slug until ticket 48's purge.
+- A deleted organization holds its slug through its purge and the hold after it
+  (ADR 0059, Part 4).
 - A status request that read the row just before a restore committed keeps the
   restored page at 404 for up to `PULSE_STATUS_CACHE_SECONDS`.
 - If Redis fails at the restore's commit, the deletion's marker stays: the
@@ -422,3 +424,15 @@ from either request.
   status other than 401, 405 or 429: it joins `BEFORE_THE_ORGANIZATION`, or
   `tests/orgs/test_deleted_organization_requests.py` fails on it once added there.
 - Status pages kept longer than 300 s: the marker must be kept as long.
+
+## Amended 2026-12-17: the purge (ADR 0059, Part 4)
+
+What "What ticket 48 builds on" expected, as built: the due list is
+`restorable()`'s complement, on the same clock (`clock_timestamp()`), with the row
+taken `FOR UPDATE SKIP LOCKED`, so a restore holding the row makes the purge leave
+it to the next run and a restore that waited finds it gone (404). `migrate_all`
+wraps `migrate_organization` in an advisory lock per organization and reads
+`purged_organizations()` under it. `OrganizationTask` and the tenant middleware
+stop a task or a request whose schema is dropped under it (a WARNING, the unknown
+slug's 404 for a request, no retry for a task); everything that starts after the
+purge stops on this ADR's checks, as for any deleted organization.

@@ -12,7 +12,8 @@ Every `@shared_task` is an `orgs.worker.OrganizationTask` (`config/celery.py`): 
 connection that sent it, and the worker runs the task there, or raises `NoSuchOrganization` when no organization owns
 that schema. Called directly (in a test or a service), a task runs in place. No result backend. A task of a deleted
 organization stops where it starts, by any of the three paths, with one INFO line `task_not_run_organization_deleted`
-and no retry (ADR 0061); loops over organizations (`in_each_organization`) leave deleted ones out.
+and no retry (ADR 0061); one whose schema the purge drops while it runs stops at its next statement with a WARNING
+`task_stopped_organization_gone`, no retry (ADR 0059 Part 4); loops over organizations (`in_each_organization`) leave deleted ones out.
 
 ## Add a task
 

@@ -296,3 +296,17 @@ Pulse remembered it. Each API process may still route the slug for up to
 `SLUG_CACHE_SECONDS` (300 s); the command says to wait 5 minutes before creating it
 again ([ADR 0049](0049-closed-signup-and-operator-created-organizations.md), D6).
 Every other slug keeps the rules above.
+
+## Amended 2026-12-17: a purged organization's slug ends by its release
+
+A slug never changes; the one way it ends is the purge's release
+([ADR 0059](0059-purge.md), Part 4): a deleted organization past its
+`purge_after` keeps its row with the slug, held `PULSE_SLUG_REUSE_DAYS` (90 by
+default, stored on the row at the purge), and the first daily run after the hold
+sets it null in one statement. `Organization.save` still refuses any slug change,
+a released row's included; the release is a queryset `UPDATE`. An operator's hold
+(`make hold-slug`) keeps a slug for ever. `slug_is_held` leaves out a purged row
+whose hold is over: a sign-up for that slug meets `uq_organization_slug`, waits for
+a release in progress and then gets it. The id, public id and schema name are
+never given again; a process that routed the old slug reads it again within
+`SLUG_CACHE_SECONDS`, far below the 30-day shortest hold.

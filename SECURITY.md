@@ -296,12 +296,31 @@ secret catches it itself and logs the type only, as sending a delivery does. `te
 **No tenant table in `public`** (since 2026-12-17, [ADR 0059](docs/adr/0059-purge.md),
 Part 3). Postgres skips a schema of `search_path` that does not exist, so a statement
 still running in a dropped organization's schema would read and write `public`'s
-table of the same name. None is there: the API, the worker and beat refuse to start
-while `public` holds a table, view or other relation named as one of a tenant app's
-(`pulse.E042`), and such a statement fails with "relation does not exist" instead.
+table of the same name. What is checked, and when: each start of the API, the
+worker and beat refuses while `public` holds a table, view or other relation named
+as one of a tenant app's (`pulse.E042`); the purge reads it again right before each
+`DROP SCHEMA` and drops nothing while one is there (Part 4). Between those, a
+relation someone creates in `public` is not seen until the next start or purge.
 A start that cannot reach the database warns (`pulse.W005`) and goes on: nothing is
-served from a database that does not answer. `tests/orgs/test_public_tables_check.py`;
-the real processes in `tests/test_start_checks.py`.
+served from a database that does not answer. `tests/orgs/test_public_tables_check.py`,
+`tests/orgs/test_organization_purge.py`; the real processes in
+`tests/test_start_checks.py`.
+
+**A request or task in a dropped schema fails closed** (ADR 0059, Part 4). With no
+tenant table in `public`, its next statement fails with "relation does not exist";
+the tenant middleware then reads, in `public`, whether its organization is still
+active and its schema still there, and answers the unknown slug's 404 when not (a
+WARNING with the public id); `OrganizationTask` stops the task the same way, with
+no retry. A missing table in a live schema stays a 500. `migrate_all` holds an
+advisory lock per organization while it migrates it, and the purge leaves a locked
+one to the next night, so no `migrate_all` migration runs in a schema dropped under
+it. A plain `manage.py migrate` or `migrate_schemas` (django-tenants' commands, which
+Pulse's runbooks use only with every process stopped) takes no such lock: run while
+the purge drops the schema it migrates, its next statement could create a tenant
+table in `public`; the next drop and the next start refuse while it is there
+(`pulse.E042`), so the cost is downtime and its removal, not another organization's
+rows (ADR 0059 Part 4, Known limits). `tests/orgs/test_organization_purge_races.py`
+(two real connections each).
 
 **The response contract.** Every `/t/<slug>/` URL answers in one order: a slug
 that does not exist 404 for everyone; the status API of an existing organization
@@ -1778,7 +1797,7 @@ A restore must not hand an organization's data or access to someone else
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
 | A stolen owner's token can delete the organization | within 5 minutes of the owner's password and second factor, the token counts as both: `DELETE /t/<slug>/` answers 202, and every member loses access. Nothing is erased until `purge_after` (`PULSE_GRACE_DAYS`), and the owner restores it with their own login; the audit entry and the operator event name the account ([ADR 0061](docs/adr/0061-deleted-organizations.md)) |
 | Only the owner restores a deleted organization | an owner who can no longer log in (a lost mailbox, gone from the client) leaves it unrestorable, and nobody else can, the operator included; whether the operator should is an open product question ([ADR 0061](docs/adr/0061-deleted-organizations.md), Part 3) |
-| Deleting an organization is not erasing it | everything in its schema stays in the database and in backups until `purge_after`, and past it until the purge of organizations is built (ticket 48); its slug stays taken, so sign-up's 409 tells that it existed. An operator's hold (`make hold-slug`) keeps a slug for ever, and `make slug-holds` lists it with its organization's public id: the operator log and that list say the name once existed (ADR 0059, Part 3) |
+| Deleting an organization is not erasing it until its purge | everything in its schema stays in the database until `purge_after`, and in backups until they expire after the purge (`PULSE_BACKUP_KEEP_DAYS`, the off-site retention); its slug stays taken through the hold after the purge (`PULSE_SLUG_REUSE_DAYS`), so sign-up's 409 tells that it existed; after the release, addresses built on the slug show its next holder. An operator's hold (`make hold-slug`) keeps a slug for ever, and `make slug-holds` lists it with its organization's public id: the operator log and that list say the name once existed, and `organization.purged` keeps the slug in the operator log after its release (ADR 0059, Parts 3 and 4) |
 | Deleting a monitor is not erasing it at once | its URL, checks and incidents stay in the schema until the purge after `purge_after` (later while the purge waits for its daily figures or a delivery in flight), and in backups until they are removed; its audit entries keep its name, URL and assertions until audit retention (ticket 60; ADR 0059). Until `purge_after`, `GET /monitors/deleted/` returns its URL to every member and every key that may read monitors. A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
 | Under the previous release, a deleted public monitor is on the status page | during a roll or after a rollback: that release does not know `deleted_at`, so it lists the monitor as live, on the status page too. It never claims it, but a member can still check it now, open an incident by hand or change its interval, which checks it again. Such an incident opens and its `opened` alert goes out; this release never evaluates a deleted monitor, so once it runs again that incident stays open with no closing alert (ADR 0048) |
 | A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |

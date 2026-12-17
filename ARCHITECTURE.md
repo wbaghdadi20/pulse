@@ -2276,6 +2276,36 @@ sequenceDiagram
     Note over W: one line per monitor purged or waiting, one summary; the task fails naming each monitor that failed
 ```
 
+Before the tenant steps, from `public` (ADR 0059, Part 4):
+
+```mermaid
+sequenceDiagram
+    participant W as worker
+    participant DB as Postgres, public
+    participant M as migrate_all, its lock connection
+
+    W->>DB: deleted organizations past purge_after (clock_timestamp()), oldest first
+    loop each organization
+        W->>DB: BEGIN; its row FOR UPDATE SKIP LOCKED, still due; schema_name is org_<id>
+        W->>DB: pg_try_advisory_xact_lock(ORGANIZATION_LOCK, id)
+        Note over W,M: not granted while migrate_all holds it: left to the next night
+        W->>DB: public holds no tenant table (else nothing is dropped)
+        W->>DB: DROP SCHEMA org_<id> CASCADE (waits for every lock on its tables)
+        W->>DB: DELETE its schema_releases row, invites, memberships
+        W->>DB: UPDATE its row: cleared, purged_at, slug_held_until = greatest(held, now + PULSE_SLUG_REUSE_DAYS)
+        W->>DB: INSERT operator_events organization.purged; COMMIT; its status page leaves the cache
+    end
+    W->>DB: UPDATE organizations SET slug NULL, slug_released_at WHERE the hold is over RETURNING public_id
+```
+
+A request or task still running in the dropped schema fails at its next statement
+with "relation does not exist" (`public` holds no tenant table, `pulse.E042`): the
+tenant middleware answers the unknown slug's 404, `OrganizationTask` stops without
+a retry, each after reading in `public` that the organization is gone
+(`orgs.lookup.gone_under`). `migrate_all` holds `pg_advisory_lock(ORGANIZATION_LOCK,
+id)` on its lock connection while it migrates that schema, so no migration runs in
+a schema dropped under it (it would create tenant tables in `public`).
+
 A restore needs `purge_after` later than the clock and the purge not later, both
 under the monitor's row lock: at most one of them applies. A monitor someone holds
 (a restore, a team deletion, another run) is skipped and taken by the next run.
@@ -2429,7 +2459,9 @@ stateDiagram-v2
     [*] --> active: created by the operator, or signup
     active --> deleted: sets deleted_at, purge_after, deleted_by_id, delete_reason
     deleted --> active: restored by its owner, before purge_after
-    deleted --> purged: after purge_after (ticket 48, not built)
+    deleted --> purged: the night after purge_after: schema dropped, row kept (ADR 0059)
+    purged --> released: the night after slug_held_until (PULSE_SLUG_REUSE_DAYS)
+    released --> [*]
 ```
 
 A deleted organization keeps its row, its schema and its memberships. It is left
@@ -2442,6 +2474,10 @@ cached: the membership join, an API key's `serving()`, the status page's marker
 and the exception handler's rule for 401, 405 and 429 each tell it (ADR 0061,
 Part 2). Its owner deletes it with `DELETE /t/<slug>/` and restores it with
 `POST /me/organizations/<slug>/restore` (Part 3; the flow above).
+
+A purged organization keeps its row only: id, public id, schema name, dates and
+its slug until the release (ADR 0059, Parts 3 and 4); its schema, memberships and
+invites are gone. A released row has no slug, and its ids are never given again.
 
 ## Decisions
 
@@ -2656,7 +2692,7 @@ table after them lists every record.
 | [0056](docs/adr/0056-mfa.md) | Accepted, built in parts (enrolment, the two-step login, enforcement, the operator's reset and the notices, the restore of a factor with its account, replacing a phone): a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
 | [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart. `GET /ready/pipeline` built with `scheduler`, `checking`, `redis` and `delivering` (overdue work with nothing attempted, or a relay, Slack or receivers in 3 organizations unreachable): `ok` or `degraded` to anyone, the signals to `PULSE_METRICS_TOKEN`, computed in the API at most every 10 s, each within `PULSE_DEPENDENCY_TIMEOUT_S`; thresholds are constants; no outbound heartbeat |
-| [0059](docs/adr/0059-purge.md) | Accepted, built in parts (monitors and destinations; for organizations, what a purged row keeps, `make hold-slug` and `make slug-holds`, and the start-time check that `public` holds no tenant table (`pulse.E042`); the purge of organizations next): a daily job (`orgs.tasks.purge_deleted`, 03:30 UTC, `PULSE_PURGE_ENABLED`, `make purge`, `make purge-dry-run`) removes each deleted monitor past `purge_after`, one per transaction on the database clock, `SKIP LOCKED`, with its checks, hours, incidents and alerts, by raw DELETEs children first; it waits while the monitor's last days are not stored or a delivery about it is being sent under its lease, and ends the rest `skipped`; amended 2026-12-16: its notifications, deliveries and attempts stay, stripped to an allowlist (`notifications/history.py`), `content_purged_at` set and never sent again (the claim, the sweep, a check right before the request); a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null, deleted with the daily figures at their horizon; a destination past `purge_after` has its deliveries stripped the same way, never a shared notification, and is deleted when no delivery names it, else emptied (`purged_at`, no secret or configuration) and kept as a name; one `monitor.purged` or `destination.purged` audit entry by the system |
+| [0059](docs/adr/0059-purge.md) | Accepted, built in four parts: a daily job (`orgs.tasks.purge_deleted`, 03:30 UTC, `PULSE_PURGE_ENABLED`, `make purge`, `make purge-dry-run`) removes each deleted monitor past `purge_after`, one per transaction on the database clock, `SKIP LOCKED`, with its checks, hours, incidents and alerts, by raw DELETEs children first; it waits while the monitor's last days are not stored or a delivery about it is being sent under its lease, and ends the rest `skipped`; amended 2026-12-16: its notifications, deliveries and attempts stay, stripped to an allowlist (`notifications/history.py`), `content_purged_at` set and never sent again (the claim, the sweep, a check right before the request); a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null, deleted with the daily figures at their horizon; a destination past `purge_after` has its deliveries stripped the same way, never a shared notification, and is deleted when no delivery names it, else emptied (`purged_at`, no secret or configuration) and kept as a name; one `monitor.purged` or `destination.purged` audit entry by the system; first, each deleted organization past `purge_after`: its schema dropped (never while `public` holds a tenant table or `migrate_all` holds its advisory lock), its memberships and invites deleted, its row kept with ids, dates and slug (checks `ck_organization_purged` and others), the slug held `PULSE_SLUG_REUSE_DAYS` then released by one statement, `make hold-slug` holding one for ever, `organization.purged` in the operator log; requests and tasks in a dropped schema fail closed (404, no retry); `pulse.E042` refuses a start while `public` holds a tenant table |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period |
 | [0061](docs/adr/0061-deleted-organizations.md) | Accepted, built: a deleted organization keeps its row and schema with `deleted_at`, `purge_after` (from `PULSE_GRACE_DAYS`, on the database clock), who deleted it and why; it is left out of `active()`, so of routing, serving and every loop over organizations; each of its tasks stops where it starts; `migrate_all` migrates it, one organization per call, and skips a deleted one whose grace period is over and whose schema is gone; every request under its slug answers as an unknown slug; the owner deletes it (`DELETE /t/<slug>/`, 202) and restores it before `purge_after` (`POST /me/organizations/<slug>/restore`, everyone else 404), the restore ending every delivery still waiting |
 | [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each |
@@ -2681,7 +2717,7 @@ request.
 | The previous release does not know deleted organizations | while a release rolls, and after a rollback to a release before ADR 0061, its processes serve, check and alert for a deleted organization | accepted: README, _Releases_ |
 | A 401, 405, 429, refused CSRF token or 404 the slash would redirect, under a cached slug, reads its organization's row | one indexed read of `organizations` (by schema) on those failures (two for a wrong API key), to answer the unknown slug's 404 (a member's, a key's and a cached status request read nothing more) | accepted: ADR 0061, Part 2 |
 | Redis failing at a deletion's commit | the status page's marker is not set: a page cached before the deletion is served until it expires (`PULSE_STATUS_CACHE_SECONDS`); every other path answers 404 | accepted: ADR 0061, Part 2 |
-| Only an organization's owner restores it | an owner who can no longer log in leaves it unrestorable, and ticket 48 purges it at `purge_after` | accepted, open product question: ADR 0061, Part 3 |
+| Only an organization's owner restores it | an owner who can no longer log in leaves it unrestorable, and the purge removes it after `purge_after` | accepted, open product question: ADR 0061, Part 3 |
 | A restore leaves a delivery attempt in flight | a delivery whose lease still holds at the restore (deletion and restore within one attempt's time limit) finishes, and a retry it schedules may be sent after the restore | accepted: ADR 0061, Part 3 |
 | A restored organization's incidents count failures from before | failures checked before the deletion still count toward an incident after the restore; an incident open at the deletion stays open until checks resolve it | accepted: ADR 0061, Part 3 |
 | A status request racing a restore | one that read the row just before the restore committed keeps the restored page at 404 for up to `PULSE_STATUS_CACHE_SECONDS`; Redis failing at the restore's commit keeps it at 404 for up to 300 s | accepted: ADR 0061, Part 3 |
