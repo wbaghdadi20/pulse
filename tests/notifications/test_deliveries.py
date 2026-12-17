@@ -24,6 +24,7 @@ from notifications.models import (
     Delivery,
     DeliveryAttempt,
     DeliveryStatus,
+    Destination,
     DestinationStatus,
     Notification,
     Reason,
@@ -800,6 +801,78 @@ def test_a_late_result_after_a_takeover_changes_nothing(
         AttemptOutcome.LEASE_LOST,
         AttemptOutcome.SENT,
     ]
+
+
+# --- right before the request ------------------------------------------------------------
+
+
+def a_paused_worker(acme, general) -> tuple[Delivery, deliveries.Claimed]:
+    delivery = only(notify([general]))
+    claimed = deliveries.claim(acme, delivery.pk)
+    assert isinstance(claimed, deliveries.Claimed)
+    return delivery, claimed
+
+
+def unchanged(delivery: Delivery) -> tuple[object, ...]:
+    delivery.refresh_from_db()
+    (attempt,) = attempts_of(delivery)
+    return delivery.status, delivery.lease_token, attempt.finished_at, attempt.outcome
+
+
+def test_a_worker_whose_lease_ran_out_before_the_request_sends_nothing(
+    acme, general, receiver, clock, caplog
+):
+    delivery, claimed = a_paused_worker(acme, general)
+    before = unchanged(delivery)
+    clock.advance(seconds=deliveries.LEASE.total_seconds())
+
+    assert deliveries.attempt(claimed) is None
+
+    assert receiver.requests == []
+    assert unchanged(delivery) == before
+    assert f"delivery_not_sent_claim_lost: {delivery.pk} attempt 1" in caplog.text
+
+
+def test_a_worker_whose_delivery_was_taken_over_sends_nothing(
+    acme, general, receiver, clock, send
+):
+    delivery, claimed = a_paused_worker(acme, general)
+    clock.advance(seconds=deliveries.LEASE.total_seconds())
+    send(delivery)
+    assert len(receiver.requests) == 1
+
+    assert deliveries.attempt(claimed) is None
+
+    assert len(receiver.requests) == 1
+
+
+def test_a_destination_deleted_after_the_claim_is_not_sent_to(
+    acme, general, receiver, clock
+):
+    delivery, claimed = a_paused_worker(acme, general)
+    before = unchanged(delivery)
+    Destination.objects.filter(pk=general.pk).update(
+        deleted_at=START, purge_after=START + timedelta(days=7)
+    )
+
+    assert deliveries.attempt(claimed) is None
+
+    assert receiver.requests == []
+    assert unchanged(delivery) == before
+
+
+def test_the_task_records_nothing_when_the_claim_was_lost_before_the_request(
+    acme, general, receiver, clock, monkeypatch
+):
+    delivery = only(notify([general]))
+    monkeypatch.setattr(deliveries, "still_holds", lambda claimed: False)
+
+    tasks.send_delivery(delivery.pk)
+
+    delivery.refresh_from_db()
+    (attempt,) = attempts_of(delivery)
+    assert (delivery.status, attempt.finished_at) == (DeliveryStatus.SENDING, None)
+    assert receiver.requests == []
 
 
 def test_a_takeover_past_the_window_ends_the_delivery(acme, general, clock, send):

@@ -36,7 +36,10 @@ def send_delivery(self: Task[Any, Any], delivery_id: int) -> None:
         if claimed in deliveries.AGAIN:
             deliveries.again_soon(delivery_id)
         return
-    outcome, duration_ms = deliveries.attempt(claimed)
+    tried = deliveries.attempt(claimed)
+    if tried is None:
+        return
+    outcome, duration_ms = tried
     deliveries.outcome_logged(claimed, outcome)
     deliveries.record(claimed, outcome, duration_ms)
 

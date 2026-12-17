@@ -57,7 +57,9 @@ def overdue_heads(now: datetime) -> list[int]:
     )
     return list(
         Delivery.objects.filter(
-            status=DeliveryStatus.PENDING, next_attempt_at__lte=now - OVERDUE
+            status=DeliveryStatus.PENDING,
+            next_attempt_at__lte=now - OVERDUE,
+            notification__content_purged_at__isnull=True,
         )
         .exclude(Exists(earlier))
         .order_by("next_attempt_at", "pk")

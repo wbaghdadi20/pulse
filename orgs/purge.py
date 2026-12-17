@@ -18,9 +18,7 @@ from .tenancy import identity_of, logged_as
 
 log = logging.getLogger(__name__)
 
-# In this order: a monitor's purge removes deliveries, which can free a destination
-# the same night. Resolved when the purge runs, so that this shared app imports no
-# tenant app.
+# Resolved when the purge runs, so that this shared app imports no tenant app.
 TENANT_STEPS = ("monitors.purge.STEP",)
 
 

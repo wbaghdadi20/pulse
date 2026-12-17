@@ -171,6 +171,8 @@ class Notification(models.Model):
     group_key = models.CharField(max_length=128, blank=True)
     occurred_at = models.DateTimeField()
     created_at = models.DateTimeField(db_default=Now())
+    # When its monitor's purge stripped it (docs/adr/0059): never sent again.
+    content_purged_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "notifications"
@@ -183,6 +185,10 @@ class Notification(models.Model):
             ),
             models.CheckConstraint(
                 condition=Q(sequence__gte=1), name="ck_notification_sequence_positive"
+            ),
+            models.CheckConstraint(
+                condition=Q(content_purged_at__isnull=True) | Q(payload={}),
+                name="ck_notification_content_purged",
             ),
         ]
         indexes = [
@@ -276,6 +282,10 @@ class Delivery(models.Model):
             models.CheckConstraint(
                 condition=~Q(status__in=NOT_SENT) | ~Q(reason=""),
                 name="ck_delivery_reason",
+            ),
+            models.CheckConstraint(
+                condition=Q(reason="") | Q(reason__in=Reason.values),
+                name="ck_delivery_reason_code",
             ),
         ]
         indexes = [
