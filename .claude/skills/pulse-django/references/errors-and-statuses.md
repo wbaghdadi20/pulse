@@ -29,7 +29,9 @@ Published in `config/api_description.py`; held by `tests/orgs/test_response_cont
 1. Unknown slug, or a deleted organization's: 404 (the middleware, before DRF, on a cache miss). Under a cached
    slug a deleted organization is told by the membership join, the key's `serving()` and the status page's marker;
    any 401, 405 or 429 there becomes this 404 in `core/exception_handler.py` (`BEFORE_THE_ORGANIZATION`, ADR 0061).
-   A new answer given before the membership is read joins that set.
+   A new answer given before the membership is read joins that set. Outside `/t/<slug>/`, restoring a deleted
+   organization (`POST /me/organizations/<slug>/restore`) answers this same 404 to everyone the action refuses, for
+   any slug that is not theirs to restore; then the owner's factor's 403, then `reauth_required`, all from the service.
 2. `GET /t/<slug>/status`: 200 without a token.
 3. No, invalid or expired token, or an API key that is another organization's, revoked, expired or mistyped: 401,
    identical to a bad token's.

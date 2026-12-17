@@ -11,8 +11,14 @@ DRF's `Allow` on every 404, and the tenant middleware sits inside every middlewa
 below 400 (`tests/core/test_deprecation.py`). Accepted: that a
 slug exists can be learnt (its status page, the 401, the slash redirect, timing); slugs are not secret.
 
+A deleted organization answers as an unknown slug too, under a cached slug: the membership join, the key's
+`serving()`, the status page's marker, and `BEFORE_THE_ORGANIZATION` in `core/exception_handler.py` for every answer
+given before the membership is read (401, 405, 429; ADR 0061). Its restore route (`/me/organizations/<slug>/restore`)
+answers one 404 to every caller but its owner, who alone then hears the factor's or the password's 403.
+
 **Look for**: a middleware or decorator that answers before the tenant middleware, or adds a header to one 404 only;
-a view raising `Http404` with its own message; a 403 for non-members, which confirms the organization exists.
+a view raising `Http404` with its own message; a 403 for non-members, which confirms the organization exists; a new
+answer given before the membership is read that is not in `BEFORE_THE_ORGANIZATION`.
 
 ## Inside an organization
 

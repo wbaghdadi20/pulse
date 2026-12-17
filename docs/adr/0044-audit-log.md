@@ -163,7 +163,11 @@ and a person's own account (logins, sessions: `account_events`) are not audited.
   monitors and teams were the person's" moved there.
 - Organization deletion, restoring and purging, soft-deleted monitors, limits,
   secret rotation and private targets do not exist: tickets 45, 47, 48, 58, 37 and 54
-  add their actions to the enums, and the guard test makes them.
+  add their actions to the enums, and the guard test makes them. Ticket 45 added
+  `organization.deleted` and `organization.restored`, each both an entry in the
+  organization's schema and an operator event with the actor `api`
+  ([ADR 0061](0061-deleted-organizations.md)); the operator action `restore-tenant`
+  writes kept its value, `organization.restored_from_dump`.
 - A contact stepping down is `monitor.contact_cleared` with the contact as actor.
 - `restore-tenant` brings an organization's entries back as of the dump (they are in
   its schema) and does not touch `operator_events`: the live log outlived the

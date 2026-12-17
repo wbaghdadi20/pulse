@@ -1142,6 +1142,61 @@ your own `"role": "admin"`. Sending the first again answers 403
 no longer the owner. To undo it, the colleague, logged in as themselves, hands it
 back with your `id` from `GET /t/my-team/members/`.
 
+### Deleting and restoring an organization
+
+`DELETE /t/<slug>/`, by the owner only, with the password typed in the last 5
+minutes (and the second factor proven, as for every owner action), answers 202:
+
+```json
+{
+  "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07",
+  "slug": "acme",
+  "name": "Acme",
+  "deleted_at": "2026-12-17T09:00:00Z",
+  "purge_after": "2026-12-24T09:00:00Z"
+}
+```
+
+No body is read. An admin or a member gets 403 `role_not_allowed`, an API key 403
+`key_not_allowed`, an owner without a recent password 403 `reauth_required`.
+
+- From the commit on, every URL under `/t/<slug>/` answers 404 to everyone, as an
+  unknown slug does, in every API process: members, API keys, the status page
+  and `status/live` alike. `GET /me/organizations` leaves it out, and its
+  invitations are refused as invalid.
+- Nothing of it runs: no check, no roll-up, no alert, no delivery, no invite
+  mail, including tasks queued before the deletion.
+- Everything is kept as it is until `purge_after`: members and their roles,
+  teams, monitors with their checks and incidents, destinations, deliveries
+  (still `pending`, not sent), API keys and the audit log.
+  `purge_after` is `deleted_at` plus `PULSE_GRACE_DAYS` days (default 7), on the
+  database's clock, stored at the deletion: changing the setting later changes
+  nothing already deleted. Removing what is past `purge_after` is not built yet
+  (ticket 48); until then the data stays, unreachable.
+- The slug stays taken: a sign-up with it answers 409.
+- A second `DELETE` answers 404.
+
+`POST /me/organizations/<slug>/restore`, by its owner, with the password typed in
+the last 5 minutes and the second factor proven, before `purge_after`, answers 200
+with the organization as `GET /me/organizations` lists it (`organization_id`,
+`slug`, `name`, `role`). No body is read.
+
+- Members, teams, monitors and their history, destinations and API keys are as
+  they were; checks resume at the next tick.
+- Deliveries still waiting are never sent: each ends `skipped` with the reason
+  `organization_was_deleted`, and stays in the delivery log. A delivery whose
+  attempt was in flight at that very moment finishes and is recorded.
+- An incident open at the deletion stays open until checks resolve it; failures
+  checked before the deletion still count toward one. The days it was deleted
+  show as not observed in the daily figures, never as up.
+- 404, with the same body, for a slug that does not exist, an organization that
+  is not deleted, one past its `purge_after`, and anyone who is not its owner: an
+  admin, a member, someone of another organization. Only the owner learns, from a
+  403 (`mfa_required`, `reauth_required`), that it can be restored.
+
+Only the owner restores: if the owner can no longer log in, nobody can. Why, and
+the other choices: [ADR 0061](docs/adr/0061-deleted-organizations.md).
+
 ### API keys
 
 A script, a CI pipeline or a deploy tool calls one organization's API with an API
@@ -1873,6 +1928,8 @@ Monitor, team, invite, member and API key paths are under `/t/<slug>/`.
 | `PATCH /monitors/<id>/`                       | yes            | it sets fields to values; setting `timeout_s` to 10 twice still leaves 10                                                                                                  |
 | `DELETE /monitors/<id>/`                      | yes            | after the first call the monitor is gone, and a second call changes nothing. The _response_ differs (204, then 404), but idempotency is about the effect, not the response |
 | `POST /monitors/<id>/restore/`                | yes            | after the first call the monitor is live; a second answers 404 and changes nothing                                                                                         |
+| `DELETE /t/<slug>/`                           | yes            | after the first call the organization is deleted; a second answers 404 and changes nothing: `purge_after` keeps the first deletion's time                                   |
+| `POST /me/organizations/<slug>/restore`       | yes            | after the first call the organization is back; a second answers 404 and changes nothing                                                                                    |
 | `POST /monitors/`                             | no             | each call tries to create a new monitor (the second one gets 409 only because names are unique)                                                                            |
 | `POST /monitors/<id>/check/`                  | no             | each call makes a new request to the target and records a new result                                                                                                       |
 | `POST /invites/`                              | no             | each call makes a new invite with a token of its own, and each works until used, revoked or expired: after a lost answer, revoke the extra one                             |
@@ -3592,7 +3649,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_DELIVERY_MAX_AGE_HOURS` | Hours after its event that a delivery may still be sent; older ones are `expired`. 1–168, default `48` (`pulse.E030`). |
 | `PULSE_REDIS_URL`      | Redis for the cache and the check locks. Defaults to `redis://redis:6379/1`, a different database from the broker's. |
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |
-| `PULSE_GRACE_DAYS` | Days a deleted monitor or destination can be restored. 1–90, default `7`. Stored on the monitor or destination when it is deleted: changing it never shortens or extends what was already deleted. |
+| `PULSE_GRACE_DAYS` | Days a deleted monitor, destination or organization can be restored. 1–90, default `7`. Stored on what is deleted, as `purge_after`: changing it never shortens or extends what was already deleted. |
 | `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
 | `PULSE_SECRETS_KEY`    | Seals the secrets Pulse keeps in the database: a webhook's or Slack destination's URL and a webhook's signing secret. Required, a Fernet key (32 bytes in URL-safe base64); a process with a malformed one stops at start (`pulse.E026`), and with `DJANGO_DEBUG` off one with a placeholder key published in this repository, such as `.env.example`'s (`pulse.E033`). Kept apart from the dumps: without it a restored database's destinations cannot be read (_The secrets key_). |
 | `PULSE_SECRETS_KEY_PREVIOUS` | The key before a change, only to open what it sealed, until `make reencrypt-secrets` reports none remaining. Blank by default; set and not a Fernet key, it stops every process at start (`pulse.E027`). |

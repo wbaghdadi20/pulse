@@ -13,7 +13,8 @@ short, and it is the only place a role is compared.
   service requires the narrower action in full (`members.role_again`, then `policy.require`): a refusal on role never
   asks for a second factor first.
 - **Sensitive actions**: `sensitive(Allows(Action.X))` adds `RecentPassword` (403 `reauth_required`). A need known
-  only from the body goes to the service (`recent_password=` on `orgs.invites.create_invite`).
+  only from the body or after a lookup goes to the service (`recent_password=` on `orgs.invites.create_invite` and
+  `orgs.services.restore_organization`, whose public route answers the role's refusal as a 404).
 - **Team actions**: in the service, after the object is loaded and the body validated:
   `policy.require(actor, Action.X, team_id)`. A team action asked without its team is decided by the organization
   role alone, so the mistake refuses.

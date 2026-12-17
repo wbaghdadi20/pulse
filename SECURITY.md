@@ -149,6 +149,13 @@ credentials at all.
   (`core.views.csrf_failure`, `orgs/middleware.py`).
   `tests/orgs/test_deleted_organization_requests.py` compares each answer with
   `/t/nosuch/`'s, byte for byte.
+- **Only its owner learns a deleted organization can be restored** (since
+  2026-12-17, ADR 0061, Part 3): `POST /me/organizations/<slug>/restore` answers
+  the same 404, body and all, for a slug that does not exist, an active
+  organization, one past its `purge_after`, and anyone it does not name as owner;
+  only the owner then gets a second factor's or a password's 403
+  (`tests/orgs/test_organization_restore.py`). A malformed slug is refused before
+  any query, as the routing middleware does.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
   `/ready/pipeline`, `/t/<slug>/status`, `/signup`, `/login`, `/token/refresh` (the refresh token is
@@ -1737,6 +1744,9 @@ A restore must not hand an organization's data or access to someone else
 | Whoever can run commands in the `api` container can create organizations and drop one nobody joined | that is a host administrator, who already holds the database; each act writes an operator event with the name and login ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md)) |
 | A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
+| A stolen owner's token can delete the organization | within 5 minutes of the owner's password and second factor, the token counts as both: `DELETE /t/<slug>/` answers 202, and every member loses access. Nothing is erased until `purge_after` (`PULSE_GRACE_DAYS`), and the owner restores it with their own login; the audit entry and the operator event name the account ([ADR 0061](docs/adr/0061-deleted-organizations.md)) |
+| Only the owner restores a deleted organization | an owner who can no longer log in (a lost mailbox, gone from the client) leaves it unrestorable, and nobody else can, the operator included; whether the operator should is an open product question ([ADR 0061](docs/adr/0061-deleted-organizations.md), Part 3) |
+| Deleting an organization is not erasing it | everything in its schema stays in the database and in backups until `purge_after`, and past it until the purge is built (ticket 48); its slug stays taken, so sign-up's 409 tells that it existed |
 | Deleting a monitor is not erasing it | its URL, checks and incidents stay in the schema and in backups until `purge_after`, and past it until the purge is built (ticket 48). Until `purge_after`, `GET /monitors/deleted/` returns its URL to every member and every key that may read monitors. A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
 | Under the previous release, a deleted public monitor is on the status page | during a roll or after a rollback: that release does not know `deleted_at`, so it lists the monitor as live, on the status page too. It never claims it, but a member can still check it now, open an incident by hand or change its interval, which checks it again. Such an incident opens and its `opened` alert goes out; this release never evaluates a deleted monitor, so once it runs again that incident stays open with no closing alert (ADR 0048) |
 | A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |

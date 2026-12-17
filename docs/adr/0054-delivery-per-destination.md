@@ -256,6 +256,16 @@ included; restoring or reactivating it brings none back. `ConflictError` gains a
 optional `code` and values, added to the body by the one error mapping; every other
 409 is unchanged.
 
+### A deleted organization
+
+Every task of a deleted organization stops where it starts, `send_delivery`
+included, so nothing is sent while it is deleted and its deliveries stay as they
+are. Its restore ends every delivery still waiting, `skipped` with
+`organization_was_deleted`: pending ones, and sending ones whose lease has passed
+(their open attempt `lease_lost`). It takes the organization row, then the
+delivery rows in id order, and neither the claim lock nor a destination row
+([ADR 0061](0061-deleted-organizations.md), Part 3).
+
 ### Reasons and what is kept
 
 `reason` is a code from `notifications.models.Reason`; an attempt's `error` is a
