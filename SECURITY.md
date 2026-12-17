@@ -293,6 +293,16 @@ message. Today every callback's exception is a library's connection error (a hos
 port, never a password); a callback whose exception could carry a URL, an address or a
 secret catches it itself and logs the type only, as sending a delivery does. `tests/orgs/test_task_schemas.py`, `tests/orgs/test_after_commit.py`.
 
+**No tenant table in `public`** (since 2026-12-17, [ADR 0059](docs/adr/0059-purge.md),
+Part 3). Postgres skips a schema of `search_path` that does not exist, so a statement
+still running in a dropped organization's schema would read and write `public`'s
+table of the same name. None is there: the API, the worker and beat refuse to start
+while `public` holds a table, view or other relation named as one of a tenant app's
+(`pulse.E042`), and such a statement fails with "relation does not exist" instead.
+A start that cannot reach the database warns (`pulse.W005`) and goes on: nothing is
+served from a database that does not answer. `tests/orgs/test_public_tables_check.py`;
+the real processes in `tests/test_start_checks.py`.
+
 **The response contract.** Every `/t/<slug>/` URL answers in one order: a slug
 that does not exist 404 for everyone; the status API of an existing organization
 200 without a token; anything else without a valid token 401; a valid token that
@@ -1768,7 +1778,7 @@ A restore must not hand an organization's data or access to someone else
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
 | A stolen owner's token can delete the organization | within 5 minutes of the owner's password and second factor, the token counts as both: `DELETE /t/<slug>/` answers 202, and every member loses access. Nothing is erased until `purge_after` (`PULSE_GRACE_DAYS`), and the owner restores it with their own login; the audit entry and the operator event name the account ([ADR 0061](docs/adr/0061-deleted-organizations.md)) |
 | Only the owner restores a deleted organization | an owner who can no longer log in (a lost mailbox, gone from the client) leaves it unrestorable, and nobody else can, the operator included; whether the operator should is an open product question ([ADR 0061](docs/adr/0061-deleted-organizations.md), Part 3) |
-| Deleting an organization is not erasing it | everything in its schema stays in the database and in backups until `purge_after`, and past it until the purge is built (ticket 48); its slug stays taken, so sign-up's 409 tells that it existed |
+| Deleting an organization is not erasing it | everything in its schema stays in the database and in backups until `purge_after`, and past it until the purge of organizations is built (ticket 48); its slug stays taken, so sign-up's 409 tells that it existed. An operator's hold (`make hold-slug`) keeps a slug for ever, and `make slug-holds` lists it with its organization's public id: the operator log and that list say the name once existed (ADR 0059, Part 3) |
 | Deleting a monitor is not erasing it at once | its URL, checks and incidents stay in the schema until the purge after `purge_after` (later while the purge waits for its daily figures or a delivery in flight), and in backups until they are removed; its audit entries keep its name, URL and assertions until audit retention (ticket 60; ADR 0059). Until `purge_after`, `GET /monitors/deleted/` returns its URL to every member and every key that may read monitors. A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
 | Under the previous release, a deleted public monitor is on the status page | during a roll or after a rollback: that release does not know `deleted_at`, so it lists the monitor as live, on the status page too. It never claims it, but a member can still check it now, open an incident by hand or change its interval, which checks it again. Such an incident opens and its `opened` alert goes out; this release never evaluates a deleted monitor, so once it runs again that incident stays open with no closing alert (ADR 0048) |
 | A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |

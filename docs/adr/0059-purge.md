@@ -6,8 +6,10 @@
   - part 2, the purge of deleted monitors and destinations (the job, its switch,
     the dry run), amended 2026-12-16: their delivery history stays, stripped
     (section "Delivery history after a purge");
-  - part 3, the purge of deleted organizations and the hold on their slugs: after
-    ticket 45 (deleting and restoring an organization).
+  - part 3, the purge of deleted organizations and the hold on their slugs: what a
+    purged organization's row keeps, the operator's hold on a slug and the check
+    that `public` holds no tenant table are built (section "Part 3"); the purge of
+    organizations and the slug's release come next.
 
   The ticket's choices (a daily job removing what is past its grace period, a
   monitor's daily figures kept with one summary per incident, owner-approved on
@@ -420,3 +422,86 @@ openings, and an unsent "closed" expires after `PULSE_DELIVERY_MAX_AGE_HOURS`
   monitor: review the deletion policy.
 - An organization's `deliveries` pass a few million rows before ticket 61 ships:
   delivery retention first, then whether stripped rows should go sooner.
+
+## Part 3: what a purged organization keeps, and holding a slug
+
+### Context
+
+Ticket 48 purges a deleted organization past its `purge_after`: its schema is
+dropped and its row kept with its ids, schema name and dates, and its slug held
+`PULSE_SLUG_REUSE_DAYS` before it is released to anyone. An operator can hold a
+slug for ever. Postgres skips a schema of `search_path` that does not exist, so a
+statement still running in a dropped schema would read and write `public`'s table
+of the same name if there were one. This part adds the columns, the checks that
+keep a purged row cleared, the hold, and the check that `public` has no such table;
+the purge of organizations and the release use them.
+
+### Options
+
+Where the check that `public` holds no tenant table runs:
+- (a) At the start of the API, the worker and beat, after the settings checks, and
+  in `manage.py check --database default`; when the database does not answer, a
+  warning and the start goes on. Gives: a process refuses to serve while a dropped
+  schema could fall through to `public`. Costs: one query per gunicorn worker boot.
+- (b) Only in `manage.py check --database default`. Gives: starts never read the
+  database. Costs: nothing refuses a start; it relies on an operator running it.
+- (c) At start, refusing also when the database does not answer. Gives: no start is
+  unchecked. Costs: during a database restart, gunicorn stops instead of booting
+  its next worker, and the settings checks' rule (they need no Postgres) is gone.
+
+Whether the slug is nullable in the model or only in the database:
+- (a) In the model too (`null=True`). Gives: the type says a row may have no slug,
+  and mypy points at every reader. Costs: readers of live organizations say what
+  they do with none (a log shows `""`, `str()` the public id).
+- (b) Only in the database (`SeparateDatabaseAndState`). Gives: no reader changes.
+  Costs: the model says NOT NULL over a column that holds nulls.
+
+How a purged row is kept to what it may hold:
+- (a) Check constraints (`ck_organization_purged`, `ck_organization_created_at`,
+  `ck_organization_slug_released`) plus a test that every column is kept or listed in
+  `orgs.purge.ORGANIZATION_CLEARED`. Gives: the database refuses a purge that leaves
+  a name, a purge before `purge_after`, or a slug ended other than by its release
+  (ADR 0003). Costs: a later cleared column is named in the constraint too.
+- (b) The test alone. Gives: one list to change. Costs: a hand-written UPDATE or a
+  restore can leave a purged row with a name.
+
+### Decision
+
+(a) each time.
+- `organizations` gains `purged_at`, `slug_held_until` and `slug_released_at`; `slug`
+  and `created_at` take nulls (orgs 0014, expand only: the previous release never
+  writes the new columns and always writes a slug and a creation time). A purged
+  row is deleted, past its `purge_after` at `purged_at`, holds a `slug_held_until`,
+  and has no name, creation time, `deleted_by_id` or `delete_reason`; a slug is null
+  exactly when it was released, and only a purged row is released. Released slugs
+  never collide (`uq_organization_slug` ignores nulls). `Organization.save` refuses
+  to give a released row a slug again, as it refuses any slug change.
+- `make hold-slug SLUG=<slug> REASON="<why>" OPERATOR=<name>` sets `slug_held_until`
+  to 9999-12-31 00:00 UTC (`HELD_FOR_EVER`) on the row that has the slug, active,
+  deleted or purged, under the organization's row lock (FOR NO KEY UPDATE); writes
+  `slug.held` {reason, slug_held_until_before} to the operator log and one INFO line.
+  A malformed or reserved slug, or one no row has, is refused and nothing changes; a
+  slug held for ever already changes nothing. `make slug-holds` lists every held,
+  unreleased slug with its organization's state and until when.
+- `pulse.E042` names each table, view or other relation of a tenant app's name in
+  `public` and stops the start; `pulse.W005` says it could not look. The check is
+  registered under Django's `database` tag and Pulse's `pulse_database`, run by
+  `core.startup.check_database_at_start`, which closes its connection before the
+  worker forks.
+
+### Known limits
+
+- A hold lives on its row: dropping an organization nobody joined
+  (`make drop-unclaimed-organization`) removes the row and its hold.
+- Lifting a hold for ever is not built (the ticket leaves it for later).
+- Nothing sets `slug_held_until` at a purge yet: `make slug-holds` lists operators'
+  holds only until the purge of organizations is built.
+- `migrate_all` does not run the check; a direct `manage.py migrate` does (Django
+  runs database checks there).
+
+### When to revisit
+
+- An organization's slug needs holding after it was dropped unclaimed: a hold on a
+  name no row has (later in the ticket).
+- A start is refused by `pulse.E042`: find which migration or person created the
+  table, before dropping it.

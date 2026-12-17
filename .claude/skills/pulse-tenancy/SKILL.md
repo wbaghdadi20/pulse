@@ -81,7 +81,9 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    live only in `orgs/lookup.py`: `routable` (URLs, active only), `slug_is_held` (signup), `find` (operators, any
    state), `serving` (the active organization of a schema, read fresh, for an API key's request). "Active" is
    `Organization.objects.active()`: not deleted (ADR 0061). Code that must see every organization (operators, the
-   checkers in `tests/conftest.py`, `migrate_all`) uses `any_state()`.
+   checkers in `tests/conftest.py`, `migrate_all`) uses `any_state()`. A purged organization's row may have no slug
+   once released (`slug` null, ADR 0059 Part 3): code over `any_state()` says what it shows then (a log `""`,
+   `str(org)` the public id); `Organization.save` refuses to give it one again.
 8. **The template must not be behind the code, nor hold migrations the code was not proven against, nor be half
    migrated** (`check_template`, reading `public.schema_releases` through `orgs.releases`: the code's release must be
    the template's `newest_release` or `base_release`); otherwise every signup is 503.
@@ -91,6 +93,9 @@ SQL constant the diff changes, grep for its name to find the calls in other file
 9. **SQL in a schema**: enter it with `in_schema` and use unqualified names, or compose identifiers with
    `orgs.template._compose`; never a schema name from input. A query over every organization is
    `in_each_organization`, not a `UNION` over schemas.
+10. **`public` holds no tenant app's table.** Postgres skips a schema of `search_path` that does not exist, so an
+   unqualified name in a dropped schema falls through to `public`. Never create a tenant table there; the API,
+   the worker and beat refuse to start if one is (`orgs/checks.py`, `pulse.E042`, ADR 0059 Part 3).
 
 ## Tests each change adds
 

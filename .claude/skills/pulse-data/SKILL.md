@@ -49,7 +49,8 @@ applied migration, and never add to that list to make a new migration pass.
    (ADR 0054): the organization's claim lock (`pg_advisory_xact_lock(CLAIM_LOCK, id)`), then the destination row
    (`FOR SHARE` to claim or record, `FOR NO KEY UPDATE` to change or delete it), then delivery rows, then attempt rows.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, the waiting
-   delivery rows in id order, with neither the claim lock nor a destination row (ADR 0061).
+   delivery rows in id order, with neither the claim lock nor a destination row (ADR 0061). Holding a slug
+   (`orgs.slug_holds.hold`) locks only its organization's row (ADR 0059).
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
    blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the
    organization row). Claims use `skip_locked=True`, so workers never wait on each other.

@@ -42,7 +42,8 @@ and no retry (ADR 0061); loops over organizations (`in_each_organization`) leave
    ADR 0054). Mail to a person is a task that retries itself: copy `accounts.tasks` (`bind=True`, `max_retries`,
    `raise self.retry(countdown=wait)`). A retry keeps the headers, so it stays in its organization. No retry on a
    domain error or a missing row.
-7. **A setting it reads** gets a bound in `core/system_checks.py`; worker and beat refuse to start on a bad value.
+7. **A setting it reads** gets a bound in `core/system_checks.py`; worker and beat refuse to start on a bad value, and
+   on a tenant app's table in `public` (`core.startup.check_database_at_start`, `pulse.E042`).
 8. **Tests**, the one list of what a task needs (how to write each: `pulse-testing` recipes, "A task"): its name in
    the list in `tests/orgs/test_task_schemas.py::test_every_task_is_checked` (every `monitors.`, `apikeys.` and `notifications.`
    task; a new app's tasks add its prefix there and import its `tasks` module, as `apikeys.tasks` is); where and from which
