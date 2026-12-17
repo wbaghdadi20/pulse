@@ -1,9 +1,9 @@
 # 61. Deleted organizations
 
-- Status: accepted, built in parts. Part 1 built 2026-12-15 (what a deleted
+- Status: accepted, built in three parts. Part 1 built 2026-12-15 (what a deleted
   organization keeps, and the work that stops). Part 2 built 2026-12-15 (every
-  request answers as an unknown slug). Part 3 (deleting and restoring through the
-  API) follows.
+  request answers as an unknown slug). Part 3 built 2026-12-17 (deleting and
+  restoring through the API).
   The ticket's product rules (a deletion is soft and restorable by the owner for a
   grace period, then purged; memberships are kept; "active" is never cached; the
   database clock decides) were accepted by the owner with the phase 2 plan on
@@ -63,6 +63,13 @@ The constraint is checked at commit (`DEFERRABLE INITIALLY DEFERRED`), as every
 foreign key Django creates: `restore-tenant` inserts organizations before users,
 so a restored deleted organization can name an account the same restore adds.
 Its `SET NULL` still happens at the delete (Postgres never defers an action).
+A dump holds only the accounts of the organization's members, and the account
+that deleted it may no longer be one (it left, or ticket 46's last member did):
+when neither the dump nor the database holds it, `restore-tenant` empties the
+column, as deleting that account would have, instead of failing at the commit.
+The deletion itself checks the constraint at its own statement
+(`check_at_each_statement`): an account deleted between the role's check and the
+write is a 403, not a 500 at the commit.
 `makemigrations` does not see it; the migration tests assert it.
 
 #### Which code leaves deleted organizations out
@@ -135,9 +142,18 @@ migrated.
   rows is 48's due list (`purge_after <= now()`).
 - `migrate_all`'s `migrate_organization(org)` is the step 48 wraps in its lock,
   and the list is where it leaves out purged rows.
-- `orgs.releases.purged_organizations()` (deleted, schema gone) is the one rule
-  for "purged" until 48 adds its own column; 48 keeps its callers (migrate_all,
-  `make releases`) agreeing when it changes it.
+- `orgs.releases.purged_organizations()` is the one rule for "purged" until 48
+  adds its own column: the grace period over (`purge_after <= now()`) and the
+  schema gone. A deleted organization still within its grace period whose schema
+  is gone is a fault, as for an active one: `migrate_all` stops naming it and
+  `make releases` fails on it, since its owner may still restore it. 48 keeps the
+  callers (migrate_all, `make releases`) agreeing when it changes the rule.
+- `orgs.services.delete_organization(caller, *, factor, reason)` and
+  `restore_organization(user, slug, *, factor, recent_password)` (Part 3). Ticket
+  46 calls the first with `reason=DeleteReason.LAST_MEMBER_LEFT`, inside its own
+  transaction once it holds the organization's lock (the second lock in one
+  transaction is granted at once). Restore answers 404 once `purge_after` has
+  passed, whether or not 48 ran.
 - `OrganizationTask` stops a task of any row with `deleted_at` set; 48 covers a
   task that started before the schema was dropped.
 
@@ -244,12 +260,140 @@ an invitation that never existed.
 - `monitors.status_page`: the marker, `served_page()`, `is_served()`,
   `forget_for_deletion()` (Part 3 calls it), pages stored with `cache.add`.
 
+## Part 3: deleting and restoring through the API
+
+### Context
+
+The ticket: the owner deletes the organization (`DELETE /t/<slug>/`, 202, with a
+recent password); its owner restores it within the grace period (`POST
+/me/organizations/<slug>/restore`, 200); anyone else, and once `purge_after` has
+passed, gets 404. Unsent alerts from before the deletion are never sent after a
+restore. Parts 1 and 2 made the state, stopped the work and made every request
+answer 404; this part adds the two routes.
+
+### Options
+
+#### Who may restore, and how a refusal answers
+
+- **(a) The delete action, `DELETE_ORGANIZATION`, judged on the caller's
+  membership there; anyone it does not allow gets the unknown slug's 404**, as
+  ADR 0048 restores a monitor with `DELETE_MONITOR`. Chosen: one row of the role
+  table for one group of people.
+- (b) A `RESTORE_ORGANIZATION` action: a second row and a second key rule for the
+  same people.
+
+`DELETE_ORGANIZATION` is the owner's only, never a key's (`KEY_NEVER`: a key has
+no password to confirm), asks for the owner's proven second factor
+(`MFA_ACTIONS`), and its route is sensitive (`RecentPassword`). An owner whose
+account cannot log in any more cannot restore it, and nobody else can. Whether
+acksession's operator should be able to (an operator command, recorded in the
+operator log, about half a day) is an open product question; until it is
+decided, only the owner restores, as the ticket says.
+
+#### The order of a restore's answers
+
+- **(a) In the service, after the lookup and the role: 404, then the second
+  factor's 403, then `reauth_required`.** As `RecentPassword` says for a need known
+  only after a lookup. Chosen: a stale session probing slugs learns nothing; only
+  the owner hears that a password or a code is missing.
+- (b) `RecentPassword` as a permission: a 403 before the 404 for every slug, which
+  tells a stale session nothing either, but breaks the house order (404 first).
+
+The deletion keeps the house order through its permissions (the role's 403, the
+factor's, then `reauth_required`); under the organization's lock it answers 404
+when the organization is already deleted (a second request racing the first),
+then reads the caller's role again.
+
+#### What a restore ends
+
+- (a) The ticket's words: deliveries created before the deletion, still unsent.
+- **(b) Every delivery still waiting when it is restored: pending, and sending
+  whose lease has passed** (its worker died; its open attempt ends `lease_lost`, as
+  a takeover writes it), each `skipped` with `organization_was_deleted` and kept
+  in the delivery log. Chosen: it also ends what a check in flight at the
+  deletion made after its commit, and a retry queued before it. Nothing made
+  before or during a deletion is current after it.
+
+A sending delivery whose lease still holds (deletion and restore within one
+attempt's time limit) finishes and is recorded. Alerts have no state of their own
+since ADR 0054: what they send is their notification's deliveries, which (b)
+ends. Lock order: the organization row, then (in its schema) the delivery rows in
+id order, `FOR NO KEY UPDATE`, without the destination's row or the claim lock: a
+claim waits on the delivery row and finds it ended; a destination change locks
+its deliveries in id order too, so no cycle.
+
+#### Where the record goes
+
+- **(a) An audit entry in the organization's schema (`organization.deleted`,
+  `organization.restored`, the columns before and after, and a restore's count of
+  the deliveries it skipped, each of which says so itself) and an operator event in
+  public (actor `api`; the reason, the times and account ids, never an email).**
+  Chosen: the organization's own history comes back with it, and the operator
+  log outlives the purge, as sign-up's `organization.created` does.
+- (b) The audit log only: gone with the purge.
+- (c) The operator log only: not in the organization's history.
+
+The action `restore-tenant` writes, `organization.restored_from_dump`, keeps its
+value; its Python name becomes `ORGANIZATION_RESTORED_FROM_DUMP`, so
+`ORGANIZATION_RESTORED` is this restore's.
+
+#### A status page read while it is restored
+
+A status miss reads the row first (Part 2). One that read it just before a
+restore committed adds its marker after the restore's commit dropped every key.
+
+- (a) Keep that marker 300 s, as the deletion's: the restored page stays 404 for
+  up to five minutes while its API answers.
+- **(b) A miss keeps its marker for `PULSE_STATUS_CACHE_SECONDS`**, the time a
+  stale page is already served; the deletion's own marker still lasts 300 s, so a
+  rebuild straddling the deletion never replaces it. Chosen: the same window as
+  any other change to the page. Costs: once the deletion's marker has expired, a
+  deleted organization's status page costs one read per
+  `PULSE_STATUS_CACHE_SECONDS` instead of per 300 s.
+
+#### The deletion's answer
+
+202 with `organization_id`, `slug`, `name`, `deleted_at` and `purge_after`, as
+the ticket says: the organization is marked deleted at once and its purge comes
+later, and the body says until when the owner may restore it. No body is read
+from either request.
+
+### Decision
+
+- `orgs.policy`: `DELETE_ORGANIZATION`, the owner's, in `KEY_NEVER` and
+  `MFA_ACTIONS`.
+- `orgs.services.delete_organization` and `restore_organization`, one
+  transaction each, the organization's row locked first; the views
+  `OrganizationView.delete` and `RestoreOrganizationView`.
+- `notifications.deliveries.skip_left_by_deletion()`, in the restore.
+- `monitors.status_page`: the deletion's commit leaves the marker; the restore's
+  drops both keys (`invalidate()`, in the organization's schema); a miss's
+  marker lasts `PULSE_STATUS_CACHE_SECONDS`.
+- `restore-tenant` empties `deleted_by_id` when it names an account neither the
+  dump nor the database holds; "purged" needs the grace period over.
+
 ## Known limits
 
 - While a release rolls, and after a rollback to a release before this one, the
   previous release's processes do not know the columns: they serve, check and
   alert for deleted organizations until this release serves alone (README,
-  _Releases_). Nothing deletes an organization yet in Parts 1 and 2.
+  _Releases_). Do not delete organizations during a roll.
+- Only the owner restores; if the owner cannot log in any more, nobody can.
+- A delivery attempt in flight at the deletion finishes and is recorded; one
+  still in flight at the restore (both within one attempt's time limit) is left,
+  and a retry it schedules may be sent after the restore. An alert the previous
+  release made, whose `send_alert` message arrives only after the restore, is
+  handed to the destinations (that path goes with the alerts' old columns in the
+  next release).
+- Failures checked before the deletion still count toward an incident after the
+  restore (a monitor restore resets its window, ADR 0048; an organization's does
+  not), and an incident open at the deletion stays open until checks resolve it.
+- The days an organization was deleted show as not observed in its daily figures.
+- A deleted organization holds its slug until ticket 48's purge.
+- A status request that read the row just before a restore committed keeps the
+  restored page at 404 for up to `PULSE_STATUS_CACHE_SECONDS`.
+- If Redis fails at the restore's commit, the deletion's marker stays: the
+  restored status page answers 404 until it expires (300 s).
 - A request that passed its checks before the deletion's commit finishes, and
   what it wrote is kept.
 - A 401, 405 or 429, a refused CSRF token, or a 404 the slash would redirect,
@@ -262,6 +406,12 @@ an invitation that never existed.
   `PULSE_STATUS_CACHE_SECONDS`), and every other path still answers 404.
 
 ## When to revisit
+
+- A client asks acksession to restore an organization whose owner cannot log in:
+  an operator command built on `restore_organization` without its owner
+  check, recorded in the operator log.
+- Organizations deleted and restored often enough that a restored incident's
+  failure window matters: reset it at the restore, as ADR 0048 does for a monitor.
 
 - A task that must run in a deleted organization: an exemption in
   `OrganizationTask`, with its reason.

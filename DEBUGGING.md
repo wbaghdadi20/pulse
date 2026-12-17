@@ -470,10 +470,21 @@ Nothing here changes anything.
 
 **`make migrate` printed `not migrated: deleted, and its schema no longer
 exists`**, with a WARNING `schema_missing_not_migrated` naming the organization:
-its schema was dropped by the purge and its row kept. The run went on with the
-others; nothing is to be done, and `make releases` names it as `deleted, its
-schema gone: skipped` without failing. An organization that is not deleted and
-has no schema is a failure instead: `migrate_all` stops there, naming it.
+its grace period is over and its schema was dropped by the purge, its row kept.
+The run went on with the others; nothing is to be done, and `make releases`
+names it as `deleted, its schema gone: skipped` without failing. An organization
+that has no schema while it is active, or deleted but still within its grace
+period (its owner may still restore it), is a failure instead: `migrate_all`
+stops there, naming it, and `make releases` fails on it. Its schema was lost by
+something other than the purge: restore it from a dump
+([docs/RESTORE.md](docs/RESTORE.md)).
+
+**A restored organization's status page still answers 404**, while its other
+URLs answer again. The page's cache still holds the deletion's marker: Redis
+failed when the restore committed (up to 300 s), or a status request read the
+organization just before the restore committed (up to
+`PULSE_STATUS_CACHE_SECONDS`, 15 s by default). It clears itself within those
+times; nothing else is wrong.
 
 ## Mail is not arriving
 

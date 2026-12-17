@@ -47,12 +47,15 @@ applied migration, and never add to that list to make a new migration pass.
    team locks its deleted monitors after the team row; restoring one locks only its row (ADR 0048). Deliveries
    (ADR 0054): the organization's claim lock (`pg_advisory_xact_lock(CLAIM_LOCK, id)`), then the destination row
    (`FOR SHARE` to claim or record, `FOR NO KEY UPDATE` to change or delete it), then delivery rows, then attempt rows.
+   Deleting an organization locks only its row; restoring one locks its row, then, in its schema, the waiting
+   delivery rows in id order, with neither the claim lock nor a destination row (ADR 0061).
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
    blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the
    organization row). Claims use `skip_locked=True`, so workers never wait on each other.
 5. **Deferred foreign keys fail at COMMIT**, outside every `try`, as a 500. Where a write races a delete of the row
    it references, `core.db.check_at_each_statement(<constraint name>)` comes first in the transaction
-   (`TEAM_FOREIGN_KEY` in `monitors/services.py`), so the violation maps inside the `try`. Never `SET CONSTRAINTS
+   (`TEAM_FOREIGN_KEY` in `monitors/services.py`, `DELETED_BY_FOREIGN_KEY` in `orgs/services.py`), so the violation
+   maps inside the `try`. Never `SET CONSTRAINTS
    ALL` outside tests.
 6. **Bound lock waits where the caller must not hang**: `core.db.time_out_lock_waits(connection, ms,
    transaction_only=True)`, then `lock_not_granted(exc)` → 503 with `Retry-After` (signup's `OrganizationsBusy`) or

@@ -415,7 +415,10 @@ dump.
    memberships, and those of its members' accounts that are missing, all with their
    ids; an account that comes back has no sessions and no account events, and logs
    in again. Its pending invites do not come back: the owner and admins invite
-   again. If the row is still there, the shared tables are left as they are: a member
+   again. An organization deleted when the dump was made comes back deleted, with
+   the same `purge_after`; if the account that deleted it is in neither the dump
+   nor Pulse's database, who deleted it is left empty
+   ([ADR 0061](adr/0061-deleted-organizations.md)). If the row is still there, the shared tables are left as they are: a member
    removed since stays removed, and a membership deleted along with the schema does
    not come back. Rows already there are never changed: an account that changed its
    password since keeps the new one. Signups wait for its last moments (Pulse's
