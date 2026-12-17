@@ -36,6 +36,10 @@ MAX_DELIVERY_MAX_AGE_HOURS = 168
 MAX_STATUS_CACHE_SECONDS = 300
 # A quarter: a deletion nobody noticed by then is meant.
 MAX_GRACE_DAYS = 90
+# A month for links to a purged organization to stop being followed; ten years is
+# past any of them.
+MIN_SLUG_REUSE_DAYS = 30
+MAX_SLUG_REUSE_DAYS = 3650
 # A token cannot be taken back, so its lifetime is how long a stolen one works.
 MIN_JWT_TTL_SECONDS = 60
 MAX_JWT_TTL_SECONDS = 86_400
@@ -134,6 +138,14 @@ def check_bounded_settings(
         id="pulse.E034",
         hint="Set it in .env. Changing it keeps the date stored on what was "
         "already deleted.",
+    )
+    errors += _in_range(
+        "PULSE_SLUG_REUSE_DAYS",
+        MIN_SLUG_REUSE_DAYS,
+        MAX_SLUG_REUSE_DAYS,
+        id="pulse.E043",
+        hint="Set it in .env. Changing it keeps the hold already given to a purged "
+        "organization's slug.",
     )
     errors += _in_range(
         "PULSE_JWT_TTL_SECONDS",
