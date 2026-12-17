@@ -1750,8 +1750,10 @@ The first creates a public monitor of `flaky`, checked every 10 seconds, whose
 own threshold is 1000 ms. The second makes `flaky` answer 200 after 2 seconds:
 below the 5-second timeout, so expected and slow. About 30 seconds later (three
 `degraded` checks) the status page shows it `degraded`, with the cause
-`3 checks in a row slower than 1000 ms (monitor)`, and the alert inbox at
-http://localhost:8400/ has an alert with `"incident_kind": "latency"`:
+`3 checks in a row slower than 1000 ms (monitor)`, and each of `my-team`'s
+destinations gets an alert of the latency incident (none goes out while it has no
+destination, _Alert destinations_); a webhook's, in the catcher at
+http://localhost:8400/, has `"incident_kind": "latency"`:
 
 ```bash
 curl -s localhost:8100/t/my-team/status | python3 -m json.tool
@@ -1847,7 +1849,8 @@ monitor checked every minute, it answers (each object on one line here):
   the classes and `no_response` add up to less than `checks`.
 
 With `per=day`, `per_day` lists every UTC day of the window, oldest first, each
-with its checks, outcomes, classes and the p95 of its correct answers. The first
+with its checks, outcomes, classes, the p95 of its correct answers and its own
+`coverage_percent` and `hours_without_checks`. The first
 and the last are parts of days: the first starts at `from`, the last ends now. A
 whole day with 0 checks is one Pulse did not check (the worker was stopped, or the
 monitor did not exist yet). Without `per=day`, `per_day` is `null`.
@@ -1864,7 +1867,9 @@ Its last entry, today's so far:
     "checks": 25,
     "outcomes": {"up": 25, "degraded": 0, "down": 0, "invalid": 0},
     "status_classes": {"1xx": 0, "2xx": 24, "3xx": 1, "4xx": 0, "5xx": 0, "other": 0},
-    "p95_latency_ms": {"passing": 322}
+    "p95_latency_ms": {"passing": 322},
+    "coverage_percent": 100.0,
+    "hours_without_checks": 0
 }
 ```
 
@@ -2032,8 +2037,8 @@ Both settings must be between 1 and 10, the cap Route 53 and ALB use. A larger N
 does not make detection safer: `decide()` needs N *consecutive* failures, so a
 target that flaps would never open an incident at all. The bound is enforced by a
 Django system check (`core/system_checks.py`, error id `pulse.E001`) that runs on
-`manage.py check`, `migrate_all` and `runserver`, and every time `api`, `worker` or
-`beat` starts: each exits with the check's message instead of silently muting a
+`manage.py check`, `migrate_all` and `runserver`, and every time `api`, `worker`,
+`deliveries`, `scheduler` or `beat` starts: each exits with the check's message instead of silently muting a
 monitor, also after `docker compose up -d` with an edited `.env`, which recreates
 the containers and runs no `migrate_all`
 ([ADR 0032](docs/adr/0032-settings-checks-at-start.md)). To detect slower, raise
@@ -2138,13 +2143,14 @@ ignored.
   organization level, and then only the owner and admins may restore it.
 - 404 for a monitor that is live, unknown, or past `purge_after`, and for a second
   restore. 409 when a live monitor took its name: rename that one first, then
-  restore. The order is 404, then 403, then 409.
+  restore. The order is 404, then 403 (the role's `role_not_allowed`, then, for
+  the owner or an admin, `mfa_required` or `mfa_enrollment_required`), then 409.
 
 ### Which endpoints are idempotent
 
 Idempotent means calling it twice leaves the system in the same state as calling it once.
 
-Monitor, team, invite, member and API key paths are under `/t/<slug>/`.
+Monitor, team, invite, member, ownership, API key, destination and delivery paths are under `/t/<slug>/`.
 
 | Endpoint                                      | Idempotent?    | Why                                                                                                                                                                        |
 | --------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2158,14 +2164,21 @@ Monitor, team, invite, member and API key paths are under `/t/<slug>/`.
 | `POST /monitors/<id>/check/`                  | no             | each call makes a new request to the target and records a new result                                                                                                       |
 | `POST /invites/`                              | no             | each call makes a new invite with a token of its own, and each works until used, revoked or expired: after a lost answer, revoke the extra one                             |
 | `DELETE /invites/<id>/`                       | yes            | after the first call the invite is revoked; a second answers 404 and changes nothing                                                                                       |
+| `POST /invites/<id>/resend/`                  | no             | each call makes a new token and mails it, and the one before stops working; at most `invite_resends_per_hour` a clock hour                                               |
 | `PATCH /members/<id>/`                        | yes            | it sets the role; the same role again changes nothing                                                                                                                      |
+| `POST /ownership/`                            | yes, in effect | after the first call the other admin is the owner; a second answers 403 `role_not_allowed`, since you are no longer the owner, and changes nothing                      |
 | `POST /teams/`                                | no             | each call tries to create a new team (the second one gets 409 only because names are unique, ignoring case)                                                                |
-| `PATCH /teams/<id>/`                          | yes            | it sets the name and the default threshold; the same values again leave them                                                                                              |
+| `PATCH /teams/<id>/`                          | yes            | it sets the name, the default threshold and the availability target; the same values again leave them                                                                    |
 | `DELETE /teams/<id>/`                         | yes            | after the first call the team is gone; a second answers 404 and changes nothing                                                                                            |
 | `PUT /monitors/<id>/team/`                    | yes            | it sets the monitor's team; the same team again writes nothing                                                                                                             |
 | `POST /teams/<id>/members/`                   | yes, in effect | the person is in the team after the first call; a second answers 409 and changes nothing, even with another role (`PATCH` changes a role)                                  |
 | `PATCH /teams/<id>/members/<membership id>/`  | yes            | it sets the role; the same role again changes nothing                                                                                                                      |
+| `POST /destinations/`                         | no             | each call tries to make a new destination (the second one gets 409 only because names are unique among live destinations), and each new one is tested once |
 | `PATCH /destinations/<id>/`, `?confirm=true` too | yes          | it sets fields; the same values again write nothing, and `?confirm=true` only lets a new address through while incidents are open |
+| `DELETE /destinations/<id>/`, `?confirm=true` too | yes         | after the first call it is deleted; a second answers 404 and changes nothing: `purge_after` keeps the first deletion's time |
+| `POST /destinations/<id>/restore/`            | yes            | after the first call it is live; a second answers 404 and changes nothing |
+| `POST /destinations/<id>/ping/`               | no             | each call sends a new test, with a new `delivery_id`; at most one a clock minute and ten a clock hour |
+| `POST /deliveries/<id>/retry/`                | no             | the first call starts a new cycle of attempts; a second answers 409 while that cycle runs (`in_progress`) or once it was sent (`already_sent`), but starts another after it failed again. The same `webhook-id` lets a receiver drop a repeat |
 | `DELETE /teams/<id>/members/<membership id>/` | yes            | after the first call they are out of the team; a second answers 404 and changes nothing                                                                                    |
 | `POST /api-keys/`                             | no             | each call makes a new key, and each works until revoked or expired: after a lost answer, revoke the extra one, found by its name in the list                               |
 | `DELETE /api-keys/<id>/`                      | yes            | after the first call the key is revoked; a second answers 204 and changes nothing: `revoked_at` keeps the first time                                                       |
