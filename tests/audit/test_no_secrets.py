@@ -283,6 +283,15 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     settings.PULSE_SECRETS_KEY = Fernet.generate_key().decode()
     settings.PULSE_SECRETS_KEY_PREVIOUS = old_key
     call_command("reencrypt_secrets", "--ran-by", "carol", stdout=StringIO())
+    call_command(
+        "hold_slug",
+        SLUG,
+        "--reason",
+        "impersonation report",
+        "--ran-by",
+        "carol",
+        stdout=StringIO(),
+    )
 
     # Last, as the owner is an admin after it: a transfer that revokes an invite.
     owner = run.logged_in(SIGNUP["email"])
