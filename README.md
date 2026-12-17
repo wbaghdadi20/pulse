@@ -761,8 +761,8 @@ target that can only be checked with credentials cannot be monitored yet
 **Scripts.** A script that keeps a slug should keep the organization's public id
 with it, the `organization_id` of `GET /me/organizations` or `GET /t/<slug>/`, and
 compare the one `GET /t/<slug>/` answers with it before it acts. The public id is
-never given to another organization; once purging is built, the slug of an
-organization that is gone may be, and a script holding only the slug would then act
+never given to another organization; the slug of an organization that was
+purged may be, once its hold of `PULSE_SLUG_REUSE_DAYS` is over (_The purge_), and a script holding only the slug would then act
 on the new one ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)). Request bodies are JSON (`-H 'Content-Type: application/json'`);
 a form, which is what `curl -d` sends without that header, answers 415.
 
@@ -2623,8 +2623,8 @@ its alert on `incident.closed` as on `incident.resolved`.
 
 `organization_id` is the organization the alert is from: its public id, which is
 never given to another organization. `organization` is its slug, for people reading
-the alert; once purging is built, the slug of an organization that is gone can be
-given to a new one, so a receiver never tells organizations apart by it.
+the alert; the slug of a purged organization can be given to a new one once its
+hold is over (_The purge_), so a receiver never tells organizations apart by it.
 `alert_id`, `monitor_id` and `incident_id` are counted per organization.
 
 **Receiving alerts: dropping repeats.** Drop a repeat by its `webhook-id`, the
@@ -3475,8 +3475,8 @@ organization's lines, from the API, the worker, `deliveries` and the scheduler:
 docker compose logs --no-log-prefix api worker deliveries scheduler | jq -R -c 'fromjson? | select(.organization_id == "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07")'
 ```
 
-By `organization_id`, not by the slug: once purging is built, an organization that
-is gone can hand its slug to a new one, and a search by slug would mix the two.
+By `organization_id`, not by the slug: a purged organization hands its slug to a
+new one once its hold is over, and a search by slug would mix the two.
 
 ### What is never logged
 
