@@ -2188,17 +2188,24 @@ Monitor, team, invite, member, ownership, API key, destination and delivery path
 Postgres, through the Django ORM, with one schema per organization
 ([ADR 0026](docs/adr/0026-schema-per-tenant.md)). `public` holds what is shared:
 `users`, `organizations` and `memberships` (who is in which organization, with
-which role). Each
+which role); each account's `sessions`, `refresh_tokens`, `account_events`,
+`password_resets`, `recovery_proofs`, `mfa_factors` and `mfa_recovery_codes`;
+`invites`, `schema_releases` (the release that last migrated each schema),
+`operator_events` (the operator log), `outgoing_mail` (what was sent through the
+relay), and Django's own tables. Each
 organization's schema, `org_` and the organization's integer id (for example
 `org_17`), holds
 its `teams` and `team_members` (who is in which team, as `lead` or `member`), its
 `monitors` (each in at most one team; `team_id` empty: the organization's own),
 `checks` (one row per check result), `check_hours`, `check_days` (each monitor's
 daily figures, _Data retention_), `incidents`
-(one row per outage; `resolved_at` is empty while it's open), `alerts` and
-`monitor_team_periods` (which team each monitor was in, and when: written by a
-trigger on `monitors` whenever a monitor is created or its team changes, whoever
-writes it, [ADR 0055](docs/adr/0055-reliability-reporting.md)). A new
+(one row per outage; `resolved_at` is empty while it's open), `alerts`, `monitor_team_periods` (which team each monitor was in, and when: written
+by a trigger on `monitors` whenever a monitor is created or its team changes,
+whoever writes it, [ADR 0055](docs/adr/0055-reliability-reporting.md)),
+`purged_monitors` and `incident_summaries` (what the purge keeps of a monitor and
+its incidents for the reliability report, _The purge_), `api_keys`,
+`audit_events` (_What is recorded_), and its `destinations`, `notifications`,
+`deliveries` and `delivery_attempts` (_Alert destinations_). A new
 organization's schema is a copy of `tenant_template`, which `migrate_all` keeps
 migrated. `monitors.contact_id` and `team_members.membership_id` hold ids of
 `public.memberships` without a foreign key, since none crosses schemas: the
@@ -2402,7 +2409,12 @@ commands refuse.
 
 `GET /t/<slug>/monitors/<id>/uptime/` runs a single aggregate query; no check rows are
 loaded into Python. A second read-only statement gives its coverage
-(`uptime.COVERAGE`, _Status page_), one row per day. This is the SQL the ORM generates (`<since>` = now − days):
+(`uptime.COVERAGE`, _Status page_), one row per day. The SQL and the plans below
+were measured when the index was added (migration `monitors.0002`), when a check
+still had an `ok` column; that column is gone (`monitors.0020`), and today's query
+counts `outcome` instead, as `make explain` shows, on the index
+`checks_monitor_checked_outcome` (ARCHITECTURE.md, _Data model_). The SQL the ORM
+generated then (`<since>` = now − days):
 
 ```sql
 SELECT AVG(("checks"."ok")::integer) AS "up_ratio",
@@ -2506,6 +2518,15 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | A team name has no whitespace around it and is not empty | `ck_team_name_trimmed` (check); the API trims the name and answers 400 for an empty one before Postgres sees it | 500, a bug      |
 | One role per person per team, `lead` or `member` | `uq_team_member` (unique on `(team_id, membership_id)`), `ck_team_member_role` (check) | 409 for the first; 500, a bug, for the second: the API checks the role first |
 | A monitor's team is one of its organization's, and a team with monitors is not deleted | the foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, checked at the statement (`SET CONSTRAINTS ... IMMEDIATE`) when a monitor is created or moved and when a team is deleted; Django's `PROTECT` for any other `Team.delete()` | 400 on `team_id`; 409 on deleting the team |
+| Destination names are unique among an organization's live destinations | `uq_destination_org_name` (partial unique index) | 409 |
+| One pending owner invitation per organization | `uq_invite_one_pending_owner` (partial unique index) | `make create-organization` and `make resend-owner-invite` refuse, naming the slug |
+| One alert per incident and kind (opened, resolved, closed), one notification per event, one delivery per notification and destination | `uq_alert_incident_kind`, `uq_notification_dedup_key`, `uq_delivery_notification_destination` (unique) | none: a second worker's insert finds the first one's row and sends nothing more |
+| An API key's prefix and hash are unique | `uq_api_key_prefix`, `uq_api_key_hash` (unique) | none: a new key that collides is tried with another, 3 attempts in all |
+
+The table lists the rules a request or a task can run into. The other constraints
+(formats, states, and columns that must agree with each other) are in each
+model's `Meta.constraints`, and most with their tables in ARCHITECTURE.md, _Data
+model_.
 
 The code never asks "is the name free?" or "is an incident already open?" before
 inserting. Two requests at the same moment could both get "yes" and both insert.
@@ -2513,7 +2534,10 @@ It inserts and lets Postgres decide. The `IntegrityError` is mapped to a 409, or
 400 for the timeout and threshold rules, by the constraint's name, inside `transaction.atomic()` (a
 savepoint) so the failure doesn't break a surrounding transaction.
 
-Two `psql` sessions, B starting while A's transaction is still open:
+Two `psql` sessions, B starting while A's transaction is still open, measured before
+incidents had a kind: the index was then `uq_one_open_incident`, on `monitor_id`
+alone. Today the same race fails on `uq_one_open_incident_per_kind`, with
+`Key (monitor_id, kind)=(8, availability) already exists.`
 
 ```
 --- session A
@@ -2550,7 +2574,8 @@ own, with Celery:
 ```
 beat ──every 10 s──▶ redis ──▶ scheduler: enqueue_due_checks(), in each organization's schema in turn
                                   │  claim: SELECT id FROM monitors WHERE next_check_at <= now()
-                                  │         FOR UPDATE SKIP LOCKED, then next_check_at = now() + interval_s
+                                  │         FOR UPDATE SKIP LOCKED, then next_check_at = its slot + interval_s
+                                  │         (now() + interval_s once a whole slot was missed)
                                   └─▶ redis ──▶ worker: run_check(monitor_id)  (one message per claimed monitor)
                                                    │  lock:<schema>:monitor:<id> in redis, skip if another worker holds it
                                                    └─▶ services.check_monitor(): the same code as "check now"
@@ -3389,20 +3414,24 @@ changes nothing (a `PATCH` sending the stored values) writes nothing either
 
 | Actions | When |
 | --- | --- |
-| `monitor.created`, `monitor.updated`, `monitor.moved`, `monitor.deleted` | a monitor is made, changed (its maintenance window included), moved to another team (a deleted one to organization level when its team is deleted) or deleted (with `deleted_at`, `purge_after` and the incidents it closed) |
+| `monitor.created`, `monitor.updated`, `monitor.moved`, `monitor.deleted`, `monitor.restored` | a monitor is made, changed (its maintenance window included), moved to another team (a deleted one to organization level when its team is deleted), deleted (with `deleted_at`, `purge_after` and the incidents it closed) or restored |
+| `monitor.purged` | the purge removed a deleted monitor past its `purge_after` (by `system`, _The purge_) |
 | `monitor.contact_set`, `monitor.contact_cleared` | its contact is set, cleared, or steps down |
 | `incident.opened` | an incident is opened by hand (automatic incidents are monitoring data, not recorded) |
 | `team.created`, `team.updated`, `team.deleted` | a team is made, renamed or given a threshold, or deleted |
 | `team.member_added`, `team.member_role_changed`, `team.member_removed`, `team.member_left` | a team's people |
-| `invite.created`, `invite.revoked`, `member.joined` | an invite made, revoked (by a person, or by Pulse when a demotion or a transfer revokes it), used; the operator's owner invitation made or resent (by `system`) |
+| `invite.created`, `invite.revoked`, `invite.resent`, `member.joined` | an invite made, revoked (by a person, or by Pulse when a demotion or a transfer revokes it), mailed again with a new token, used; the operator's owner invitation made or resent (by `system`) |
 | `member.promoted`, `member.demoted`, `organization.ownership_transferred` | roles and the transfer of ownership |
 | `api_key.created`, `api_key.revoked` | an API key made or revoked (never the key) |
+| `destination.created`, `destination.updated`, `destination.deleted`, `destination.restored`, `destination.purged` | a destination made, changed, deleted, restored, or emptied or removed by the purge (by `system`); never its URL or secret |
+| `delivery.retried` | a failed or expired delivery sent again by hand |
+| `organization.deleted`, `organization.restored` | the owner deleted the organization, or restored it before its `purge_after` |
 | `organization.created` | a signup, or the operator creating it (by `system`), in the new organization's log |
 
 Each entry says who acted (a person's email and account id, `key:<prefix>` for an
 API key, or `system`) with their organization role and their role in the target's
 team then; the action; the target (`monitor`, `team`, `member`, `invite`,
-`api_key`, `organization`) and its id as the API shows it; the person the change is
+`api_key`, `destination`, `delivery`, `organization`) and its id as the API shows it; the person the change is
 about; the fields that changed, each with its before and after; the request id; and
 the time on the database's clock. Logins, sessions and other account events are in
 `GET /me/activity`, not here. Passwords, tokens, keys and recovery proofs are never
@@ -3428,7 +3457,10 @@ concern: an organization created (`organization.created`, actor `signup`,
 (`owner_invite.issued`: its id, its end and the one it replaced, never the email or
 the token), an organization nobody joined dropped
 (`organization.dropped_unclaimed`), a recovery proof issued or ended (`recovery.issued`,
-`recovery.ended`), every session ended (`sessions.ended`), a slug held for ever (`slug.held`, with
+`recovery.ended`), every session ended (`sessions.ended`), secrets sealed again
+under a new key (`secrets.reencrypted`, one per batch), a second factor reset
+(`mfa.reset`), an organization deleted or restored by its owner
+(`organization.deleted`, `organization.restored`), a slug held for ever (`slug.held`, with
 its reason), an organization purged (`organization.purged`, actor `purge`, with its
 dates and the memberships and invites removed), an organization restored
 from a dump or its restore undone (`organization.restored_from_dump`,
