@@ -2641,8 +2641,9 @@ maintenance until then; `null` ends it now. While it lasts:
   is open (_Status page_). Members list the monitors in a window now with
   `GET /t/<slug>/monitors/?in_maintenance=true`, and the others with `false`.
 
-A check counts as run during maintenance when it is saved while the window is
-open: `checked_at` is when its probe ended, as everywhere else. Checks saved
+A check counts as run during maintenance when its probe starts while the window
+is open: `checked_at` is read from the database clock just before the probe, as
+everywhere else, and the window is judged at that time. Checks saved
 before this was built (release with migration `monitors.0018`) are
 not marked: past windows were never recorded, and their failures still count in
 uptime over those hours ([ADR 0037](docs/adr/0037-check-outcomes-and-expected-status.md)).
