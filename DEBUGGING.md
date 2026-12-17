@@ -763,9 +763,17 @@ it sent itself to `PULSE_WEBHOOK_URL`.
 | `failed`, `blocked_address` | the URL's host resolves to a private address now | the receiver's DNS, or `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` |
 | `failed`, `cannot_decrypt` | no configured key opens the destination's secrets (after a restore under another key) | _A secret does not open_, below |
 | `failed`, `retry_window_ended` | every attempt failed for `PULSE_DELIVERY_RETRY_MINUTES` | the attempts' `error` and `status_code` |
-| `expired`, `not_sent_in_time` | it waited past `PULSE_DELIVERY_MAX_AGE_HOURS` | nothing: it is no longer worth sending |
+| `expired`, `not_sent_in_time` | it waited past `PULSE_DELIVERY_MAX_AGE_HOURS` | send it again by hand if it is still worth telling (below) |
 | `skipped`, `destination_deleted` or `destination_inactive` | the destination was deleted or switched off before it was sent | restoring or switching it on sends nothing that was skipped |
 | `skipped`, `monitor_deleted` | an `opened` not yet tried when its monitor was deleted: nobody was told, so no `closed` follows it | nothing |
+
+Once the cause of a `failed` or `expired` delivery is fixed, an owner or admin sends
+it again from the API: `POST /t/<slug>/deliveries/<id>/retry/` (README, _The
+delivery log_). It answers `202` and the row is `pending` again; a `409` says why
+not in its `code` (`superseded`: the incident's ending already reached that
+destination, so the opening is not sent after it). The api container logs
+`delivery_retry_requested` with the delivery's id and the membership that asked;
+from then on the `deliveries` lines below follow it as any delivery.
 
 **What the `deliveries` container said**, from the host:
 

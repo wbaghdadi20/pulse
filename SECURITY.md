@@ -1708,6 +1708,22 @@ member and key reads, name each destination (`name`, `layer`) and never where it
 points, and give that refusal's reply code only
 (`tests/monitors/test_alerts_view.py`).
 
+**Sending a delivery again by hand** ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
+is the owner's and admins' too (`MANAGE_DESTINATIONS`, behind their second factor;
+never an API key). It sends nothing in the request: the row goes back to `pending`
+and the `deliveries` worker claims it as any delivery, so the address is judged
+again at its attempt, a destination switched off or deleted meanwhile stops it, and
+a monitor's purge (`content_purged_at`) is checked under the retry's locks and again
+right before the request. It reaches only the destination the delivery already
+went to, with the same body and `webhook-id`. At most 60 retries an organization a
+clock hour, counted in Redis under a key that carries the schema (Redis down:
+`503`). Another organization's delivery id answers the unknown id's `404`
+(`tests/notifications/test_retry.py`). Its audit entry keeps the ended cycle's
+codes and counts, never its error text: the log reads that from the cycle's last
+attempt, which a purge clears, so a retried delivery's purge leaves none of the
+relay's words behind (`tests/monitors/test_purge_history.py`). Once a purge stripped
+the delivery, the log shows neither the error nor who retried.
+
 A second factor's TOTP secret is sealed the same way (`mfa_factors`,
 `MfaFactor.ENCRYPTED`), so `make reencrypt-secrets` and `make check-secrets` cover
 it; it is unsealed only to check a code. Recovery codes are kept as their SHA-256
