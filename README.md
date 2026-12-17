@@ -105,6 +105,9 @@ Taking Pulse over, and what is left for its operators to decide:
    as the operator, create the organization and its owner's invitation:
 
    ```bash
+   MATCH='query=to:you@example.com subject:invited'
+   BEFORE=$(curl -sG localhost:8025/api/v1/search --data-urlencode "$MATCH" \
+     | python3 -c 'import sys, json; print(json.load(sys.stdin)["messages_count"])')
    make create-organization SLUG=my-team NAME="My team" OWNER=you@example.com
    ```
 
@@ -112,15 +115,34 @@ Taking Pulse over, and what is left for its operators to decide:
    you sign up with. Development sends mail to Mailpit (http://127.0.0.1:8025), so
    the last line it prints ends with `sent by mail`, and the invitation is the
    message to `you@example.com` there, with a link that ends in `#token=<token>`.
-   Take the token into `INVITE_TOKEN`:
+   `MATCH` and `BEFORE` count the invitations to that address already in Mailpit,
+   so the new one can be told from any older one. Take its token into
+   `INVITE_TOKEN`:
 
    ```bash
-   INVITE_TOKEN=$(curl -sG localhost:8025/view/latest.txt --data-urlencode 'query=to:you@example.com subject:invited' \
-     | sed -n 's/.*#token=\([A-Za-z0-9_-]*\).*/\1/p')
+   for try in $(seq 20); do
+     COUNT=$(curl -sG localhost:8025/api/v1/search --data-urlencode "$MATCH" \
+       | python3 -c 'import sys, json; print(json.load(sys.stdin)["messages_count"])')
+     [ "$COUNT" -gt "$BEFORE" ] && break
+     sleep 0.5
+   done
+   if [ "$COUNT" -gt "$BEFORE" ]; then
+     INVITE_TOKEN=$(curl -sG localhost:8025/view/latest.txt --data-urlencode "$MATCH" \
+       | sed -n 's/.*#token=\([A-Za-z0-9_-]*\).*/\1/p')
+   else
+     INVITE_TOKEN=; echo 'No new invitation in Mailpit after 10 s: docker compose logs worker'
+   fi
    ```
 
-   `curl -sG` with `--data-urlencode` asks Mailpit for the newest message that
-   matches the query, as text; `sed` keeps the part of the link after `token=`.
+   `curl -sG` with `--data-urlencode` sends Mailpit the query in `MATCH`:
+   `/api/v1/search` answers how many messages match it (`messages_count`), and
+   `/view/latest.txt` the newest of them, as text; `sed` keeps the part of the
+   link after `token=`. A worker sends the mail just after the command, so the loop
+   asks every half second, for up to 10 s, until one more message matches than
+   before, and only then takes the newest: an older invitation to the same address
+   (from an organization dropped and created again, or a resend) is never taken.
+   Past 10 s it says so, and `worker`'s logs say why (a failed send is tried again
+   after 30 s).
    With mail off (`PULSE_EMAIL_HOST` blank), `make create-organization` prints the
    token itself as its last line instead: `INVITE_TOKEN=<that line>`. Undo:
    `make drop-unclaimed-organization SLUG=my-team CONFIRM=yes`. Then, as the owner,
@@ -1210,16 +1232,29 @@ minutes (_Quick start_, step 8), invite a colleague as a member and keep the
 token:
 
 ```bash
+MATCH='query=to:colleague@example.com subject:invited'
+BEFORE=$(curl -sG localhost:8025/api/v1/search --data-urlencode "$MATCH" \
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["messages_count"])')
 curl -s -X POST localhost:8100/t/my-team/invites/ -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"email": "colleague@example.com", "role": "member"}' | python3 -m json.tool
-sleep 2  # a worker mails the invitation just after the answer
-INVITE_TOKEN=$(curl -sG localhost:8025/view/latest.txt --data-urlencode 'query=to:colleague@example.com subject:invited' \
-  | sed -n 's/.*#token=\([A-Za-z0-9_-]*\).*/\1/p')
+for try in $(seq 20); do
+  COUNT=$(curl -sG localhost:8025/api/v1/search --data-urlencode "$MATCH" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["messages_count"])')
+  [ "$COUNT" -gt "$BEFORE" ] && break
+  sleep 0.5
+done
+if [ "$COUNT" -gt "$BEFORE" ]; then
+  INVITE_TOKEN=$(curl -sG localhost:8025/view/latest.txt --data-urlencode "$MATCH" \
+    | sed -n 's/.*#token=\([A-Za-z0-9_-]*\).*/\1/p')
+else
+  INVITE_TOKEN=; echo 'No new invitation in Mailpit after 10 s: docker compose logs worker'
+fi
 ```
 
-The first answers the invite, with `"token": null` and `"mail_status": "queued"`:
-development sends it by mail, to Mailpit. The last takes the token from that
-mail into `INVITE_TOKEN`, as in _Quick start_, step 8. With mail off, the
+The `curl -X POST` answers the invite, with `"token": null` and `"mail_status":
+"queued"`: development sends it by mail, to Mailpit. As in _Quick start_, step 8,
+the lines before it count the invitations to that address already there, and the
+loop takes the token from the new one as soon as it arrives. With mail off, the
 invite's answer holds the token instead, shown once:
 `INVITE_TOKEN=<its "token">`. In real use your colleague opens the mail; here,
 sign up as them, with their own password:
