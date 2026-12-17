@@ -1520,7 +1520,8 @@ every dump.
   the organization's schema until the purge the night after its `purge_after`
   ([ADR 0059](docs/adr/0059-purge.md)), and in every dump taken meanwhile until
   `PULSE_BACKUP_KEEP_DAYS` and the off-site retention remove it. The purge keeps
-  ids, times and counts only; the audit entries keep the URL as written (above).
+  ids, times and counts only, and the monitor's delivery history stripped of its
+  content (below); the audit entries keep the URL as written (above).
   A token that was in a URL is rotated at the service
   it opens; deleting the monitor is not a way to take it back
   ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)). Until `purge_after`,
@@ -1716,6 +1717,8 @@ A restore must not hand an organization's data or access to someone else
 | Limit | Effect |
 | ----- | ------ |
 | A purged monitor's name and URL stay in the audit log | the purge removes the monitor's rows and keeps ids, times and counts only, but `monitor.created` and `monitor.updated` keep its name, URL and assertions, and a hand-opened incident's entry its cause, until audit retention (ticket 60; ADR 0059) |
+| A purged monitor's delivery history is kept, stripped | its notifications, deliveries and attempts stay until delivery retention (ticket 61, not built: until then without limit) or their organization's deletion, with ids, codes, counts and times; the payload (name, cause, who deleted it), the last error (a relay's reply can hold an address) and each attempt's error and shown target are cleared, and the database refuses content on a stripped notification and a reason that is not a code. Stripped is not anonymous: the ids and times can be joined to other records. A destination's display name stays while deliveries reference it (ADR 0059, "Delivery history after a purge") |
+| A worker can send once after its last check | right before a request the worker checks its lease, the notification and the destination; one that pauses between that check and the request can still send a delivery whose monitor was purged or whose destination was deleted meanwhile. No transaction is held across a network call (ADRs 0054, 0059) |
 | A release tag on a commit outside `main` is refused only by the tagged commit's own workflow | GitHub runs a tag's `release.yml` from the tagged commit, so `version`'s check catches a mistaken tag on a commit that carries it, not a tag on an older commit without it, a branch that removes it, or a commit merged and later reverted. Anyone with write access can publish. What holds is the release procedure and who may push tags; a GitHub tag ruleset limiting who may create `v*` tags would narrow that further ([ADR 0053](docs/adr/0053-deployment-artefact.md), D2) |
 | The shipped proxy sees each client's address over IPv4 only | Docker hands an IPv6 connection to a published port through its userland proxy, so Caddy would see Docker's gateway and every IPv6 client would share one rate limit. The proxy publishes on IPv4 only and the host name gets no AAAA record. That a remote IPv4 client keeps its address is Docker's documented NAT behaviour, not tried on a real host; docs/DEPLOY.md, _The proxy check_, step 4 checks it ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | A release's digests are compared with its notes by hand | a tag overwritten in the registry by someone with package write is caught only when the host runs `make deployed` and compares with the notes' _Images_ (docs/DEPLOY.md, _Running one_, step 6); nothing on the host refuses it. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |

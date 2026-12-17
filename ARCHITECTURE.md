@@ -985,7 +985,7 @@ erDiagram
         bigint id PK
         uuid public_id UK "event_id, uuid4"
         varchar kind "incident.opened, ..."
-        jsonb payload "built once by the producer"
+        jsonb payload "built once by the producer; {} once its monitor is purged"
         varchar dedup_key UK "a producer's repeat creates nothing"
         varchar ordering_key "incident:<id>"
         smallint sequence "positive, the order within its key"
@@ -993,6 +993,7 @@ erDiagram
         varchar group_key "monitor:<id>, blank allowed"
         timestamptz occurred_at
         timestamptz created_at
+        timestamptz content_purged_at "nullable: stripped by its monitor's purge, never sent again"
     }
     DELIVERY {
         bigint id PK
@@ -1173,7 +1174,8 @@ erDiagram
 | `incidents` | `ck_incident_closed_reason` check null, or `recovered` or `monitor_deleted` once `resolved_at` is set | how an incident ended is known only once it has; until the next release's contract step, an ended row may have none and reads `recovered` (ADR 0048) |
 | `alerts`    | `uq_alert_incident_kind` unique `(incident_id, kind)`                        | one alert per incident event, however often it is queued |
 | `notifications` | `uq_notification_dedup_key` unique `(dedup_key)`; `uq_notification_public_id` | a producer's repeat creates no second notification; the event id is never shared |
-| `deliveries` | `uq_delivery_notification_destination` unique `(notification_id, destination_id)`; `ck_delivery_status`; `ck_delivery_lease` (`sending` has a token and an expiry, other statuses none); `ck_delivery_sent` (`sent` with `sent_at`); `ck_delivery_reason` (`failed`, `expired`, `skipped` with a reason) | one delivery per destination and event; no lease without its expiry; an ended delivery says why (ADR 0054) |
+| `notifications` | `ck_notification_content_purged` check `content_purged_at` null or `payload` `{}` | a stripped notification holds no content (ADR 0059) |
+| `deliveries` | `uq_delivery_notification_destination` unique `(notification_id, destination_id)`; `ck_delivery_status`; `ck_delivery_lease` (`sending` has a token and an expiry, other statuses none); `ck_delivery_sent` (`sent` with `sent_at`); `ck_delivery_reason` (`failed`, `expired`, `skipped` with a reason); `ck_delivery_reason_code` (`reason` empty or a `Reason` code) | one delivery per destination and event; no lease without its expiry; an ended delivery says why, as a code, never a receiver's words (ADRs 0054, 0059) |
 | `deliveries` | `ix_delivery_destination_order` on `(destination_id, ordering_key, sequence)`; `ix_delivery_sending` on `(destination_id)` where `sending`; `ix_delivery_due` and `ix_delivery_age` on the waiting ones; `ix_delivery_destination_recent` | the order and pacing reads at each claim; the sweep's reads (ADR 0062) |
 | `delivery_attempts` | `uq_attempt_delivery_number` unique `(delivery_id, number)`; `ck_attempt_finished` (`outcome` with `finished_at`); `ix_attempt_started_at` | one row per attempt; the hourly count reads the last hour |
 | `deliveries` | `ix_delivery_not_sent` on `(id DESC)` where `failed`, `expired` or `skipped`; `ix_delivery_created` on `(created_at)`, both built concurrently | the delivery log's dead-letter filter and its time window (ADR 0063) |
@@ -1214,6 +1216,15 @@ A purged monitor leaves a `purged_monitors` row (ids and times) and one
 `incident_summaries` row per incident (kind, times, how it ended; no cause), so the
 report gives the same figures for the periods it lived in; both go at the same
 horizon ([ADR 0059](docs/adr/0059-purge.md)).
+
+A purge removes content, not history: deleting a monitor does not erase Pulse's
+record of whether it tried to notify someone and how that went. A purged monitor's
+notifications, deliveries and attempts stay, stripped to an allowlist (ids, codes,
+counts and times; the payload, error texts and shown targets cleared), until
+delivery retention or their organization's deletion, and are never sent again
+(`content_purged_at`). They are stripped, not anonymous: their ids and times can
+still be joined to other records ([ADR 0059](docs/adr/0059-purge.md), "Delivery
+history after a purge").
 
 An audit entry (`audit_events`, in the organization's schema) copies who acted (a
 `users` id and email, or `key:<prefix>`, or `system`), their organization and team
@@ -2243,10 +2254,12 @@ sequenceDiagram
     W->>DB: deleted monitors past purge_after (clock_timestamp())
     loop each monitor
         W->>DB: BEGIN; the monitor FOR UPDATE SKIP LOCKED, still past purge_after
-        W->>DB: its notifications' deliveries FOR UPDATE, in id order
-        Note over W: waits (nothing changed) if its last day is not in check_days or a delivery is pending or sending
+        W->>DB: its notifications' deliveries FOR NO KEY UPDATE, in id order
+        Note over W: waits (nothing changed) if its last day is not in check_days or a delivery is sending under a lease that holds
+        W->>DB: pending and abandoned deliveries end skipped (monitor_deleted), open attempts lease_lost
         W->>DB: INSERT incident_summaries from its incidents, INSERT purged_monitors, close its team period
-        W->>DB: DELETE alerts, attempts, deliveries, notifications, incidents, checks, check_hours, the monitor
+        W->>DB: DELETE alerts, incidents, checks, check_hours, the monitor
+        W->>DB: UPDATE notifications (payload {}, content_purged_at), deliveries (last_error), attempts (error, target_shown)
         W->>DB: INSERT audit_events monitor.purged (system); COMMIT
     end
     Note over W: one line per monitor purged or waiting, one summary; the task fails naming each monitor that failed
@@ -2255,7 +2268,10 @@ sequenceDiagram
 A restore needs `purge_after` later than the clock and the purge not later, both
 under the monitor's row lock: at most one of them applies. A monitor someone holds
 (a restore, a team deletion, another run) is skipped and taken by the next run.
-`PULSE_PURGE_ENABLED=false` lists what would go and changes nothing.
+`PULSE_PURGE_ENABLED=false` lists what would go and changes nothing. A worker
+reads its delivery once more right before the request (`deliveries.still_holds`):
+a stripped notification, a deleted destination or a lease that passed sends
+nothing.
 
 ## State machines
 
@@ -2627,7 +2643,7 @@ table after them lists every record.
 | [0056](docs/adr/0056-mfa.md) | Accepted, built in parts (enrolment, the two-step login, enforcement, the operator's reset and the notices; to come: the restore and replacing a phone): a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
 | [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart. `GET /ready/pipeline` built with `scheduler`, `checking`, `redis` and `delivering` (overdue work with nothing attempted, or a relay, Slack or receivers in 3 organizations unreachable): `ok` or `degraded` to anyone, the signals to `PULSE_METRICS_TOKEN`, computed in the API at most every 10 s, each within `PULSE_DEPENDENCY_TIMEOUT_S`; thresholds are constants; no outbound heartbeat |
-| [0059](docs/adr/0059-purge.md) | Accepted, built in parts (monitors; destinations next; organizations after ticket 45): a daily job (`orgs.tasks.purge_deleted`, 03:30 UTC, `PULSE_PURGE_ENABLED`, `make purge`, `make purge-dry-run`) removes each deleted monitor past `purge_after`, one per transaction on the database clock, `SKIP LOCKED`, with its checks, hours, incidents, alerts and notifications, by raw DELETEs children first; it waits while the monitor's last days are not stored or a delivery about it is in flight; a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null, deleted with the daily figures at their horizon; one `monitor.purged` audit entry by the system |
+| [0059](docs/adr/0059-purge.md) | Accepted, built in parts (monitors; destinations next; organizations after ticket 45): a daily job (`orgs.tasks.purge_deleted`, 03:30 UTC, `PULSE_PURGE_ENABLED`, `make purge`, `make purge-dry-run`) removes each deleted monitor past `purge_after`, one per transaction on the database clock, `SKIP LOCKED`, with its checks, hours, incidents and alerts, by raw DELETEs children first; it waits while the monitor's last days are not stored or a delivery about it is being sent under its lease, and ends the rest `skipped`; amended 2026-12-16: its notifications, deliveries and attempts stay, stripped to an allowlist (`notifications/history.py`), `content_purged_at` set and never sent again (the claim, the sweep, a check right before the request); a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null, deleted with the daily figures at their horizon; one `monitor.purged` audit entry by the system |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period |
 | [0061](docs/adr/0061-deleted-organizations.md) | Accepted, built: a deleted organization keeps its row and schema with `deleted_at`, `purge_after` (from `PULSE_GRACE_DAYS`, on the database clock), who deleted it and why; it is left out of `active()`, so of routing, serving and every loop over organizations; each of its tasks stops where it starts; `migrate_all` migrates it, one organization per call, and skips a deleted one whose grace period is over and whose schema is gone; every request under its slug answers as an unknown slug; the owner deletes it (`DELETE /t/<slug>/`, 202) and restores it before `purge_after` (`POST /me/organizations/<slug>/restore`, everyone else 404), the restore ending every delivery still waiting |
 | [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each |
@@ -2786,7 +2802,9 @@ request.
 | `fallback` and `fallback_used` are always false | nothing routes to a fallback yet | fallback routes (ADR 0063) |
 | A deleted monitor's alerts are not listed | `/monitors/<id>/alerts/` answers 404 until it is restored; its deliveries stay in the log | accepted: as every read of a deleted monitor (ADR 0048) |
 | Alerts from before destinations show no deliveries | `routed` is null: they went to `PULSE_WEBHOOK_URL`, which kept no row per receiver | accepted (ADR 0063) |
-| Deliveries are kept with no retention of their own | the log grows with every alert until its organization or its deleted monitor is purged | the deliveries' retention (ADR 0063) |
+| Deliveries are kept with no retention of their own | the log grows with every alert until its organization is purged; a monitor's purge strips its deliveries and keeps them (ADR 0059) | the deliveries' retention (ADR 0063) |
+| A purged monitor's delivery history is stripped, not anonymous | its ids and times stay, joinable to its daily figures and audit entries; a destination's display name stays while deliveries reference it | accepted: ADR 0059, "Delivery history after a purge" |
+| A worker can still send once after its last read | between the check right before the request and the request itself, a paused worker can send a delivery whose lease passed or whose monitor was purged meanwhile; Pulse holds no transaction across a network call | accepted: ADRs 0054, 0059 |
 | An invite mail lost by a killed worker or a broker outage stays `queued` | the person gets nothing until someone resends | a sweep that requeues old `queued` invites (ADR 0050) |
 | An invite's `sent` means the relay took it | bounces are not seen | bounce handling (ADR 0050) |
 

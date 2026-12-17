@@ -287,7 +287,7 @@ the released images, and leave `shop` alone.
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query over raw checks (`monitors/uptime.py`) in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. Over 7 days it is the whole uptime query; over 30 and 90, once the hourly roll-up has reached into the window, the API reads the hourly sums and runs this query only on the checks since (_Data retention_). On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
 | `make status` | Prints the state (`up`, `degraded`, `maintenance`, `down` or `unknown`) and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
 | `make rollup` | Queues the hourly roll-up of checks now (_Data retention_) |
-| `make purge-dry-run` | `manage.py purge_dry_run` in the running `worker` container: one line per object past its `purge_after`, what the purge would do and the rows it would remove. Reads only, takes no lock (_The purge_) |
+| `make purge-dry-run` | `manage.py purge_dry_run` in the running `worker` container: one line per object past its `purge_after`, what the purge would do and the rows it would remove or strip. Reads only, takes no lock (_The purge_) |
 | `make purge` | `manage.py purge` in the running `worker` container: purges now what is past its `purge_after`, as the night's run does, and prints the summary. No undo: restore from a backup ([docs/RESTORE.md](docs/RESTORE.md)). Run twice, the second purges nothing more |
 | `make backup` | One dump of the whole database now, into the `backups` volume (_Backups_) |
 | `make backups` | Lists the dumps, oldest first, with their time and size |
@@ -1415,8 +1415,10 @@ The owner and admins read it; a member gets `403`, and so does every API key
   and errors are codes or status codes; a relay's refusal of an email keeps its
   words with every address removed.
 - **Kept** until the deliveries' retention, which is not built yet: until then,
-  every delivery is kept, and goes with its organization or its deleted monitor's
-  purge.
+  every delivery is kept, and goes with its organization. A deleted monitor's
+  purge does not remove its deliveries: they stay listed with their status,
+  reason, attempts and times, stripped of the alert's content (_The purge_), and
+  are never sent again.
 
 | What became of it | `status` | `reason`, or where it shows |
 | ----------------- | -------- | --------------------------- |
@@ -1881,7 +1883,7 @@ admin or the owner), answers 204. The monitor is not erased:
   it is deleted, so changing the setting later changes nothing already deleted.
   Until then it can be restored (_Restoring a deleted monitor_). The night after,
   the purge removes it for good, keeping its daily figures for the reliability
-  report (_The purge_).
+  report and its delivery history, stripped of content (_The purge_).
 - Its name is free at once: `POST /monitors/` with the same name answers 201.
 - An incident open at that moment ends as `closed_reason: monitor_deleted`, never
   `recovered`: the outage did not end, monitoring did. `resolved_at` is the
@@ -2994,20 +2996,34 @@ Run twice, the second deletes nothing.
 ### The purge
 
 A deleted monitor is kept until its `purge_after` (_Deleting a monitor_); then
-the purge removes it for good: its checks, hourly rows, incidents, alerts, and the
-notifications about it with their deliveries and attempts. Its daily figures stay,
-with its id, team and times (`purged_monitors`) and the kind, times and ending of
-each incident (`incident_summaries`), so the reliability report for any period it
-lived in gives the same figures, with `name` null. Its name, URL, assertions,
-contact and incident causes are not kept; the audit log still has them until
-audit retention (ticket 60). What it keeps and why:
-[ADR 0059](docs/adr/0059-purge.md).
+the purge removes it for good: its checks, hourly rows, incidents and alerts. Its
+daily figures stay, with its id, team and times (`purged_monitors`) and the kind,
+times and ending of each incident (`incident_summaries`), so the reliability
+report for any period it lived in gives the same figures, with `name` null.
+
+Its delivery history stays too, stripped: each notification about it, its
+deliveries and their attempts remain in the delivery log (_The delivery log_)
+with their ids, status, reason, attempt counts, status codes and times, so a
+failed alert is still on record after the monitor is gone. What could name it or
+its client is cleared: the alert's payload (the monitor's name, the cause, who
+deleted it), each delivery's last error and each attempt's error and shown
+target. A stripped notification is never sent again. These records are stripped,
+not anonymous: their ids and times can still be joined to other records. They are
+kept until the deliveries' retention, which is not built yet, or until their
+organization goes.
+
+Its name, URL, assertions, contact and incident causes are not kept in Pulse's
+tables; the audit log still has them until audit retention (ticket 60). What it
+keeps and why: [ADR 0059](docs/adr/0059-purge.md).
 
 Beat queues it every day at 03:30 UTC (`orgs.tasks.purge_deleted`), and a worker
 runs it in each organization, one monitor per transaction, on the database's
 clock. A monitor waits for a later run, with a line saying why, while its last
 days are not stored by the hourly roll-up yet, or while a delivery about it is
-still to be sent. A monitor that fails is left as it was, the others go on, and
+being sent (a worker holds it under its lease, minutes at most). A delivery about
+it still waiting to be tried is not waited for: it ends `skipped`,
+`monitor_deleted`, and stays in the delivery log. A monitor that fails is left as
+it was, the others go on, and
 the task fails at the end, naming it. One line per monitor purged or waiting, and
 one summary per run, in the worker's log:
 
@@ -3016,11 +3032,16 @@ docker compose logs worker | grep "purge"
 ```
 
 It prints lines such as `purged monitor 12 in acme (<public id>): alerts 2,
-attempts 2, deliveries 2, notifications 2, incidents 1, checks 1440, hours 168`
-and `purge: purged monitor 1; waiting 0; failed 0; 35 ms`.
+incidents 1, checks 1440, hours 168, notifications_stripped 2,
+deliveries_stripped 2, attempts_stripped 2, deliveries_ended 0,
+deliveries_failed 1, deliveries_expired 0` (the first four removed, the stripped
+ones kept, `deliveries_ended` the waiting ones it ended, and how many of those
+kept had failed or expired) and `purge: purged monitor 1; waiting 0; failed 0;
+35 ms`.
 
-What it would do now, one line per monitor past its `purge_after`, with no lock
-and no write, typed in the checkout on the host:
+What it would do now, one line per monitor past its `purge_after` (`purge`, or
+`wait:` and why) with the same counts, with no lock and no write, typed in the
+checkout on the host:
 
 ```bash
 make purge-dry-run

@@ -143,7 +143,9 @@ first. (b) *Lost leases*: `sending` with `lease_expires_at` past (the lease outl
 the attempt's hard limit, so its worker died); oldest first. Heads are queued first.
 No filter on the destination's state: a producer can commit a `pending` delivery
 after a switch-off skipped the pending ones (producers lock no destination, ADR
-0054), and the claim ends it `skipped`.
+0054), and the claim ends it `skipped`. Heads leave out a delivery whose
+notification a monitor's purge stripped (`content_purged_at`, ADR 0059): the purge
+ends those, and one left waiting is never queued again.
 
 | Option | Gives | Costs |
 |---|---|---|

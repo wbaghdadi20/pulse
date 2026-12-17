@@ -240,8 +240,14 @@ then delivery rows, then attempt rows**. The claim and the record take the
 destination before the delivery; `change_destination` and `delete_destination`
 take the destination (`FOR NO KEY UPDATE`), then update its deliveries. `FOR SHARE`
 conflicts with `FOR NO KEY UPDATE`, so a claim and a destination change wait for
-each other: no attempt starts after a switch-off or a deletion commits, and one
-that started first finishes and is recorded. Producers lock no destination: their
+each other: no attempt starts after a switch-off or a deletion commits. One claimed
+first reads its row once more right before the request (amended 2026-12-16, with
+ADR 0059): still `sending` with its lease token, the lease not passed on the
+database's clock, its notification not stripped by a monitor's purge and its
+destination not deleted. If not, it sends nothing and records nothing, as a lost
+lease: the lease runs out and the next claim ends it (`destination_deleted`,
+`monitor_deleted`) or takes it over. One past that read finishes and is recorded;
+a worker that pauses between the read and the request can still send once. Producers lock no destination: their
 foreign key checks take `KEY SHARE`, which conflicts with neither.
 
 ### A destination with open incidents

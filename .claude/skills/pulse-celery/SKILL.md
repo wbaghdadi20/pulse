@@ -37,7 +37,8 @@ and no retry (ADR 0061); loops over organizations (`in_each_organization`) leave
 6. **Retries** only when the receiver fails; a monitored site being down is never a task failure. Something to tell
    an organization's destinations is a notification (`notifications.services.notify` in the producer's
    transaction, as `monitors.alerting.queue_alert` does), never a task of its own: the delivery machine claims each
-   attempt under a lease in Postgres and queues a new message for the next one (`notifications/deliveries.py`,
+   attempt under a lease in Postgres, reads the row once more right before the request (`still_holds`), and
+   queues a new message for the next one (`notifications/deliveries.py`,
    ADR 0054). Mail to a person is a task that retries itself: copy `accounts.tasks` (`bind=True`, `max_retries`,
    `raise self.retry(countdown=wait)`). A retry keeps the headers, so it stays in its organization. No retry on a
    domain error or a missing row.

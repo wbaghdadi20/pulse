@@ -490,8 +490,8 @@ times; nothing else is wrong.
 
 A monitor deleted more than `PULSE_GRACE_DAYS` ago is still in the database. The
 purge runs at 03:30 UTC and leaves a monitor for a later run, with a line saying
-why, while its last days are not stored yet or a delivery about it is still to be
-sent ([ADR 0059](docs/adr/0059-purge.md)). What the last runs said, on the host,
+why, while its last days are not stored yet or a delivery about it is being sent
+under its lease ([ADR 0059](docs/adr/0059-purge.md)). What the last runs said, on the host,
 in the checkout the stack runs from:
 
 ```bash
@@ -505,9 +505,18 @@ docker compose logs worker | grep "purge"
   comes every hour (`docker compose logs worker | grep "rolled up"`); if it
   stopped, `docker compose ps` shows whether `worker` or `beat` is down.
 - `purge of monitor 12 in acme (<public id>) waits: deliveries in flight`: a
-  notification about it is still `pending` or `sending`; it is purged once that
-  delivery is sent, fails or expires (`PULSE_DELIVERY_MAX_AGE_HOURS`, _An alert
-  did not reach a destination_).
+  worker is sending a delivery about it under its lease. The lease ends within
+  minutes (a webhook's in under a minute, a mail's within a few); the next run
+  purges it, and ends the delivery `skipped`, `monitor_deleted`, if the worker
+  never recorded. If it waits every night, look for a delivery `sending` with a
+  lease far ahead: in `make psql`, for Acme,
+
+  ```sql
+  SELECT format('SET search_path TO %I', schema_name) FROM organizations WHERE slug = 'acme' \gexec
+  SELECT id, notification_id, destination_id, lease_expires_at, clock_timestamp() AS now FROM deliveries WHERE status = 'sending' ORDER BY lease_expires_at;
+  ```
+
+  (_An alert did not reach a destination_).
 - `purge failed for monitor 12 in acme (<public id>)` with a traceback just
   before it: that monitor's transaction rolled back; the others were purged.
 
