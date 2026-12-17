@@ -3,9 +3,9 @@
 - Status: accepted, built in parts:
   - part 1, what a purged monitor leaves behind for the reliability report: two
     tables, read by the report and forgotten at the daily figures' horizon;
-  - part 2, the purge of deleted monitors (the job, its switch, the dry run),
-    amended 2026-12-16: their delivery history stays, stripped (section "Delivery
-    history after a purge"); destinations follow in the next pull request;
+  - part 2, the purge of deleted monitors and destinations (the job, its switch,
+    the dry run), amended 2026-12-16: their delivery history stays, stripped
+    (section "Delivery history after a purge");
   - part 3, the purge of deleted organizations and the hold on their slugs: after
     ticket 45 (deleting and restoring an organization).
 
@@ -177,12 +177,42 @@ ends the others. The first version waited while any was `pending` or `sending`.
   early, the next night carries on), while an hour's grace on the container
   that runs the checks would hold every deployment up.
 
+#### A destination deliveries still name
+
+A delivery references its destination (`PROTECT`), and the delivery log is the
+dead-letter record the owner asked never to drop silently (2026-12-10).
+
+| Option | Gives | Costs |
+|---|---|---|
+| **(a) Empty it: `credentials_ciphertext` null, `key_id` blank, `secret_created_at` null, `config` `{}`, `purged_at` set; `name`, `type`, `scope` and `membership_id` stay. Deleted by the run after no delivery names it** (chosen) | the secret is gone at `purge_after`; the delivery log still names where each went | `ck_destination_credentials` admits an emptied row (`purged_at` set, no ciphertext, blank key id), and `ck_destination_purged` holds `purged_at` to deleted rows; an emptied row may stay for good, since deliveries of live monitors are never deleted |
+| (b) Delete its deliveries with it | the row goes | delivery records dropped |
+| (c) A placeholder ciphertext | no constraint change | a fake secret that `check_secrets` would count as unopenable |
+
+`orgs.sealed` reads only rows whose ciphertext is not null, so `check_secrets`
+and `reencrypt_secrets` skip emptied rows. The steps run monitors, then
+destinations; the order changes nothing, since each strips only what is its own
+and neither deletes a delivery ("Delivery history after a purge"). A delivery
+worker holding the destination (it takes the destination, then the delivery)
+makes the purge skip it until the next run; a delivery to it being sent under a
+lease that still holds makes it wait. An ending owed to an emptied destination is
+still recorded, `skipped` with `destination_deleted`.
+Restore leaves out emptied rows (`deleted_restorable()`): a restore whose
+statement began before `purge_after` and then waited on the purge's lock reads
+the emptied row against that earlier clock, and would otherwise break
+`ck_destination_purged` (a 500) instead of answering 404.
+The constraint change comes with `notifications` 0007 (`purged_at`, nullable): the
+previous release writes only rows that meet both rules; going back re-adds the
+stricter rule and fails while an emptied row exists.
+
 #### Audit
 
 One `monitor.purged` entry per monitor, by the system, in the purge's
 transaction: `deleted_at`, `purge_after`, `purged_at` and the row counts, never a
-name, URL or address. Options: (b) log lines only, which lose who removed what
-once logs rotate.
+name, URL or address. One `destination.purged` entry per destination deleted or
+emptied: `deleted_at`, `purge_after`, `purged_at`, `outcome` (`deleted` or
+`emptied`) and the counts of its deliveries, never its name, URL, configuration or
+address. Options: (b) log lines
+only, which lose who removed what once logs rotate.
 
 #### Routes (ticket 49)
 
@@ -212,17 +242,24 @@ in `TENANT_STEPS` order, each due object in its own transaction. Per monitor:
 4. Delete as above, strip its delivery history ("Delivery history after a
    purge"); write the audit entry.
 
+Per destination (`notifications.purge`), the same first two steps on the
+destination's row and its own deliveries (the destination first, as the delivery
+workers lock it); then end its unfinished deliveries (`destination_deleted`),
+strip them and their attempts, and delete or empty the row; then the audit entry.
+
 One INFO line per object purged (kind, organization slug and public id, id, row
 counts) or left waiting (with its reason), and one summary line (purged per kind,
 waiting, failed, duration). The counts: `alerts`, `incidents`, `checks`, `hours`
 deleted; `notifications_stripped`, `deliveries_stripped`, `attempts_stripped`;
 `deliveries_ended` (pending or abandoned, now `skipped`); and, of those stripped,
-`deliveries_failed` and `deliveries_expired`. A failing object is logged with its traceback and its
+`deliveries_failed` and `deliveries_expired`. A destination's: the same five
+delivery counts. A failing object is logged with its traceback and its
 transaction rolled back; the others go on; the task fails at the end naming each
 (`monitor 12 in acme (<public id>)`). `manage.py purge` (`make purge`) runs the
 same in the foreground and prints the summary; `manage.py purge_dry_run` (`make
 purge-dry-run`) prints, per object, `purge_after`, what would happen (`purge`, or
-`wait:` and why, a delivery in flight included) and the same counts, with no lock
+`wait:` and why, a delivery in flight included; for a destination `delete` or
+`empty`) and the same counts, with no lock
 and no write.
 
 Measured on a development laptop (Postgres on tmpfs, inside a test transaction):
@@ -243,12 +280,22 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
 - No lock timeout and no batch limit: one monitor is one transaction. A DELETE
   waiting on the hourly roll-up's row lock waits for that transaction.
 - Nothing can be restored after `purge_after`, purged or not.
+- An emptied destination stays, by name, type and scope, while a delivery names
+  it: until delivery retention (ticket 61), so for good until then. Its name can
+  be sensitive ("CEO personal mail"); it is the documented exception to "no name
+  remains", which is about monitors (the owner's decision, 2026-12-16).
+- What a destination's purge removes is its row's secret and configuration, and
+  its deliveries' text. Its audit entries (`destination.created`, `updated`,
+  `deleted`, `restored`) keep its configuration (an email address; a webhook's or
+  Slack's shown origin, team and channel ids, and URL fingerprint) until audit
+  retention (ticket 60). The same choice as for monitors (option (a): the audit
+  log left alone, the limit stated); none of these is a credential.
 
 ### When to revisit
 
 - A run takes over 10 minutes for one organization: batches, or a lock timeout.
 - Audit retention (ticket 60) is built: revisit whether a purge also removes the
-  monitor's entries (asked of the owner).
+  monitor's and the destination's entries (asked of the owner).
 - More than a few restores asked for after `purge_after` in a quarter: a longer
   grace period, or a way back.
 - Ticket 49 (routes) or 37 (secret rotation) is built: its rule or columns join
@@ -292,6 +339,7 @@ kept, and a test fails on a column neither kept nor cleared):
 | `notifications` | `payload` to `{}` (the body: name, cause, ids; `closed_by`: who deleted it) | ids, `kind`, `dedup_key` (`alert:<id>`), `ordering_key` (`incident:<id>`), `group_key` (`monitor:<id>`, where the delivery log reads "deleted monitor <id>" from), `sequence`, `closes`, times, `content_purged_at` |
 | `deliveries` | `last_error` (may hold a relay's reply) | ids, status, `reason`, attempt counts, times, `last_status_code`; the lease is null, since none is being sent |
 | `delivery_attempts` | `error`, `target_shown` | number, times, `outcome`, `status_code`, `duration_ms` |
+| `destinations` (its own purge) | `credentials_ciphertext`, `key_id`, `secret_created_at`, `config` (`notifications/purge.py` `EMPTIED`) | ids, `name`, `type`, `scope`, `membership_id`, `status`, `status_reason`, times, `purged_at` |
 
 **The database's guards** (notifications 0005 adds the column, 0006 the checks,
 `NOT VALID` then validated, each statement safe to run again after a stop):
@@ -306,14 +354,24 @@ delivery of such a notification `skipped`, `monitor_deleted`, with no request; t
 sweep (ADR 0062) leaves it out; the manual retry (ticket 36, not built yet) refuses
 it with 409 `content_purged`.
 
-**Work in flight**, inside the monitor's transaction, after locking its
-deliveries:
-- one `sending` under a lease that still holds: the monitor is left for the next
-  run, logged. The purge never strips what a worker holds with a valid lease;
+**A destination's purge** strips that destination's deliveries and their
+attempts by the same allowlist and never touches a notification: a notification
+is shared by every destination it went to, and the others' deliveries are still
+sent, retried and resent as before. Its deliveries' retry stays a 404, as for any
+deleted destination, before any `content_purged`. A monitor's purge and a
+destination's, in either order, leave the same rows.
+
+**Work in flight**, inside the monitor's (or the destination's) transaction,
+after locking its deliveries:
+- one `sending` under a lease that still holds: the monitor (or destination) is
+  left for the next run, logged. The purge never strips what a worker holds with a
+  valid lease;
 - a `pending` one, or a `sending` one whose lease has passed, ends `skipped`,
-  `monitor_deleted` (`notifications.deliveries.end_unfinished`, the rule an
-  organization's restore uses too): an attempt left open is closed `lease_lost`
-  (its outcome unknown, neither a failure nor proof that nothing was sent). A late
+  `monitor_deleted` or `destination_deleted`
+  (`notifications.deliveries.end_unfinished`, the rule an organization's restore
+  uses too; the wait and the counts are in `notifications.history`, shared by both
+  steps): an attempt left open is closed `lease_lost` (its outcome unknown,
+  neither a failure nor proof that nothing was sent). A late
   result from a worker whose lease passed is then ignored: `record` writes only to
   a row still `sending` with its token, and an attempt still open;
 - right before the request, the worker reads once more (`deliveries.still_holds`):

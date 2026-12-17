@@ -417,8 +417,9 @@ release drops the three columns and the stub (the contract half).
 - A slow receiver costs one process for up to its hard limit (2T + 5 s, a mail
   13 reads); the organization's other
   deliveries and every other organization's keep moving.
-- Every attempt is a row: 600 an hour at most per organization until the purge
-  removes old ones.
+- Every attempt is a row: 600 an hour at most per organization. A purge strips
+  attempts and removes none (ADR 0059): they stay until delivery-log retention
+  (ticket 61).
 
 ## Known limits
 
