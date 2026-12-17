@@ -13,7 +13,7 @@ from accounts.permissions import sensitive
 from core.pagination import DefaultPagination
 from teams import services as team_services
 
-from . import invites, members, openapi
+from . import invites, members, openapi, services
 from .permissions import (
     Allows,
     RoleAllows,
@@ -24,6 +24,7 @@ from .permissions import (
 from .policy import Action
 from .serializers import (
     AsSeen,
+    DeletedOrganizationSerializer,
     InviteCreateSerializer,
     InviteSerializer,
     InviteTokenSerializer,
@@ -45,6 +46,21 @@ class MyOrganizationsView(APIView):
         return Response(MembershipSerializer(memberships, many=True).data)
 
 
+class RestoreOrganizationView(APIView):
+    """/me/organizations/<slug>/restore : its owner brings a deleted organization
+    back, within its grace period."""
+
+    @openapi.me_organizations_restore
+    def post(self, request: Request, slug: str) -> Response:
+        membership = services.restore_organization(
+            current_user(request),
+            slug,
+            factor=current_factor(request),
+            recent_password=accounts.password_is_recent(current_access(request)),
+        )
+        return Response(MembershipSerializer(membership).data)
+
+
 class AcceptInviteView(APIView):
     """/invites/accept : an existing account joins an invite's organization."""
 
@@ -61,7 +77,16 @@ class AcceptInviteView(APIView):
 
 
 class OrganizationView(APIView):
-    """/t/<slug>/ : the organization, as the calling member or key sees it."""
+    """/t/<slug>/ : the organization, as the calling member or key sees it; its
+    owner deletes it."""
+
+    def get_permissions(self) -> list[Any]:
+        if self.request.method == "DELETE":
+            return [
+                permission()
+                for permission in sensitive(Allows(Action.DELETE_ORGANIZATION))
+            ]
+        return list(super().get_permissions())
 
     @openapi.organization_retrieve
     def get(self, request: Request) -> Response:
@@ -72,6 +97,15 @@ class OrganizationView(APIView):
             membership = current_membership(request)
             seen = AsSeen.by_member(membership, team_services.teams_of(membership))
         return Response(OrganizationSerializer(seen).data)
+
+    @openapi.organization_destroy
+    def delete(self, request: Request) -> Response:
+        org = services.delete_organization(
+            current_membership(request), factor=current_factor(request)
+        )
+        return Response(
+            DeletedOrganizationSerializer(org).data, status=status.HTTP_202_ACCEPTED
+        )
 
 
 class ActionsByMethod(APIView):

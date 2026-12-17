@@ -80,8 +80,9 @@ def test_reading_it_takes_one_query_beyond_the_callers_membership(
         assert len(api.get("/t/acme/").json()["teams"]) == teams
 
 
-@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+@pytest.mark.parametrize("method", ["post", "put", "patch"])
 def test_nothing_about_it_can_be_changed_here(api, method):
+    """Only deleted (tests/orgs/test_organization_deletion.py)."""
     response = getattr(api, method)("/t/acme/", {"name": "Other"}, format="json")
 
     assert response.status_code == 405

@@ -215,11 +215,11 @@ def log_change(
     actor_id: int | None,
     target: str,
     org: Organization,
-    **ids: int,
+    **fields: int | str,
 ) -> None:
     """One line per change, who did what to what, where, with the ids of what it
-    changed. Never a token. The audit log's entry is the record; the line is for
-    whoever reads the logs."""
+    changed and any field to filter on. Never a token. The audit log's entry is the
+    record; the line is for whoever reads the logs."""
     log.info(
         "%s: %s",
         action,
@@ -228,7 +228,7 @@ def log_change(
             "actor_id": actor_id,
             "action": action,
             "target": target,
-            **ids,
+            **fields,
             "organization_id": str(org.public_id),
             "organization": org.slug,
         },

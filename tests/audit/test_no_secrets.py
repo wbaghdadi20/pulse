@@ -25,8 +25,10 @@ from audit.actions import Action
 from notifications.models import Destination
 from notifications.secrets import generate, seal_credentials
 from orgs import invite_mail, onboarding
+from orgs import services as orgs
 from orgs.models import Membership, Organization
 from orgs.operator_log import OperatorAction
+from orgs.policy import SecondFactor
 from tests.accounts.test_signup_organization import SIGNUP
 from tests.conftest import (
     MONITOR_PAYLOAD,
@@ -49,7 +51,7 @@ PASSWORDS = {
 OPS: onboarding.Operator = {"operator": "Ops Carol", "ran_by": "carol"}
 # backup.py writes these, in its own tests (backup/test_backup.py).
 WRITTEN_BY_BACKUP = {
-    OperatorAction.ORGANIZATION_RESTORED,
+    OperatorAction.ORGANIZATION_RESTORED_FROM_DUMP,
     OperatorAction.ORGANIZATION_RESTORE_UNDONE,
 }
 
@@ -276,8 +278,8 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     )
 
     # An organization the operator creates, its owner invitation resent and used
-    # (through the service: the auth rate limit is spent); another created and
-    # dropped.
+    # (through the services: the auth rate limit is spent), then deleted and
+    # restored by its owner; another created and dropped.
     umbrella = onboarding.create_with_owner_invite(
         "Umbrella", "umbrella", "ivy@example.com", **OPS
     )
@@ -285,6 +287,14 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     run.seen |= {handed(umbrella.invite), handed(resent)}
     accounts.signup_by_invite(
         "ivy@example.com", PASSWORDS["ivy@example.com"], handed(resent)
+    )
+    ivy = Membership.objects.get(
+        organization=umbrella.organization, user__email="ivy@example.com"
+    )
+    assert ivy.user is not None
+    orgs.delete_organization(ivy, factor=SecondFactor.PROVEN)
+    orgs.restore_organization(
+        ivy.user, "umbrella", factor=SecondFactor.PROVEN, recent_password=True
     )
     hooli = onboarding.create_with_owner_invite(
         "Hooli", "hooli", "jo@example.com", **OPS

@@ -4,18 +4,40 @@ template.py."""
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
+from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, OperationalError, connection, transaction
 
-from core.db import lock_not_granted, time_out_lock_waits, violated_constraint
+from accounts.errors import ReauthRequired
+from accounts.models import User
+from audit import recording as audit
+from audit.actions import Action as Audited
+from audit.recording import Target
+from core.db import (
+    check_at_each_statement,
+    database_clock,
+    lock_not_granted,
+    time_out_lock_waits,
+    violated_constraint,
+)
+from monitors import status_page
+from notifications import deliveries
 
-from . import lookup, operator_log, schemas, slugs, template
-from .errors import InvalidSlug, OrganizationsBusy, SchemaNameTaken, SlugTaken
-from .models import Organization
+from . import lookup, members, operator_log, policy, schemas, slugs, template
+from .errors import (
+    InvalidSlug,
+    OrganizationGone,
+    OrganizationsBusy,
+    RoleNotAllowed,
+    SchemaNameTaken,
+    SlugTaken,
+)
+from .models import DELETED_BY_FOREIGN_KEY, DeleteReason, Membership, Organization
 from .operator_log import OperatorAction
-from .tenancy import in_public
+from .tenancy import in_public, in_schema
 
 SLUG_CONSTRAINTS = {"uq_organization_slug"}
 
@@ -115,6 +137,160 @@ def _schema_name_taken(org: Organization, cause: Exception) -> SchemaNameTaken:
 def active_tenants() -> list[Organization]:
     """Every active organization's tenant, oldest first: none that is deleted."""
     return list(Organization.objects.active().order_by("id"))
+
+
+DELETION = ("deleted_at", "purge_after", "deleted_by", "delete_reason")
+
+
+def delete_organization(
+    caller: Membership,
+    *,
+    factor: policy.SecondFactor,
+    reason: DeleteReason = DeleteReason.DELETED,
+) -> Organization:
+    """Deleted from the commit on: every request answers as an unknown slug and every
+    task stops. Everything in it is kept as it is until `purge_after`, the grace
+    period on the database's clock, written once (docs/adr/0061). May be called
+    in a transaction that already holds the organization's lock."""
+    with transaction.atomic():
+        check_at_each_statement(DELETED_BY_FOREIGN_KEY)
+        org = members.lock_organization(caller.organization_id)
+        if org.deleted_at is not None:
+            raise OrganizationGone
+        actor = members.require_again(caller, policy.Action.DELETE_ORGANIZATION, factor)
+        org.deleted_at = database_clock()
+        org.purge_after = org.deleted_at + timedelta(days=settings.PULSE_GRACE_DAYS)
+        org.deleted_by_id = actor.user_id
+        org.delete_reason = reason
+        try:
+            org.save(update_fields=DELETION)
+        except IntegrityError as exc:
+            if violated_constraint(exc) == DELETED_BY_FOREIGN_KEY:
+                raise RoleNotAllowed from exc
+            raise
+        deleted = {
+            "deleted_at": org.deleted_at,
+            "purge_after": org.purge_after,
+            "delete_reason": reason.value,
+        }
+        with in_schema(org.schema_name):
+            audit.record(
+                policy.Actor.of(actor, factor),
+                Audited.ORGANIZATION_DELETED,
+                Target.organization(),
+                dict.fromkeys(deleted),
+                deleted,
+            )
+            status_page.forget_for_deletion()
+        operator_log.record(
+            "api",
+            OperatorAction.ORGANIZATION_DELETED,
+            organization=org,
+            changes=_deletion_of(org),
+        )
+    members.log_change(
+        "organization_deleted",
+        actor.user_id,
+        f"organization {org.slug}, {reason.value}",
+        org,
+        reason=reason.value,
+    )
+    return org
+
+
+def restore_organization(
+    user: User,
+    slug: str,
+    *,
+    factor: policy.SecondFactor,
+    recent_password: bool,
+) -> Membership:
+    """The deleted organization back as it was, by its owner, before `purge_after`
+    on the database's clock. Anyone else, and a slug that is unknown, active or past
+    its grace period, gets the same 404. Every delivery still waiting ends skipped:
+    nothing made before or during the deletion is sent after it (docs/adr/0061)."""
+    if slugs.problem(slug) is not None:
+        raise OrganizationGone
+    with in_public():
+        found = lookup.find(slug=slug)
+    if found is None:
+        raise OrganizationGone
+    with transaction.atomic():
+        org: Organization | None = (
+            Organization.objects.select_for_update()
+            .restorable()
+            .filter(pk=found.pk)
+            .first()
+        )
+        caller = None if org is None else _restorer(org, user, factor)
+        if org is None or caller is None:
+            raise OrganizationGone
+        actor = policy.Actor.of(caller, factor)
+        policy.require(actor, policy.Action.DELETE_ORGANIZATION)
+        if not recent_password:
+            raise ReauthRequired
+        deletion = _deletion_of(org)
+        before = {
+            "deleted_at": org.deleted_at,
+            "purge_after": org.purge_after,
+            "delete_reason": org.delete_reason,
+        }
+        org.deleted_at = org.purge_after = org.deleted_by_id = org.delete_reason = None
+        org.save(update_fields=DELETION)
+        with in_schema(org.schema_name):
+            skipped = deliveries.skip_left_by_deletion()
+            audit.record(
+                actor,
+                Audited.ORGANIZATION_RESTORED,
+                Target.organization(),
+                before,
+                {**dict.fromkeys(before), "deliveries_skipped": len(skipped)},
+            )
+            status_page.invalidate()
+        operator_log.record(
+            "api",
+            OperatorAction.ORGANIZATION_RESTORED,
+            organization=org,
+            changes={**deletion, "restored_by_user_id": user.pk},
+        )
+    members.log_change(
+        "organization_restored",
+        user.pk,
+        f"organization {org.slug}, {len(skipped)} deliveries skipped",
+        org,
+        deliveries_skipped=len(skipped),
+    )
+    caller.organization = org
+    return caller
+
+
+def _restorer(
+    org: Organization, user: User, factor: policy.SecondFactor
+) -> Membership | None:
+    """The user's active membership there, if its role may restore: the one who may
+    delete it. Anyone else is not told it exists."""
+    caller: Membership | None = (
+        Membership.objects.active().filter(user=user, organization=org).first()
+    )
+    if caller is None:
+        return None
+    try:
+        policy.require_role(
+            policy.Actor.of(caller, factor), policy.Action.DELETE_ORGANIZATION
+        )
+    except RoleNotAllowed:
+        return None
+    return caller
+
+
+def _deletion_of(org: Organization) -> dict[str, Any]:
+    """What the operator log keeps of a deletion: ids and times, never an email."""
+    return {
+        "reason": org.delete_reason,
+        "deleted_at": org.deleted_at,
+        "purge_after": org.purge_after,
+        "by_user_id": org.deleted_by_id,
+    }
 
 
 def has_tables_from_before_organizations() -> bool:

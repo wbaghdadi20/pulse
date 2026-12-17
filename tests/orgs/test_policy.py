@@ -67,6 +67,7 @@ EXPECTED: dict[Action, set[str]] = {
     Action.TRANSFER_OWNERSHIP: {OWNER},
     Action.MANAGE_API_KEYS: OWNER_AND_ADMIN,
     Action.MANAGE_DESTINATIONS: OWNER_AND_ADMIN,
+    Action.DELETE_ORGANIZATION: {OWNER},
 }
 ORGANIZATION_ACTIONS = {
     Action.CREATE_TEAM,
@@ -81,6 +82,7 @@ ORGANIZATION_ACTIONS = {
     Action.NAME_CONTACT_BY_ID,
     Action.MANAGE_API_KEYS,
     Action.MANAGE_DESTINATIONS,
+    Action.DELETE_ORGANIZATION,
 }
 
 # What an API key never does, whatever its role (docs/adr/0039): people, keys, and
@@ -98,6 +100,7 @@ KEY_NEVER = {
     Action.TRANSFER_OWNERSHIP,
     Action.NAME_CONTACT_BY_ID,
     Action.MANAGE_DESTINATIONS,
+    Action.DELETE_ORGANIZATION,
 }
 KEYS_MAY = {
     Action.CREATE_TEAM,
@@ -453,6 +456,7 @@ def test_every_route_that_asks_for_a_recent_password_checks_an_action_no_key_doe
         "destination-list post": {Action.MANAGE_DESTINATIONS},
         "destination-restore post": {Action.MANAGE_DESTINATIONS},
         "member-detail patch": {Action.SET_ADMIN},
+        "organization delete": {Action.DELETE_ORGANIZATION},
         "ownership post": {Action.TRANSFER_OWNERSHIP},
     }
     assert all(actions and actions <= policy.KEY_NEVER for actions in routes.values())

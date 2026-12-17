@@ -8,6 +8,8 @@ from enum import StrEnum
 class Action(StrEnum):
     ORGANIZATION_CREATED = "organization.created"
     OWNERSHIP_TRANSFERRED = "organization.ownership_transferred"
+    ORGANIZATION_DELETED = "organization.deleted"
+    ORGANIZATION_RESTORED = "organization.restored"
     MEMBER_JOINED = "member.joined"
     MEMBER_PROMOTED = "member.promoted"
     MEMBER_DEMOTED = "member.demoted"

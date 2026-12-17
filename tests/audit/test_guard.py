@@ -52,6 +52,14 @@ AUDITED: dict[str, set[Action | OperatorAction]] = {
         Action.TEAM_MEMBER_LEFT,
     },
     "orgs.services.create_organization": {OperatorAction.ORGANIZATION_CREATED},
+    "orgs.services.delete_organization": {
+        Action.ORGANIZATION_DELETED,
+        OperatorAction.ORGANIZATION_DELETED,
+    },
+    "orgs.services.restore_organization": {
+        Action.ORGANIZATION_RESTORED,
+        OperatorAction.ORGANIZATION_RESTORED,
+    },
     "orgs.members.change_role": {
         Action.MEMBER_PROMOTED,
         Action.MEMBER_DEMOTED,
@@ -220,7 +228,7 @@ EXEMPT: dict[str, str] = {
 # backup.py runs without Django and writes its operator events in its own SQL.
 BACKUP = Path(__file__).resolve().parents[2] / "backup" / "backup.py"
 WRITTEN_BY_BACKUP = {
-    OperatorAction.ORGANIZATION_RESTORED,
+    OperatorAction.ORGANIZATION_RESTORED_FROM_DUMP,
     OperatorAction.ORGANIZATION_RESTORE_UNDONE,
 }
 

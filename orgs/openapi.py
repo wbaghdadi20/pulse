@@ -12,6 +12,7 @@ from core import openapi
 
 from . import slugs
 from .serializers import (
+    DeletedOrganizationSerializer,
     InviteCreateSerializer,
     InvitePageSerializer,
     InviteSerializer,
@@ -110,6 +111,99 @@ organization_retrieve = extend_schema(
     examples=[OpenApiExample("Acme", response_only=True, value=ACME)],
 )
 
+
+ACME_DELETED = {
+    "organization_id": ACME_ID,
+    "slug": "acme",
+    "name": "Acme",
+    "deleted_at": "2026-12-17T09:00:00Z",
+    "purge_after": "2026-12-24T09:00:00Z",
+}
+
+organization_destroy = extend_schema(
+    operation_id="organization_destroy",
+    summary="Delete the organization",
+    description=(
+        "From this answer on, every URL under `/t/<slug>/` answers 404 to everyone, "
+        "as an unknown slug does, and nothing of it runs: no check, no alert, no "
+        "delivery, including those already queued. Everything in it is kept as it "
+        "is: members, teams, monitors and their history, destinations, deliveries "
+        "and API keys. Until `purge_after` (the server's grace period, 7 days "
+        "unless it is set otherwise, fixed at the deletion) you can restore it with "
+        "`POST /me/organizations/<slug>/restore`; after that nobody can. The slug stays taken. No body is read.\n\n"
+        "For the owner only, with the password typed in the last 5 minutes. "
+        f"{openapi.KEY_REFUSED_TEXT}"
+    ),
+    tags=["organizations"],
+    parameters=TENANT_PARAMETERS,
+    request=None,
+    responses={
+        202: DeletedOrganizationSerializer,
+        403: openapi.key_refused(
+            "`role_not_allowed`: only the owner deletes the organization; "
+            "confirming the password would not help. `reauth_required`: "
+            + openapi.REAUTH_REQUIRED_TEXT,
+            role_not_allowed=openapi.ROLE_NOT_ALLOWED,
+            reauth_required=openapi.REAUTH_REQUIRED,
+        ),
+        **TENANT_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "Deleted", response_only=True, status_codes=[202], value=ACME_DELETED
+        )
+    ],
+)
+
+me_organizations_restore = extend_schema(
+    operation_id="me_organizations_restore",
+    summary="Restore a deleted organization",
+    description=(
+        "Brings back an organization you deleted, as it was: its members, teams, "
+        "monitors and their history, destinations and API keys. Checks resume within "
+        "seconds. Deliveries still waiting when it is restored are not "
+        "sent: they end `skipped` with the reason `organization_was_deleted`, and "
+        "stay in the delivery log. Incidents open at the deletion stay open until "
+        "checks resolve them. No body is read.\n\n"
+        "For its owner only, before its `purge_after`, with the password typed in "
+        "the last 5 minutes. A slug that does not exist, an organization that is "
+        "not deleted, one whose `purge_after` has passed, and one you are not the "
+        "owner of all answer the same 404."
+    ),
+    tags=["organizations"],
+    parameters=[SLUG, *openapi.TOKEN_PARAMETERS],
+    request=None,
+    responses={
+        200: MembershipSerializer,
+        403: openapi.coded_error(
+            "`reauth_required`: "
+            + openapi.REAUTH_REQUIRED_TEXT
+            + openapi.FACTOR_REFUSED_TEXT,
+            reauth_required=openapi.REAUTH_REQUIRED,
+            mfa_required=openapi.MFA_REQUIRED,
+            mfa_enrollment_required=openapi.MFA_ENROLLMENT_REQUIRED,
+        ),
+        404: openapi.error(
+            "No such deleted organization that you own and may still restore: "
+            "every case answers the same.",
+            not_found="Not found.",
+        ),
+        **openapi.TOKEN_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "Restored",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "organization_id": ACME_ID,
+                "slug": "acme",
+                "name": "Acme",
+                "role": "owner",
+            },
+        )
+    ],
+)
 
 # The organization's people: no API key acts on them.
 ROLE_NOT_ALLOWED = openapi.key_refused(

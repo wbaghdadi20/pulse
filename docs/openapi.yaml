@@ -1985,6 +1985,129 @@ paths:
                   summary: throttled
           description: Over the rate limit. `Retry-After` says in how many seconds
             to try again.
+  /me/organizations/{slug}/restore:
+    post:
+      operationId: me_organizations_restore
+      description: |-
+        Brings back an organization you deleted, as it was: its members, teams, monitors and their history, destinations and API keys. Checks resume within seconds. Deliveries still waiting when it is restored are not sent: they end `skipped` with the reason `organization_was_deleted`, and stay in the delivery log. Incidents open at the deletion stay open until checks resolve them. No body is read.
+
+        For its owner only, before its `purge_after`, with the password typed in the last 5 minutes. A slug that does not exist, an organization that is not deleted, one whose `purge_after` has passed, and one you are not the owner of all answer the same 404.
+      summary: Restore a deleted organization
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+              examples:
+                Restored:
+                  value:
+                    organization_id: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
+                    slug: acme
+                    name: Acme
+                    role: owner
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: No token, an invalid or expired one, or one whose session has
+            ended.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`reauth_required`: This action needs your password typed in
+            the last 5 minutes: at a login, or with `POST /reauth`, which answers
+            a token that does. Once you have set up a second factor, a code typed
+            for that token in the same 5 minutes too: send it with the password to
+            `POST /reauth`. A token from `POST /token/refresh` never does. Confirm,
+            then send the action again with the new token. An owner or admin acts
+            only from a session that proved their second factor: `mfa_required` until
+            it does (`POST /reauth` with a code), `mfa_enrollment_required` while
+            they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such deleted organization that you own and may still restore:
+            every case answers the same.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+          description: Over the rate limit. `Retry-After` says in how many seconds
+            to try again.
   /invites/accept:
     post:
       operationId: invites_accept
@@ -2161,6 +2284,155 @@ paths:
           description: 'No token, an invalid or expired one, or one whose session
             has ended; or an API key that is unknown here, revoked, expired or mistyped:
             each answers the same.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    delete:
+      operationId: organization_destroy
+      description: |-
+        From this answer on, every URL under `/t/<slug>/` answers 404 to everyone, as an unknown slug does, and nothing of it runs: no check, no alert, no delivery, including those already queued. Everything in it is kept as it is: members, teams, monitors and their history, destinations, deliveries and API keys. Until `purge_after` (the server's grace period, 7 days unless it is set otherwise, fixed at the deletion) you can restore it with `POST /me/organizations/<slug>/restore`; after that nobody can. The slug stays taken. No body is read.
+
+        For the owner only, with the password typed in the last 5 minutes. An API key gets 403 `key_not_allowed`.
+      summary: Delete the organization
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedOrganization'
+              examples:
+                Deleted:
+                  value:
+                    organization_id: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
+                    slug: acme
+                    name: Acme
+                    deleted_at: '2026-12-17T09:00:00Z'
+                    purge_after: '2026-12-24T09:00:00Z'
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: only the owner deletes the organization;
+            confirming the password would not help. `reauth_required`: This action
+            needs your password typed in the last 5 minutes: at a login, or with `POST
+            /reauth`, which answers a token that does. Once you have set up a second
+            factor, a code typed for that token in the same 5 minutes too: send it
+            with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
         '404':
           content:
             application/json:
@@ -12182,6 +12454,43 @@ components:
       - next
       - previous
       - results
+    DeletedOrganization:
+      type: object
+      description: The organization just deleted, and until when its owner may restore
+        it.
+      properties:
+        organization_id:
+          type: string
+          format: uuid
+          description: 'The organization''s public id: it never changes and is never
+            given to another organization. A slug may be, once its organization is
+            gone, so a script that stores one should store this too and compare it
+            before acting.'
+        slug:
+          type: string
+          readOnly: true
+        name:
+          type: string
+          readOnly: true
+        deleted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: When it was deleted, on the database's clock.
+        purge_after:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: Until then its owner may restore it, with `POST /me/organizations/<slug>/restore`;
+            after it, nobody can.
+      required:
+      - deleted_at
+      - name
+      - organization_id
+      - purge_after
+      - slug
     Delivery:
       type: object
       description: One delivery of the log, read through notifications.log.

@@ -52,6 +52,7 @@ class Action(StrEnum):
     TRANSFER_OWNERSHIP = "transfer_ownership"
     MANAGE_API_KEYS = "manage_api_keys"
     MANAGE_DESTINATIONS = "manage_destinations"
+    DELETE_ORGANIZATION = "delete_organization"
 
 
 # A team member's maintenance window ends at most this long after it began; a
@@ -84,6 +85,7 @@ SCOPE: dict[Action, Scope] = {
     Action.TRANSFER_OWNERSHIP: Scope.ORGANIZATION,
     Action.MANAGE_API_KEYS: Scope.ORGANIZATION,
     Action.MANAGE_DESTINATIONS: Scope.ORGANIZATION,
+    Action.DELETE_ORGANIZATION: Scope.ORGANIZATION,
 }
 
 _TEAM_MEMBER = frozenset(
@@ -105,7 +107,12 @@ _TEAM_LEAD = _TEAM_MEMBER | {
 }
 
 _OWNER_ONLY = frozenset(
-    {Action.INVITE_ADMIN, Action.SET_ADMIN, Action.TRANSFER_OWNERSHIP}
+    {
+        Action.INVITE_ADMIN,
+        Action.SET_ADMIN,
+        Action.TRANSFER_OWNERSHIP,
+        Action.DELETE_ORGANIZATION,
+    }
 )
 
 ORGANIZATION_TABLE: dict[str, frozenset[Action]] = {
@@ -136,6 +143,7 @@ MFA_ACTIONS = frozenset(
         Action.TRANSFER_OWNERSHIP,
         Action.MANAGE_API_KEYS,
         Action.MANAGE_DESTINATIONS,
+        Action.DELETE_ORGANIZATION,
     }
 )
 
@@ -183,12 +191,15 @@ _KEYS_NEVER_ON_OWNERSHIP = frozenset(
 _KEYS_NEVER_ON_DESTINATIONS = frozenset({Action.MANAGE_DESTINATIONS})
 # A key has no password to confirm.
 _KEYS_NEVER_NEED_A_RECENT_PASSWORD = frozenset({Action.INVITE_ADMIN, Action.SET_ADMIN})
+# Deleting the organization is its owner's, with a password confirmed.
+_KEYS_NEVER_DELETE_ORGANIZATIONS = frozenset({Action.DELETE_ORGANIZATION})
 KEY_NEVER = (
     _KEYS_NEVER_ON_PEOPLE
     | _KEYS_NEVER_ON_KEYS
     | _KEYS_NEVER_ON_OWNERSHIP
     | _KEYS_NEVER_ON_DESTINATIONS
     | _KEYS_NEVER_NEED_A_RECENT_PASSWORD
+    | _KEYS_NEVER_DELETE_ORGANIZATIONS
 )
 
 
