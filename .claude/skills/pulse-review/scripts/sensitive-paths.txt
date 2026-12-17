@@ -106,8 +106,10 @@ gunicorn.conf.py
 .grype.yaml
 backup/
 docs/RESTORE.md
-# The restore targets and their CONFIRM guard, end-sessions after a leaked secret, recovery-proof
+# The restore targets and their CONFIRM guard, end-sessions after a leaked secret, recovery-proof,
+# migrate-orgs-back refused on a release host
 Makefile
+tests/test_makefile_migrate_orgs_back.py
 # Ruff's banned APIs (Django's on_commit), the private-key hook, .env kept out of git
 pyproject.toml
 .pre-commit-config.yaml

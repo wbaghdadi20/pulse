@@ -76,7 +76,7 @@ list disagree, the code and its ADR win, and the disagreement goes in the review
   arguments stay accepted for one release.
 - A refusal's preflight names the organization by slug and the monitor by id, never by URL.
 - A rollback is the previous release's image (README "Rolling back", ADR 0041): the migration must leave it working;
-  `make migrate-orgs-back` stays only for going back before schemas were named after ids.
+  `make migrate-orgs-back` is for development only and refuses with `PULSE_VERSION` set: never a release's way back.
 
 ## 6. Tenancy (`pulse-tenancy`)
 
