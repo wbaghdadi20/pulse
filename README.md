@@ -97,7 +97,8 @@ Taking Pulse over, and what is left for its operators to decide:
    Expected: `HTTP/1.1 200 OK` with
    `{"status":"ok","checks":{"database":"ok","redis":"ok"}}`.
 
-8. Create your organization, sign up with its owner invitation, and log in.
+8. Create your organization, sign up with its owner invitation, set up a second
+   factor, and log in.
    Sign-up without an invitation is closed (`PULSE_SIGNUP=closed`, _Configuration_):
    as the operator, create the organization and its owner's invitation:
 
@@ -106,34 +107,94 @@ Taking Pulse over, and what is left for its operators to decide:
    ```
 
    `SLUG` is in every URL of the organization, `NAME` its name, `OWNER` the email
-   you sign up with. The last line it prints is the invitation token: put it into
-   `INVITE_TOKEN` (`INVITE_TOKEN=<that line>`). Undo:
+   you sign up with. Development sends mail to Mailpit (http://127.0.0.1:8025), so
+   the last line it prints ends with `sent by mail`, and the invitation is the
+   message to `you@example.com` there, with a link that ends in `#token=<token>`.
+   Take the token into `INVITE_TOKEN`:
+
+   ```bash
+   INVITE_TOKEN=$(curl -sG localhost:8025/view/latest.txt --data-urlencode 'query=to:you@example.com subject:invited' \
+     | sed -n 's/.*#token=\([A-Za-z0-9_-]*\).*/\1/p')
+   ```
+
+   `curl -sG` with `--data-urlencode` asks Mailpit for the newest message that
+   matches the query, as text; `sed` keeps the part of the link after `token=`.
+   With mail off (`PULSE_EMAIL_HOST` blank), `make create-organization` prints the
+   token itself as its last line instead: `INVITE_TOKEN=<that line>`. Undo:
    `make drop-unclaimed-organization SLUG=my-team CONFIRM=yes`. Then, as the owner,
    sign up with it and your own password, and log in. Everything except `/health`,
-   `/ready`, `/token/refresh` and an organization's status page needs the access
-   token:
+   `/ready`, `/ready/pipeline`, `/signup`, `/login`, `/login/mfa`,
+   `/token/refresh`, `/password-reset`, `/password-reset/confirm`, the API
+   documentation (`/docs`, `/schema`) and an organization's status page needs the
+   access token:
 
    ```bash
    curl -X POST localhost:8100/signup -H 'Content-Type: application/json' \
      -d "{\"email\": \"you@example.com\", \"password\": \"a long passphrase\", \"invite_token\": \"$INVITE_TOKEN\"}"
-   ANSWER=$(curl -s -X POST localhost:8100/login -H 'Content-Type: application/json' \
-     -d '{"email": "you@example.com", "password": "a long passphrase"}')
+   TOKEN=$(curl -s -X POST localhost:8100/login -H 'Content-Type: application/json' \
+     -d '{"email": "you@example.com", "password": "a long passphrase"}' \
+     | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
+   ```
+
+   The sign-up answers your account with its `organization`, whose
+   `organization_id` is the organization's public id: keep it next to the slug
+   (_API_, _Scripts_). The slug is in every URL of the organization and never
+   changes: 3 to 40 lowercase letters, digits and single hyphens, starting with a
+   letter. The `python3` line takes the login's access token into `TOKEN`.
+
+   An owner changes nothing in the organization until their session has proven a
+   second factor: until then every change, and the member list, invites, keys and
+   destinations, answer 403 `mfa_enrollment_required` (_API_, _A second factor_). Set one up now, within 5 minutes of that login,
+   since it needs a recent password, with an authenticator app (TOTP):
+
+   ```bash
+   SECRET=$(curl -s -X POST localhost:8100/me/mfa -H "Authorization: Bearer $TOKEN" \
+     | python3 -c 'import sys, json; print(json.load(sys.stdin)["secret"])')
+   echo "$SECRET"
+   ```
+
+   Type the printed secret into the app. Then set `CODE` to the 6 digits it shows
+   and confirm:
+
+   ```bash
+   CODE=<the 6 digits the app shows>
+   curl -s -X POST localhost:8100/me/mfa/confirm -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d "{\"code\": \"$CODE\"}" | python3 -m json.tool
+   ```
+
+   It answers `{"recovery_codes": [...]}`: ten codes, shown once, each working
+   once in place of the app; keep them where the phone is not. In development,
+   without an app at hand, the `api` container gives the code the app would show,
+   from the secret, in place of the first line:
+   `CODE=$(docker compose exec -T api python -c 'import pyotp, sys; print(pyotp.TOTP(sys.argv[1]).now())' "$SECRET")`.
+
+   Then log in again, now with a code. The password answers 401
+   `mfa_code_required` with a `challenge`, which `/login/mfa` takes with a code
+   for the tokens. Each code works once, so wait for the app's next one:
+
+   ```bash
+   CHALLENGE=$(curl -s -X POST localhost:8100/login -H 'Content-Type: application/json' \
+     -d '{"email": "you@example.com", "password": "a long passphrase"}' \
+     | python3 -c 'import sys, json; print(json.load(sys.stdin)["challenge"])')
+   CODE=<the next 6 digits the app shows>
+   ANSWER=$(curl -s -X POST localhost:8100/login/mfa -H 'Content-Type: application/json' \
+     -d "{\"challenge\": \"$CHALLENGE\", \"code\": \"$CODE\"}")
    TOKEN=$(echo "$ANSWER" | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
    REFRESH=$(echo "$ANSWER" | python3 -c 'import sys, json; print(json.load(sys.stdin)["refresh_token"])')
    ```
 
    `ANSWER` keeps the login's JSON; the two `python3` lines take the access token
-   into `TOKEN` and the refresh token into `REFRESH`. The slug is in every URL of
-   the organization and never changes: 3 to 40 lowercase letters, digits and
-   single hyphens, starting with a letter. The answer's
-   `organization.organization_id` is the organization's public id: keep it next to
-   the slug (_API_, _Scripts_). The examples below assume `$TOKEN` is set and use
-   the organization `my-team`.
+   into `TOKEN` and the refresh token into `REFRESH`. This session has proven the
+   factor, so it may act as the owner; for its first 5 minutes it may also take
+   the actions that need a recent password, such as making the destination of
+   step 9. After that, `POST /reauth` with the password and a code gives a new
+   access token that may again (_API_, _A recent password_). The examples below
+   assume `$TOKEN` is from such a login and use the organization `my-team`.
 
    The access token is valid for 15 minutes. Then refresh: the same three lines
-   with `/token/refresh` and the refresh token instead of the password. It answers
-   new tokens, and the old refresh token stops working, so `REFRESH` must be read
-   again each time:
+   with `/token/refresh` and the refresh token instead of the challenge and code.
+   It answers new tokens, and the old refresh token stops working, so `REFRESH`
+   must be read again each time:
 
    ```bash
    ANSWER=$(curl -s -X POST localhost:8100/token/refresh -H 'Content-Type: application/json' \
@@ -143,15 +204,33 @@ Taking Pulse over, and what is left for its operators to decide:
    ```
 
    The body is in double quotes so that the shell puts in `$REFRESH`; the `\"`
-   are the JSON's own quotes. After 30 days, or a 401 from the refresh, log in
-   again with the first block.
+   are the JSON's own quotes. A refreshed token still acts as the owner, but never
+   counts as a recent password. After 30 days, or a 401 from the refresh, log in
+   again with the password and a code, as above.
 
    Or, instead of this step and the next, `make seed` creates two development
    organizations with their owners, `acme` (with an account for each kind of
-   role, team `ERP` and the `shop` and `flaky` monitors) and `globex`, and prints
-   how to log in as each (_Shortcuts_).
+   role, team `ERP`, the `shop` and `flaky` monitors and its destinations) and
+   `globex`, and prints how to log in as each (_Shortcuts_). Its owners and admins
+   have no second factor yet: each sets one up as above before changing anything.
 
-9. Add a monitor. This one checks `shop` every 10 seconds and is shown on the
+9. Add a destination for the organization's alerts, then a monitor. An
+   organization with no destination is not alerted (_Alert destinations_). This
+   one mails you, in Mailpit; making it needs the recent password and code of
+   step 8's login, so within its first 5 minutes:
+
+   ```bash
+   curl -X POST localhost:8100/t/my-team/destinations/ -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{"name": "My mail", "type": "email", "to": "you@example.com"}'
+   ```
+
+   It answers 201 with the destination, and Mailpit receives
+   `[Pulse] test for destination My mail`: a new destination is tested once by
+   itself. Later than 5 minutes it answers 403 `reauth_required`: `POST /reauth`
+   with `{"password": ..., "code": ...}`, take the answer's `access_token` into
+   `TOKEN`, and send it again. A webhook or a Slack channel is made the same way
+   (_Alert destinations_, and _catcher: the alert inbox_ for one in development).
+   Then the monitor, which checks `shop` every 10 seconds and is shown on the
    status page:
 
    ```bash
@@ -177,10 +256,10 @@ Taking Pulse over, and what is left for its operators to decide:
     page and updates by itself.
 
 11. Optional: watch it notice an outage. Stop `shop`, and about 30 seconds later
-    (three failed checks) the status page says `"state": "down"` and a signed
-    alert is in the alert inbox at http://localhost:8400/. Start it again, and
-    after two passing checks the incident resolves and a second alert carries
-    the downtime:
+    (three failed checks) the status page says `"state": "down"` and Mailpit has
+    the alert `[Pulse] my-team: shop is down`. Start it again, and after two
+    passing checks the incident resolves and a second alert,
+    `[Pulse] my-team: shop is up again`, carries the downtime:
 
     ```bash
     docker compose -f shop/compose.yaml stop shop
@@ -486,14 +565,15 @@ What holds for every endpoint is written once, at the top of `/docs`: the order
 in which a `/t/<slug>/` URL answers, the error shapes, the rate limits and the
 request ids. This section is only how to make a first call.
 
-**Getting started**: _Quick start_ above, steps 8 to 12, signs up, logs in, adds a
-monitor, reads the status page and logs out.
+**Getting started**: _Quick start_ above, steps 8 to 12, signs up, sets up a
+second factor, logs in, adds a destination and a monitor, reads the status page
+and logs out.
 
-**Authentication.** `/health`, `/ready`, `/signup`, `/login`, `/token/refresh`,
-`/password-reset`, `/password-reset/confirm`, the status API and the docs need no
-token. Everything else needs
-`Authorization: Bearer <token>`, with the `access_token` that `POST /login`
-answers, valid for 15 minutes; without it, or with an expired one, or one whose
+**Authentication.** `/health`, `/ready`, `/ready/pipeline`, `/signup`, `/login`,
+`/login/mfa`, `/token/refresh`, `/password-reset`, `/password-reset/confirm`, the
+status API and the docs (`/docs`, `/schema`) need no token. Everything else needs
+`Authorization: Bearer <token>`, with the `access_token` that `POST /login` (or,
+with a second factor, `POST /login/mfa`) answers, valid for 15 minutes; without it, or with an expired one, or one whose
 session has ended, the answer is 401. A script uses an API key in its place,
 under `/t/<slug>/` only (_API keys_, below). In DRF terms, FastAPI's `get_current_user`
 dependency is an authentication class (`accounts.authentication.JWTAuthentication`)
@@ -1094,20 +1174,24 @@ Each of these changes writes one log line (`invite_created`, `invite_revoked`,
 `invite_resent`, `invite_accepted`, `member_role_changed`, `ownership_transferred` with the number
 of invites it revoked) with who did it and where, never the token.
 
-As the owner of `my-team`, with `$TOKEN` from a login of the last 5 minutes
-(_Quick start_, step 8), and mail off as in development, invite a colleague as a
-member and keep the token:
+As the owner of `my-team`, with `$TOKEN` from a login with a code in the last 5
+minutes (_Quick start_, step 8), invite a colleague as a member and keep the
+token:
 
 ```bash
-INVITE=$(curl -s -X POST localhost:8100/t/my-team/invites/ -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"email": "colleague@example.com", "role": "member"}')
-echo "$INVITE" | python3 -m json.tool
-INVITE_TOKEN=$(echo "$INVITE" | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')
+curl -s -X POST localhost:8100/t/my-team/invites/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"email": "colleague@example.com", "role": "member"}' | python3 -m json.tool
+sleep 2  # a worker mails the invitation just after the answer
+INVITE_TOKEN=$(curl -sG localhost:8025/view/latest.txt --data-urlencode 'query=to:colleague@example.com subject:invited' \
+  | sed -n 's/.*#token=\([A-Za-z0-9_-]*\).*/\1/p')
 ```
 
-`INVITE` keeps the answer, printed by the second line; the third takes the token
-into `INVITE_TOKEN`. In real use you would send it to your colleague; here, sign
-up as them, with their own password:
+The first answers the invite, with `"token": null` and `"mail_status": "queued"`:
+development sends it by mail, to Mailpit. The last takes the token from that
+mail into `INVITE_TOKEN`, as in _Quick start_, step 8. With mail off, the
+invite's answer holds the token instead, shown once:
+`INVITE_TOKEN=<its "token">`. In real use your colleague opens the mail; here,
+sign up as them, with their own password:
 
 ```bash
 curl -s -X POST localhost:8100/signup -H 'Content-Type: application/json' \
@@ -1146,7 +1230,8 @@ curl -s -X PATCH localhost:8100/t/my-team/members/2/ -H "Authorization: Bearer $
 
 More than 5 minutes after the login, the `PATCH` answers 403
 `{"detail": "Confirm your password.", "code": "reauth_required"}`: confirm it with
-`POST /reauth` (_API_, _A recent password_) and send it again with the new token.
+`POST /reauth` and the password and a code (_API_, _A recent password_), and send
+it again with the new token.
 
 Then hand the organization to the colleague, now an admin, with the same `id`:
 
@@ -1159,8 +1244,10 @@ curl -s localhost:8100/t/my-team/ -H "Authorization: Bearer $TOKEN" | python3 -m
 The first answers the colleague's entry with `"role": "owner"`; the second shows
 your own `"role": "admin"`. Sending the first again answers 403
 `{"detail": "Your role does not allow this.", "code": "role_not_allowed"}`: you are
-no longer the owner. To undo it, the colleague, logged in as themselves, hands it
-back with your `id` from `GET /t/my-team/members/`.
+no longer the owner. To undo it, the colleague hands it back with your `id` from
+`GET /t/my-team/members/`, logged in as themselves with a code: as the owner they
+first set up a second factor of their own (_Quick start_, step 8), or the answer
+is 403 `mfa_enrollment_required`.
 
 ### Deleting and restoring an organization
 
