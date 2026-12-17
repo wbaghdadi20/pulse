@@ -63,7 +63,7 @@ from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
 from notifications.secrets import seal_credentials
 from notifications.strategies import fingerprint
-from orgs import invites, lookup, middleware, releases, schemas, template
+from orgs import invites, lookup, middleware, purge, releases, schemas, template
 from orgs import services as orgs
 from orgs.models import DeleteReason, Membership, Organization
 from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_public
@@ -739,6 +739,24 @@ def mark_past_grace(org: Organization) -> Organization:
         purge_after=long_ago + timedelta(days=django_settings.PULSE_GRACE_DAYS),
         delete_reason=DeleteReason.DELETED,
     )
+    org.refresh_from_db()
+    return org
+
+
+def mark_purged(org: Organization, *, released: bool = False) -> Organization:
+    """The row as the purge leaves it (ticket 48), its schema left where it is; with
+    `released`, as the slug's release then leaves it."""
+    mark_past_grace(org)
+    now = timezone.now()
+    hold = now + timedelta(days=90)
+    values = {
+        **purge.ORGANIZATION_CLEARED,
+        "purged_at": now,
+        "slug_held_until": max(org.slug_held_until or hold, hold),
+    }
+    if released:
+        values |= {"slug": None, "slug_released_at": now, "slug_held_until": now}
+    Organization.objects.filter(pk=org.pk).update(**values)
     org.refresh_from_db()
     return org
 

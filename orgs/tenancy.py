@@ -47,7 +47,9 @@ def in_public() -> AbstractContextManager[None]:
 
 def identity_of(org: Organization) -> logs.ServedOrganization:
     return logs.ServedOrganization(
-        public_id=str(org.public_id), slug=org.slug, schema_name=org.schema_name
+        public_id=str(org.public_id),
+        slug=org.slug or "",
+        schema_name=org.schema_name,
     )
 
 

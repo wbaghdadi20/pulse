@@ -138,6 +138,8 @@ class DeletedOrganizationSerializer(serializers.ModelSerializer[Organization]):
     organization_id = serializers.UUIDField(
         source="public_id", help_text=ORGANIZATION_ID_HELP
     )
+    # Never null here: only the release after a purge clears it.
+    slug = serializers.CharField(read_only=True)
 
     class Meta:
         model = Organization

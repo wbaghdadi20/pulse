@@ -47,7 +47,7 @@ def record(
             ran_by=ran_by,
             action=action,
             organization_id=None if organization is None else organization.pk,
-            organization_slug="" if organization is None else organization.slug,
+            organization_slug="" if organization is None else organization.slug or "",
             changes=changes,
             request_id=logs.request_or_task_id(),
         )

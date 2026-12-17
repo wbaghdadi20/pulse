@@ -22,7 +22,12 @@ from orgs.errors import (
     TemplateNotReady,
 )
 from orgs.models import Organization
-from tests.conftest import NEWER, organization_row, schemas_without_a_row
+from tests.conftest import (
+    NEWER,
+    mark_purged,
+    organization_row,
+    schemas_without_a_row,
+)
 from tests.orgs.test_slugs import HOSTILE
 
 pytestmark = pytest.mark.django_db
@@ -328,8 +333,65 @@ def test_a_slug_never_changes_on_the_instance_that_created_it_either(db):
         org.save()
 
 
+def test_a_slug_change_outlives_a_refresh_of_other_fields(acme):
+    acme.slug = "acme-two"
+    acme.refresh_from_db(fields=["name"])
+
+    with pytest.raises(SlugChanged):
+        acme.save()
+
+
+def test_a_slug_change_outlives_reading_a_deferred_field(acme):
+    org = Organization.objects.only("pk", "slug", "public_id", "schema_name").get(
+        pk=acme.pk
+    )
+    org.slug = "acme-two"
+    assert org.name == "Acme"
+
+    with pytest.raises(SlugChanged):
+        org.save()
+
+
+def test_a_deferred_slug_once_read_is_guarded(acme):
+    org = Organization.objects.only("pk", "name").get(pk=acme.pk)
+    assert org.slug == "acme"
+    org.slug = "acme-two"
+
+    with pytest.raises(SlugChanged):
+        org.save()
+
+
+def test_a_refresh_of_the_slug_takes_the_saved_one(acme):
+    acme.slug = "acme-two"
+    acme.refresh_from_db(fields=["slug"])
+    acme.save()
+
+    assert Organization.objects.get(pk=acme.pk).slug == "acme"
+
+
+def test_a_released_slug_never_comes_back_on_its_row(acme):
+    """A released slug goes to a new organization, with a new id, or to none."""
+    row = mark_purged(acme, released=True)
+    row.slug = "acme"
+
+    with pytest.raises(SlugChanged):
+        row.save()
+
+
+def test_a_released_row_is_named_by_its_public_id(acme):
+    assert str(mark_purged(acme, released=True)) == f"{acme.public_id} (slug released)"
+
+
 def test_a_public_id_never_changes(acme):
     acme.public_id = uuid.uuid4()
+
+    with pytest.raises(PublicIdChanged):
+        acme.save()
+
+
+def test_a_public_id_change_outlives_a_refresh_of_other_fields(acme):
+    acme.public_id = uuid.uuid4()
+    acme.refresh_from_db(fields=["name"])
 
     with pytest.raises(PublicIdChanged):
         acme.save()

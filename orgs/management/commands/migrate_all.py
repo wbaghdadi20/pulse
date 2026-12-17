@@ -147,7 +147,7 @@ class Command(BaseCommand):
                 .only("schema_name", "slug", "public_id")
             )
             named.update(
-                (org.schema_name, (org.slug, str(org.public_id)))
+                (org.schema_name, (org.slug or "", str(org.public_id)))
                 for org in organizations
             )
             for org in organizations:

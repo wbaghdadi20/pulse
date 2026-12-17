@@ -140,6 +140,7 @@ def create_owner_invite(
             )
     except IntegrityError as exc:
         if violated_constraint(exc) == "uq_invite_one_pending_owner":
+            assert org.slug is not None, "a live organization"
             raise OwnerInvitePending(org.slug) from exc
         raise
     if token is None:

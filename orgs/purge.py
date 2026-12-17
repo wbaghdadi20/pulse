@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from django.conf import settings
 from django.utils.module_loading import import_string
@@ -31,6 +32,15 @@ class Purged:
 
 
 DELIVERIES_IN_FLIGHT = "deliveries in flight"
+
+# A purged organization's row keeps its ids, schema name, dates and its slug until
+# the release; these columns are cleared (ck_organization_purged holds them to it).
+ORGANIZATION_CLEARED: dict[str, Any] = {
+    "name": "",
+    "created_at": None,
+    "deleted_by_id": None,
+    "delete_reason": None,
+}
 
 
 @dataclass(frozen=True)
