@@ -4219,8 +4219,8 @@ believed. Why Caddy, and the other options: [ADR 0053](docs/adr/0053-deployment-
 Pulse sends mail through one SMTP relay the operator chooses: a company
 workspace's relay, Amazon SES, Postmark or another; every provider speaks SMTP
 ([ADR 0045](docs/adr/0045-outgoing-email.md)). It mails password reset links and
-their notices, invites (_People_) and `make send-test-email`'s message; email
-destinations will.
+their notices, invites (_People_), second-factor notices, alerts to email
+destinations (_Alert destinations_) and `make send-test-email`'s message.
 Without a relay (`PULSE_EMAIL_HOST` blank, the production template's default) mail
 is off.
 
@@ -4352,7 +4352,8 @@ page is http://127.0.0.1:8025 (_Development_).
   `org_<id>` and gives each organization its public id; a task queued before is
   logged at ERROR, `no organization has the schema org_acme`, and runs nothing. So
   an alert whose delivery was queued or waiting for a retry when everything
-  stopped stays `pending`: nothing sends pending alerts again yet (ADR 0006). A
+  stopped stays `pending` until the sweep, every minute, queues each delivery
+  more than 2 minutes past its due time again (ADR 0062). A
   kept test database is migrated by the tests themselves; if they fail on it:
   `make test ARGS=--create-db`. The load-test database:
   `make loadtest-down`, then `make loadtest-up` and `make loadtest-seed`.
