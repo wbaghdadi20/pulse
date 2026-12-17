@@ -3659,7 +3659,8 @@ waited for by `up --wait` and `depends_on`
 | `beat` | the newest of `/tmp/celerybeat-schedule*` is under 300 s old, every 60 s | beat's loop stopped. Celery writes the schedule at least every 180 s whether or not its sends reach Redis, so a healthy beat does not mean checks are queued. The schedule is SQLite in WAL mode: the writes land in `celerybeat-schedule-wal`, and the main file can stay old |
 | `redis` | `redis-cli ping` | Redis does not answer |
 | `postgres` | `pg_isready` | Postgres does not accept connections |
-| `backup` | `backup.py health` | the last dump failed, or the schedule stopped (_Backups_) |
+| `backup` | `backup.py health` | the last dump failed, or the schedule stopped (_Backups_); with an off-site copy set, also from a failed copy until one succeeds, or when none was checked for an interval and two hours (_The off-site copy_) |
+| `proxy` (release hosts with the `proxy` profile) | Caddy's admin endpoint, `http://127.0.0.1:2019/config/`, every 30 s | Caddy does not answer (_The shipped proxy_) |
 
 **A health check restarts nothing.** Docker restarts a container whose process
 exits (`restart: unless-stopped`), never one that is only unhealthy: an api that
@@ -3670,7 +3671,10 @@ request line in its log, 2,880 a day.
 
 No process keeps a connection open between requests or tasks (`CONN_MAX_AGE` is
 unset): each opens one when it needs Postgres and closes it after. So the most Pulse
-holds at once is one per process that can work at the same time:
+holds at once is one per process that can work at the same time. The counts below
+are a release host's (`compose.release.yaml`): in development `api` runs
+`runserver`, one thread per request, and `worker` has no `--concurrency`, so Celery
+starts one process per CPU.
 
 | Service | At most | From |
 | --- | --- | --- |
@@ -3861,8 +3865,11 @@ went unchecked until the lock expired.
 So the grace period has to be longer than the longest task. Celery kills a
 `run_check` at 75 s (`CHECK_TIME_LIMIT_S`: twice the largest `timeout_s`, plus a
 margin), which makes 80 s enough whatever a target does. `api` gets 35 s, because
-gunicorn waits up to 30 s for requests in flight. `tests/test_project_files.py`
-fails if either number drops below what it has to exceed.
+gunicorn waits up to 30 s for requests in flight. `deliveries` gets 145 s, longer
+than an attempt's hard limit at most (a mail's 135 s: 13 SMTP reads of 10 s, and
+5 s), so attempts finish and are recorded. `scheduler` gets 80 s, longer than a
+tick's 60 s hard limit, so a running tick finishes. `tests/test_project_files.py`
+fails if any of the four drops below what it has to exceed.
 
 ### PID 1
 
@@ -4015,21 +4022,25 @@ rejects hostnames without a dot (such as `shop` or `flaky`).
 ## Configuration
 
 All settings come from environment variables in `.env` (never committed).
-`.env.example` lists every variable with placeholder values.
+`.env.example` lists the variables of a development host with placeholder values,
+`.env.production.example` those of a production host, and `.env.backup.example`
+those of the off-site copy. Some of the off-site copy's provider logins, such as
+`AWS_SESSION_TOKEN`, are in none of them: the row of `PULSE_BACKUP_OFFSITE_<restic's
+name>` lists them.
 
 | Variable               | Description                                                           |
 | ---------------------- | --------------------------------------------------------------------- |
-| `DJANGO_SECRET_KEY`    | Keys the HMAC that names an email's wrong-password count in Redis; nothing else is signed with it. Required. Rotating it: [SECURITY.md](SECURITY.md), _Secrets_, _Rotating DJANGO_SECRET_KEY_. |
+| `DJANGO_SECRET_KEY`    | Keys three HMACs: the names in Redis of an email's wrong-password count and of its password-reset count, and the password mark of a login waiting for its second-factor code. Nothing else is signed with it. Required. Rotating it: [SECURITY.md](SECURITY.md), _Secrets_, _Rotating DJANGO_SECRET_KEY_. |
 | `DJANGO_DEBUG`         | `true` for local development, `false` otherwise. Defaults to `false`. |
-| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames Django will serve. Include `api` if Pulse monitors itself. |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames Django will serve. Include `api` if Pulse monitors itself. Blank (the default): none, so every request is refused. |
 | `WEB_CONCURRENCY`      | gunicorn worker processes in `api`. Defaults to `2`.                  |
 | `PULSE_LOG_LEVEL`      | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, for every process. Defaults to `INFO`. |
 | `PULSE_DEPENDENCY_TIMEOUT_S` | Seconds to wait for Postgres (any connection) or Redis (the `/ready` ping) before calling it unreachable, and each signal's budget in `/ready/pipeline`. 1–10, default `2`. |
 | `PULSE_METRICS_TOKEN` | Shows which signal failed in `/ready/pipeline` to `Authorization: Bearer <it>`. Blank (the default): to nobody. At least 32 characters (`pulse.E041`); generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. |
-| `POSTGRES_DB`          | Database name.                                                        |
-| `POSTGRES_USER`        | Database user.                                                        |
-| `POSTGRES_PASSWORD`    | Database password.                                                    |
-| `POSTGRES_HOST`        | Database host. `postgres` (the compose service name) inside Docker.   |
+| `POSTGRES_DB`          | Database name. Required.                                              |
+| `POSTGRES_USER`        | Database user. Required.                                              |
+| `POSTGRES_PASSWORD`    | Database password. Required.                                          |
+| `POSTGRES_HOST`        | Database host. Required: `postgres` (the compose service name) inside Docker. |
 | `POSTGRES_PORT`        | Database port inside the Docker network. Defaults to `5432`.          |
 | `PULSE_FAIL_THRESHOLD` | Failed checks in a row before an incident opens. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `3`. |
 | `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |
@@ -4041,8 +4052,8 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_SIGNUP` | `closed` (default): `POST /signup` works only with an invitation, and the operator creates each organization (_Onboarding a customer organization_); without one it answers 403 `signup_closed`. `open`: anyone who reaches `/signup` creates an account and an organization, with no email verification, bounded only by `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` ([SECURITY.md](SECURITY.md), _1_). Which one an installation runs is the operator's choice; any other value stops api, worker, deliveries, scheduler and beat at start (pulse.E024). |
 | `PULSE_BACKUP_OFFSITE_REPOSITORY` | In `.env.backup`, read by `backup` only, like every `PULSE_BACKUP_OFFSITE_*` (_The off-site copy_). restic's address of the off-site repository, any remote kind restic supports: `rest:`, `s3:`, `sftp:`, `b2:`, `azure:`, `gs:`, `swift:`. Blank, the default: no off-site copy. A local path, `rclone:` or another kind stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse, never printing the value. |
 | `PULSE_BACKUP_OFFSITE_PASSWORD` | The repository's password; required with a repository. Losing it makes every copy unreadable: keep it in the secret store with a sealed copy apart. |
-| `PULSE_BACKUP_OFFSITE_<restic's name>` | The storage's credentials, under restic's own names: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (both required with `s3:`), `AWS_DEFAULT_REGION`, `AWS_SESSION_TOKEN`, `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`, `B2_*`, `AZURE_*`, `GOOGLE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS` (the JSON key's content, not a path), `OS_*`, `ST_*`; `.env.backup.example` lists each. A name restic does not read stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse. |
-| `PULSE_BACKUP_OFFSITE_FETCH_ONLY` | `true` on a machine that rehearses a restore with production's `.env.backup`: it lists and fetches copies, and never uploads, checks, prunes, unlocks or makes a repository, whatever its login may do. Blank or `false`, the default: copies as above. Any other word stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse. |
+| `PULSE_BACKUP_OFFSITE_<restic's name>` | The storage's credentials, under restic's own names: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (both required with `s3:`), `AWS_DEFAULT_REGION`, `AWS_SESSION_TOKEN`, `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`, `AZURE_ACCOUNT_NAME`, `AZURE_ACCOUNT_KEY`, `AZURE_ACCOUNT_SAS`, `AZURE_ENDPOINT_SUFFIX`, `GOOGLE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS` (the JSON key's content, not a path), and Swift's `OS_*` and `ST_*` (the list is `RESTIC_BACKEND` in `backup/backup.py`). `.env.backup.example` lists the others but not `AWS_SESSION_TOKEN`, `AZURE_ACCOUNT_SAS` or `AZURE_ENDPOINT_SUFFIX`, and names `OS_*` and `ST_*` only as groups. A name restic does not read stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse. |
+| `PULSE_BACKUP_OFFSITE_FETCH_ONLY` | `true` (or `1`, `yes`, `on`) on a machine that rehearses a restore with production's `.env.backup`: it lists and fetches copies, and never uploads, checks, prunes, unlocks or makes a repository, whatever its login may do. Blank or `false` (or `0`, `no`, `off`), the default: copies as above. Any other word stops the off-site copy (never the local dumps or restores): `backup` turns unhealthy naming the variable, and the off-site commands refuse. |
 | `PULSE_BACKUP_OFFSITE_SSH_KEY`, `PULSE_BACKUP_OFFSITE_SSH_KNOWN_HOSTS` | Both required with `sftp:`: the private key (in double quotes across its lines, or on one line with `\n`) and the server's `known_hosts` line. Written to files only while restic runs, mode 0600, outside the `backups` volume. |
 | `PULSE_BACKUP_OFFSITE_KEEP_DAYS` | Days of copies kept off-site, counted back from the newest copy, pruned at most once a day. 0–3650, default `35`. `0` never prunes from Pulse (an append-only rest-server prunes on its own machine). |
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
@@ -4055,17 +4066,17 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_GRACE_DAYS` | Days a deleted monitor, destination or organization can be restored. 1–90, default `7`. Stored on what is deleted, as `purge_after`: changing it never shortens or extends what was already deleted. |
 | `PULSE_PURGE_ENABLED` | The daily purge of what is past its grace period (_The purge_). `true` (default) or `false`: off, it logs what it would remove and removes nothing, and every start warns (`pulse.W004`) outside development. |
 | `PULSE_SLUG_REUSE_DAYS` | Days a purged organization's slug stays held before anyone may take it (_The purge_). 30–3,650, default `90`. Stored on the row at the purge: changing it changes no hold already given. |
-| `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
+| `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters (`pulse.E006`), and it must differ from `DJANGO_SECRET_KEY`: nothing checks that, so generate each separately. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
 | `PULSE_SECRETS_KEY`    | Seals the secrets Pulse keeps in the database: a webhook's or Slack destination's URL, a webhook's signing secret, and every account's second-factor (TOTP) secret. Required, a Fernet key (32 bytes in URL-safe base64); a process with a malformed one stops at start (`pulse.E026`), and with `DJANGO_DEBUG` off one with a placeholder key published in this repository, such as `.env.example`'s (`pulse.E033`). Kept apart from the dumps: without it a restored database's destinations cannot be read, nor its second factors checked (_The secrets key_). |
 | `PULSE_SECRETS_KEY_PREVIOUS` | The key before a change, only to open what it sealed, until `make reencrypt-secrets` reports none remaining. Blank by default; set and not a Fernet key, it stops every process at start (`pulse.E027`). |
-| `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login`, `/token/refresh` or `/reauth`. 60–86400, default `900`. The session itself lasts 30 days, fixed. A session used within this time is spared by the limit of 10 sessions a person (up to 20). |
+| `PULSE_JWT_TTL_SECONDS` | Seconds an access token is valid after `/login`, `/login/mfa`, `/token/refresh` or `/reauth`. 60–86400, default `900`. The session itself lasts 30 days, fixed. A session used within this time is spared by the limit of 10 sessions a person (up to 20). |
 | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` | Comma-separated hostnames on private addresses that alert destinations may point at (`catcher` in development). Default: none, and empty in production (`.env.production.example`). A separate list from monitors': a host monitors may check is not thereby allowed to receive alerts. A name here is trusted whatever it resolves to, so never list `api`, `postgres` or `redis` ([SECURITY.md](SECURITY.md), _3_). |
 | `PULSE_SLACK_WEBHOOK_BASE` | What every Slack destination URL must start with. Default `https://hooks.slack.com/services/`; an `http(s)` URL with a host and a final `/`, or every process stops at start (`pulse.E035`). |
 | `PULSE_ALLOWED_PRIVATE_HOSTS` | Comma-separated hostnames on private addresses that monitors may point at: your own targets, and `api` for Pulse itself (`flaky,shop,api` in development). Default: none. Empty in production (`.env.production.example`): every organization shares this list, so a client could probe whatever is on it ([SECURITY.md](SECURITY.md), _3_). |
 | `PULSE_RATE_LIMIT_PER_MINUTE` | Requests per minute from one client address, on the API. 1–6000, default `60`. |
-| `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together. 1–60, default `5`. |
+| `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` | The same, on `/login`, `/reauth` and `/signup` together; and, each with its own count, on `/login/mfa` and `/me/mfa/confirm` together, and on `/password-reset/confirm`. 1–60, default `5`. |
 | `PULSE_WRONG_KEY_LIMIT_PER_MINUTE` | Well-formed API keys a minute from one address that are no usable key (unknown, revoked, expired). Over it, every key from that address, a valid one too, gets 429 until the next minute. 1–60, default `10`. |
-| `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR` | Wrong second-factor codes an hour for one account, on every route that checks one (`/reauth`, `/me/mfa/confirm`), from every address together. Over it, even the right code waits for the next hour (ADR 0056). 1–60, default `10` (`pulse.E038`). |
+| `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR` | Wrong second-factor codes an hour for one account, on every route that checks one (`/login/mfa`, `/reauth`, `/me/mfa/confirm`), from every address together. Over it, even the right code waits for the next hour (ADR 0056). 1–60, default `10` (`pulse.E038`). |
 | `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE` | Wrong passwords a minute on `/login` for one email, from every address together, and on `/reauth` for one session. Over it, even the right password waits for the next minute. 1–60, default `10`. |
 | `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. `1` behind one TLS proxy; `2` with a load balancer or CDN in front of that proxy (_Behind a TLS proxy_). |
 | `PULSE_HTTPS`          | `true` only behind a TLS proxy that sets `X-Forwarded-Proto` (_Behind a TLS proxy_): plain HTTP is then redirected to HTTPS, except `/health` and `/ready`, and answers carry HSTS. Default `false`. |
@@ -4082,6 +4093,13 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR` | Password reset requests an hour for one email, whether or not it has an account; over it the answer is still 202 and no mail goes. 1–20, default `3` (`pulse.E032`). |
 | `COMPOSE_PROFILES`     | Read by Docker Compose, not Pulse. `demo` (in `.env.example`) also starts `catcher`, `flaky` and `mailpit`. Never on a production host, where `proxy` starts the shipped TLS proxy (_Behind a TLS proxy_). |
 
+Read by Pulse, and not set by you in `.env`:
+
+| Variable | Description |
+| --- | --- |
+| `PULSE_OPERATOR`, `PULSE_RAN_BY` | Set by `make` for one command: `OPERATOR=<your name>` becomes `PULSE_OPERATOR`, and your host login `PULSE_RAN_BY`. The operator commands and `backup.py` write them to the operator log; without them, the login the command runs as. |
+| `PULSE_WEBHOOK_URL`, `PULSE_WEBHOOK_TIMEOUT_S`, `PULSE_ALERT_MAX_ATTEMPTS` | Retired: no longer read, only noticed. Pulse starts and names each at every start (`pulse.I001`, `pulse.W002`, `pulse.W003`, _Troubleshooting_); remove them from `.env` once the release before is no longer needed for a rollback. |
+
 Read by Docker Compose on a production host only (`compose.release.yaml` and the
 proxy), never by Pulse: `.env.production.example` has them, `.env.example` does not.
 What each one does on the host: [docs/DEPLOY.md](docs/DEPLOY.md),
@@ -4093,7 +4111,7 @@ What each one does on the host: [docs/DEPLOY.md](docs/DEPLOY.md),
 | `PULSE_REGISTRY` | Where the images are pulled from, without a trailing `/`. Default `ghcr.io/wbaghdadi20`. |
 | `PULSE_BACKUP_VERSION` | The `pulse-backup` tag, when it must differ from `PULSE_VERSION`: only to roll back to v0.2.0, which published none. Unset by default. |
 | `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`, `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY`, `PULSE_PROXY_MEMORY` | The memory a container may use before it is killed and restarted, in Docker's units (`512m`, `1g`). Defaults `512m`, `960m`, `768m`, `256m`, `192m`, `128m`, `128m`, `128m`. Postgres has none. |
-| `PULSE_WORKER_CONCURRENCY` | Checks and alerts the worker runs at once. Default `4`. Raise `PULSE_WORKER_MEMORY` with it. |
+| `PULSE_WORKER_CONCURRENCY` | Checks (and periodic jobs) the worker runs at once, on a release host; `deliveries` runs 4 at once whatever it says. Default `4`. Raise `PULSE_WORKER_MEMORY` with it. |
 | `PULSE_DOMAIN` | The host name the shipped proxy serves and gets a certificate for. Required with `COMPOSE_PROFILES=proxy`; the proxy stops at start without it. |
 | `PULSE_PROXY_TLS` | Where the shipped proxy's certificate comes from: `acme` (Let's Encrypt; public DNS and port 80 needed) or `internal` (Caddy's own authority, not trusted by browsers: staging). Required with `COMPOSE_PROFILES=proxy`, no default. |
 | `PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT` | The host ports the shipped proxy answers HTTP and HTTPS on. Defaults `80` and `443`; keep them on a real host: Let's Encrypt (`acme`) reaches the host on 80 and 443, and the proxy's redirect to HTTPS names no port. Other values are for a test machine where those ports are taken, such as CI. |
@@ -4395,8 +4413,8 @@ page is http://127.0.0.1:8025 (_Development_).
 - **`port is already allocated`**: another program (often another Compose stack) is using
   8100 or 5433. Stop it, or change the host port in `compose.yaml`.
 - **The app container keeps restarting or exits**: check `docker compose logs api`.
-  A `KeyError` means a variable is missing from `.env`.
-- **`up --wait` fails with `container pulse-api-1 is unhealthy`** (or `worker`, `beat`),
+  `config.env.EnvError: <NAME> is not set` means that variable is missing from `.env`.
+- **`up --wait` fails with `container pulse-api-1 is unhealthy`** (or `worker`, `deliveries`, `scheduler`, `beat`),
   within seconds, and `docker compose ps` shows it `Restarting`: the process exits at
   start and Docker starts it again, in a loop (`restart: unless-stopped`). Measured
   with `PULSE_FAIL_THRESHOLD=8`: `up -d --wait` exited with 1 after 8 s. The reason is
@@ -4465,7 +4483,7 @@ page is http://127.0.0.1:8025 (_Development_).
   kept test database is migrated by the tests themselves; if they fail on it:
   `make test ARGS=--create-db`. The load-test database:
   `make loadtest-down`, then `make loadtest-up` and `make loadtest-seed`.
-- **`api`, `worker` or `beat` exits as it starts, with `Pulse's settings are out
+- **`api`, `worker`, `deliveries`, `scheduler` or `beat` exits as it starts, with `Pulse's settings are out
   of their bounds` and a `(pulse.E0xx)` line**: a value in `.env` is outside its
   bound, and the line names it with a hint. `docker compose ps -a` shows the
   container as `Exited`: `worker`, `deliveries`, `scheduler` and `beat` with code 1; `api`, when it runs the
@@ -4481,6 +4499,15 @@ page is http://127.0.0.1:8025 (_Development_).
   is false and `PULSE_EMAIL_HOST` is `mailpit`, so production mail would go to the
   development catcher, which a production host does not run. Pulse starts anyway.
   Set the relay (_Sending mail_, steps 3 and 4).
+- **`(pulse.W004)` in the log at start**: `PULSE_PURGE_ENABLED=false` outside
+  development. Pulse starts, and what was deleted is kept past its grace period:
+  the purge only logs what it would remove (_The purge_). Set it back to `true` in
+  `.env`, then `make up`, once the purge may run again.
+- **Every process stops at start with `(pulse.E042) public.<table> has the name of
+  a tenant app's table`**: a table of an organization's schema was made in
+  `public`, by a migration or a statement typed in `make psql` without a search
+  path. Pulse refuses to serve until it is gone: [DEBUGGING.md](DEBUGGING.md),
+  _A process stops at start with pulse.E042_, finds out what it is and removes it.
 - **`make up` stops at `migrate_all` with `(pulse.E014)`**: a threshold is more
   than `PULSE_RAW_CHECK_DAYS`, so a monitor checked once a day might never reach it
   (_Choosing N and M_). Follow the hint: lower the threshold in `.env`, or raise
@@ -4654,7 +4681,7 @@ page is http://127.0.0.1:8025 (_Development_).
 - **`password authentication failed for user`**: Postgres only applies `POSTGRES_PASSWORD`
   when its data volume is first created. If you changed the password in `.env` later,
   reset the database with `docker compose down -v` (deletes all data), then
-  `docker compose up -d --wait` and run `migrate_all` again.
+  `make up`, which migrates first and then starts the stack.
 
 ## Releases
 
