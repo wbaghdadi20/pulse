@@ -39,6 +39,7 @@ class Action(StrEnum):
     DESTINATION_DELETED = "destination.deleted"
     DESTINATION_RESTORED = "destination.restored"
     DESTINATION_PURGED = "destination.purged"
+    DELIVERY_RETRIED = "delivery.retried"
 
 
 ONLY_WHEN_CHANGED = frozenset(

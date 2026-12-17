@@ -7,6 +7,7 @@ from .views import (
     DeletedDestinationListView,
     DeliveryDetailView,
     DeliveryListView,
+    DeliveryRetryView,
     DestinationDetailView,
     DestinationListView,
     DestinationPingView,
@@ -37,4 +38,9 @@ urlpatterns = [
     ),
     path("deliveries/", DeliveryListView.as_view(), name="delivery-list"),
     path("deliveries/<int:pk>/", DeliveryDetailView.as_view(), name="delivery-detail"),
+    path(
+        "deliveries/<int:pk>/retry/",
+        DeliveryRetryView.as_view(),
+        name="delivery-retry",
+    ),
 ]

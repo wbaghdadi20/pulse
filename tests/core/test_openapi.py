@@ -105,6 +105,7 @@ OPERATIONS = {
     ("post", "/t/{slug}/destinations/{id}/ping/"): "destinations_ping",
     ("get", "/t/{slug}/deliveries/"): "deliveries_list",
     ("get", "/t/{slug}/deliveries/{id}/"): "deliveries_retrieve",
+    ("post", "/t/{slug}/deliveries/{id}/retry/"): "deliveries_retry",
 }
 # The errors each operation can answer, and nothing else: 405, 415 and 500 are in
 # the schema's description, once.
@@ -178,6 +179,7 @@ ERRORS = {
     "destinations_ping": {"401", "403", "404", "409", "429", "503"},
     "deliveries_list": {"400", "401", "403", "404", "429"},
     "deliveries_retrieve": {"401", "403", "404", "429"},
+    "deliveries_retry": {"401", "403", "404", "409", "429", "503"},
 }
 # The operations no API key may do, whatever its role (orgs.policy.KEY_NEVER).
 REFUSED_TO_KEYS = {
@@ -203,6 +205,7 @@ REFUSED_TO_KEYS = {
     "destinations_ping",
     "deliveries_list",
     "deliveries_retrieve",
+    "deliveries_retry",
     "ownership_create",
     "organization_destroy",
 }
@@ -370,7 +373,7 @@ def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
 
 
 # Their 409 says which rule with a `code`, as a 403 does.
-CODED_CONFLICTS = {"me_mfa_destroy", "destinations_ping"}
+CODED_CONFLICTS = {"me_mfa_destroy", "destinations_ping", "deliveries_retry"}
 # Their 401 says what to do next with a `code`; /login's only for a second factor.
 CODED_401 = {"login_mfa"}
 

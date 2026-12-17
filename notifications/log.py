@@ -4,9 +4,12 @@ each of its cycles ended. Pulse's record of what was not sent, read through the 
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from django.db.models import Prefetch, QuerySet
+
+from audit.actions import Action as Audited
+from audit.models import AuditEvent
 
 from . import deliveries
 from .errors import DeliveryNotFound
@@ -18,6 +21,7 @@ from .models import (
     DeliveryStatus,
     Destination,
 )
+from .resend import NEW_CYCLE
 from .strategies import STRATEGIES, ConfirmedBy
 
 
@@ -97,6 +101,23 @@ def expires_at(delivery: Delivery) -> datetime | None:
     return delivery.age_from + deliveries.max_age()
 
 
+def monitor_id(delivery: Delivery) -> int | None:
+    """The monitor it was about, from its notification's `group_key`
+    (`monitors.alerting.group_key_for_monitor`; notifications never import monitors,
+    docs/adr/0054), still there once a purge removed the monitor."""
+    kind, _, key = delivery.notification.group_key.partition(":")
+    return int(key) if kind == "monitor" and key.isdigit() else None
+
+
+def stripped(delivery: Delivery) -> bool:
+    """A purge removed its content (its monitor's) or its destination: only what
+    docs/adr/0059's allowlist keeps is shown."""
+    return (
+        delivery.notification.content_purged_at is not None
+        or delivery.destination.purged_at is not None
+    )
+
+
 def target_field(destination: Destination) -> str:
     """Which field an attempt's target is shown in: `url` or `to`."""
     return "url" if "url" in STRATEGIES[destination.type].fields else "to"
@@ -117,8 +138,42 @@ class Cycle:
 
 
 def cycles_of(delivery: Delivery) -> list[Cycle]:
-    """Oldest first; the last is the cycle running now, or the one that ended it."""
-    return [_current(delivery)]
+    """Oldest first: one per manual retry, read from its `delivery.retried` entry,
+    then the cycle running now, or the one that ended it."""
+    entries = AuditEvent.objects.filter(
+        action=Audited.DELIVERY_RETRIED, target_type="delivery", target_id=delivery.pk
+    ).order_by("at", "pk")
+    hidden = stripped(delivery)
+    errors = {row.number: row.error for row in delivery.attempt_rows.all()}
+    return [
+        _ended(entry.changes, errors, entry.actor_email, entry.at, hidden)
+        for entry in entries
+    ] + [_current(delivery)]
+
+
+def _ended(
+    changes: dict[str, Any],
+    errors: dict[int, str],
+    retried_by: str,
+    retried_at: datetime,
+    hidden: bool,
+) -> Cycle:
+    """An entry keeps only the values a retry changed: a value it left as it was is
+    the new cycle's. Its error is its last attempt's."""
+
+    def before(name: str) -> Any:
+        return changes[name]["before"] if name in changes else NEW_CYCLE[name]
+
+    last, tried = changes["attempts"]["before"], before("cycle_attempts")
+    return Cycle(
+        first_attempt=last - tried + 1 if tried else None,
+        last_attempt=last if tried else None,
+        ended_status=before("status"),
+        reason=before("reason"),
+        error="" if hidden or not tried else errors.get(last, ""),
+        retried_by=None if hidden else retried_by,
+        retried_at=retried_at,
+    )
 
 
 def _current(delivery: Delivery) -> Cycle:

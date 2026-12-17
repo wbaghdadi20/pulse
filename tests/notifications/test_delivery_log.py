@@ -78,6 +78,7 @@ def test_a_delivery_waiting_after_a_failure_says_when_it_is_tried_again(
         "event_id": str(delivery.notification.public_id),
         "notification_id": delivery.notification_id,
         "kind": "report.ready",
+        "monitor_id": None,
         "destination": {
             "id": hook.pk,
             "name": "On-call",
@@ -104,6 +105,7 @@ def test_a_delivery_waiting_after_a_failure_says_when_it_is_tried_again(
         .isoformat()
         .replace("+00:00", "Z"),
         "fallback": False,
+        "content_purged_at": None,
     }
 
 

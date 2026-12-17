@@ -1,3 +1,5 @@
+from enum import StrEnum
+
 from core.errors import ConflictError, InvalidInputError, NotFoundError
 
 
@@ -50,6 +52,51 @@ class OpenIncidents(ConflictError):
 class DeliveryNotFound(NotFoundError):
     def __init__(self, pk: int) -> None:
         super().__init__(f"Delivery {pk} not found.")
+        self.pk = pk
+
+
+class DestinationGone(NotFoundError):
+    """A delivery to a deleted destination, purged or not: it is listed, but there is
+    nowhere to send it again."""
+
+    def __init__(self, delivery_pk: int, destination_pk: int) -> None:
+        super().__init__(
+            f"Delivery {delivery_pk} went to destination {destination_pk}, which was "
+            "deleted."
+        )
+        self.pk = delivery_pk
+
+
+class NotRetried(StrEnum):
+    """Why a delivery is not sent again, in the order checked."""
+
+    IN_PROGRESS = "in_progress"
+    ALREADY_SENT = "already_sent"
+    NOT_RETRYABLE = "not_retryable"
+    CONTENT_PURGED = "content_purged"
+    DESTINATION_INACTIVE = "destination_inactive"
+    SUPERSEDED = "superseded"
+
+
+class RetryRefused(ConflictError):
+    MESSAGES = {
+        NotRetried.IN_PROGRESS: "It is still being sent: retry it once it has failed "
+        "or expired.",
+        NotRetried.ALREADY_SENT: "It was sent.",
+        NotRetried.NOT_RETRYABLE: "It was cancelled (skipped): only a failed or "
+        "expired delivery is sent again.",
+        NotRetried.CONTENT_PURGED: "A purge removed what it said: there is nothing "
+        "to send.",
+        NotRetried.DESTINATION_INACTIVE: "Its destination is inactive. Switch it on "
+        "first.",
+        NotRetried.SUPERSEDED: "A later notification of the same incident was sent, "
+        "or is being sent, to this destination: this one would arrive after it.",
+    }
+
+    def __init__(self, pk: int, code: NotRetried) -> None:
+        super().__init__(
+            f"Delivery {pk} is not sent again. {self.MESSAGES[code]}", code=code
+        )
         self.pk = pk
 
 

@@ -3,9 +3,9 @@ transaction, record its result only while the lease is still ours. One machine f
 every type of destination; only the strategy's `send` differs.
 
 Locks, in this order (docs/adr/0054): the organization's claim lock (advisory), the
-destination row (FOR SHARE to claim; FOR NO KEY UPDATE to record, which writes its
-health, docs/adr/0063), then delivery rows, then attempt rows. Every time is
-compared on the database's clock.
+destination row (FOR SHARE to claim and to retry by hand; FOR NO KEY UPDATE to
+record, which writes its health, docs/adr/0063), then delivery rows, then attempt
+rows. Every time is compared on the database's clock.
 """
 
 import logging
@@ -19,10 +19,15 @@ from enum import StrEnum
 from typing import Any
 
 from django.conf import settings
-from django.db import DatabaseError, connection, transaction
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.models import Case, Exists, F, OuterRef, Q, QuerySet, Value, When
 
-from core.db import database_clock, lock_not_granted, time_out_lock_waits
+from core.db import (
+    database_clock,
+    lock_not_granted,
+    time_out_lock_waits,
+    violated_constraint,
+)
 from core.encryption import CannotDecrypt
 from orgs.limits import limits_of
 from orgs.models import Organization
@@ -875,3 +880,124 @@ def outcome_logged(claimed: Claimed, outcome: Outcome) -> None:
             "error": outcome.error,
         },
     )
+
+
+# --- a manual retry ---------------------------------------------------------------
+
+RETRYABLE = (DeliveryStatus.FAILED, DeliveryStatus.EXPIRED)
+
+
+@dataclass(frozen=True)
+class ItsOrder:
+    """A delivery, its destination, the deliveries after it in its order (the same
+    destination and ordering key, by sequence), and whether a purge stripped its
+    notification."""
+
+    delivery: Delivery
+    destination: Destination
+    later: list[Delivery]
+    content_purged: bool
+
+
+def its_order(pk: int, *, locked: bool) -> ItsOrder | None:
+    """Read as it is now, or locked in the claim's order: the destination FOR SHARE,
+    then every delivery of its order FOR NO KEY UPDATE in id order. The notification
+    is read after the locks, by a statement of its own: a purge that held them has
+    committed by then, and a row joined to the locked ones could be its old version."""
+    key = (
+        Delivery.objects.filter(pk=pk)
+        .values_list("destination_id", "ordering_key")
+        .first()
+    )
+    if key is None:
+        return None
+    destination_id, ordering_key = key
+    rows = Delivery.objects.filter(
+        destination_id=destination_id, ordering_key=ordering_key
+    ).order_by("pk")
+    if locked:
+        destination = _destination_for_share(destination_id)
+        rows = rows.select_for_update(no_key=True)
+    else:
+        destination = Destination.objects.get(pk=destination_id)
+    order = list(rows)
+    delivery = next(row for row in order if row.pk == pk)
+    return ItsOrder(
+        delivery=delivery,
+        destination=destination,
+        later=sorted(
+            (row for row in order if row.sequence > delivery.sequence),
+            key=lambda row: row.sequence,
+        ),
+        content_purged=Notification.objects.filter(
+            pk=delivery.notification_id, content_purged_at__isnull=False
+        ).exists(),
+    )
+
+
+def rearm(delivery: Delivery) -> None:
+    """A new cycle, under the delivery's lock: pending, due now and aged from now,
+    with this cycle's count and its last result cleared. Its attempts, their rows,
+    its id sent as `webhook-id`, and its notification stay."""
+    now = database_clock()
+    rearmed = Delivery.objects.filter(pk=delivery.pk, status__in=RETRYABLE).update(
+        status=DeliveryStatus.PENDING,
+        reason="",
+        last_error="",
+        last_status_code=None,
+        cycle_attempts=0,
+        cycle_started_at=None,
+        next_attempt_at=now,
+        age_from=now,
+    )
+    assert rearmed == 1
+
+
+@dataclass(frozen=True)
+class Ending:
+    """What a retry of an earlier delivery did to its order's ending: the deliveries
+    re-armed (as they were before) and the one made."""
+
+    rearmed: list[Delivery]
+    made: Delivery | None
+
+
+def bring_the_ending(order: ItsOrder) -> Ending:
+    """Whoever is sent an incident's opening again is sent its ending after it: a
+    failed or expired one is re-armed; when the incident ended and this destination
+    was owed nothing then (its opening never tried), the ending's delivery is made.
+    A skipped one stays skipped. It waits behind the opening, queued when the opening
+    ends (`_end`)."""
+    rearmed = [row for row in order.later if row.status in RETRYABLE]
+    for row in rearmed:
+        rearm(row)
+    return Ending(rearmed, None if order.later else _owed_ending(order.delivery))
+
+
+def _owed_ending(delivery: Delivery) -> Delivery | None:
+    ending = (
+        Notification.objects.filter(
+            ordering_key=delivery.ordering_key,
+            closes=True,
+            sequence__gt=delivery.sequence,
+        )
+        .order_by("sequence")
+        .first()
+    )
+    if ending is None:
+        return None
+    now = database_clock()
+    try:
+        with transaction.atomic():
+            return Delivery.objects.create(
+                notification=ending,
+                destination_id=delivery.destination_id,
+                ordering_key=ending.ordering_key,
+                sequence=ending.sequence,
+                next_attempt_at=now,
+                age_from=now,
+            )
+    except IntegrityError as exc:
+        if violated_constraint(exc) != "uq_delivery_notification_destination":
+            raise
+    return None

@@ -19,6 +19,7 @@ LimitName: TypeAlias = Literal[  # noqa: UP040
     "deliveries_per_hour",
     "destination_pings_per_minute",
     "destination_pings_per_hour",
+    "manual_retries_per_hour",
 ]
 
 
@@ -41,6 +42,9 @@ class Limits:
     # (notifications/ping.py); the one at its creation is not counted.
     destination_pings_per_minute: int = 1
     destination_pings_per_hour: int = 10
+    # Deliveries sent again by hand in a clock hour, every destination's together
+    # (notifications/resend.py).
+    manual_retries_per_hour: int = 60
 
 
 def limits_of(organization: Organization) -> Limits:

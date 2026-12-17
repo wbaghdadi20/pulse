@@ -69,7 +69,8 @@ class LimitThrottledSerializer(serializers.Serializer[Any]):
         "`organization_requests_per_minute`: every key of the organization's "
         "together; `invite_resends_per_hour`: the resends of one invite; "
         "`destination_pings_per_minute`, `destination_pings_per_hour`: the tests "
-        "of one destination."
+        "of one destination; `manual_retries_per_hour`: the deliveries sent again "
+        "by hand."
     )
 
 
