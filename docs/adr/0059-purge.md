@@ -3,8 +3,9 @@
 - Status: accepted, built in parts:
   - part 1, what a purged monitor leaves behind for the reliability report: two
     tables, read by the report and forgotten at the daily figures' horizon;
-  - part 2, the purge of deleted monitors (the job, its switch, the dry run);
-    destinations follow in the next pull request;
+  - part 2, the purge of deleted monitors (the job, its switch, the dry run),
+    amended 2026-12-16: their delivery history stays, stripped (section "Delivery
+    history after a purge"); destinations follow in the next pull request;
   - part 3, the purge of deleted organizations and the hold on their slugs: after
     ticket 45 (deleting and restoring an organization).
 
@@ -15,7 +16,9 @@
   [ADR 0026](0026-schema-per-tenant.md) (one schema per organization),
   [ADR 0046](0046-destinations.md) (deleted destinations),
   [ADR 0048](0048-soft-deleted-monitors.md) (deleted monitors, `purge_after`),
-  [ADR 0055](0055-reliability-reporting.md) (daily figures, the report).
+  [ADR 0054](0054-delivery-per-destination.md) (deliveries, leases),
+  [ADR 0055](0055-reliability-reporting.md) (daily figures, the report),
+  [ADR 0063](0063-ping-delivery-log-and-manual-retry.md) (the delivery log).
 
 ## Part 1: what a purged monitor leaves behind
 
@@ -141,18 +144,17 @@ write, for the dry run.
 | (b) Purge anyway | never waits | with `PULSE_GRACE_DAYS=1`, or the hourly job behind, the monitor's last days leave every report |
 | (c) Store the missing days from the purge | never waits | a second writer of `check_days` |
 
-#### Waiting for deliveries in flight
+#### Deliveries in flight
 
-| Option | Gives | Costs |
-|---|---|---|
-| **(a) Lock the deliveries of the monitor's notifications (`group_key` `monitor:<id>`, from `monitors.alerting.group_key_for_monitor`, the one place the alerts and the purge both read it) in id order and wait while one is `pending` or `sending`** (chosen) | a closing notification is retried for up to `PULSE_DELIVERY_MAX_AGE_HOURS`, longer than a short grace period, and is never deleted under the worker sending it; the lock also stops a later resend from reopening one | a monitor can wait days, until its last delivery ends |
-| (b) Delete them | never waits | an alert dropped while it is still being sent: the owner's "never silently dropped" (2026-12-10) |
+Replaced on 2026-12-16 by the in-flight rule of "Delivery history after a purge":
+the purge waits only for a delivery being sent under a lease that still holds, and
+ends the others. The first version waited while any was `pending` or `sending`.
 
 #### How the rows go
 
 | Option | Gives | Costs |
 |---|---|---|
-| **(a) One raw DELETE per table (`core.db.delete_at_once`), children first: alerts, delivery attempts, deliveries, notifications, incidents (after their summaries are copied by one `INSERT ... SELECT`), checks, hourly rows, then the monitor** (chosen) | one statement per table whatever the size; no row read into the worker; no per-row signal (ADR 0024) | each table that may reference a monitor's rows must be listed: none other does (no foreign key to `monitors`, `incidents`, `alerts`, `notifications` or `deliveries` elsewhere); a row missed would fail the deferred foreign key at commit and roll the purge back |
+| **(a) One raw DELETE per table (`core.db.delete_at_once`), children first: alerts, incidents (after their summaries are copied by one `INSERT ... SELECT`), checks, hourly rows, then the monitor** (chosen) | one statement per table whatever the size; no row read into the worker; no per-row signal (ADR 0024) | each table that may reference a monitor's rows must be listed: none other does (no foreign key to `monitors`, `incidents` or `alerts` elsewhere; notifications name the monitor only in `group_key`); a row missed would fail the deferred foreign key at commit and roll the purge back |
 | (b) `QuerySet.delete()` | Django follows the cascades | reads every row into the worker and sends django-tenants' signals for each |
 
 #### The switch, the clock, the schedule
@@ -199,21 +201,29 @@ in `TENANT_STEPS` order, each due object in its own transaction. Per monitor:
    gone (a restore, a team deletion or another run holds it, or it is no longer
    due). A restore requires `purge_after` later than the clock and the purge not
    later, both under the row lock, so at most one of them applies.
-2. Lock its deliveries `FOR UPDATE` in id order (the delivery workers lock a
-   destination, then a delivery: the same order, monitor or destination first).
-   Wait if its days are not stored or a delivery is still to be sent.
-3. Copy its incidents into `incident_summaries` (part 1), insert
-   `purged_monitors`, close its open team period.
-4. Delete as above; write the audit entry.
+2. Lock the deliveries of its notifications (`group_key` `monitor:<id>`, from
+   `monitors.alerting.group_key_for_monitor`, the one place the alerts and the
+   purge both read it) `FOR NO KEY UPDATE` in id order: only non-key columns
+   change, and the delivery workers take the same lock on a delivery, after its
+   destination. Wait if its days are not stored or a delivery is being sent under
+   a lease that still holds.
+3. End its unfinished deliveries, copy its incidents into `incident_summaries`
+   (part 1), insert `purged_monitors`, close its open team period.
+4. Delete as above, strip its delivery history ("Delivery history after a
+   purge"); write the audit entry.
 
 One INFO line per object purged (kind, organization slug and public id, id, row
 counts) or left waiting (with its reason), and one summary line (purged per kind,
-waiting, failed, duration). A failing object is logged with its traceback and its
+waiting, failed, duration). The counts: `alerts`, `incidents`, `checks`, `hours`
+deleted; `notifications_stripped`, `deliveries_stripped`, `attempts_stripped`;
+`deliveries_ended` (pending or abandoned, now `skipped`); and, of those stripped,
+`deliveries_failed` and `deliveries_expired`. A failing object is logged with its traceback and its
 transaction rolled back; the others go on; the task fails at the end naming each
 (`monitor 12 in acme (<public id>)`). `manage.py purge` (`make purge`) runs the
 same in the foreground and prints the summary; `manage.py purge_dry_run` (`make
-purge-dry-run`) prints, per object, `purge_after`, what would happen and the rows
-it would remove, with no lock and no write.
+purge-dry-run`) prints, per object, `purge_after`, what would happen (`purge`, or
+`wait:` and why, a delivery in flight included) and the same counts, with no lock
+and no write.
 
 Measured on a development laptop (Postgres on tmpfs, inside a test transaction):
 one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
@@ -227,8 +237,9 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
 - Purged rows stay in the dumps until `PULSE_BACKUP_KEEP_DAYS` and the off-site
   retention remove them; restoring a dump taken before a purge brings them back
   as deleted, and the next run removes them again.
-- A purge waits, without limit, for the daily figures and for deliveries in
-  flight: a stopped hourly job delays every monitor's purge.
+- A purge waits, without limit, for the daily figures, and for a delivery being
+  sent under its lease (minutes at most): a stopped hourly job delays every
+  monitor's purge.
 - No lock timeout and no batch limit: one monitor is one transaction. A DELETE
   waiting on the hourly roll-up's row lock waits for that transaction.
 - Nothing can be restored after `purge_after`, purged or not.
@@ -242,3 +253,112 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
   grace period, or a way back.
 - Ticket 49 (routes) or 37 (secret rotation) is built: its rule or columns join
   the steps.
+
+## Amended 2026-12-16: delivery history after a purge
+
+### Context
+
+Part 2 first deleted a purged monitor's notifications and deliveries with it.
+Ticket 36 and the owner's decision of 2026-12-10 keep failed deliveries until
+retention or their organization's deletion: the delivery log is Pulse's record of
+what was not sent (ADR 0063). A notification has no foreign key to its monitor,
+only `group_key`, so it can outlive it. A notification is one per alert, shared
+by every destination it went to (`uq_delivery_notification_destination`).
+
+### Options
+
+| Option | Gives | Costs |
+|---|---|---|
+| (a) Delete it with the monitor | nothing of the monitor stays | the record that an alert failed goes with the purge, against "failed deliveries are never silently dropped" (36) |
+| (b) Keep it whole | the full record | keeps the name, URL and cause text the purge promises to remove |
+| **(c) Keep it, stripped to an allowlist** (chosen) | the recorded outcome stays inspectable, without what may identify a client | ids and times of a purged monitor stay as long as the delivery history; a column added later must be classified |
+
+### Decision
+
+(c), the owner's decision (2026-12-16). The rule: deleting a resource does not
+erase Pulse's record of whether it tried to notify someone and how that went.
+A purge removes content, not history.
+
+**What stays.** Every notification, delivery and attempt of the monitor, until
+delivery retention (ticket 61) or its organization's deletion. A finished
+delivery keeps its status, reason, attempt counts and times; every attempt keeps
+its outcome, status code, times and duration. The purge does not reset their age.
+
+**The allowlist** (`notifications/history.py` `CLEARED`; every other column is
+kept, and a test fails on a column neither kept nor cleared):
+
+| Table | Cleared | Kept |
+|---|---|---|
+| `notifications` | `payload` to `{}` (the body: name, cause, ids; `closed_by`: who deleted it) | ids, `kind`, `dedup_key` (`alert:<id>`), `ordering_key` (`incident:<id>`), `group_key` (`monitor:<id>`, where the delivery log reads "deleted monitor <id>" from), `sequence`, `closes`, times, `content_purged_at` |
+| `deliveries` | `last_error` (may hold a relay's reply) | ids, status, `reason`, attempt counts, times, `last_status_code`; the lease is null, since none is being sent |
+| `delivery_attempts` | `error`, `target_shown` | number, times, `outcome`, `status_code`, `duration_ms` |
+
+**The database's guards** (notifications 0005 adds the column, 0006 the checks,
+`NOT VALID` then validated, each statement safe to run again after a stop):
+`content_purged_at`, nullable (expand only, ADR 0041), with
+`ck_notification_content_purged` (`content_purged_at IS NULL OR payload = '{}'`);
+`ck_delivery_reason_code` (`reason` is `''` or a `Reason` code), so a kept reason
+can never hold a receiver's words. `payload` and `reason` are `NOT NULL`, so
+neither check passes on a null.
+
+**Never sent again.** The purge sets `content_purged_at`. The claim ends a waiting
+delivery of such a notification `skipped`, `monitor_deleted`, with no request; the
+sweep (ADR 0062) leaves it out; the manual retry (ticket 36, not built yet) refuses
+it with 409 `content_purged`.
+
+**Work in flight**, inside the monitor's transaction, after locking its
+deliveries:
+- one `sending` under a lease that still holds: the monitor is left for the next
+  run, logged. The purge never strips what a worker holds with a valid lease;
+- a `pending` one, or a `sending` one whose lease has passed, ends `skipped`,
+  `monitor_deleted` (`notifications.deliveries.end_unfinished`, the rule an
+  organization's restore uses too): an attempt left open is closed `lease_lost`
+  (its outcome unknown, neither a failure nor proof that nothing was sent). A late
+  result from a worker whose lease passed is then ignored: `record` writes only to
+  a row still `sending` with its token, and an attempt still open;
+- right before the request, the worker reads once more (`deliveries.still_holds`):
+  still `sending` with its token, the lease not passed on the database's clock,
+  the notification not stripped, the destination not deleted. If not, nothing is
+  sent and nothing recorded, as for a lost lease; the lease runs out and the next
+  claim or the sweep ends it.
+
+In practice a purge rarely ends anything: a deletion already skips pending
+openings, and an unsent "closed" expires after `PULSE_DELIVERY_MAX_AGE_HOURS`
+(48 by default). A manual retry just before the purge is the realistic case.
+
+### Consequences
+
+- Pulse's recorded delivery outcomes and attempt history stay inspectable, in the
+  delivery log, after the monitor is gone. They show what Pulse saw ("sent" is a
+  2xx answer or the relay accepting the mail), not what the receiver did.
+- The records are stripped, not anonymous: their ids and times can still be
+  joined to other records, as a purged monitor's daily figures already can.
+- A pending "closed" at the purge ends `skipped` rather than being retried, also
+  when `PULSE_GRACE_DAYS` (at least 1) is shorter than
+  `PULSE_DELIVERY_MAX_AGE_HOURS`.
+
+### Known limits
+
+- A request a worker already sent cannot be recalled. A worker that pauses between
+  its last read and the request can still send once: Pulse holds no transaction
+  across a network call, and claims nothing of the receiver.
+- A result from a worker whose lease passed before the purge is not recorded, as
+  for any lost lease.
+- Until ticket 61, delivery history is kept without limit, stripped or not.
+- Where a purged monitor's data can still be:
+
+| Location | Today | After tickets 60 and 61 |
+|---|---|---|
+| Its own tables (checks, hours, incidents, alerts, the monitor) | removed at the purge | same |
+| Delivery history | stripped at the purge, kept without limit | stripped, gone at delivery retention |
+| Destination display names | kept while deliveries reference the row | same, bounded by delivery retention |
+| Audit entries | kept, no retention yet | gone after audit retention |
+| Backups | until `PULSE_BACKUP_KEEP_DAYS`; a restore brings purged rows back, and the next run removes them again | same |
+| Alerts already delivered | outside Pulse | same |
+
+### When to revisit
+
+- A client contract or a regulation asks that delivery records go with the
+  monitor: review the deletion policy.
+- An organization's `deliveries` pass a few million rows before ticket 61 ships:
+  delivery retention first, then whether stripped rows should go sooner.

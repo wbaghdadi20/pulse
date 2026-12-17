@@ -144,10 +144,13 @@ One table for every reader (README, _The delivery log_, has the same):
 
 The delivery log is the dead-letter record: a `failed` or `expired` delivery stays,
 with its attempts, until the deliveries' retention removes it (not built yet: until
-then, kept), or its organization is purged. Whether a deleted monitor's purge (ADR
-0059) may remove its failed deliveries before that is the owner's pending decision;
-until it is answered the purge removes them with the monitor's notifications, as it
-is built.
+then, kept), or its organization is purged. A deleted monitor's purge does not
+remove its deliveries (the owner's decision, 2026-12-16; ADR 0059, "Delivery
+history after a purge"): they stay listed, filters, pages and details working with
+no monitor row, stripped of the alert's content, the last error and each attempt's
+error and shown target. Their notification's `group_key` (`monitor:<id>`) still
+says which monitor they were about. The manual retry, when built, refuses a
+delivery of a stripped notification with 409 `content_purged`.
 
 ## Consequences
 
@@ -163,8 +166,8 @@ is built.
 - Members get 403 on the delivery log until personal destinations.
 - A deleted monitor's alerts are not listed until it is restored.
 - Alerts from before deliveries show `routed` null and no deliveries.
-- Deliveries are kept until their retention is built; a purged monitor takes its
-  deliveries with it (the owner's pending decision above).
+- Deliveries are kept until their retention is built, a purged monitor's too,
+  stripped (above).
 
 ## When to revisit
 
