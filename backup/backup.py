@@ -2097,6 +2097,12 @@ UNION ALL
 SELECT 7, format('membership %s: its id belongs to another membership now', r.id)
     FROM public.memberships m JOIN pg_temp.restored_memberships r ON m.id = r.id
     WHERE NOT {ROW_THERE}
+UNION ALL
+SELECT 0, format('organization %s was purged on %s: restoring one purged organization'
+    ' is not supported', o.public_id, to_char(o.purged_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'))
+    FROM public.organizations o JOIN pg_temp.restored_organizations r
+    ON o.id = r.id AND o.public_id = r.public_id
+    WHERE o.purged_at IS NOT NULL
 """
 
 
