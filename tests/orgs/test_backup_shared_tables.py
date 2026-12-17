@@ -20,7 +20,13 @@ from accounts.models import (
     User,
 )
 from core.models import OutgoingMail
-from orgs.models import Invite, Membership, OperatorEvent, Organization
+from orgs.models import (
+    Invite,
+    Membership,
+    OperatorEvent,
+    Organization,
+    SchemaRelease,
+)
 
 BACKUP = Path(__file__).resolve().parents[2] / "backup" / "backup.py"
 
@@ -32,6 +38,7 @@ NAMED_COLUMNS: dict[type[models.Model], set[str]] = {
     Membership: {"id", "role", "user_id", "organization_id"},
     MfaFactor: {"id", "user_id", "confirmed_at"},
     MfaRecoveryCode: {"id", "user_id"},
+    SchemaRelease: {"schema_name"},
     OperatorEvent: {
         "actor",
         "ran_by",

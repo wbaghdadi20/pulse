@@ -74,6 +74,10 @@ ID_GAP = 1_000_000
 RESTORE_LOCK_TIMEOUT = "5s"
 # orgs/template.py's: no signup creates an organization while one is restored.
 CLONE_LOCK = 7_011_985
+# orgs/purge.py's: migrate_all holds it while it migrates that organization's schema.
+ORGANIZATION_LOCK = 7_011_989
+# Tables, views and their kin: any of them in public would answer an unqualified name.
+TABLE_KINDS = "('r', 'p', 'v', 'm', 'f')"
 SHARED_TABLES = ("users", "organizations", "memberships")
 # An account's own rows: a missing account comes back with them, under new ids. A dump
 # from before second factors has no such tables (docs/adr/0056, D10).
@@ -2340,7 +2344,8 @@ def restore_tenant_undo(
 ) -> str:
     """Drop the schema restore_tenant created, with what Pulse wrote to it since,
     and delete the shared rows it added. Refused when that schema or organization
-    is no longer the one it restored, or when someone joined it since."""
+    is no longer the one it restored, when someone joined it since, while
+    migrate_all migrates it, or while public holds a table named as one of its."""
     public_id = public_id_of(public_id)
     record_path = tenant_record(directory, public_id)
     with exclusive(directory):
@@ -2389,6 +2394,10 @@ def restore_tenant_undo(
         not_the_organization = literal(
             f"the organization {public_id} is not the one restored: nothing was undone"
         )
+        being_migrated = literal(
+            f"{schema} is being migrated: nothing was undone. Run it again once "
+            "make migrate is done"
+        )
         psql(
             f"""
 SET lock_timeout = {literal(RESTORE_LOCK_TIMEOUT)};
@@ -2396,6 +2405,7 @@ SELECT pg_advisory_xact_lock({CLONE_LOCK});
 DO $$
 DECLARE
     since text;
+    found text;
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname = {literal(schema)}
                    AND {same_schema}) THEN
@@ -2404,6 +2414,20 @@ BEGIN
     IF NOT EXISTS (SELECT FROM public.organizations WHERE id = {organization_id}
                    AND public_id = {literal(public_id)}) THEN
         RAISE EXCEPTION '%', {not_the_organization};
+    END IF;
+    IF NOT pg_try_advisory_xact_lock({ORGANIZATION_LOCK}, {organization_id}) THEN
+        RAISE EXCEPTION '%', {being_migrated};
+    END IF;
+    -- orgs.checks.tenant_tables_in_public, with the schema's own tables as the tenant
+    -- apps' (django_migrations is in every schema).
+    SELECT string_agg(p.relname, ', ' ORDER BY p.relname) INTO found FROM pg_class p
+        WHERE p.relnamespace = 'public'::regnamespace AND p.relkind IN {TABLE_KINDS}
+        AND p.relname <> 'django_migrations'
+        AND p.relname IN (SELECT t.relname FROM pg_class t
+                          WHERE t.relnamespace = {literal(schema)}::regnamespace
+                          AND t.relkind IN {TABLE_KINDS});
+    IF found IS NOT NULL THEN
+        RAISE EXCEPTION 'public holds %: nothing was undone', found;
     END IF;
     SELECT string_agg(id::text, ', ' ORDER BY id) INTO since FROM public.memberships
         WHERE organization_id IN ({ids("organizations")})
@@ -2415,6 +2439,7 @@ BEGIN
 END $$;
 {event}
 DROP SCHEMA {ident(schema)} CASCADE;
+DELETE FROM public.schema_releases WHERE schema_name = {literal(schema)};
 DELETE FROM public.memberships WHERE id IN ({ids("memberships")});
 DELETE FROM public.organizations WHERE id IN ({ids("organizations")});
 DELETE FROM public.users u WHERE id IN ({ids("users")})
