@@ -717,6 +717,39 @@ def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
     return skipped
 
 
+def skip_left_by_deletion() -> list[int]:
+    """Called by an organization's restore, in its schema, with its row locked:
+    every delivery still waiting ends skipped, organization_was_deleted. A pending
+    one, and a sending one whose lease has passed (its worker died; its attempt is
+    lease_lost). One whose lease still holds finishes and is recorded
+    (docs/adr/0061)."""
+    now = database_clock()
+    waiting = list(
+        Delivery.objects.select_for_update(no_key=True)
+        .filter(
+            Q(status=DeliveryStatus.PENDING)
+            | Q(status=DeliveryStatus.SENDING, lease_expires_at__lte=now)
+        )
+        .order_by("pk")
+        .values_list("pk", "status")
+    )
+    abandoned = [pk for pk, status in waiting if status == DeliveryStatus.SENDING]
+    DeliveryAttempt.objects.filter(
+        delivery_id__in=abandoned, finished_at__isnull=True
+    ).update(finished_at=now, outcome=AttemptOutcome.LEASE_LOST, error="lease_lost")
+    Delivery.objects.filter(pk__in=abandoned).update(
+        last_error=AttemptOutcome.LEASE_LOST
+    )
+    skipped = [pk for pk, _ in waiting]
+    Delivery.objects.filter(pk__in=skipped).update(
+        status=DeliveryStatus.SKIPPED,
+        reason=Reason.ORGANIZATION_WAS_DELETED,
+        lease_token=None,
+        lease_expires_at=None,
+    )
+    return skipped
+
+
 def _about(delivery: Delivery) -> dict[str, Any]:
     """What a log line says of a delivery: ids, never a URL, an address or a body."""
     return {

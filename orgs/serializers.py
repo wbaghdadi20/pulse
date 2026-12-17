@@ -132,6 +132,28 @@ class AsSeen:
         return cls(organization, None, [TeamMember(team=key.team, role=key.role)])
 
 
+class DeletedOrganizationSerializer(serializers.ModelSerializer[Organization]):
+    """The organization just deleted, and until when its owner may restore it."""
+
+    organization_id = serializers.UUIDField(
+        source="public_id", help_text=ORGANIZATION_ID_HELP
+    )
+
+    class Meta:
+        model = Organization
+        fields = ["organization_id", "slug", "name", "deleted_at", "purge_after"]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = {
+            "deleted_at": {
+                "help_text": "When it was deleted, on the database's clock."
+            },
+            "purge_after": {
+                "help_text": "Until then its owner may restore it, with `POST "
+                "/me/organizations/<slug>/restore`; after it, nobody can."
+            },
+        }
+
+
 class OrganizationSerializer(serializers.Serializer[AsSeen]):
     """The organization as you see it: its public id, slug and name, your role and
     your teams, and when it was created."""

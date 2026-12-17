@@ -22,8 +22,11 @@ class OperatorAction(StrEnum):
     ORGANIZATION_DROPPED = "organization.dropped_unclaimed"
     SECRETS_REENCRYPTED = "secrets.reencrypted"
     MFA_RESET = "mfa.reset"
+    # By its owner, through the API (docs/adr/0061).
+    ORGANIZATION_DELETED = "organization.deleted"
+    ORGANIZATION_RESTORED = "organization.restored"
     # Written by backup/backup.py, which runs without Django, in its own SQL.
-    ORGANIZATION_RESTORED = "organization.restored_from_dump"
+    ORGANIZATION_RESTORED_FROM_DUMP = "organization.restored_from_dump"
     ORGANIZATION_RESTORE_UNDONE = "organization.restore_undone"
 
 

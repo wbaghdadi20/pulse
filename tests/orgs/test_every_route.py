@@ -117,6 +117,7 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("organization", "get"): Case(200),
     ("organization", "head"): Case(200),
     ("organization", "options"): Case(200),
+    ("organization", "delete"): Case(202),
     ("invite-list", "get"): Case(200),
     ("invite-list", "head"): Case(200),
     ("invite-list", "options"): Case(200),
@@ -291,6 +292,9 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("my-organizations", "get"): Case(200, public=True),
     ("my-organizations", "head"): Case(200, public=True),
     ("my-organizations", "options"): Case(200, public=True),
+    # acme is not deleted: everyone gets the unknown slug's 404.
+    ("organization-restore", "post"): Case(404, public=True),
+    ("organization-restore", "options"): Case(200, public=True),
     # Each caller's own invite, into initech: no caller is a member there.
     ("invite-accept", "post"): Case(201, {"token": "{invite}"}, public=True),
     ("invite-accept", "options"): Case(200, public=True),
@@ -348,6 +352,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "destination-restore pk": lambda rows: rows.deleted_destination.pk,
     "delivery-detail pk": lambda rows: rows.delivery.pk,
     "session_id": lambda rows: rows.member_session,
+    "slug": lambda rows: "acme",
 }
 
 

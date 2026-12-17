@@ -349,6 +349,7 @@ ORGANIZATION_USES = [
         {"role": "member"},
         path=lambda rows: {"pk": rows.targets[Membership.Role.ADMIN]},
     ),
+    OrganizationUse("organization", "delete", frozenset({C.DELETE_ORGANIZATION}), 202),
     OrganizationUse(
         "ownership",
         "post",

@@ -53,8 +53,10 @@ OPERATIONS = {
     ("post", "/me/mfa/confirm"): "me_mfa_confirm",
     ("post", "/me/mfa/recovery-codes"): "me_mfa_recovery_codes",
     ("get", "/me/organizations"): "me_organizations_list",
+    ("post", "/me/organizations/{slug}/restore"): "me_organizations_restore",
     ("post", "/invites/accept"): "invites_accept",
     ("get", "/t/{slug}/"): "organization_retrieve",
+    ("delete", "/t/{slug}/"): "organization_destroy",
     ("get", "/t/{slug}/invites/"): "invites_list",
     ("post", "/t/{slug}/invites/"): "invites_create",
     ("delete", "/t/{slug}/invites/{id}/"): "invites_destroy",
@@ -126,8 +128,10 @@ ERRORS = {
     "me_mfa_confirm": {"400", "401", "404", "429", "503"},
     "me_mfa_recovery_codes": {"401", "403", "404", "429"},
     "me_organizations_list": {"401", "429"},
+    "me_organizations_restore": {"401", "403", "404", "429"},
     "invites_accept": {"400", "401", "409", "429"},
     "organization_retrieve": {"401", "404", "429"},
+    "organization_destroy": {"401", "403", "404", "429"},
     "invites_list": {"401", "403", "404", "429"},
     "invites_create": {"400", "401", "403", "404", "409", "429"},
     "invites_destroy": {"401", "403", "404", "429"},
@@ -197,6 +201,7 @@ REFUSED_TO_KEYS = {
     "deliveries_list",
     "deliveries_retrieve",
     "ownership_create",
+    "organization_destroy",
 }
 # Refused to keys only for one way of calling them: naming a contact by id.
 PARTLY_REFUSED_TO_KEYS = {"monitors_create", "monitors_contact_update"}
@@ -452,6 +457,11 @@ def test_the_operations_refused_to_keys_say_so_and_no_other_does(schema):
         ) is (refused), where
 
 
+# Asks the owner's factor, but answers anyone else the 404 of a slug that is not
+# theirs to restore: no role_not_allowed (docs/adr/0061).
+FACTOR_WITHOUT_A_ROLE_REFUSAL = {"me_organizations_restore"}
+
+
 def test_every_change_in_an_organization_names_both_factor_refusals(schema):
     """orgs.policy refuses an unproven owner or admin wherever it asks for a role;
     every change inside an organization is such a place (docs/adr/0056-mfa.md)."""
@@ -461,6 +471,10 @@ def test_every_change_in_an_organization_names_both_factor_refusals(schema):
         examples = forbidden.get("content", {}).get("application/json", {})
         codes = {e["value"]["code"] for e in examples.get("examples", {}).values()}
         asks_a_role = "role_not_allowed" in codes
+        if operation["operationId"] in FACTOR_WITHOUT_A_ROLE_REFUSAL:
+            assert {"mfa_required", "mfa_enrollment_required"} <= codes, where
+            assert not asks_a_role, where
+            continue
         if path.startswith("/t/") and method in {"post", "put", "patch", "delete"}:
             assert asks_a_role, where
         assert ({"mfa_required", "mfa_enrollment_required"} <= codes) is (
