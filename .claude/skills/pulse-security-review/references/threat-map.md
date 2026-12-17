@@ -45,7 +45,8 @@ and `OrganizationTask` answer the unknown slug's 404 or stop the task, after `or
   wrong schema; a hand-built key on the unprefixed `ratelimit` cache; a membership id written without
   `require_active_member` (the one exception, `api_keys.created_by_id`, may name an ended membership: written only by
   `create_key` after reading the caller again, checked by `api_key_creator_problems`); a route added to an exception list instead of the test's cases; a tenant app missing from
-  `TENANT_APPS`; a `DROP SCHEMA` outside `orgs.purge` (or `drop_unclaimed`), or a migration of an organization's schema
+  `TENANT_APPS`; a `DROP SCHEMA` outside `orgs.purge` (or `drop_unclaimed`, or backup.py's restore-tenant undo without
+  `ORGANIZATION_LOCK` and the public-tables check), or a migration of an organization's schema
   outside `migrate_all`'s `ORGANIZATION_LOCK`; a database error mapped to 404 without `gone_under`.
 
 ## 2. Object-level access inside an organization (ADRs 0014, 0035, 0036; SECURITY.md 2, 5)
@@ -227,7 +228,7 @@ Dumps hold every organization's data and password hashes; only the `backup` serv
 database login only. A restore names an organization by public id, overwrites nothing, acts only with `CONFIRM=yes`;
 after a full restore, sessions end and Redis is cleared.
 
-- **Held by**: `backup/test_backup.py`, `tests/orgs/test_backup_shared_tables.py`, `test_backup_clone_lock.py`.
+- **Held by**: `backup/test_backup.py`, `tests/orgs/test_backup_shared_tables.py`, `test_backup_locks.py`.
 - **Look for**: a new table a single-organization restore must bring back or leave out (invites were one); a new
   secret given to the backup service; a restore step without `CONFIRM=yes` or its undo; a migration that changes
   what a dump restores. A restore brings back API keys revoked since the dump: docs/RESTORE.md's step to revoke them

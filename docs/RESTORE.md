@@ -477,6 +477,10 @@ dump.
    it), nothing else; an account that joined
    another organization since is kept. Refused if the schema or the organization is
    no longer the one B4 restored, or if someone joined the organization since B4.
+   Refused too, with nothing changed, while `make migrate` (B5) migrates that
+   organization (`<schema> is being migrated`): run it again once that is done;
+   and while `public` holds a table of the same name as one of the schema's
+   (`public holds <tables>`, as `pulse.E042` at start: DEBUGGING.md).
    A B4 stopped before its end leaves nothing to undo, and the undo says so; if a
    schema of that name has come back since by another way (A), the undo refuses it.
 6. **B5. `make migrate`.** Applies the migrations the code has and the dump lacks,

@@ -55,7 +55,8 @@ applied migration, and never add to that list to make a new migration pass.
    `FOR UPDATE SKIP LOCKED`, then tries `pg_try_advisory_xact_lock(ORGANIZATION_LOCK, id)` (left to the next run if
    `migrate_all` holds it), then `DROP SCHEMA` waits for every lock on its tables; then invites, memberships, the row
    (ADR 0059 Part 4). Dropping an unclaimed organization: its row, then the same try (`orgs.purge.drop_schema`;
-   refused with `OrganizationsBusy`), then `DROP SCHEMA` (ADR 0049). `migrate_all` holds
+   refused with `OrganizationsBusy`), then `DROP SCHEMA` (ADR 0049). `make restore-tenant-undo` (backup.py, no
+   Django): the clone lock, then the same try in SQL (refused), then `DROP SCHEMA`. `migrate_all` holds
    `pg_advisory_lock(ORGANIZATION_LOCK, id)` on its lock connection per organization. Holding a slug
    (`orgs.slug_holds.hold`) locks only its organization's row (ADR 0059).
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also

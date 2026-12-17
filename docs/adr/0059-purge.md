@@ -598,6 +598,15 @@ What is recorded of an organization's purge:
   check), in its own transaction, and is refused with `OrganizationsBusy` while
   `migrate_all` holds the lock. `migrate_all` skips an organization whose row is gone
   once it holds its lock.
+- `make restore-tenant-undo` (ADR 0029) drops the schema a single-organization
+  restore made. The backup service runs without Django and cannot import
+  `orgs.purge`, so its SQL does the same, in its transaction, after Pulse's clone
+  lock: `pg_try_advisory_xact_lock(ORGANIZATION_LOCK, id)`, refused with nothing
+  changed while `migrate_all` holds it; then refused while `public` holds a
+  relation named as one of the restored schema's tables (`django_migrations`
+  aside, which every schema has); then `DROP SCHEMA`, its `schema_releases` row
+  and the shared rows the restore added. `tests/orgs/test_backup_locks.py` holds
+  the lock number and that reading of the tenant tables to Pulse's.
 - `make restore-tenant` refuses an organization the running database has purged,
   naming its public id: bringing a kept row back to life from a dump is not
   specified (later in the ticket). A full restore brings back what the dump held;
