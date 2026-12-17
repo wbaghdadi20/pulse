@@ -8,8 +8,10 @@
     (section "Delivery history after a purge");
   - part 3, the purge of deleted organizations and the hold on their slugs: what a
     purged organization's row keeps, the operator's hold on a slug and the check
-    that `public` holds no tenant table are built (section "Part 3"); the purge of
-    organizations and the slug's release come next.
+    that `public` holds no tenant table (section "Part 3");
+  - part 4, the purge of deleted organizations and the release of their slugs,
+    with requests, tasks and `migrate_all` safe against a schema dropped under
+    them (section "Part 4").
 
   The ticket's choices (a daily job removing what is past its grace period, a
   monitor's daily figures kept with one summary per incident, owner-approved on
@@ -128,7 +130,7 @@ failing by its name.
 
 | Option | Gives | Costs |
 |---|---|---|
-| **(a) `orgs/purge.py` runs each organization and each step; each kind's step (`monitors/purge.py` `STEP`) lives in its app, named in `TENANT_STEPS` as a dotted path resolved when the purge runs** (chosen) | the shared app `orgs` imports no tenant app in its modules (only its commands do, as before); the rules of a kind stay with it | a step is found by name, not by import: a typo fails at the first run, and the job test runs every step |
+| **(a) `orgs/purge.py` runs each organization and each step; each kind's step (`monitors/purge.py` `STEP`) lives in its app, named in `TENANT_STEPS` as a dotted path resolved when the purge runs** (chosen) | the rules of a kind stay with it, and `orgs` does not import the steps' modules (it imports other parts of `monitors`, as `orgs/services.py` already did) | a step is found by name, not by import: a typo fails at the first run, and the job test runs every step |
 | (b) `orgs/purge.py` imports `monitors` and `notifications` | plain imports | a shared app depending on tenant apps |
 | (c) A setting listing the steps | operators could reorder | configuration nobody asked for |
 
@@ -494,8 +496,6 @@ How a purged row is kept to what it may hold:
 - A hold lives on its row: dropping an organization nobody joined
   (`make drop-unclaimed-organization`) removes the row and its hold.
 - Lifting a hold for ever is not built (the ticket leaves it for later).
-- Nothing sets `slug_held_until` at a purge yet: `make slug-holds` lists operators'
-  holds only until the purge of organizations is built.
 - `migrate_all` does not run the check; a direct `manage.py migrate` does (Django
   runs database checks there).
 
@@ -505,3 +505,140 @@ How a purged row is kept to what it may hold:
   name no row has (later in the ticket).
 - A start is refused by `pulse.E042`: find which migration or person created the
   table, before dropping it.
+
+## Part 4: purging a deleted organization, and releasing its slug
+
+### Context
+
+A deleted organization is kept, schema and all, until its `purge_after`
+(ADR 0061). The ticket asks the daily job to drop its schema then, keep its row as
+Part 3 describes with the slug held `PULSE_SLUG_REUSE_DAYS` (90), release the slug
+once the hold is over, and make every process fail closed: Postgres skips a schema
+of `search_path` that does not exist, so a statement still running in the dropped
+schema looks for its table in `public`. With no tenant table there (Part 3) the
+statement fails with "relation does not exist"; what Pulse answers then, and how a
+migration and the purge stay apart, are this part's choices.
+
+### Options
+
+Where a request whose schema was dropped under it is answered:
+- (a) `TenantMiddleware.process_exception`, which Django calls for every view's
+  error under `/t/<slug>/`, DRF's included (DRF re-raises what its handler does not
+  map). Gives: one place, the same 404 the middleware already gives an unknown
+  slug, and the routing cache entry dropped with it. Costs: the one database error
+  mapped outside `core/exception_handler.py`, which maps domain errors.
+- (b) `core/exception_handler.py`. Gives: the usual place for a status. Costs: DRF
+  views only; a database fault among domain errors.
+- (c) Read the organization's row before every statement. Gives: no error at all.
+  Costs: a query per statement.
+
+What the purge does with an organization `migrate_all` is migrating:
+- (a) Leave it for the next run (`Waiting`, "being migrated"). Gives: the purge
+  never waits on a release. Costs: a day's delay when both meet.
+- (b) Wait for the migration. Gives: purged the same night. Costs: one slow
+  migration holds the whole run, and the lock wait needs its own bound.
+
+The sign-up's first check of a slug whose hold is over but which the release has
+not cleared yet:
+- (a) Not held: the insert meets `uq_organization_slug`, which waits for a release
+  in progress and then succeeds (or answers 409 if there is no release running, 503
+  past `PULSE_SIGNUP_LOCK_TIMEOUT_MS`). Gives: the ticket's "waits for it, then
+  succeeds". Costs: such a sign-up reaches the clone lock before it is refused.
+- (b) Held until released. Gives: no change to the check. Costs: a sign-up during
+  the release answers 409 for a slug free a moment later.
+
+What is recorded of an organization's purge:
+- (a) An operator event `organization.purged` (actor `purge`; `deleted_at`,
+  `purge_after`, `purged_at`, `slug_held_until`, the memberships and invites
+  deleted), in the purge's transaction. Gives: `make operator-log` says when and
+  by what an organization's data went; its audit log went with its schema. Costs:
+  the event copies the slug, as every operator event does (ADR 0044).
+- (b) The INFO line only. Gives: no slug copied. Costs: nothing durable says what
+  happened to a customer's data.
+
+### Decision
+
+(a) each time.
+- `orgs.tasks.purge_deleted` purges deleted organizations first, oldest
+  `purge_after` first, then releases the slugs whose hold is over, then runs the
+  tenant steps in each active organization (Part 2). Each organization is one
+  transaction: its row `FOR UPDATE SKIP LOCKED` while deleted, `purge_after` past
+  and not purged, on the database clock (`clock_timestamp()`, as the restore reads
+  it, so the two cannot both apply after the row lock); its schema must be
+  `org_<id>` of its own id; `pg_try_advisory_xact_lock(ORGANIZATION_LOCK, id)`;
+  no tenant table in `public` (`orgs.checks.tenant_tables_in_public`, read again
+  before every drop: the start-time check of Part 3 does not see a table made
+  since); `DROP SCHEMA IF EXISTS ... CASCADE`, its `schema_releases` row, its
+  invites and memberships deleted; the row cleared (`ORGANIZATION_CLEARED`),
+  `purged_at`, and `slug_held_until` the later of the one it had and now plus
+  `PULSE_SLUG_REUSE_DAYS` (an operator's hold is never shortened, and changing the
+  setting changes no hold given); the operator event; on commit, its status page
+  dropped from the cache. A failure anywhere rolls all of it back; the run names
+  it and goes on. A row another transaction holds (a restore being tried) waits
+  for the next run, counted as waiting.
+- The release is one statement, `UPDATE ... SET slug = NULL, slug_released_at`
+  for every purged row whose `slug_held_until` has passed, returning public ids:
+  one INFO line each, without the slug. Run twice, it changes nothing more.
+  `PULSE_PURGE_ENABLED=false` releases nothing and logs what it would.
+- `PULSE_SLUG_REUSE_DAYS`: 30 to 3,650 days (`pulse.E043`), counted from the purge.
+- A request: an undefined-table error, then, read in `public`, no active
+  organization with its schema or the schema gone (`orgs.lookup.gone_under`),
+  answers the unknown slug's 404 and logs `request_stopped_organization_gone` at
+  WARNING; any other error stays what it was, so a table missing from a live schema
+  is still a 500. A task (`OrganizationTask`): the same test stops it with
+  `task_stopped_organization_gone` at WARNING, returning nothing, so nothing
+  retries it.
+- `migrate_all` holds `pg_advisory_lock(ORGANIZATION_LOCK, id)` on its own lock
+  connection while it migrates an organization, and reads whether it was purged
+  only once it holds it. Its five-second lock timeout applies: a purge that holds
+  the lock longer stops the run, which names the lock and is run again. Its
+  preflight skips a schema dropped while it reads it, as it skips a missing one.
+- `make restore-tenant` refuses an organization the running database has purged,
+  naming its public id: bringing a kept row back to life from a dump is not
+  specified (later in the ticket). A full restore brings back what the dump held;
+  the next purge removes again what is past its `purge_after`
+  (docs/RESTORE.md, step A11).
+
+### Known limits
+
+- A request or task already running in the schema when it is dropped stops at its
+  next statement; what it committed before went with the schema. Those that start
+  after the purge stop earlier, on ADR 0061's checks.
+- A released slug's addresses (`/t/<slug>/...`, a widget, a bookmark) show its next
+  holder: the hold exists so that they stop being followed first.
+- The operator log keeps the slug of a purged organization, also after its
+  release, until audit retention (ticket 60).
+- Purged data stays in dumps until they expire (`PULSE_BACKUP_KEEP_DAYS` and the
+  off-site retention).
+- No lock timeout or batch: a large schema is dropped in one transaction, holding
+  its tables' locks until the commit; `migrate_all` meeting it stops after five
+  seconds.
+- A full restore from a dump made before an organization's purge purges it again,
+  and its slug's hold starts again from that purge: a slug released before the
+  restore stays held up to `PULSE_SLUG_REUSE_DAYS` more (docs/RESTORE.md, A11).
+  The dump does not hold the first purge's date to keep.
+- Only `migrate_all` takes `ORGANIZATION_LOCK`. A plain `manage.py migrate` or
+  `migrate_schemas` (django-tenants', which the runbooks use only with every
+  process stopped: `make migrate-orgs-back`) does not; run while the purge drops
+  the schema it migrates, its next statement could create a tenant table in
+  `public`. The next drop and the next start refuse while it is there
+  (`pulse.E042`): downtime and its removal, not another organization's rows.
+  Refusing those commands was weighed and left: django-tenants is listed first in
+  `INSTALLED_APPS`, so its `migrate` is the one Django runs, not an app's of the
+  same name; test databases are built through `migrate`; and a lock taken inside
+  django-tenants' per-schema run would wait on the one `migrate_all` holds on its
+  own connection.
+
+### When to revisit
+
+- A restore of one purged organization is asked for: bringing the kept row back
+  from the dump (the ticket's "later").
+- `migrate_all` stopped by the purge's lock more than once a quarter: give it its
+  own, longer wait for that lock.
+- A plain `migrate` needed while the system runs (a hotfix migration of one
+  schema), or `pulse.E042` found after one: give django-tenants' per-schema run the
+  organization's lock, with `migrate_all` handing over its own.
+- A slug held again by a restore wanted sooner: lifting a hold (later in the
+  ticket).
+- A WARNING `request_stopped_organization_gone` or `task_stopped_organization_gone`
+  outside a purge's minute: a schema went missing some other way.

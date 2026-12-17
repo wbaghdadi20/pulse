@@ -529,6 +529,33 @@ name, while a delivery names it (README, _The purge_).
 To see what the next run would do, without changing anything: `make
 purge-dry-run`. To run it now: `make purge` (README, _The purge_).
 
+## A deleted organization is not purged, or its slug not released
+
+A deleted organization past its `purge_after` is purged first in the same nightly
+run ([ADR 0059](docs/adr/0059-purge.md), _Part 4_); `docker compose logs worker |
+grep "purge"` (as above) shows why one is left:
+
+- `purge of organization <public id> (globex) waits: being migrated`: `make
+  migrate` was migrating its schema at that moment; the next night purges it.
+- `... waits: its row is locked by another transaction`: someone was trying to
+  restore it at that moment (a restore locks the row while it checks who asks);
+  the next night purges it unless it was restored.
+- `purge of organization <public id> (globex) failed`, with a traceback just
+  before it, ending `public holds monitors: no schema is dropped while it does`: a
+  tenant table is in `public` (_A process stops at start with pulse.E042_, which
+  says how to move it away); nothing was dropped. Ending `its schema is not
+  org_<id>`: the row's `schema_name` is not `org_<its id>`, which
+  `ck_organization_schema_name_is_id` refuses, so someone changed the constraint or
+  the row by hand; nothing was dropped.
+- `purge off: organization <public id> (globex) left as it is`: the switch is off
+  (`PULSE_PURGE_ENABLED=false`).
+
+A purged organization's slug answers 409 at sign-up until its hold is over
+(`PULSE_SLUG_REUSE_DAYS` after the purge, unless an operator held it for ever):
+`make slug-holds` lists it with its state and until when. The first run after the
+hold logs `slug of organization <public id> released`; from then on the slug signs
+up a new organization.
+
 ## A process stops at start with pulse.E042
 
 api, worker, deliveries, scheduler and beat stop at start, and the log names a

@@ -370,10 +370,18 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
     (without `CONFIRM=yes` it only says so). Only once the restored database is the
     one to keep: after this there is no going back.
     Undo: none.
-
-A dump taken before a purge brings back, as deleted, what the purge had removed
-since. The next night's purge removes it again, past its `purge_after` as before
-(README, _The purge_); `make purge-dry-run` lists it.
+12. **A11. `make purge-dry-run`, then `make purge`.** A dump taken before a purge
+    brings back, as deleted, the organizations, monitors and destinations the
+    purge had removed since. The dry run lists each, past its `purge_after` as
+    before (`purge`), and changes nothing; `make purge` removes them again now
+    instead of at 03:30 UTC (README, _The purge_). An organization purged again
+    holds its slug `PULSE_SLUG_REUSE_DAYS` from this purge, not from the first:
+    a slug released before the restore is refused at sign-up until then. A slug
+    is listed as `release` only when the dump was made after its organization's
+    purge and the hold is over. Something deleted after the dump was made comes
+    back as it was then, not deleted: its owner deletes it again.
+    Undo: the dry run changes nothing; `make purge` has none but this restore, run
+    again from A1.
 
 ## B. One organization
 
@@ -412,6 +420,9 @@ dump.
    - a row of `organizations` has the organization's id or public id, but is
      another organization;
    - another organization holds its slug now;
+   - Pulse's database has purged the organization since the dump (`organization
+     <public id> was purged on <date>`): bringing a purged organization back from a
+     dump is not supported yet ([ADR 0059](adr/0059-purge.md), _Part 4_);
    - when the organization's row is gone too and comes back: a member's email or
      account id belongs to another account now, or a membership's id to another
      membership.

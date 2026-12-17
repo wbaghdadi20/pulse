@@ -83,7 +83,8 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    `Organization.objects.active()`: not deleted (ADR 0061). Code that must see every organization (operators, the
    checkers in `tests/conftest.py`, `migrate_all`) uses `any_state()`. A purged organization's row may have no slug
    once released (`slug` null, ADR 0059 Part 3): code over `any_state()` says what it shows then (a log `""`,
-   `str(org)` the public id); `Organization.save` refuses to give it one again.
+   `str(org)` the public id); `Organization.save` refuses to give it one again. `slug_is_held` leaves out a purged row
+   whose hold is over: the release (one `UPDATE`, `orgs.purge.release_slugs`) is the only way a slug ends.
 8. **The template must not be behind the code, nor hold migrations the code was not proven against, nor be half
    migrated** (`check_template`, reading `public.schema_releases` through `orgs.releases`: the code's release must be
    the template's `newest_release` or `base_release`); otherwise every signup is 503.
@@ -95,7 +96,11 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    `in_each_organization`, not a `UNION` over schemas.
 10. **`public` holds no tenant app's table.** Postgres skips a schema of `search_path` that does not exist, so an
    unqualified name in a dropped schema falls through to `public`. Never create a tenant table there; the API,
-   the worker and beat refuse to start if one is (`orgs/checks.py`, `pulse.E042`, ADR 0059 Part 3).
+   the worker and beat refuse to start if one is (`orgs/checks.py`, `pulse.E042`, ADR 0059 Part 3), and the purge
+   reads it again before each `DROP SCHEMA`. A request or task whose schema is dropped under it fails at its next
+   statement; the middleware and `OrganizationTask` turn that into the unknown slug's 404 or a stopped task only when
+   `orgs.lookup.gone_under` says the organization is gone (Part 4). Migrating an organization's schema outside
+   `migrate_all` without its `ORGANIZATION_LOCK` could run in a schema dropped meanwhile.
 
 ## Tests each change adds
 

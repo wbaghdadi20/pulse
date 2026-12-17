@@ -287,8 +287,8 @@ the released images, and leave `shop` alone.
 | `make explain ORG=<slug> MONITOR=<id> DAYS={7\|30\|90}` | `EXPLAIN (ANALYZE, BUFFERS)` of the uptime query over raw checks (`monitors/uptime.py`) in that organization's schema, read from `organizations` by slug (`ORG` defaults to `acme`; an unknown one ends with `relation "checks" does not exist`): how Postgres runs it, how long it took and how many pages it read. Over 7 days it is the whole uptime query; over 30 and 90, once the hourly roll-up has reached into the window, the API reads the hourly sums and runs this query only on the checks since (_Data retention_). On the data `seed_checks` adds to `acme`: `make explain ORG=acme MONITOR=<a seed-N id> DAYS=30`. On the load test's: `make explain DB=pulse_loadtest ORG=loadtest MONITOR=<id> DAYS=30` |
 | `make status` | Prints the state (`up`, `degraded`, `maintenance`, `down` or `unknown`) and the name of each monitor on `acme`'s status page. Another organization: `make status ORG=my-team` |
 | `make rollup` | Queues the hourly roll-up of checks now (_Data retention_) |
-| `make purge-dry-run` | `manage.py purge_dry_run` in the running `worker` container: one line per object past its `purge_after`, what the purge would do and the rows it would remove or strip. Reads only, takes no lock (_The purge_) |
-| `make purge` | `manage.py purge` in the running `worker` container: purges now what is past its `purge_after`, as the night's run does, and prints the summary. No undo: restore from a backup ([docs/RESTORE.md](docs/RESTORE.md)). Run twice, the second purges nothing more |
+| `make purge-dry-run` | `manage.py purge_dry_run` in the running `worker` container: one line per organization, monitor or destination past its `purge_after` and per slug past its hold, what the purge would do and the rows it would remove or strip. Reads only, takes no lock (_The purge_) |
+| `make purge` | `manage.py purge` in the running `worker` container: purges now what is past its `purge_after` and releases the slugs past their hold, as the night's run does, and prints the summary. No undo: restore from a backup ([docs/RESTORE.md](docs/RESTORE.md)). Run twice, the second purges nothing more |
 | `make hold-slug SLUG=<slug> REASON="<why>" OPERATOR=<your name>` | `manage.py hold_slug` in the running `api` container: holds the slug for ever on the organization that has it, whatever its state, so that no one else gets it after its purge, and writes `slug.held` to the operator log (_Deleting and restoring an organization_). `SLUG` and `REASON` count only when typed on the command line. Refused, changing nothing, for a malformed or reserved slug and for one no organization has. **No undo: lifting a hold is not built** |
 | `make slug-holds` | `manage.py slug_holds` in the running `api` container: one line per slug held and not released, with its public id, its organization's state (`active`, `deleted`, `purged`) and `for ever` or until when. Reads only |
 | `make backup` | One dump of the whole database now, into the `backups` volume (_Backups_) |
@@ -1187,9 +1187,11 @@ No body is read. An admin or a member gets 403 `role_not_allowed`, an API key 40
   (still `pending`, not sent), API keys and the audit log.
   `purge_after` is `deleted_at` plus `PULSE_GRACE_DAYS` days (default 7), on the
   database's clock, stored at the deletion: changing the setting later changes
-  nothing already deleted. Removing what is past `purge_after` is not built yet
-  (ticket 48); until then the data stays, unreachable.
-- The slug stays taken: a sign-up with it answers 409.
+  nothing already deleted. Past it, the night's purge removes it for good
+  (_The purge_).
+- The slug stays taken through the deletion, the purge and
+  `PULSE_SLUG_REUSE_DAYS` days after it (90 by default): a sign-up with it answers
+  409. Then anyone may take it.
 - A second `DELETE` answers 404.
 
 `POST /me/organizations/<slug>/restore`, by its owner, with the password typed in
@@ -3051,6 +3053,26 @@ Its name, URL, assertions, contact and incident causes are not kept in Pulse's
 tables; the audit log still has them until audit retention (ticket 60). What it
 keeps and why: [ADR 0059](docs/adr/0059-purge.md).
 
+A deleted organization past its `purge_after` goes first: its schema is dropped
+with everything in it (monitors, teams, destinations, deliveries, keys, its audit
+log), its memberships and invites are deleted, and its row is kept with its id,
+public id, schema name, dates and slug, nothing else (no name, no creation time,
+no reason), so that its ids and schema name are never given again. Its former
+members' accounts stay and still log in. Its slug is held `PULSE_SLUG_REUSE_DAYS`
+days (90 by default, the setting at the purge counts; an operator's hold is never
+shortened), then the first run after the hold releases it: the row loses the slug,
+and the next sign-up with it gets a new organization, with a new id, schema and
+public id. The hold exists because links, widgets and bookmarks built on
+`/t/<slug>/...` still say the slug: after the release they show its new holder.
+`make hold-slug` keeps one for ever (_Deleting and restoring an organization_).
+Each purge writes `organization.purged` to the operator log (_What is recorded_),
+with its dates and the memberships and invites removed. A request or a task still
+running in the schema when it is dropped stops at its next statement: a request
+answers 404 as an unknown slug, a task stops, both with a WARNING
+(`request_stopped_organization_gone`, `task_stopped_organization_gone`), never
+reading another schema in its place. An organization `make migrate` is migrating
+that moment waits for the next night.
+
 Beat queues it every day at 03:30 UTC (`orgs.tasks.purge_deleted`), and a worker
 runs it in each organization, one monitor per transaction, on the database's
 clock. A monitor waits for a later run, with a line saying why, while its last
@@ -3059,24 +3081,27 @@ being sent (a worker holds it under its lease, minutes at most). A delivery abou
 it still waiting to be tried is not waited for: it ends `skipped`,
 `monitor_deleted`, and stays in the delivery log. A monitor that fails is left as
 it was, the others go on, and
-the task fails at the end, naming it. One line per monitor purged or waiting, and
+the task fails at the end, naming it. One line per organization or monitor purged or waiting, per slug released, and
 one summary per run, in the worker's log:
 
 ```bash
 docker compose logs worker | grep "purge"
 ```
 
-It prints lines such as `purged monitor 12 in acme (<public id>): alerts 2,
+It prints lines such as `purged organization <public id> (globex): memberships 4,
+invites 1`, `slug of organization <public id> released` (the slug itself is not
+logged), `purged monitor 12 in acme (<public id>): alerts 2,
 incidents 1, checks 1440, hours 168, notifications_stripped 2,
 deliveries_stripped 2, attempts_stripped 2, deliveries_ended 0,
 deliveries_failed 1, deliveries_expired 0` (the first four removed, the stripped
 ones kept, `deliveries_ended` the waiting ones it ended, and how many of those
-kept had failed or expired) and `purge: purged monitor 1; waiting 0; failed 0;
-35 ms`.
+kept had failed or expired) and `purge: purged monitor 1, organization 1;
+waiting 0; failed 0; slugs released 1; 35 ms`.
 
-What it would do now, one line per monitor past its `purge_after` (`purge`, or
-`wait:` and why) with the same counts, with no lock and no write, typed in the
-checkout on the host:
+What it would do now, one line per organization (with the monitors and checks in
+its schema), monitor or destination past its `purge_after` (`purge`, or `wait:`
+and why) and per slug past its hold (`release`), with the same counts, with no
+lock and no write, typed in the checkout on the host:
 
 ```bash
 make purge-dry-run
@@ -3111,14 +3136,19 @@ or `wait:` for each.
 Run twice, or twice at once, the second purges nothing more.
 `PULSE_PURGE_ENABLED=false` (_Configuration_) switches it off without a release:
 it then logs `purge off: monitor 12 in acme (<public id>) left as it is` for each,
-removes nothing, and every start warns (`pulse.W004`) until it is on again. Purged
+and `purge off: slug of organization <public id> not released`, removes and
+releases nothing, and every start warns (`pulse.W004`) until it is on again. Purged
 rows stay in the dumps until `PULSE_BACKUP_KEEP_DAYS` and the off-site retention
-remove them.
+remove them. A whole restore brings back what its dump held: what was purged since
+comes back deleted, and the next run (or `make purge`, step A11 of
+[docs/RESTORE.md](docs/RESTORE.md)) removes it again; what was deleted after the
+dump was made comes back as it was then, not deleted. Restoring one purged
+organization (`make restore-tenant`) is refused, naming its public id.
 
 ### Invites
 
 Invites are not deleted: a used, revoked or expired one stays in `invites`, with
-the invitee's email, until its organization is deleted. Who invited whom is in the
+the invitee's email, until its organization is purged. Who invited whom is in the
 audit log (_What is recorded_); deleting old invites is later
 ([ADR 0040](docs/adr/0040-invites-without-email.md), _When to revisit_).
 
@@ -3199,7 +3229,8 @@ concern: an organization created (`organization.created`, actor `signup`,
 the token), an organization nobody joined dropped
 (`organization.dropped_unclaimed`), a recovery proof issued or ended (`recovery.issued`,
 `recovery.ended`), every session ended (`sessions.ended`), a slug held for ever (`slug.held`, with
-its reason), an organization restored
+its reason), an organization purged (`organization.purged`, actor `purge`, with its
+dates and the memberships and invites removed), an organization restored
 from a dump or its restore undone (`organization.restored_from_dump`,
 `organization.restore_undone`). Each names the operator (`OPERATOR=`, else the
 login) and the login that ran it. `make operator-log` prints them; on a fresh
@@ -3779,6 +3810,7 @@ All settings come from environment variables in `.env` (never committed).
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |
 | `PULSE_GRACE_DAYS` | Days a deleted monitor, destination or organization can be restored. 1–90, default `7`. Stored on what is deleted, as `purge_after`: changing it never shortens or extends what was already deleted. |
 | `PULSE_PURGE_ENABLED` | The daily purge of what is past its grace period (_The purge_). `true` (default) or `false`: off, it logs what it would remove and removes nothing, and every start warns (`pulse.W004`) outside development. |
+| `PULSE_SLUG_REUSE_DAYS` | Days a purged organization's slug stays held before anyone may take it (_The purge_). 30–3,650, default `90`. Stored on the row at the purge: changing it changes no hold already given. |
 | `PULSE_JWT_SECRET`     | Signs access tokens. Required, at least 32 characters, different from `DJANGO_SECRET_KEY`. Changing it makes every access token fail; refresh tokens keep working. After a leak: [SECURITY.md](SECURITY.md), _8. Using a stolen token_. |
 | `PULSE_SECRETS_KEY`    | Seals the secrets Pulse keeps in the database: a webhook's or Slack destination's URL and a webhook's signing secret. Required, a Fernet key (32 bytes in URL-safe base64); a process with a malformed one stops at start (`pulse.E026`), and with `DJANGO_DEBUG` off one with a placeholder key published in this repository, such as `.env.example`'s (`pulse.E033`). Kept apart from the dumps: without it a restored database's destinations cannot be read (_The secrets key_). |
 | `PULSE_SECRETS_KEY_PREVIOUS` | The key before a change, only to open what it sealed, until `make reencrypt-secrets` reports none remaining. Blank by default; set and not a Fernet key, it stops every process at start (`pulse.E027`). |

@@ -261,3 +261,12 @@ records it: the factor belongs to the account, which is in no organization.
 and the organization's id and slug, in the same transaction as the hold. A hold
 asked for a slug held for ever already writes nothing. The organization's own audit
 log records nothing: the hold changes nothing its members see.
+
+## Amended 2026-12-17: an organization's purge
+
+The purge ([ADR 0059](0059-purge.md), Part 4) writes the operator event
+`organization.purged` {deleted_at, purge_after, purged_at, slug_held_until,
+memberships, invites}, actor `purge`, in the transaction that drops the schema:
+the organization's own audit log goes with it, and this is what stays of when and
+how its data went. The slug's release later writes no event, only an INFO line
+with the public id: a released slug is kept nowhere it was not already.

@@ -33,14 +33,20 @@ A request under `/t/<slug>/` reads and writes only that organization's schema, a
 background work runs in the schema its message names. Kept by `orgs/middleware.py`, `IsMember`, `orgs/tenancy.py`,
 `orgs/worker.py` and the schema-prefixed default cache.
 
+A schema dropped by the purge fails closed (ADR 0059 Part 4): no tenant table in `public` (`pulse.E042` at start,
+read again before each `DROP SCHEMA`), so a statement left in the schema fails; the middleware's `process_exception`
+and `OrganizationTask` answer the unknown slug's 404 or stop the task, after `orgs.lookup.gone_under` reads `public`.
+
 - **Held by**: `tests/orgs/test_every_route.py`, `test_tenancy.py`, `test_task_schemas.py`, `test_after_commit.py`,
-  `test_alerts_per_organization.py` (all in `tests/orgs/`); audit entries, `tests/audit/test_isolation.py`.
+  `test_alerts_per_organization.py`, `test_organization_purge_races.py` (all in `tests/orgs/`); audit entries,
+  `tests/audit/test_isolation.py`.
 - **Look for**: a query in public that reads a tenant table, or the reverse; a schema switch outside `orgs.tenancy`
   (`check-tenant-boundaries.py`); Django's `on_commit` behind a `# noqa`; a task queued before commit or from the
   wrong schema; a hand-built key on the unprefixed `ratelimit` cache; a membership id written without
   `require_active_member` (the one exception, `api_keys.created_by_id`, may name an ended membership: written only by
   `create_key` after reading the caller again, checked by `api_key_creator_problems`); a route added to an exception list instead of the test's cases; a tenant app missing from
-  `TENANT_APPS`.
+  `TENANT_APPS`; a `DROP SCHEMA` outside `orgs.purge` (or `drop_unclaimed`), or a migration of an organization's schema
+  outside `migrate_all`'s `ORGANIZATION_LOCK`; a database error mapped to 404 without `gone_under`.
 
 ## 2. Object-level access inside an organization (ADRs 0014, 0035, 0036; SECURITY.md 2, 5)
 

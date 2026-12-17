@@ -30,6 +30,10 @@ orgs/management/commands/_onboarding.py
 orgs/management/commands/create_organization.py
 orgs/management/commands/resend_owner_invite.py
 orgs/management/commands/drop_unclaimed_organization.py
+# The purge: the one DROP SCHEMA of a customer's schema, its org_<id> check, and the
+# public-tables check it reads before each drop
+orgs/purge.py
+orgs/checks.py
 # Not the services that call orgs.policy: the guard tests listed below hold the checks they make
 
 # Authentication, sessions, tokens, wrong-password limits
@@ -125,6 +129,8 @@ tests/orgs/test_lookup.py
 tests/orgs/test_deleted_organization_rules.py
 tests/orgs/test_deleted_organization_requests.py
 tests/orgs/test_organization_restore.py
+tests/orgs/test_organization_purge.py
+tests/orgs/test_organization_purge_races.py
 tests/orgs/test_after_commit.py
 tests/orgs/test_after_a_real_commit.py
 # The test guard that fails a test whose work after a commit failed (ADR 0062)
