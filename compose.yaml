@@ -207,7 +207,8 @@ services:
   postgres:
     image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     # A backup's pg_dump holds a lock on every table and sequence until it ends:
-    # room for about 3,200 organizations, against 390 with the default (ADR 0029).
+    # room for about 1,500 organizations, against 180 with the default (ADR 0029,
+    # amended 2026-12-17).
     command: ["postgres", "-c", "max_locks_per_transaction=512"]
     restart: unless-stopped
     environment:
