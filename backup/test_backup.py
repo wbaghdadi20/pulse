@@ -70,6 +70,7 @@ CREATE TABLE organizations (
     deleted_at timestamptz,
     deleted_by_id bigint CONSTRAINT fk_organization_deleted_by REFERENCES users
         ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
+    purged_at timestamptz,
     CONSTRAINT ck_organization_schema_name_is_id
         CHECK (schema_name = 'public' OR schema_name = 'org_' || id)
 );
@@ -1275,6 +1276,14 @@ def held_by_another(change: str) -> str:
             f"DELETE FROM {ACME}.checks;",
             f"the schema {ACME} exists in {{db}}",
             id="schema exists",
+        ),
+        pytest.param(
+            f"DROP SCHEMA {ACME} CASCADE; DELETE FROM memberships WHERE"
+            " organization_id = 1; UPDATE organizations SET name = '',"
+            " purged_at = '2026-12-08 03:30+00' WHERE id = 1;",
+            f"organization {ACME_PUBLIC_ID} was purged on 2026-12-08: restoring one"
+            " purged organization is not supported",
+            id="purged since",
         ),
         pytest.param(
             held_by_another(
