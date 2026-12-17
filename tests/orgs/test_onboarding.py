@@ -10,6 +10,7 @@ import pytest
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
+from psycopg import sql
 
 from accounts.models import User
 from audit.models import AuditEvent
@@ -442,6 +443,36 @@ def test_dropping_writes_one_log_line_without_the_token(db, caplog):
     assert line.getMessage() == "organization_dropped: initech, nobody had joined"
     assert line.__dict__["organization_id"] == str(made.organization.public_id)
     assert handed(made.invite) not in str(line.__dict__)
+
+
+def test_an_organization_whose_schema_is_already_gone_is_still_dropped(db):
+    made = create()
+    org = made.organization
+    with connection.cursor() as cursor:
+        cursor.execute(
+            sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(org.schema_name))
+        )
+
+    plan = onboarding.drop_unclaimed("initech", confirm=True, **OPERATOR)
+
+    assert plan.dropped
+    assert not Organization.objects.filter(pk=org.pk).exists()
+    assert not Invite.objects.filter(organization_id=org.pk).exists()
+    assert not release_row_is_there(org.schema_name)
+
+
+def test_a_tenant_table_in_public_stops_the_drop(db):
+    """The purge's check: a statement still running in the dropped schema would
+    use that table."""
+    made = create()
+    with connection.cursor() as cursor:
+        cursor.execute("CREATE TABLE public.monitors (id bigint)")
+
+    with pytest.raises(RuntimeError, match="public holds monitors"):
+        onboarding.drop_unclaimed("initech", confirm=True, **OPERATOR)
+
+    assert schema_is_there(made.organization.schema_name)
+    assert Organization.objects.filter(slug="initech").exists()
 
 
 def test_the_slug_can_be_used_again_after_a_drop(db):

@@ -289,14 +289,14 @@ def test_a_failure_after_the_drop_leaves_it_whole_and_the_next_run_purges_it(
 
 def test_one_failing_organization_does_not_stop_the_next(initech, monkeypatch):
     other = mark_past_grace(services.create_organization("Hooli", "hooli", by="test"))
-    real = purge._drop_schema
+    real = purge.drop_schema
 
-    def fail_for_initech(org: Organization) -> None:
+    def fail_for_initech(org: Organization) -> bool:
         if org.pk == initech.pk:
             raise RuntimeError("disk full")
-        real(org)
+        return real(org)
 
-    monkeypatch.setattr(purge, "_drop_schema", fail_for_initech)
+    monkeypatch.setattr(purge, "drop_schema", fail_for_initech)
 
     summary = run()
 

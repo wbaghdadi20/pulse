@@ -187,8 +187,14 @@ class Command(BaseCommand):
         self, org: Organization, verbosity: int, interactive: bool
     ) -> None:
         """A deleted organization is migrated while it can be restored; once its
-        schema is purged, the row it keeps is skipped (docs/adr/0061). Read under
-        the organization's lock: a purge that committed meanwhile is seen."""
+        schema is purged, the row it keeps is skipped (docs/adr/0061), as is one
+        dropped unclaimed (docs/adr/0049). Read under the organization's lock: a
+        purge or a drop that committed meanwhile is seen."""
+        if not Organization.objects.any_state().filter(pk=org.pk).exists():
+            self.stdout.write(
+                f"{org.schema_name}: {org} not migrated: dropped meanwhile"
+            )
+            return
         if releases.is_purged(org.schema_name):
             log.warning(
                 "schema_missing_not_migrated",

@@ -139,6 +139,7 @@ EXEMPT: dict[str, str] = {
     "orgs.purge.dry_run": READS,
     "orgs.purge.steps": READS,
     "orgs.purge.organizations_due": READS,
+    "orgs.purge.drop_schema": BY_CALLER,
     "orgs.purge.slugs_due": READS,
     "orgs.purge.release_slugs": "a slug's release: one INFO line with the public id, "
     "since nothing durable may keep a released slug (docs/adr/0059)",

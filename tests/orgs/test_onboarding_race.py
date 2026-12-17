@@ -4,6 +4,7 @@ the fixture cleans up. The organization's row lock decides who goes first."""
 
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 import pytest
 from django.db import connection, transaction
@@ -11,11 +12,17 @@ from psycopg import sql
 
 from accounts import services as accounts
 from accounts.models import User
-from orgs import onboarding
-from orgs.errors import InvalidInvite, OrganizationClaimed
+from orgs import onboarding, releases
+from orgs.errors import InvalidInvite, OrganizationClaimed, OrganizationsBusy
+from orgs.management.commands.migrate_all import RunLock
 from orgs.models import Invite, Membership, OperatorEvent, Organization
 from tests.conftest import handed, on_test_database
 from tests.orgs.test_invite_race import waits_for_a_lock
+from tests.orgs.test_organization_purge_races import (
+    has_schema,
+    lock_as_migrate_all_does,
+    migrating,
+)
 
 SLUG = "race-onboarding"
 OWNER = "race-owner@globex.test"
@@ -65,6 +72,8 @@ def outcome_of(work: Callable[[], object]) -> str:
         return "not valid"
     except OrganizationClaimed:
         return "claimed"
+    except OrganizationsBusy:
+        return "busy"
     except Exception as exc:
         return f"{type(exc).__name__}: {exc}"
     return "done"
@@ -155,3 +164,51 @@ def test_two_resends_at_once_leave_one_pending_owner_invitation(at_once):
     owner_invites = Invite.objects.filter(organization__slug=SLUG, role="owner")
     assert owner_invites.count() == 3
     assert owner_invites.filter(revoked_at__isnull=True).count() == 1
+
+
+# --- migrate_all (docs/adr/0059, Part 4) -----------------------------------------------
+
+
+def test_a_drop_while_migrate_all_migrates_it_is_refused_and_drops_nothing(at_once):
+    """migrate_all's next statement in a dropped schema could create a tenant
+    table in public."""
+    org = Organization.objects.get(slug=SLUG)
+
+    with transaction.atomic():
+        lock_as_migrate_all_does(org)()
+        thread, outcome = in_a_thread(drop)
+        thread.join(30)
+        assert not thread.is_alive(), "the drop waited for migrate_all"
+
+    assert outcome == ["busy"]
+    assert has_schema(org.schema_name)
+    assert Invite.objects.filter(organization=org).count() == 1
+
+
+def test_an_organization_dropped_after_migrate_all_listed_it_is_skipped(
+    at_once, monkeypatch
+):
+    """The drop commits between migrate_all's list and its lock on the
+    organization."""
+    org = Organization.objects.get(slug=SLUG)
+    take_lock = RunLock.organization
+
+    @contextmanager
+    def dropped_first(lock: RunLock, pk: int) -> Iterator[None]:
+        if pk == org.pk:
+            thread, outcome = in_a_thread(drop)
+            thread.join(30)
+            assert outcome == ["done"]
+        with take_lock(lock, pk):
+            yield
+
+    monkeypatch.setattr(RunLock, "organization", dropped_first)
+
+    said = migrating()()
+
+    assert (
+        f"{org.schema_name}: {SLUG} ({org.public_id}) not migrated: dropped meanwhile"
+        in said
+    )
+    assert not has_schema(org.schema_name)
+    assert releases.recorded(org.schema_name) is None
