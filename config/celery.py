@@ -14,7 +14,7 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from tenant_schemas_celery.app import CeleryApp
 
-from core.startup import check_settings_at_start
+from core.startup import check_database_at_start, check_settings_at_start
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 
@@ -43,6 +43,7 @@ def check_settings(**kwargs: Any) -> None:
     fixup ran django.setup() and before either connects to the broker."""
     try:
         check_settings_at_start()
+        check_database_at_start()
     except ImproperlyConfigured as error:
         # Logged through settings.LOGGING (django.setup() ran), then a plain exit:
         # an exception would add the signal's traceback and Celery's to the message.

@@ -195,6 +195,12 @@ def test_starts_with_the_default_settings(run, process):
 
     assert outcome.started, outcome.output
     assert checks_ran(outcome.output) == CHECKING_PROCESSES[process], outcome.output
+    # With no Postgres, public's tables are not checked, and the start goes on.
+    assert outcome.output.count("(pulse.W005)") == CHECKING_PROCESSES[process]
+    assert (
+        outcome.output.count("database checked at start")
+        == (CHECKING_PROCESSES[process])
+    )
 
 
 @pytest.mark.parametrize("process", PROCESSES)

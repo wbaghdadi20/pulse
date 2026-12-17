@@ -7,7 +7,7 @@ import os
 
 from django.core.wsgi import get_wsgi_application
 
-from core.startup import check_settings_at_start
+from core.startup import check_database_at_start, check_settings_at_start
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 
@@ -16,3 +16,4 @@ application = get_wsgi_application()
 # An error raises here: the worker fails to boot, and gunicorn stops instead of
 # starting another.
 check_settings_at_start()
+check_database_at_start()
