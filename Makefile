@@ -109,7 +109,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset send-test-email logs psql explain status rollup purge purge-dry-run \
+.PHONY: help up down deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset send-test-email logs psql explain status rollup purge purge-dry-run hold-slug slug-holds \
 	backup backups backup-export backup-import \
 	backup-offsite-init backups-offsite backup-offsite-fetch backup-offsite-check backup-offsite-unlock \
 	restore-check restore restore-undo restore-done \
@@ -242,6 +242,14 @@ purge: ## Purge now what was deleted and is past its purge_after, as the daily j
 
 purge-dry-run: ## What the purge would do now, one line per object; reads only, takes no lock
 	$(STACK) exec worker python manage.py purge_dry_run
+
+hold-slug: ## Hold an organization's slug for ever, whatever its state, so that no one else gets it after its purge: make hold-slug SLUG=<slug> REASON="<why>" OPERATOR=<your name>. No undo: lifting a hold is not built
+	$(call typed_here,SLUG)
+	$(call typed_here,REASON)
+	$(STACK) exec $(OPERATOR_ENV) api python manage.py hold_slug $(call quote,$(SLUG)) --reason $(call quote,$(REASON))
+
+slug-holds: ## Every slug held and not released, with its organization's state and until when; reads only
+	$(STACK) exec api python manage.py slug_holds
 
 backup: ## One dump of the whole database now, into the backups volume
 	$(BACKUP) dump
