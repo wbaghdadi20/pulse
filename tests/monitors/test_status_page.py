@@ -15,7 +15,7 @@ from django.utils.dateparse import parse_datetime
 from accounts.models import User
 from monitors import incident_rules, state, status_page
 from monitors.models import Check, Incident, Monitor
-from orgs import releases
+from orgs import lookup, releases
 from tests.conftest import (
     MONITOR_PAYLOAD,
     create_monitor,
@@ -701,3 +701,35 @@ def test_the_restores_commit_drops_the_marker(
         status_page.invalidate()
 
     assert anon.get("/status").status_code == 200
+
+
+def test_a_miss_that_read_the_row_before_a_restore_hides_the_page_no_longer_than_a_page_is_kept(
+    anon, monitor, acme, monkeypatch, settings, django_capture_on_commit_callbacks
+):
+    """The miss read the row while deleted; the restore committed and dropped every
+    key before the miss added its marker (docs/adr/0061, known limits)."""
+    mark_deleted(acme)
+    serving = lookup.serving
+    added: list[tuple[str, int]] = []
+
+    def restored_meanwhile(schema: str) -> Any:
+        found = serving(schema)
+        mark_restored(acme)
+        with django_capture_on_commit_callbacks(execute=True):
+            status_page.invalidate()
+        return found
+
+    class Recorded:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(cache, name)
+
+        def add(self, key: str, value: Any, timeout: int) -> bool:
+            added.append((value, timeout))
+            return cache.add(key, value, timeout)
+
+    monkeypatch.setattr(lookup, "serving", restored_meanwhile)
+    monkeypatch.setattr(status_page, "cache", Recorded())
+
+    assert anon.get("/status").status_code == 404
+
+    assert added == [(status_page.GONE, settings.PULSE_STATUS_CACHE_SECONDS)]
