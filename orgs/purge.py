@@ -32,7 +32,7 @@ from .tenancy import identity_of, in_public, in_schema, logged_as
 log = logging.getLogger(__name__)
 
 # pg_advisory_lock's two-key form, with the organization's id: held by migrate_all
-# while it migrates that schema, tried by the purge before it drops it.
+# while it migrates that schema, tried by drop_schema.
 ORGANIZATION_LOCK = 7_011_989
 
 TENANT_STEPS = ("monitors.purge.STEP", "notifications.purge.STEP")
@@ -274,16 +274,8 @@ def purge_organization(pk: int) -> Outcome:
             if _due().filter(pk=pk).exists():
                 return Waiting("its row is locked by another transaction")
             return Gone()
-        if org.schema_name != schemas.schema_name(org.pk):
-            raise UnsafeSchema("its schema is not org_<id>")
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT pg_try_advisory_xact_lock(%s, %s)", [ORGANIZATION_LOCK, org.pk]
-            )
-            (granted,) = cursor.fetchone()
-        if not granted:
+        if not drop_schema(org):
             return Waiting("being migrated")
-        _drop_schema(org)
         invites = delete_at_once(Invite.objects.filter(organization=org))
         memberships = delete_at_once(Membership.objects.filter(organization=org))
         counts = {"memberships": memberships, "invites": invites}
@@ -317,9 +309,20 @@ def purge_organization(pk: int) -> Outcome:
     return Purged(counts)
 
 
-def _drop_schema(org: Organization) -> None:
-    """Never while public holds a tenant app's table: a statement still running in
-    the dropped schema would use it."""
+def drop_schema(org: Organization) -> bool:
+    """In the caller's transaction, which holds the organization's row: False, with
+    nothing dropped, while migrate_all migrates it. Never while public holds a tenant
+    app's table: a statement still running in the dropped schema would use it."""
+    assert connection.in_atomic_block, "the advisory lock lasts one transaction"
+    if org.schema_name != schemas.schema_name(org.pk):
+        raise UnsafeSchema("its schema is not org_<id>")
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_try_advisory_xact_lock(%s, %s)", [ORGANIZATION_LOCK, org.pk]
+        )
+        (granted,) = cursor.fetchone()
+    if not granted:
+        return False
     if found := checks.tenant_tables_in_public():
         raise RuntimeError(
             f"public holds {', '.join(found)}: no schema is dropped while it does"
@@ -334,6 +337,7 @@ def _drop_schema(org: Organization) -> None:
             "DELETE FROM public.schema_releases WHERE schema_name = %s",
             [org.schema_name],
         )
+    return True
 
 
 def _iso(moment: datetime | None) -> str | None:

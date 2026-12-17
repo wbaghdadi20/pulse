@@ -12,7 +12,6 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import connection, transaction
 from django.utils import timezone
-from psycopg import sql
 
 from accounts.models import User
 from audit import recording as audit
@@ -21,8 +20,13 @@ from audit.recording import Target
 from core.db import check_at_each_statement, delete_at_once
 from core.errors import InvalidInputError
 
-from . import invites, lookup, members, operator_log
-from .errors import NoOwnerInvite, OrganizationClaimed, UnknownOrganization
+from . import invites, lookup, members, operator_log, purge
+from .errors import (
+    NoOwnerInvite,
+    OrganizationClaimed,
+    OrganizationsBusy,
+    UnknownOrganization,
+)
 from .invites import NewInvite
 from .models import NAME_MAX_LENGTH, Invite, Membership, Organization
 from .operator_log import OperatorAction
@@ -144,16 +148,8 @@ def drop_unclaimed(slug: str, *, operator: str, ran_by: str, confirm: bool) -> D
             return plan
         # A membership makes the row's DELETE fail here, not at COMMIT.
         check_at_each_statement(_membership_foreign_key())
-        with connection.cursor() as cursor:
-            cursor.execute(
-                sql.SQL("DROP SCHEMA {} CASCADE")
-                .format(sql.Identifier(org.schema_name))
-                .as_string()
-            )
-            cursor.execute(
-                "DELETE FROM public.schema_releases WHERE schema_name = %s",
-                [org.schema_name],
-            )
+        if not purge.drop_schema(org):
+            raise OrganizationsBusy
         delete_at_once(Organization.objects.filter(pk=org.pk))
         operator_log.record(
             operator,
