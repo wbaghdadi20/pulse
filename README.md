@@ -13,6 +13,8 @@ request and task flows, the main decisions). Why it is built this way:
 How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
 How to bring the data back from a backup: [docs/RESTORE.md](docs/RESTORE.md).
 Designs decided and not built yet, each with its ADRs: [docs/design/](docs/design/).
+Taking Pulse over, and what is left for its operators to decide:
+[docs/HANDOVER.md](docs/HANDOVER.md).
 
 ## Prerequisites
 

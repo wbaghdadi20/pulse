@@ -1,0 +1,184 @@
+# Handing Pulse over
+
+An index for the team that takes Pulse over: where each part of the handover is
+documented, what stays with Pulse's code and what is acksession's to decide and
+run, the limits that remain, and the work not built yet. It restates nothing: each
+line links to the section that holds the detail, and that section is the authority.
+
+## What Pulse is
+
+Pulse is an uptime monitor and status page for one installation run by acksession.
+It checks HTTP services on a schedule, records every result, opens and resolves
+incidents, sends alerts to webhook, Slack and email destinations, and serves a
+public status page and a reliability report. Each organization (an internal team or
+a client) is a tenant with its own Postgres schema and its own members, teams and
+roles; the operator creates organizations and invites their first owner, and
+signup is closed by default. It runs as Docker Compose services on one Linux host:
+Django and DRF for the API, Celery workers and a scheduler, Postgres, Redis, a
+backup service and an optional TLS proxy ([README](../README.md),
+[ARCHITECTURE.md](../ARCHITECTURE.md#level-1-system-context)).
+
+## Where each part is
+
+| Part | Where |
+| --- | --- |
+| Product overview | [README](../README.md), its first section |
+| Architecture: C4 levels 1 to 3, data model, flows, state machines | [ARCHITECTURE.md](../ARCHITECTURE.md) |
+| Decisions, each with its options and trade-offs, and all but ADRs 0007, 0011, 0012 and 0021 with when to revisit | [docs/adr/](adr/), indexed in [ARCHITECTURE.md, _Decisions_](../ARCHITECTURE.md#decisions) |
+| Designs decided before they were built | [docs/design/](design/) |
+| Trying it on a laptop | [README, _Quick start_](../README.md#quick-start), [_Everyday commands_](../README.md#everyday-commands) |
+| Installing on a host, the TLS proxy, memory limits | [docs/DEPLOY.md, _First deployment_](DEPLOY.md#first-deployment), [README, _Behind a TLS proxy_](../README.md#behind-a-tls-proxy), [ADR 0042](adr/0042-production-defaults-on-one-compose-host.md), [ADR 0053](adr/0053-deployment-artefact.md) |
+| Configuration, every variable with its bounds | [README, _Configuration_](../README.md#configuration) |
+| Secrets: what they are, where they live, rotating them | [README, _The secrets key_](../README.md#the-secrets-key), [SECURITY.md, _Secrets_](../SECURITY.md#secrets) |
+| Upgrading, a planned stop, rolling back | [docs/DEPLOY.md, _Running one_](DEPLOY.md#running-one), [_A planned stop_](DEPLOY.md#a-planned-stop), [_Rolling back_](DEPLOY.md#rolling-back) |
+| Releasing a version | [README, _Releases_](../README.md#releases), and _Releases today_ below |
+| Backups and the off-site copy | [README, _Backups_](../README.md#backups), [_The off-site copy_](../README.md#the-off-site-copy), [ADR 0029](adr/0029-backups.md), [ADR 0052](adr/0052-offsite-backups.md) |
+| Restoring the whole database or one organization | [docs/RESTORE.md](RESTORE.md) |
+| Health, readiness and what Pulse can see of itself | [README, _Health and readiness_](../README.md#health-and-readiness), [_What Pulse can and cannot detect about itself_](../README.md#what-pulse-can-and-cannot-detect-about-itself) |
+| Logs and what is recorded | [README, _Logs_](../README.md#logs), [_What is recorded_](../README.md#what-is-recorded) |
+| Troubleshooting | [README, _Troubleshooting_](../README.md#troubleshooting), [DEBUGGING.md](../DEBUGGING.md) |
+| Organizations, teams, roles, people, API keys | [README, _Onboarding a customer organization_](../README.md#onboarding-a-customer-organization), [_Teams_](../README.md#teams), [_Roles_](../README.md#roles), [_People_](../README.md#people-invites-the-member-list-roles-and-ownership), [_Deleting and restoring an organization_](../README.md#deleting-and-restoring-an-organization), [_API keys_](../README.md#api-keys) |
+| Account recovery an operator does | [README, _Resetting someone's second factor_](../README.md#resetting-someones-second-factor), [_Letting someone in during a password flood_](../README.md#letting-someone-in-during-a-password-flood) |
+| Monitors, incidents and maintenance | [README, _Scheduled checks and alerts_](../README.md#scheduled-checks-and-alerts), [_The expected status_](../README.md#the-expected-status), [_Slow responses_](../README.md#slow-responses), [_Incidents and flap protection_](../README.md#incidents-and-flap-protection), [_Maintenance windows_](../README.md#maintenance-windows), [_Deleting a monitor_](../README.md#deleting-a-monitor) |
+| Status page and reliability reporting | [README, _Status page_](../README.md#status-page), [_Availability targets_](../README.md#availability-targets), [_The reliability report_](../README.md#the-reliability-report) |
+| Alert destinations, testing one, the delivery log | [README, _Alert destinations_](../README.md#alert-destinations), [_Sending to a destination_](../README.md#sending-to-a-destination), [_The delivery log_](../README.md#the-delivery-log), [_Sending mail_](../README.md#sending-mail) |
+| Alerts that did not arrive | [DEBUGGING.md, _An alert did not reach a destination_](../DEBUGGING.md#an-alert-did-not-reach-a-destination), [_Mail is not arriving_](../DEBUGGING.md#mail-is-not-arriving) |
+| The API and receiving webhooks | [README, _API_](../README.md#api), [_Compatibility_](../README.md#compatibility), [_API documentation_](../README.md#api-documentation), [_Alerts_](../README.md#alerts); the schema is [docs/openapi.yaml](openapi.yaml) |
+| Security: each threat, the attack tried and the fix | [SECURITY.md](../SECURITY.md) |
+| Data retention | [README, _Data retention_](../README.md#data-retention) |
+| Capacity and load | [LOADTEST.md](../LOADTEST.md) |
+| Automated tests and CI | [README, _Tests_](../README.md#tests), [_Continuous integration_](../README.md#continuous-integration) |
+| Evidence so far: drills and trial runs | [docs/RESTORE.md, _Done once_](RESTORE.md#done-once), [docs/DEPLOY.md, _Tried on_](DEPLOY.md#tried-on), [LOADTEST.md, _Baseline_](../LOADTEST.md#baseline) |
+| The demo targets | [README, _Watch it work_](../README.md#watch-it-work), [_flaky_](../README.md#flaky-a-target-you-control), [_shop_](../README.md#shop-a-target-with-real-dependencies), [_catcher_](../README.md#catcher-the-alert-inbox) |
+| Rules for changing the code | [AGENTS.md](../AGENTS.md) |
+
+The production acceptance procedure and the end-to-end demo are planned, not
+built (BGERP-13096 and BGERP-12322 below).
+
+## Who owns what after handover
+
+Pulse's code and documentation cover: monitoring correctly and securely within the
+conditions the documents state, tests, the deployment artefact, backups and
+restores that work, and settings with documented defaults that people configure
+without a developer.
+
+acksession runs it: hosting and access, which services to monitor, destinations
+and recipients, teams and client organizations, responding to incidents and to
+Pulse's own failures, support hours and on-call, any monitoring or paging outside
+Pulse, checking backups and running drills, security updates, capacity, the values
+of settings (retention, intervals, limits), and further development.
+
+## Left for acksession
+
+None of these is set by Pulse. Each line says what is true at this commit, what
+there is to decide, and where it is documented.
+
+| Item | Today | To decide | Documented in |
+| --- | --- | --- | --- |
+| Signing images, SBOM and provenance | SBOM and provenance are published with each image, unsigned | whether to sign, and how; `promote` in `release.yml` is where it goes | [ADR 0043](adr/0043-supply-chain-checks.md), [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit) |
+| Branch protection or rulesets on `main` | none: the merge rule (`ci` and `compat` green, reviews passed) is in AGENTS.md only | which checks GitHub enforces, on which plan | [README, _Continuous integration_](../README.md#continuous-integration), [ADR 0020](adr/0020-ci-and-releases.md), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
+| Environment protection | no GitHub environments | for example reviewers before `release.yml` tags a release | this file |
+| Tag rules (`v*`) | none: anyone with write access can push a tag; `version` refuses a commit outside `main` only from the tagged commit's own workflow | who may create release tags | [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
+| Immutable releases | on (a repository setting) | keeping it on after the repository moves | this file |
+| Registry | GitHub's registry under the repository's current account: `release.yml` and CI derive the name from the repository; `compose.release.yaml` and `.env.production.example` name it in `PULSE_REGISTRY` | namespace, visibility, retention and who may publish; after a move, `PULSE_REGISTRY` on every host, and the last release's images under the new name, or CI's `compat` drill and the weekly scan cannot pull them | [docs/DEPLOY.md, _The host_](DEPLOY.md#the-host), [ADR 0053](adr/0053-deployment-artefact.md) |
+| Scan policy | Grype fails a build on a fixable High or Critical; `.grype.yaml` holds the exceptions; released and upstream images are scanned weekly | severities, exceptions, cadence, time to fix | [ADR 0043](adr/0043-supply-chain-checks.md), [DEBUGGING.md, _When a supply-chain check fails_](../DEBUGGING.md#when-a-supply-chain-check-fails) |
+| Who watches the weekly scan | CI runs every Monday at 05:23 UTC; GitHub e-mails a failure only to whoever last changed the `cron` line | who reads a red run and acts on it | [README, _Continuous integration_](../README.md#continuous-integration), [ADR 0053, _Known limits_](adr/0053-deployment-artefact.md#known-limits) |
+| Repository and package visibility | public, repository and both packages; the owner makes all three private at handover | what follows from private: branch protection needs a paid plan, CI runs on the plan's Actions minutes, and each host pulls with a `read:packages` login | [docs/DEPLOY.md, _The host_](DEPLOY.md#the-host), [ADR 0020](adr/0020-ci-and-releases.md) |
+| Licence | the repository has no licence file | under which terms the code is held and shared | this file |
+| Monitoring Pulse itself, and paging | nothing outside Pulse watches it; a complete outage silences every alert | whether to run an independent monitor (README suggests polling `/ready/pipeline` from another network and provider), and who is paged | [README, _What Pulse can and cannot detect about itself_](../README.md#what-pulse-can-and-cannot-detect-about-itself), [ADR 0058](adr/0058-readiness-and-pipeline-health.md) |
+| Backup checks and drills | off-site copies are off until `PULSE_BACKUP_OFFSITE_REPOSITORY` names a storage; the timed drill on acksession's machine and storage has not run | the storage and its protection, RPO and RTO (1 hour and 4 hours proposed), who checks backups and how often drills run | [docs/RESTORE.md, _To do at handover_](RESTORE.md#to-do-at-handover), [README, _The off-site copy_](../README.md#the-off-site-copy), [ADR 0052](adr/0052-offsite-backups.md) |
+| First deployment on their own host | nobody has deployed Pulse from DEPLOY.md alone on a fresh machine | the staging host and who runs the drill | [docs/DEPLOY.md, _To do at handover_](DEPLOY.md#to-do-at-handover) |
+| Hosting platform and the host's firewall | tested on Docker Compose on one Linux host; no production network rules are written | where Pulse runs and what may reach it | [docs/DEPLOY.md, _What Pulse ships and tests_](DEPLOY.md#what-pulse-ships-and-tests), [ADR 0053](adr/0053-deployment-artefact.md) |
+| MFA on their GitHub accounts | Pulse requires a second factor of its owners and admins; GitHub accounts are outside Pulse | requiring it for everyone who can write to the repository or the packages | this file |
+| Dependabot alerts and GitHub's refusal of unpinned actions | off; tests and the weekly run hold the same rules | whether to turn them on | [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open), [ADR 0043](adr/0043-supply-chain-checks.md) |
+| Jira | the `jira` check fails a pull request with neither a `BGERP-<number>` link nor the label `no-jira` | which tracker and project; then the key in `.github/workflows/jira.yml` and `.github/pull_request_template.md` | [README, _Continuous integration_](../README.md#continuous-integration) |
+
+## Releases today
+
+A release is cut by hand: a pull request sets the version, then an annotated tag on
+`main` starts `release.yml`, which builds, tests and tags the images, and the
+notes are published with `gh release create`
+([README, _Cutting one_](../README.md#cutting-one)). Automating the version bump
+and the notes with a release pull request (release-please) is planned and not
+built at this commit; until it is, _Cutting one_ is the procedure.
+
+## Known limitations and residual risks
+
+The complete lists, each written in the change that created it:
+[ARCHITECTURE.md, _Known limits_](../ARCHITECTURE.md#known-limits),
+[SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open), the
+_Known limits_ sections of ADRs 0041, 0043 to 0046, 0048, 0050 and 0052 to 0063,
+and the ADRs' _When to revisit_ sections (every ADR but 0007, 0011, 0012 and
+0021).
+
+The ones with the widest effect:
+
+- **Pulse cannot report its own complete outage.** Host, network, database or
+  hosting account gone: no checks, no alerts, and missed checks are never made up
+  ([README](../README.md#what-pulse-can-and-cannot-detect-about-itself)).
+- **One host, no high availability.** The tested configuration is a single point of
+  failure ([ADR 0053, _Known limits_](adr/0053-deployment-artefact.md#known-limits)).
+- **GitHub enforces no check, and nothing is signed.** A red pull request can be
+  merged; a release's digests are compared with its notes by hand at deploy
+  ([SECURITY.md](../SECURITY.md#what-is-still-open)).
+- **Backups on the server are not encrypted, and one key opens every
+  organization's secrets.** Whoever reads the `backups` volume reads every
+  organization; whoever holds `PULSE_SECRETS_KEY` and a dump reads every webhook
+  and Slack URL ([SECURITY.md](../SECURITY.md#what-is-still-open)).
+- **Retention is not complete.** Delivery history and used invites are kept until
+  their organization is deleted, until BGERP-13092 is built; audit entries and
+  operator events are kept without end, until BGERP-12302 is built
+  ([SECURITY.md](../SECURITY.md#what-is-still-open), [README, _Data retention_](../README.md#data-retention)).
+- **Failures of the off-site copy show only in Docker's health** until metrics are
+  built (BGERP-12318) ([SECURITY.md](../SECURITY.md#what-is-still-open)).
+- **One organization can slow every other's checks** while `/ready/pipeline` stays
+  `ok`, until fair checking is built (BGERP-13084)
+  ([SECURITY.md](../SECURITY.md#what-is-still-open)).
+- **An owner's or admin's API key acts without a second factor** once made
+  ([ADR 0056, _Known limits_](adr/0056-mfa.md#known-limits)).
+- **Never tried by acksession**: a deployment from DEPLOY.md and a timed restore on
+  their own machine and storage (_Left for acksession_ above).
+
+## Planned and not built
+
+Open subtasks of the Pulse epic (BGERP-12270), and this guide's task, as of
+2026-12-17. The documents call each one "ticket N" by its number in the plan,
+given in the first column. Each section that names a ticket says what is missing
+until it is built.
+
+| Plan | Issue | Title |
+| --- | --- | --- |
+| 35 | BGERP-12308 | Signed time and payload version |
+| 37 | BGERP-12310 | Secret rotation, planned and immediate |
+| 39 | BGERP-12318 | Metrics |
+| 41 | BGERP-13084 | Fair checking between organizations |
+| 42 | BGERP-12317 | Keep answering without Redis |
+| 43 | BGERP-13085 | Pulse-side network failures (in progress: part merged) |
+| 46 | BGERP-12298 | Remove, leave, rejoin, deactivate |
+| 49 | BGERP-12311 | Organization routes, severity and the default destination |
+| 50 | BGERP-12312 | Tags |
+| 51 | BGERP-12757 | Route alerts by team |
+| 52 | BGERP-12313 | Personal and monitor destinations |
+| 53 | BGERP-12314 | Additive, override and fallback routes |
+| 54 | BGERP-13087 | Private targets granted per organization |
+| 58 | BGERP-12303 | Quotas per organization |
+| 59 | BGERP-12304 | Rate limits per person |
+| 60 | BGERP-12302 | Audit reading, retention and protection |
+| 61 | BGERP-13092 | Data retention for every kind |
+| 62 | BGERP-12746 | Unused sessions expire |
+| 63 | BGERP-12747 | A session ends after 10 wrong passwords in a row |
+| 64 | BGERP-12320 | One status rebuild at a time |
+| 65 | BGERP-12586 | Stable status URLs |
+| 67 | BGERP-13094 | Runbook and failure drills |
+| 68 | BGERP-12321 | High availability and capacity research note |
+| 70 | BGERP-12322 | Kept database connections, then the end-to-end demo of phase 2 |
+| 70a | BGERP-13096 | Production acceptance record |
+| - | BGERP-12521 | Handover guide (this file is part of it) |
+
+Until BGERP-12311 to BGERP-12314 and BGERP-12757 are built, every alert of an
+organization goes to each of its destinations
+([README, _Alert destinations_](../README.md#alert-destinations)).
+
+Work decided against or left for later, with the signal to revisit it, is in the
+ADRs' _When to revisit_ sections and in
+[docs/design/teams-roles-and-signals.md, _Deferred, with the signal to revisit_](design/teams-roles-and-signals.md#103-deferred-with-the-signal-to-revisit).
