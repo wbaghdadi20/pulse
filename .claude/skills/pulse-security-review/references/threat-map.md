@@ -195,6 +195,10 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
   requirements file; `insecure-external-code-execution: allow`; a Dependabot ignore that hides more than a deliberate
   major; `sbom` or `provenance` dropped from the release, or a build arg or secret that `mode=max` would publish; a new
   use of `DJANGO_SECRET_KEY` without SECURITY.md's rotation steps changing (`tests/accounts/test_secret_key_rotation.py`).
+- **Look for** in the images (ADR 0043, amendment 2026-12-17): a download by URL without `ADD --checksum`; restic's
+  build fetching modules unchecked (`GOFLAGS=-insecure`, `GONOSUMDB`, `GOSUMDB=off`, `GOPROXY=direct`, `GOINSECURE`);
+  a `go get` that moves a module below what restic's `go.mod` requires; an `apt-get` line in the runtime image that
+  upgrades more than the named packages at their fixed versions, or stays after the digest carries them.
 - **Look for** also: a new or bumped dependency (needed, maintained, pinned like the rest, the runtime/dev split kept); a
   Dockerfile that runs as root or copies secrets (`.dockerignore` keeps the root `.env` out); a compose port on `0.0.0.0`
   that should be `127.0.0.1` (the proxy's 80 and 443 are the one intended exception; the api's above all: with `PULSE_HTTPS` it believes `X-Forwarded-Proto`, with

@@ -193,9 +193,9 @@ pip-audit --strict --no-deps --disable-pip --progress-spinner off -r requirement
 **Reading Grype.** The step "Image has no fixable high or critical vulnerability
 (grype)" prints a table: package, installed version, the version that fixes it,
 its type (`deb` for Debian packages, `python` for a wheel, `binary` for CPython
-itself), the advisory and its severity. Only a High or Critical with something in
-_FIXED IN_ fails. It also fails when Grype's database cannot be downloaded: run
-the job again. Locally, from the checkout, on the host:
+itself, `go-module` for restic's Go and its modules), the advisory and its
+severity. Only a High or Critical with something in _FIXED IN_ fails. It also
+fails when Grype's database cannot be downloaded: run the job again. Locally, from the checkout, on the host:
 
 ```bash
 docker build --tag pulse:scan .
@@ -222,10 +222,32 @@ image.
    digest only once it is 7 days old. If there is none yet, print the current
    digest with `docker buildx imagetools inspect
    python:3.14-slim` (or `postgres:16`), copy the first `Digest:` line's
-   `sha256:...` into every `FROM` naming the image, and open a PR.
+   `sha256:...` into every `FROM` naming the image, and open a PR. If no digest
+   has the fix yet but Debian has published it (a `deb` row whose _FIXED IN_ ends
+   in `+deb13uN`), pin the runtime image's packages to it in the `base` stage of
+   the `Dockerfile`, under a comment naming the advisory:
+
+   ```dockerfile
+   RUN apt-get update \
+       && apt-get install --yes --no-install-recommends --only-upgrade \
+           login.defs=1:4.17.5-0+deb13u1 passwd=1:4.17.5-0+deb13u1 \
+       && rm -rf /var/lib/apt/lists/*
+   ```
+
+   `--only-upgrade` installs nothing the image lacks, and `<package>=<version>` is
+   _FIXED IN_ copied as printed. The digest PR that brings those versions removes
+   the `RUN`: once the digest is newer, apt refuses the downgrade and the build
+   fails until it goes.
 3. The backup image: run the job again. It installs Debian's updates at build
    time, so a fix Debian has published is picked up by the next build. A host
    runs the released `pulse-backup`, so the fix reaches it with the next release.
+   A `go-module` row there is restic, built from source in the `golang` stage of
+   `backup/Dockerfile`. In this order: a restic release with the fix (its tarball's
+   URL and the sha256 from its `SHA256SUMS`, whose signature you check, and drop
+   each `go get` the new `go.mod` already meets); for `stdlib`, the `golang`
+   image's tag and digest, as in step 2; for any other module, `go get <module>@v<fixed>`
+   before `go run build.go`. Then `docker run --rm backup:scan restic version`
+   prints the Go it was built with.
 4. No fix for the version Pulse uses. Grype counts a fix in a later Python minor as
    a fix: `python ... 3.14.11 ... 3.16.0 ... binary` at High fails although no
    3.14 release has it. Only then add an exception, reviewed as a security

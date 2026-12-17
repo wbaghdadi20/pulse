@@ -202,3 +202,52 @@ the newest release's `pulse` and `pulse-backup` and on the postgres, redis and c
 the merge and release paths. The two known limits above on upstream images and on released images ageing now have
 that weekly signal; the fixes stay a digest pull request or a PATCH release. The caddy image is pinned by digest like
 the others, and Dependabot's `docker-compose` entry watches it.
+
+## Amended 2026-12-17: a Debian fix before its digest, and restic built from source
+
+On 2026-12-16 at about 21:50 UTC Grype's database gained two sets of Highs, and every pull request's `ci` and
+`backup` jobs failed on them:
+- the runtime image: CVE-2026-150246 in Debian's shadow (`login.defs` and `passwd` 1:4.17.4-2), fixed in
+  1:4.17.5-0+deb13u1 in trixie-security. The newest `python:3.14-slim` digest, built 2026-12-08, still has
+  1:4.17.4-2. (The backup image's `apt-get upgrade` already installs the fix.)
+- the backup image: restic 0.20.0's release binary, built with go1.27.4 and `golang.org/x/net` v0.62.0:
+  GO-2026-7037, 7038, 7051 and 7052, fixed in Go 1.27.5 and x/net 0.64.0. 0.20.0 is restic's newest release, and its
+  main branch still requires x/net 0.62.0.
+
+A fixed release existed for each, so a dated exception was not the answer (DEBUGGING.md keeps those for "no fix
+for the version Pulse uses").
+
+### The runtime image: a Debian fix no digest carries yet
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **`apt-get install --only-upgrade <package>=<fixed version>` in the `base` stage, removed once a digest has those versions** (chosen) | green the day Debian ships the fix; the exact versions written down, so every build of a commit installs the same bytes; `dev` and `runtime` both build on `base` | removed by hand. Debian's security archive keeps only the newest version, so a later fix to the same package breaks the build until the line goes or moves: loud, not a silent drift. Once a digest has a newer version, apt refuses the downgrade and the digest PR fails until the line goes |
+| `apt-get upgrade --yes`, as the backup image | every Debian fix at each build | the runtime image changes from build to build: the reproducibility this ADR keeps it for |
+| A dated `.grype.yaml` exception until the digest arrives | nothing in the image | ships a known High that has a fix |
+| Wait for a digest | nothing | every pull request red for an unknown time: the image's last rebuild was 8 days earlier, and Dependabot's cooldown adds 7 |
+
+### restic: a Go fix with no restic release
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The release's signed source, built with restic's own `build.go` in a `golang:<version>-alpine@<digest>` stage, after `go get` of the fixed module** (chosen; ADR 0052 named it as the answer to a Go finding) | the fixed Go and x/net now; the same version, build tags (`selfupdate`, `disable_grpc_modules`), `-trimpath` and `CGO_ENABLED=0` as restic's release binaries; Dependabot watches the `golang` image, so the next Go fix is a digest PR; cross-compiled on the build platform for the target, about 35 s on a laptop | not restic's published bytes: our build, with module versions restic did not release. The modules come from proxy.golang.org at build time, checked by restic's `go.sum` and, for the new ones, Go's checksum database. A module bump is by hand, and `go get` moves a module down too: the line goes when a restic release requires that version |
+| Debian's `restic` package | apt keeps it current | an older restic and Debian's Go: rejected in ADR 0052 |
+| A dated exception until restic releases | restic's own bytes | known Highs with a fix, in the image that holds every dump and the repository password |
+| Wait for a restic release | nothing | no date; every pull request red meanwhile |
+
+### Decision
+
+- The runtime image takes a Debian fix before its digest does with an exact-version `--only-upgrade` in `base`,
+  under a comment naming the advisory; it goes in the pull request that moves the digest to one with those versions.
+- The backup image builds restic from its release's source tarball (`ADD --checksum` with the sha256 of the release's
+  signed `SHA256SUMS`) in a digest-pinned `golang` stage. A Go fix is a bump of that image; a module fix is a
+  `go get <module>@<fixed>` before `go run build.go`.
+- `tests/test_supply_chain.py` reads a `FROM --platform=<...>` line, so the `golang` stage's digest is held like the
+  others.
+
+### When to revisit
+
+- A second Debian fix taken this way within a month: `apt-get upgrade` in the runtime image too, with this ADR's
+  reproducibility trade-off decided again.
+- restic publishes its binaries with a Go and modules free of fixable Highs, and Go findings in it stay rare: its
+  release binary again (the build stage costs about 35 s a build and a module line to keep).

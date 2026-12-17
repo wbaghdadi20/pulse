@@ -305,10 +305,26 @@ and `unlock` with the same settings (DEBUGGING.md).
   dump with `--compress=0` and let restic compress and deduplicate.
 - restic adds a storage kind, or one the operator needs is missing from the list
   of names `backup.py` passes (`RESTIC_BACKEND`).
-- A restic release, or a Grype finding on its binary (the Go standard library and
-  `golang.org/x/net` had findings of unknown severity on 2026-12-14, fixed in Go
-  1.27.5): Dependabot cannot bump a downloaded binary.
+- A restic release: Dependabot does not offer it. Bump the tarball's URL and sha256
+  (from the release's signed `SHA256SUMS`), and drop each `go get` line the new
+  release's `go.mod` already meets.
+- A Grype finding in a Go module restic uses: a `go get` line (amendment
+  2026-12-17); the Go standard library's come as Dependabot's `golang` digest PR.
 - acksession sets its RPO and RTO, or the drill's time exceeds the RTO.
 - An RPO under an hour: WAL archiving and point-in-time recovery (ticket 68's
   research), which dumps cannot give.
 - Ticket 39 merges: the metric and its alert rule replace "only Docker's health".
+
+## Amended 2026-12-17: restic built from source
+
+The case named under _The tool_ came on 2026-12-16: Grype found four High Go
+advisories in the 0.20.0 release binary's standard library (go1.27.4, fixed in
+1.27.5) and one in its `golang.org/x/net` v0.62.0 (fixed in 0.64.0), with no
+restic release carrying either. The image now builds the same 0.20.0 from the
+release's source tarball, checked by `ADD --checksum` against the sha256 in its
+`SHA256SUMS` (signature checked against the same key), with restic's `build.go`
+in a `golang:1.27.5-alpine` stage pinned by digest, after `go get
+golang.org/x/net@v0.64.0`. `restic version` prints `restic 0.20.0 compiled with
+go1.27.5`. The calls Pulse makes are unchanged and the backup tests pass against
+it. The options and their costs are in
+[ADR 0043](0043-supply-chain-checks.md), amendment 2026-12-17.
