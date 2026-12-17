@@ -3397,11 +3397,12 @@ log to the dump; changes made with SQL or outside the services write no entry
 
 ## Logs
 
-Every process (`api`, `worker`, `beat`) writes one JSON object per line to stdout,
+Every process (`api`, `worker`, `deliveries`, `scheduler`, `beat`) writes one JSON
+object per line to stdout,
 where Docker collects it ([ADR 0017](docs/adr/0017-json-logs-and-request-ids.md)).
 
 ```bash
-docker compose logs -f api worker                              # as written
+docker compose logs -f api worker deliveries                   # as written
 docker compose logs --no-log-prefix api | jq -R 'fromjson?'    # readable
 docker compose logs --no-log-prefix worker deliveries scheduler | jq -R -c 'fromjson? | select(.level == "ERROR")'
 ```
@@ -3419,20 +3420,21 @@ start-up banner in development.
 | `exc_info`                                  | a line that logs an exception: the traceback, as one string |
 | `api_key_id`, `api_key_prefix`              | every line written while a request made with an API key is served: the key's id and its 8 shown characters. `api_key_created` and `api_key_revoked` carry `api_key_id` too, for the key they changed |
 
-`PULSE_LOG_LEVEL` sets the level for all three.
+`PULSE_LOG_LEVEL` sets the level for all five.
 
 ### Following one request
 
 Each request gets an id: the caller's `X-Request-ID` if it sent one of 1 to 64
 characters from `[A-Za-z0-9._-]`, otherwise a new uuid4. It comes back in the
 response's `X-Request-ID` header and is on every line the request causes,
-including in the worker. Here the third failed "check now" opens an incident, and
-the alert it queues is delivered by the worker under the same id:
+including in the containers that run the tasks it queues. Here the third failed
+"check now" opens an incident, and the alert it queues is delivered by
+`deliveries` under the same id:
 
 ```bash
 curl -X POST localhost:8100/t/my-team/monitors/8/check/ -H "Authorization: Bearer $TOKEN" \
   -H 'X-Request-ID: demo-check-3'
-docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.request_id == "demo-check-3")'
+docker compose logs --no-log-prefix api worker deliveries | jq -R -c 'fromjson? | select(.request_id == "demo-check-3")'
 ```
 
 ```json
@@ -3440,9 +3442,9 @@ docker compose logs --no-log-prefix api worker | jq -R -c 'fromjson? | select(.r
 {"level": "INFO", "logger": "notifications.deliveries", "message": "delivery_sent: 3", "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "task_id": "7dbfae3c-c642-4c6e-a636-5b15427f683f", "task": "notifications.tasks.send_delivery", "time": "2026-11-13T08:02:47.497594+00:00"}
 ```
 
-A scheduled check was queued by beat, not by a request, so its lines have a
-`task_id` and no `request_id`. One organization's lines, from the API, the worker
-and the scheduler:
+A scheduled check was queued by the tick (`beat` sends it, `scheduler` runs it),
+not by a request, so its lines have a `task_id` and no `request_id`. One
+organization's lines, from the API, the worker, `deliveries` and the scheduler:
 
 ```bash
 docker compose logs --no-log-prefix api worker deliveries scheduler | jq -R -c 'fromjson? | select(.organization_id == "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07")'
