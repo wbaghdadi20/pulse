@@ -31,7 +31,7 @@ from notifications.models import (
 )
 from orgs.models import Organization
 from orgs.policy import Actor, SecondFactor
-from orgs.purge import Purged, Waiting
+from orgs.purge import DELIVERIES_IN_FLIGHT, Purged, Waiting
 from orgs.tenancy import current_schema
 from tests.conftest import OWNER_EMAIL, create_monitor, default_owner, membership_of
 from tests.monitors.test_purge import days_stored, deleted
@@ -384,7 +384,7 @@ def test_a_delivery_sent_under_a_valid_lease_holds_the_purge(due):
     sending(delivery, timedelta(minutes=1))
     before = outcomes(), text_of()
 
-    assert purge.purge(due.pk) == Waiting(purge.DELIVERIES_IN_FLIGHT)
+    assert purge.purge(due.pk) == Waiting(DELIVERIES_IN_FLIGHT)
 
     assert (outcomes(), text_of()) == before
     assert Monitor.all_objects.filter(pk=due.pk).exists()

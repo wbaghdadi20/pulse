@@ -4,7 +4,6 @@ of its incidents; its notifications, deliveries and attempts stay too, stripped 
 their content and never sent again (docs/adr/0059)."""
 
 import logging
-from collections import Counter
 from datetime import UTC, datetime
 
 from django.db import connection, transaction
@@ -16,14 +15,16 @@ from audit.recording import Target
 from core.db import ClockTimestamp, database_clock, delete_at_once
 from notifications import history
 from notifications.deliveries import end_unfinished
-from notifications.models import (
-    Delivery,
-    DeliveryAttempt,
-    DeliveryStatus,
-    Notification,
-    Reason,
+from notifications.models import Delivery, DeliveryAttempt, Notification, Reason
+from orgs.purge import (
+    DELIVERIES_IN_FLIGHT,
+    Gone,
+    Outcome,
+    Preview,
+    Purged,
+    Step,
+    Waiting,
 )
-from orgs.purge import Gone, Outcome, Preview, Purged, Step, Waiting
 
 from . import daily
 from .alerting import group_key_for_monitor
@@ -41,7 +42,6 @@ from .models import (
 log = logging.getLogger(__name__)
 
 DAYS_NOT_STORED = "daily figures not stored yet"
-DELIVERIES_IN_FLIGHT = "deliveries in flight"
 
 # An incident still open (only the previous release leaves one, docs/adr/0048)
 # ends at the deletion; one ended without a reason recovered, as Incident.ending
@@ -80,35 +80,6 @@ def _attempts(pk: int) -> QuerySet[DeliveryAttempt]:
     return DeliveryAttempt.objects.filter(delivery__notification__in=_notifications(pk))
 
 
-type DeliveryRow = tuple[str, datetime | None]
-
-
-def _delivery_rows(rows: QuerySet[Delivery]) -> list[DeliveryRow]:
-    return list(rows.order_by("pk").values_list("status", "lease_expires_at"))
-
-
-def _in_flight(rows: list[DeliveryRow], now: datetime) -> bool:
-    """One being sent under a lease that still holds: its worker may hold the
-    content."""
-    return any(
-        status == DeliveryStatus.SENDING and lease is not None and lease > now
-        for status, lease in rows
-    )
-
-
-def _delivery_counts(rows: list[DeliveryRow], now: datetime) -> dict[str, int]:
-    statuses = Counter(status for status, _ in rows)
-    unfinished = statuses[DeliveryStatus.PENDING] + sum(
-        status == DeliveryStatus.SENDING and lease is not None and lease <= now
-        for status, lease in rows
-    )
-    return {
-        "deliveries_ended": unfinished,
-        "deliveries_failed": statuses[DeliveryStatus.FAILED],
-        "deliveries_expired": statuses[DeliveryStatus.EXPIRED],
-    }
-
-
 def _waits_for(monitor: Monitor, in_flight: bool) -> str | None:
     """Why it must wait: its last days not stored yet (the report would lose them),
     or a delivery about it being sent under its lease."""
@@ -129,11 +100,11 @@ def purge(pk: int) -> Outcome:
         if monitor is None:
             return Gone()
         now = database_clock()
-        rows = _delivery_rows(_deliveries(pk).select_for_update(no_key=True))
-        reason = _waits_for(monitor, _in_flight(rows, now))
+        rows = history.delivery_rows(_deliveries(pk).select_for_update(no_key=True))
+        reason = _waits_for(monitor, history.in_flight(rows, now))
         if reason is not None:
             return Waiting(reason)
-        delivery_counts = _delivery_counts(rows, now)
+        delivery_counts = history.delivery_counts(rows, now)
         end_unfinished(_deliveries(pk), Reason.MONITOR_DELETED)
         _keep_what_the_report_reads(monitor, now)
         counts = _delete(monitor) | _strip(pk, now) | delivery_counts
@@ -212,8 +183,8 @@ def preview(pk: int) -> Preview | None:
         return None
     assert monitor.purge_after is not None
     now = database_clock()
-    rows = _delivery_rows(_deliveries(pk))
-    reason = _waits_for(monitor, _in_flight(rows, now))
+    rows = history.delivery_rows(_deliveries(pk))
+    reason = _waits_for(monitor, history.in_flight(rows, now))
     return Preview(
         monitor.purge_after,
         "purge" if reason is None else f"wait: {reason}",
@@ -226,7 +197,7 @@ def preview(pk: int) -> Preview | None:
             "deliveries_stripped": len(rows),
             "attempts_stripped": _attempts(pk).count(),
         }
-        | _delivery_counts(rows, now),
+        | history.delivery_counts(rows, now),
     )
 
 

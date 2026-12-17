@@ -19,7 +19,7 @@ from .tenancy import identity_of, logged_as
 log = logging.getLogger(__name__)
 
 # Resolved when the purge runs, so that this shared app imports no tenant app.
-TENANT_STEPS = ("monitors.purge.STEP",)
+TENANT_STEPS = ("monitors.purge.STEP", "notifications.purge.STEP")
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,9 @@ class Purged:
 
     counts: dict[str, int]
     what: str = "purged"
+
+
+DELIVERIES_IN_FLIGHT = "deliveries in flight"
 
 
 @dataclass(frozen=True)

@@ -35,7 +35,7 @@ from notifications.models import (
     Notification,
     Reason,
 )
-from orgs.purge import Gone, Purged, Waiting
+from orgs.purge import DELIVERIES_IN_FLIGHT, Gone, Purged, Waiting
 from orgs.purge import run as purge_run
 from tests.conftest import create_destination, create_monitor, create_team
 from tests.monitors.test_daily_figures import alive_from
@@ -356,7 +356,7 @@ def test_a_monitor_waits_for_a_delivery_sent_under_its_lease(due):
     notification_about(due, "sending")
     before = everything_of(due)
 
-    assert purge.purge(due.pk) == Waiting(purge.DELIVERIES_IN_FLIGHT)
+    assert purge.purge(due.pk) == Waiting(DELIVERIES_IN_FLIGHT)
 
     assert everything_of(due) == before
 

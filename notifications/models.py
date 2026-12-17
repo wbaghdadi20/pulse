@@ -39,8 +39,12 @@ class DestinationQuerySet(models.QuerySet["Destination"]):
         return self.filter(deleted_at__isnull=True)
 
     def deleted_restorable(self) -> DestinationQuerySet:
-        """Deleted, and still restorable on the database's clock."""
-        return self.filter(deleted_at__isnull=False, purge_after__gt=Now())
+        """Deleted, still restorable on the database's clock, and not emptied: a
+        restore whose statement began before purge_after reads a row the purge
+        emptied meanwhile against that earlier clock."""
+        return self.filter(
+            deleted_at__isnull=False, purge_after__gt=Now(), purged_at__isnull=True
+        )
 
     def usable(self) -> DestinationQuerySet:
         return self.alive().filter(status=DestinationStatus.ACTIVE)
@@ -70,6 +74,9 @@ class Destination(models.Model):
     created_at = models.DateTimeField(db_default=Now())
     deleted_at = models.DateTimeField(null=True, blank=True)
     purge_after = models.DateTimeField(null=True, blank=True)
+    # Emptied by the purge: no secret or configuration left, kept as a name for
+    # the deliveries that still name it (docs/adr/0059).
+    purged_at = models.DateTimeField(null=True, blank=True)
 
     objects = DestinationQuerySet.as_manager()
 
@@ -103,7 +110,7 @@ class Destination(models.Model):
                 name="ck_destination_status",
             ),
             # Email has no credentials; every other type has a token and the id of
-            # the key that sealed it.
+            # the key that sealed it, until the purge empties it.
             models.CheckConstraint(
                 condition=Q(
                     type=DestinationType.EMAIL,
@@ -114,8 +121,17 @@ class Destination(models.Model):
                     ~Q(type=DestinationType.EMAIL)
                     & Q(credentials_ciphertext__isnull=False)
                     & ~Q(key_id="")
+                )
+                | Q(
+                    purged_at__isnull=False,
+                    credentials_ciphertext__isnull=True,
+                    key_id="",
                 ),
                 name="ck_destination_credentials",
+            ),
+            models.CheckConstraint(
+                condition=Q(purged_at__isnull=True) | Q(deleted_at__isnull=False),
+                name="ck_destination_purged",
             ),
             models.CheckConstraint(
                 condition=Q(deleted_at__isnull=True, purge_after__isnull=True)
@@ -228,7 +244,8 @@ class Delivery(models.Model):
     notification = models.ForeignKey(
         Notification, on_delete=models.CASCADE, related_name="deliveries"
     )
-    # Soft deletion keeps the destination's row; the purge removes both.
+    # Soft deletion keeps the destination's row, and so does the purge while a
+    # delivery names it (docs/adr/0059).
     destination = models.ForeignKey(
         Destination, on_delete=models.PROTECT, related_name="deliveries"
     )

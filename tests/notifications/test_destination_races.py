@@ -18,10 +18,13 @@ from rest_framework.test import APIClient
 
 from accounts.models import MfaFactor, User
 from core import encryption
+from notifications import deliveries, services
+from notifications import purge as destination_purge
 from notifications import secrets as destination_secrets
-from notifications import services
+from notifications.models import Destination
 from orgs.models import Membership, OperatorEvent
 from orgs.policy import Actor, SecondFactor
+from orgs.purge import Gone, Outcome, Purged
 from tests.conftest import (
     TenantClient,
     client_for,
@@ -179,3 +182,29 @@ def test_switching_on_one_just_switched_off_needs_the_password(admin):
     assert answer.json()["code"] == "reauth_required"
     row.refresh_from_db()
     assert row.status == "inactive"
+
+
+# --- the purge (docs/adr/0059) ------------------------------------------------------
+
+
+@pytest.fixture
+def past_purge_after(admin) -> Destination:
+    destination = create_destination(deleted=True)
+    Destination.objects.filter(pk=destination.pk).update(
+        purge_after=timezone.now() - timedelta(minutes=1)
+    )
+    return destination
+
+
+def test_a_destination_a_delivery_worker_holds_is_skipped_then_purged(
+    admin, committed, past_purge_after
+):
+    def hold() -> None:
+        deliveries._destination_for_share(past_purge_after.pk)
+
+    def purge_it() -> Outcome:
+        with committed:
+            return destination_purge.purge(past_purge_after.pk)
+
+    assert while_the_first_holds(hold, purge_it, second_waits=False) == Gone()
+    assert isinstance(destination_purge.purge(past_purge_after.pk), Purged)

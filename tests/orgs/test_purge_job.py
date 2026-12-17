@@ -3,6 +3,7 @@ organization, a failure named at the end, the switch, the dry run, the commands.
 Each starts in public, as the worker and manage.py do."""
 
 import logging
+from datetime import timedelta
 from io import StringIO
 
 import pytest
@@ -11,9 +12,11 @@ from django.core.management.base import CommandError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from core.db import database_clock
 from monitors.models import Monitor, PurgedMonitor
+from notifications.models import Destination
 from orgs import purge, tasks
-from tests.conftest import create_monitor
+from tests.conftest import create_destination, create_monitor
 from tests.monitors.test_purge import (
     days_stored,
     deleted,
@@ -21,6 +24,7 @@ from tests.monitors.test_purge import (
     notification_about,
     with_history,
 )
+from tests.notifications.test_purge_destinations import delivery_to
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
 
@@ -225,3 +229,22 @@ def test_the_dry_run_says_a_delivery_in_flight_holds_it(acme):
 
     assert f"monitor {monitor.pk} in {acme}" in out.getvalue()
     assert "wait: deliveries in flight;" in out.getvalue()
+
+
+def test_each_organization_purges_its_own_destination(acme, globex):
+    for org in (acme, globex):
+        with org:
+            destination = create_destination(deleted=True)
+            Destination.objects.filter(pk=destination.pk).update(
+                id=SAME_ID, purge_after=database_clock() - timedelta(minutes=1)
+            )
+    with acme:
+        delivery_to(Destination.objects.get(pk=SAME_ID))
+
+    summary = purge.run()
+
+    assert summary.purged["destination"] == 2
+    with acme:
+        assert Destination.objects.get(pk=SAME_ID).purged_at is not None
+    with globex:
+        assert not Destination.objects.filter(pk=SAME_ID).exists()
