@@ -333,10 +333,18 @@ the commands it runs, and they are the ones in the table above and in
 `NAME=value` after the target.
 
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
-(_Running one_), `make up`, `down`, `migrate`, `preflight`, `deployed`, `logs`, `end-sessions`,
-`create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`,
-`recovery-proof`, `recovery-proof-end`, `reencrypt-secrets`, `check-secrets`, `operator-log` and the backup and restore targets run `docker compose -f compose.yaml -f compose.release.yaml` instead, on
-the released images, and leave `shop` alone.
+(_Running one_), every target that drives Pulse's stack runs
+`docker compose -f compose.yaml -f compose.release.yaml` instead, on the released
+images, and leaves `shop` alone: `make up`, `down`, `migrate`, `deploy-check`,
+`deployed`, `preflight`, `releases`, `logs`, `end-sessions`, `reencrypt-secrets`,
+`check-secrets`, `operator-log`, `recovery-proof`, `recovery-proof-end`,
+`mfa-reset`, `create-organization`, `resend-owner-invite`,
+`drop-unclaimed-organization`, `send-test-email`, `purge`, `purge-dry-run`,
+`hold-slug`, `slug-holds`, and the backup, off-site copy and restore targets. The
+development targets (`seed`, `test`, `openapi`, `release-check`,
+`migrate-orgs-back`, `psql`, `explain`, `rollup`, the load test's and the demo's)
+keep development's files; on a release host `demo-break` and `demo-fix` do nothing,
+since there is no `shop`.
 
 | Shortcut | What it does |
 | --- | --- |
