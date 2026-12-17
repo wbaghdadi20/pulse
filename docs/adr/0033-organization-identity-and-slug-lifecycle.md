@@ -310,3 +310,12 @@ whose hold is over: a sign-up for that slug meets `uq_organization_slug`, waits 
 a release in progress and then gets it. The id, public id and schema name are
 never given again; a process that routed the old slug reads it again within
 `SLUG_CACHE_SECONDS`, far below the 30-day shortest hold.
+
+## Amended 2026-12-17: the rollback above is no longer a way back
+
+_Rollback, and its limits_ and _Rollback, run_ describe a database of the time, whose last `orgs` migration was
+0006. From v0.2.0 on, `orgs` has later migrations (0007 roles to 0014 the purge), and `migrate orgs 0005` or
+`0002` unapplies them too, dropping roles, invites, schema releases, the operator log, and deletion and purge
+records with their data. Neither level is a way back for any release since: a release goes back by restoring a
+backup (docs/RESTORE.md), and the README no longer gives the steps. `make migrate-orgs-back` stays a development
+tool for undoing an `orgs` migration being written.

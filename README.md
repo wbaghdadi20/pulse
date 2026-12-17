@@ -268,7 +268,7 @@ the released images, and leave `shop` alone.
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
 | `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none, and ends with `this version needs a planned stop` when a migration of it cannot run under the version before (_A planned stop_). Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
 | `make releases` | `manage.py schema_releases` in a new `api` container: one line per schema (`public`, the template, every organization) with the release whose `migrate_all` last finished it and its state, `ready` or `migrating` (a run that is going on, or that stopped there). It changes nothing, and ends with an error naming how many are not `ready` at the release that runs (_Running one_) |
-| `make migrate-orgs-back TO=0005` | With every process stopped (`make down` first), `manage.py migrate orgs <TO>` in a one-off `api` container: undoes the migrations of `orgs` after `TO`. Only for going back to before schemas were named after ids (_Troubleshooting_). Undo: `make up` |
+| `make migrate-orgs-back TO=<migration>` | With every process stopped (`make down` first), `manage.py migrate orgs <TO>` in a one-off `api` container: undoes **every** migration of `orgs` after `TO`, in development only, while writing a new one. Going back before `orgs.0007` also drops roles, invites, schema releases, the operator log, and deletion and purge records, so it is never a way back for a release, which restores a backup instead ([docs/RESTORE.md](docs/RESTORE.md)). Undo: `make up` |
 | `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`), and in `acme` one account per kind of role, to try each by hand: `admin@acme.test` (admin), `lead@acme.test` (lead of team `ERP`), `dev@acme.test` (member of `ERP`) and `member@acme.test` (in no team); it prints every password. In `acme` too: the `shop` and `shop deep` monitors, public and in no team, and `flaky` (`http://flaky:8000/`), private, in `ERP`, with `dev@acme.test` as its contact. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
@@ -4269,23 +4269,6 @@ page is http://127.0.0.1:8025 (_Development_).
   kept test database is migrated by the tests themselves; if they fail on it:
   `make test ARGS=--create-db`. The load-test database:
   `make loadtest-down`, then `make loadtest-up` and `make loadtest-seed`.
-- **Going back to schemas named after slugs**, keeping every public id, in a
-  development checkout (no released image has the code of step 3: a release goes
-  back by restoring a backup), in this order (ADR 0033, _Rollback, and its limits_):
-  1. `make down`: nothing may hold a schema name. Undo: `make up`.
-  2. With this change's code still checked out, which has the migration to undo:
-     `make migrate-orgs-back TO=0005`. It renames every schema back to `org_` and
-     its slug; the public ids stay. It refuses while another process is connected
-     to the database. Undo: `make up`, which renames them to ids again.
-  3. `git checkout "$(git log -1 --format=%h --fixed-strings --grep='feat(orgs): every organization has a public id')"`:
-     the commit whose code has the public ids and not the new schema names, so the
-     next `make up` does not rename them again. Undo: `git checkout -`.
-  4. `make up`. Undo: `make down`, then `git checkout -` and `make up`.
-- **Going back to before public ids too** discards them, and a later `make up`
-  gives every organization a new one: allowed only while no system outside Pulse
-  stores them (no receiver, log store or script). The same steps, with
-  `make migrate-orgs-back TO=0002` in step 2 and, in step 3,
-  `git checkout "$(git log -1 --format=%h --fixed-strings --grep='feat(orgs): every organization has a public id')~1"`.
 - **`api`, `worker` or `beat` exits as it starts, with `Pulse's settings are out
   of their bounds` and a `(pulse.E0xx)` line**: a value in `.env` is outside its
   bound, and the line names it with a hint. `docker compose ps -a` shows the
