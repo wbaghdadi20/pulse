@@ -4,6 +4,7 @@ all. Why the library's switch alone is not enough: docs/adr/0026-schema-per-tena
 import logging
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from django.db import DatabaseError
 from tenant_schemas_celery.app import get_schema_name_from_task
 from tenant_schemas_celery.task import TenantTask
 
@@ -56,7 +57,20 @@ class OrganizationTask(TenantTask):  # type: ignore[misc]
         if org is not None and org.deleted_at is not None:
             log.info("task_not_run_organization_deleted: %s", self.name)
             return None
-        return super().__call__(*args, **kwargs)
+        try:
+            return super().__call__(*args, **kwargs)
+        except DatabaseError as exc:
+            from . import lookup
+
+            if org is None or not lookup.gone_under(exc, org.schema_name):
+                raise
+            # Not retried: a retry would stop at the check above.
+            log.warning(
+                "task_stopped_organization_gone: %s was deleted or purged while %s ran",
+                org.public_id,
+                self.name,
+            )
+            return None
 
     def _organization_of(self, schema: str) -> Organization:
         """Read afresh: the library's tenant can be a minute old, or have no slug."""

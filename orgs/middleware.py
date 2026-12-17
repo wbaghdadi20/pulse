@@ -1,6 +1,7 @@
 """/t/<slug>/... runs in that organization's schema, everything else in public: why
 Pulse's own and not django-tenants' middleware, docs/adr/0026-schema-per-tenant.md."""
 
+import logging
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -16,7 +17,9 @@ from core import logs
 from core.views import not_found
 
 from . import lookup, slugs
-from .tenancy import PUBLIC_SCHEMA, identity_of, in_public
+from .tenancy import PUBLIC_SCHEMA, identity_of, in_public, request_schema
+
+log = logging.getLogger(__name__)
 
 PREFIX = f"/{settings.TENANT_SUBFOLDER_PREFIX}/"
 # How long a process routes a slug without reading it again (docs/adr/0033).
@@ -121,3 +124,22 @@ class TenantMiddleware:
             request.urlconf = settings.ROOT_URLCONF
             return not_found(request)
         return response
+
+    def process_exception(
+        self, request: HttpRequest, exception: Exception
+    ) -> HttpResponse | None:
+        """A statement in a schema dropped while the request ran answers as an unknown
+        slug, never with public's rows; any other error is left to Django
+        (docs/adr/0059)."""
+        schema = request_schema(request)
+        if schema is None or not lookup.gone_under(exception, schema):
+            return None
+        served = logs.organization.get()
+        log.warning(
+            "request_stopped_organization_gone: %s was deleted or purged while the "
+            "request ran",
+            "" if served is None else served.public_id,
+        )
+        _known.pop(slug_in(request.path) or "", None)
+        request.urlconf = settings.ROOT_URLCONF
+        return not_found(request)

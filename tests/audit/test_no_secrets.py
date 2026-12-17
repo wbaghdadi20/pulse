@@ -28,6 +28,7 @@ from notifications import purge as destination_purge
 from notifications.models import Destination
 from notifications.secrets import generate, seal_credentials
 from orgs import invite_mail, onboarding
+from orgs import purge as organization_purge
 from orgs import services as orgs
 from orgs.models import Membership, Organization
 from orgs.operator_log import OperatorAction
@@ -326,6 +327,15 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     )
     run.seen.add(handed(hooli.invite))
     onboarding.drop_unclaimed("hooli", confirm=True, **OPS)
+    # Another, deleted past its grace period and purged.
+    vandelay = orgs.create_organization("Vandelay", "vandelay", by="test")
+    Organization.objects.filter(pk=vandelay.pk).update(
+        deleted_at=timezone.now() - timedelta(days=8),
+        purge_after=timezone.now() - timedelta(days=1),
+    )
+    with connection.cursor() as cursor:  # its checks pending in this transaction
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    assert isinstance(organization_purge.purge_organization(vandelay.pk), Purged)
 
     org = Organization.objects.get(slug=SLUG)
     rows = everything_written(
