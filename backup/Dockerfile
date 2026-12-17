@@ -1,17 +1,17 @@
-# restic copies the dumps off-site (docs/adr/0052-offsite-backups.md): the release
-# binary for the build's architecture, checked against the sha256 of the release's
-# signed SHA256SUMS. Only the stage of the target architecture is built.
+# restic copies the dumps off-site (docs/adr/0052-offsite-backups.md): its release's
+# source, checked against the sha256 of the release's signed SHA256SUMS, built with
+# restic's own build script for the target architecture, with a newer Go and
+# golang.org/x/net than its release binary has (docs/adr/0043). `go get` moves a
+# module down as well as up: drop it when a restic release requires that version.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS restic
+ARG TARGETOS
 ARG TARGETARCH
-
-FROM scratch AS restic-amd64
-ADD --checksum=sha256:0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7 \
-    https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2 /restic.bz2
-
-FROM scratch AS restic-arm64
-ADD --checksum=sha256:1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef \
-    https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_arm64.bz2 /restic.bz2
-
-FROM restic-${TARGETARCH} AS restic
+ADD --checksum=sha256:7def5bbe05e62640f7b030b865b6f304701fd876f7836f5a6a603b56e1f4e30a \
+    https://github.com/restic/restic/releases/download/v0.20.0/restic-0.20.0.tar.gz /restic.tar.gz
+WORKDIR /src
+RUN tar -xzf /restic.tar.gz --strip-components=1 \
+    && go get golang.org/x/net@v0.64.0 \
+    && go run build.go --goos "$TARGETOS" --goarch "$TARGETARCH" --output /restic
 
 # The same Postgres major version as the postgres service: pg_dump refuses a newer
 # server, and its dumps are read by the same pg_restore.
@@ -25,10 +25,8 @@ RUN apt-get update \
     && apt-get install --yes --no-install-recommends python3 python3-pytest openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=bind,from=restic,source=/restic.bz2,target=/tmp/restic.bz2 \
-    python3 -c "import bz2, shutil; shutil.copyfileobj(bz2.open('/tmp/restic.bz2'), open('/usr/local/bin/restic', 'wb'))" \
-    && chmod 0755 /usr/local/bin/restic \
-    && restic version
+COPY --from=restic --chmod=0755 /restic /usr/local/bin/restic
+RUN restic version
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

@@ -4,6 +4,13 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/venv/bin:$PATH"
 
+# Debian's fix for CVE-2026-150246, not yet in a python:3.14-slim digest: remove
+# this RUN once the digest has these versions (docs/adr/0043).
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends --only-upgrade \
+        login.defs=1:4.17.5-0+deb13u1 passwd=1:4.17.5-0+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN useradd --create-home --uid 1000 app
 
 WORKDIR /app

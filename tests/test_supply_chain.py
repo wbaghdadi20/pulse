@@ -62,7 +62,10 @@ COMPOSE_FILES = [
     *sorted(ROOT.glob("compose*.yaml")),
     *sorted(ROOT.glob("*/compose*.yaml")),
 ]
-FROM = re.compile(r"FROM\s+(?P<image>\S+)(?:\s+AS\s+(?P<stage>\S+))?", re.IGNORECASE)
+FROM = re.compile(
+    r"FROM\s+(?:--platform=\S+\s+)?(?P<image>\S+)(?:\s+AS\s+(?P<stage>\S+))?",
+    re.IGNORECASE,
+)
 IMAGE_TAG_DIGEST = re.compile(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}")
 
 
@@ -102,6 +105,15 @@ def test_a_base_image_named_only_by_a_build_argument_is_still_checked(tmp_path):
     )
 
     assert base_images(dockerfile) == ["${IMAGE}", "${REGISTRY}-${NAME}", "tool${TAG}"]
+
+
+def test_a_base_image_after_a_platform_flag_is_still_checked(tmp_path):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(
+        "FROM --platform=$BUILDPLATFORM golang:1 AS build\nFROM --platform=linux/amd64 build\n"
+    )
+
+    assert base_images(dockerfile) == ["golang:1"]
 
 
 class ComposeLoader(yaml.SafeLoader):
@@ -279,7 +291,7 @@ def test_the_release_attaches_an_sbom_and_provenance():
 
 
 def test_every_download_in_an_image_is_checked_by_its_sha256():
-    """A binary fetched by URL, restic's (docs/adr/0052-offsite-backups.md), is the
+    """A file fetched by URL, restic's source (docs/adr/0052-offsite-backups.md), is the
     bytes its release's signed checksums name, or the build fails."""
     downloads = [
         (dockerfile.relative_to(ROOT), line.strip())
