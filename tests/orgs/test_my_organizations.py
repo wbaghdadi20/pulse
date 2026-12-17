@@ -18,7 +18,7 @@ def as_user(user: User) -> APIClient:
     return client
 
 
-def answer(org: Organization) -> dict[str, str]:
+def answer(org: Organization) -> dict[str, str | None]:
     return {
         "organization_id": str(org.public_id),
         "slug": org.slug,

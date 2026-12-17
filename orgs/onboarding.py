@@ -135,7 +135,7 @@ def drop_unclaimed(slug: str, *, operator: str, ran_by: str, confirm: bool) -> D
                 f"{slug} has or had members: it cannot be dropped here."
             )
         plan = DropPlan(
-            slug=org.slug,
+            slug=slug,
             public_id=org.public_id,
             schema_name=org.schema_name,
             invites=Invite.objects.filter(organization=org).count(),

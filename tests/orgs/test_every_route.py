@@ -365,7 +365,7 @@ class Caller:
     name: str
     client: APIClient
     refresh_token: str
-    slugs: set[str]  # the organizations they are an active member of
+    slugs: set[str | None]  # the organizations they are an active member of
     enrolled: bool = False
 
 

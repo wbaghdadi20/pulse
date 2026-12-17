@@ -2,6 +2,7 @@
 shared, in public: the request needs them before it can enter a schema."""
 
 import uuid
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, TypeAlias
 
@@ -21,6 +22,8 @@ from .tenancy import PUBLIC_SCHEMA
 
 NAME_MAX_LENGTH = 100
 DELETED_BY_FOREIGN_KEY = "fk_organization_deleted_by"
+# A field deferred when the row was read: a released slug is a known None.
+UNKNOWN = object()
 
 
 class OrganizationQuerySet(models.QuerySet["Organization"]):
@@ -49,9 +52,11 @@ class Organization(TenantMixin):  # type: ignore[misc]
     # TenantMixin's field, its unique constraint named here instead (ADR 0003).
     schema_name = models.CharField(max_length=63)
     name = models.CharField(max_length=NAME_MAX_LENGTH)
-    slug = models.CharField(max_length=MAX_LENGTH, validators=[validate_slug])
+    slug = models.CharField(  # noqa: DJ001
+        max_length=MAX_LENGTH, validators=[validate_slug], null=True
+    )
     public_id = models.UUIDField(default=uuid.uuid4, editable=False)
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(auto_now_add=True, null=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
     purge_after = models.DateTimeField(null=True, blank=True)
     # ON DELETE SET NULL is the database's (DELETED_BY_FOREIGN_KEY, in orgs 0013):
@@ -69,6 +74,11 @@ class Organization(TenantMixin):  # type: ignore[misc]
     delete_reason = models.CharField(  # noqa: DJ001
         max_length=16, null=True, blank=True, choices=DeleteReason.choices
     )
+    purged_at = models.DateTimeField(null=True, blank=True)
+    # Until when the slug stays on the row after a purge; HELD_FOR_EVER for an
+    # operator's hold.
+    slug_held_until = models.DateTimeField(null=True, blank=True)
+    slug_released_at = models.DateTimeField(null=True, blank=True)
 
     # orgs.template.clone_into creates the schema, so that its error is the one
     # raised, not the library's cleanup failing after it.
@@ -109,9 +119,38 @@ class Organization(TenantMixin):  # type: ignore[misc]
                 ),
                 name="ck_organization_delete_reason",
             ),
+            models.CheckConstraint(
+                condition=models.Q(purged_at__isnull=True)
+                | models.Q(
+                    deleted_at__isnull=False,
+                    purge_after__lte=models.F("purged_at"),
+                    slug_held_until__isnull=False,
+                    name="",
+                    created_at__isnull=True,
+                    deleted_by__isnull=True,
+                    delete_reason__isnull=True,
+                ),
+                name="ck_organization_purged",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(created_at__isnull=False)
+                | models.Q(purged_at__isnull=False),
+                name="ck_organization_created_at",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(slug__isnull=False, slug_released_at__isnull=True)
+                | models.Q(
+                    slug__isnull=True,
+                    slug_released_at__isnull=False,
+                    purged_at__isnull=False,
+                ),
+                name="ck_organization_slug_released",
+            ),
         ]
 
     def __str__(self) -> str:
+        if self.slug is None:
+            return f"{self.public_id} (slug released)"
         return f"{self.slug} ({self.public_id})"
 
     @classmethod
@@ -120,9 +159,19 @@ class Organization(TenantMixin):  # type: ignore[misc]
         org._remember_saved()
         return org
 
+    def refresh_from_db(
+        self,
+        using: str | None = None,
+        fields: Iterable[str] | None = None,
+        from_queryset: models.QuerySet[Organization] | None = None,
+    ) -> None:
+        reloaded = None if fields is None else set(fields)
+        super().refresh_from_db(using, reloaded, from_queryset)
+        self._remember_saved(reloaded)
+
     def save(self, *args: Any, **kwargs: Any) -> None:
-        saved_slug = getattr(self, "_saved_slug", None)
-        if saved_slug is not None and saved_slug != self.slug:
+        saved_slug = getattr(self, "_saved_slug", UNKNOWN)
+        if saved_slug is not UNKNOWN and saved_slug != self.slug:
             raise SlugChanged(f"{saved_slug} cannot become {self.slug}")
         saved_public_id = getattr(self, "_saved_public_id", None)
         if saved_public_id is not None and saved_public_id != self.public_id:
@@ -130,11 +179,14 @@ class Organization(TenantMixin):  # type: ignore[misc]
         super().save(*args, **kwargs)
         self._remember_saved()
 
-    def _remember_saved(self) -> None:
-        # Deferred fields stay unknown: reading them here would cost a query.
+    def _remember_saved(self, reloaded: set[str] | None = None) -> None:
+        # A field the refresh left alone may hold an unsaved change. Deferred fields stay
+        # unknown: reading them here would cost a query.
         loaded = self.__dict__
-        self._saved_slug = loaded.get("slug")
-        self._saved_public_id = loaded.get("public_id")
+        if reloaded is None or "slug" in reloaded:
+            self._saved_slug = loaded.get("slug", UNKNOWN)
+        if reloaded is None or "public_id" in reloaded:
+            self._saved_public_id = loaded.get("public_id")
 
 
 class MembershipQuerySet(models.QuerySet["Membership"]):
