@@ -2349,7 +2349,8 @@ a retry, each after reading in `public` that the organization is gone
 id)` on its lock connection while it migrates that schema, so no migration runs in
 a schema dropped under it (it would create tenant tables in `public`). The drop of
 an unclaimed organization goes through the same `orgs.purge.drop_schema`, its lock
-and its checks; refused while `migrate_all` holds the lock.
+and its checks; refused while `migrate_all` holds the lock. `make restore-tenant-undo`
+takes the same lock and checks in the backup service's own SQL.
 
 A restore needs `purge_after` later than the clock and the purge not later, both
 under the monitor's row lock: at most one of them applies. A monitor someone holds

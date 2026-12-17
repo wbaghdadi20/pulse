@@ -300,8 +300,10 @@ table of the same name. What is checked, and when: each start of the API, the
 worker and beat refuses while `public` holds a table, view or other relation named
 as one of a tenant app's (`pulse.E042`); the purge and the drop of an unclaimed
 organization read it again right before each `DROP SCHEMA` and drop nothing while
-one is there (Part 4, `orgs.purge.drop_schema`). Between those, a relation someone
-creates in `public` is not seen until the next start or drop.
+one is there (Part 4, `orgs.purge.drop_schema`), and so does
+`make restore-tenant-undo`, in its own SQL, for the tables the restored schema
+holds. Between those, a relation someone creates in `public` is not seen until
+the next start or drop.
 A start that cannot reach the database warns (`pulse.W005`) and goes on: nothing is
 served from a database that does not answer. `tests/orgs/test_public_tables_check.py`,
 `tests/orgs/test_organization_purge.py`; the real processes in
@@ -315,8 +317,11 @@ WARNING with the public id); `OrganizationTask` stops the task the same way, wit
 no retry. A missing table in a live schema stays a 500. `migrate_all` holds an
 advisory lock per organization while it migrates it; the purge leaves a locked
 one to the next night and the drop of an unclaimed organization refuses it (both
-through `orgs.purge.drop_schema`, which also reads `public` for tenant tables), so
-no `migrate_all` migration runs in a schema dropped under it. A plain
+through `orgs.purge.drop_schema`, which also reads `public` for tenant tables), and
+`make restore-tenant-undo` tries the same lock and refuses too (backup.py cannot
+import `orgs`: `tests/orgs/test_backup_locks.py` holds the two to the same lock and
+the same tables), so no `migrate_all` migration runs in a schema dropped under it.
+A plain
 `manage.py migrate` or `migrate_schemas` (django-tenants' commands, which Pulse's
 runbooks use only with every process stopped) takes no such lock: run while the
 purge or an unclaimed drop drops the schema it migrates, its next statement could

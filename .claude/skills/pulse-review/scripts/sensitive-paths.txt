@@ -156,7 +156,7 @@ tests/orgs/test_onboarding_race.py
 tests/orgs/test_onboarding_commands.py
 tests/orgs/test_joining.py
 tests/orgs/test_backup_shared_tables.py
-tests/orgs/test_backup_clone_lock.py
+tests/orgs/test_backup_locks.py
 tests/monitors/test_sql_injection.py
 tests/monitors/test_mass_assignment.py
 tests/core/test_outbound.py

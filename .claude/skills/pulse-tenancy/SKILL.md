@@ -97,7 +97,8 @@ SQL constant the diff changes, grep for its name to find the calls in other file
 10. **`public` holds no tenant app's table.** Postgres skips a schema of `search_path` that does not exist, so an
    unqualified name in a dropped schema falls through to `public`. Never create a tenant table there; the API,
    the worker and beat refuse to start if one is (`orgs/checks.py`, `pulse.E042`, ADR 0059 Part 3), and the purge
-   and the drop of an unclaimed organization read it again before each `DROP SCHEMA` (`orgs.purge.drop_schema`). A
+   and the drop of an unclaimed organization read it again before each `DROP SCHEMA` (`orgs.purge.drop_schema`), as
+   `make restore-tenant-undo` does in its own SQL (backup.py, pinned by `tests/orgs/test_backup_locks.py`). A
    request or task whose schema is dropped under it fails at its next statement; the middleware and `OrganizationTask`
    turn that into the unknown slug's 404 or a stopped task only when `orgs.lookup.gone_under` says the organization is
    gone (Part 4). Migrating an organization's schema outside `migrate_all` without its `ORGANIZATION_LOCK` could run
