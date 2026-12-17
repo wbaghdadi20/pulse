@@ -1,7 +1,8 @@
-"""The purge of a deleted monitor (monitors/purge.py, docs/adr/0059): gone with
-everything of it once past purge_after, its daily figures and what the report
-needs kept; left for a later run while its days are not stored or a delivery about
-it is still to be sent."""
+"""The purge of a deleted monitor (monitors/purge.py, docs/adr/0059): gone with its
+checks, hours, incidents and alerts once past purge_after, its daily figures, what
+the report needs and its stripped delivery history kept; left for a later run while
+its days are not stored or a delivery about it is being sent under its lease. The
+delivery history in detail: test_purge_history.py."""
 
 import logging
 import uuid
@@ -27,7 +28,13 @@ from monitors.models import (
     MonitorTeamPeriod,
     PurgedMonitor,
 )
-from notifications.models import Delivery, DeliveryAttempt, Notification
+from notifications.models import (
+    NOT_SENT,
+    Delivery,
+    DeliveryAttempt,
+    Notification,
+    Reason,
+)
 from orgs.purge import Gone, Purged, Waiting
 from orgs.purge import run as purge_run
 from tests.conftest import create_destination, create_monitor, create_team
@@ -56,10 +63,13 @@ def days_stored() -> None:
     all_rolled_until(database_clock().date() - timedelta(days=1))
 
 
-def notification_about(monitor: Monitor, status: str = "sent") -> Delivery:
+def notification_about(
+    monitor: Monitor, status: str = "sent", lease: timedelta = timedelta(minutes=1)
+) -> Delivery:
+    """A "sending" one's lease ends `lease` from now."""
     note = Notification.objects.create(
         kind="incident.opened",
-        payload={},
+        payload={"body": {"monitor": monitor.name}},
         dedup_key=f"alert:{uuid.uuid4()}",
         ordering_key=f"incident:{monitor.pk}",
         sequence=1,
@@ -72,7 +82,9 @@ def notification_about(monitor: Monitor, status: str = "sent") -> Delivery:
     if status == "sent":
         fields["sent_at"] = at
     if status == "sending":
-        fields |= {"lease_token": uuid.uuid4(), "lease_expires_at": at}
+        fields |= {"lease_token": uuid.uuid4(), "lease_expires_at": at + lease}
+    if status in NOT_SENT:
+        fields["reason"] = Reason.RECEIVER_REFUSED
     delivery = Delivery.objects.create(
         notification=note,
         destination=create_destination(name=f"hook {uuid.uuid4()}"),
@@ -119,7 +131,8 @@ def due(acme) -> Monitor:
     return deleted(with_history(create_monitor(name=NAME, url=URL)))
 
 
-def everything_of(monitor: Monitor) -> dict[str, int]:
+def everything_of(monitor: Monitor) -> dict[str, Any]:
+    """Its rows, and whether its notifications are whole or stripped."""
     group = group_key_for_monitor(monitor.pk)
     return {
         "monitor": Monitor.all_objects.filter(pk=monitor.pk).count(),
@@ -132,28 +145,32 @@ def everything_of(monitor: Monitor) -> dict[str, int]:
         "attempts": DeliveryAttempt.objects.filter(
             delivery__notification__group_key=group
         ).count(),
+        "stripped": Notification.objects.filter(
+            group_key=group, content_purged_at__isnull=False
+        ).count(),
     }
 
 
-GONE = dict.fromkeys(
-    [
-        "monitor",
-        "checks",
-        "hours",
-        "incidents",
-        "alerts",
-        "notifications",
-        "deliveries",
-        "attempts",
-    ],
-    0,
-)
+def purged_with_history(notifications: int) -> dict[str, int]:
+    """What everything_of says once purged: its own rows gone, every notification,
+    delivery and attempt kept and stripped."""
+    return {
+        "monitor": 0,
+        "checks": 0,
+        "hours": 0,
+        "incidents": 0,
+        "alerts": 0,
+        "notifications": notifications,
+        "deliveries": notifications,
+        "attempts": notifications,
+        "stripped": notifications,
+    }
 
 
 # --- what goes, what stays ---------------------------------------------------------
 
 
-def test_a_monitor_past_its_purge_after_goes_with_everything_of_it(due):
+def test_a_monitor_past_its_purge_after_goes_and_its_history_is_stripped(due):
     not_yet = deleted(with_history(create_monitor(name="not-yet")), due=False)
     live = with_history(create_monitor(name=NAME))
     before = {each.pk: everything_of(each) for each in (not_yet, live)}
@@ -163,15 +180,18 @@ def test_a_monitor_past_its_purge_after_goes_with_everything_of_it(due):
     assert outcome == Purged(
         {
             "alerts": 1,
-            "attempts": 1,
-            "deliveries": 1,
-            "notifications": 1,
             "incidents": 1,
             "checks": 2,
             "hours": 1,
+            "notifications_stripped": 1,
+            "deliveries_stripped": 1,
+            "attempts_stripped": 1,
+            "deliveries_ended": 0,
+            "deliveries_failed": 0,
+            "deliveries_expired": 0,
         }
     )
-    assert everything_of(due) == GONE
+    assert everything_of(due) == purged_with_history(1)
     assert {each.pk: everything_of(each) for each in (not_yet, live)} == before
 
 
@@ -227,12 +247,15 @@ def test_one_audit_entry_by_the_system_with_times_and_counts_only(due):
         "purge_after",
         "purged_at",
         "alerts",
-        "attempts",
-        "deliveries",
-        "notifications",
         "incidents",
         "checks",
         "hours",
+        "notifications_stripped",
+        "deliveries_stripped",
+        "attempts_stripped",
+        "deliveries_ended",
+        "deliveries_failed",
+        "deliveries_expired",
     }
     assert NAME not in str(entry.changes) and "client-x" not in str(entry.changes)
 
@@ -329,14 +352,27 @@ def test_a_monitor_deleted_before_the_horizon_does_not_wait_for_its_days(
     assert isinstance(purge.purge(monitor.pk), Purged)
 
 
-@pytest.mark.parametrize("status", ["pending", "sending"])
-def test_a_monitor_waits_for_a_delivery_still_to_be_sent(due, status):
-    notification_about(due, status)
+def test_a_monitor_waits_for_a_delivery_sent_under_its_lease(due):
+    notification_about(due, "sending")
     before = everything_of(due)
 
     assert purge.purge(due.pk) == Waiting(purge.DELIVERIES_IN_FLIGHT)
 
     assert everything_of(due) == before
+
+
+@pytest.mark.parametrize(
+    ("status", "lease"),
+    [("pending", timedelta(0)), ("sending", timedelta(seconds=-1))],
+    ids=["pending", "lease passed"],
+)
+def test_a_delivery_not_sent_yet_is_ended_not_waited_for(due, status, lease):
+    delivery = notification_about(due, status, lease)
+
+    assert isinstance(purge.purge(due.pk), Purged)
+
+    delivery.refresh_from_db()
+    assert (delivery.status, delivery.reason) == ("skipped", "monitor_deleted")
 
 
 @pytest.mark.parametrize("status", ["failed", "skipped"])

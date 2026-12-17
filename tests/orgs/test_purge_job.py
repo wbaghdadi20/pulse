@@ -105,7 +105,7 @@ def test_waiting_is_counted_and_logged_with_its_reason(acme, caplog):
     with acme:
         days_stored()
         monitor = deleted(create_monitor())
-        notification_about(monitor, "pending")
+        notification_about(monitor, "sending")
 
     summary = purge.run()
 
@@ -153,8 +153,9 @@ def test_the_dry_run_prints_each_object_and_takes_no_lock(due_in_both, acme):
     lines = out.getvalue().splitlines()
     assert lines[0] == (
         f"monitor {SAME_ID} in {acme}: purge_after {ours.purge_after.isoformat()}, "
-        "purge; alerts 1, attempts 1, deliveries 1, notifications 1, incidents 1, "
-        "checks 2, hours 1"
+        "purge; alerts 1, incidents 1, checks 2, hours 1, notifications_stripped 1, "
+        "deliveries_stripped 1, attempts_stripped 1, deliveries_ended 0, "
+        "deliveries_failed 0, deliveries_expired 0"
     )
     assert lines[-1] == "2 objects past their purge_after"
     with acme:
@@ -194,3 +195,33 @@ def test_the_purge_command_fails_naming_what_failed(due_in_both, monkeypatch):
 
     with pytest.raises(CommandError, match=f"monitor {SAME_ID} in acme"):
         call_command("purge", stdout=StringIO())
+
+
+def test_the_dry_run_counts_what_it_would_strip_end_and_keep_as_failed(acme):
+    with acme:
+        days_stored()
+        monitor = deleted(create_monitor())
+        notification_about(monitor, "pending")
+        notification_about(monitor, "failed")
+    out = StringIO()
+
+    call_command("purge_dry_run", stdout=out)
+
+    assert (
+        "purge; alerts 0, incidents 0, checks 0, hours 0, notifications_stripped 2, "
+        "deliveries_stripped 2, attempts_stripped 2, deliveries_ended 1, "
+        "deliveries_failed 1, deliveries_expired 0"
+    ) in out.getvalue()
+
+
+def test_the_dry_run_says_a_delivery_in_flight_holds_it(acme):
+    with acme:
+        days_stored()
+        monitor = deleted(create_monitor())
+        notification_about(monitor, "sending")
+    out = StringIO()
+
+    call_command("purge_dry_run", stdout=out)
+
+    assert f"monitor {monitor.pk} in {acme}" in out.getvalue()
+    assert "wait: deliveries in flight;" in out.getvalue()

@@ -77,7 +77,9 @@ def test_a_new_url_while_incidents_are_open_is_a_409_naming_how_many(
     admin, destination
 ):
     opened(destination, 1)
-    opened(destination, 2, status=DeliveryStatus.FAILED, attempts=5, reason="x")
+    opened(
+        destination, 2, status=DeliveryStatus.FAILED, attempts=5, reason="send_failed"
+    )
 
     response = admin.patch(f"/destinations/{destination.pk}/", NEW_URL, format="json")
 

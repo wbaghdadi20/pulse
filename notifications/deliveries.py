@@ -188,6 +188,8 @@ def _claim(
                 Reason.RETRY_WINDOW_ENDED,
                 last_error=AttemptOutcome.LEASE_LOST,
             )
+    if delivery.notification.content_purged_at is not None:
+        return _end(delivery, DeliveryStatus.SKIPPED, Reason.MONITOR_DELETED)
     if delivery.age_from + max_age() <= now:
         return _end(delivery, DeliveryStatus.EXPIRED, Reason.NOT_SENT_IN_TIME)
     gone = unusable(destination)
@@ -394,15 +396,18 @@ def _first_of_its_order(delivery: Delivery) -> uuid.UUID | None:
 # --- the attempt ----------------------------------------------------------------
 
 
-def attempt(claimed: Claimed) -> tuple[Outcome, int]:
+def attempt(claimed: Claimed) -> tuple[Outcome, int] | None:
     """One try, outside any transaction: no row lock waits on a receiver. Returns the
-    outcome and how long it took, in milliseconds."""
+    outcome and how long it took, in milliseconds; None when the claim no longer
+    holds right before the request, which then is not made and nothing is recorded."""
     started = time.perf_counter()
     outcome = _send(claimed)
+    if outcome is None:
+        return None
     return outcome, round((time.perf_counter() - started) * 1000)
 
 
-def _send(claimed: Claimed) -> Outcome:
+def _send(claimed: Claimed) -> Outcome | None:
     destination = claimed.destination
     try:
         credentials = destination_secrets.credentials_of(destination)
@@ -415,6 +420,17 @@ def _send(claimed: Claimed) -> Outcome:
         )
     try:
         message = messages.render(claimed.notification, claimed.now)
+    except Exception as exc:
+        return _send_failed(claimed, exc)
+    if not still_holds(claimed):
+        log.info(
+            "delivery_not_sent_claim_lost: %s attempt %s",
+            claimed.delivery.pk,
+            claimed.number,
+            extra=_about(claimed.delivery) | {"attempt": claimed.number},
+        )
+        return None
+    try:
         return STRATEGIES[destination.type].send(
             destination,
             credentials,
@@ -425,19 +441,38 @@ def _send(claimed: Claimed) -> Outcome:
             timeout=settings.PULSE_DELIVERY_TIMEOUT_S,
         )
     except Exception as exc:
-        # The type only: the message of an exception from a sender can hold the URL.
-        log.error(
-            "delivery_send_failed: %s %s",
-            claimed.delivery.pk,
-            type(exc).__name__,
-            extra=_about(claimed.delivery),
-        )
-        return Outcome(
-            AttemptOutcome.ERROR,
-            final=True,
-            reason=Reason.SEND_FAILED,
-            error="send_failed",
-        )
+        return _send_failed(claimed, exc)
+
+
+def still_holds(claimed: Claimed) -> bool:
+    """Read right before the request: the delivery is still this attempt's, under a
+    lease the database's clock has not passed, its notification not stripped by a
+    purge and its destination not deleted. A worker that pauses after this read can
+    still send once (docs/adr/0054, 0059)."""
+    return Delivery.objects.filter(
+        pk=claimed.delivery.pk,
+        status=DeliveryStatus.SENDING,
+        lease_token=claimed.token,
+        lease_expires_at__gt=database_clock(),
+        notification__content_purged_at__isnull=True,
+        destination__deleted_at__isnull=True,
+    ).exists()
+
+
+def _send_failed(claimed: Claimed, exc: Exception) -> Outcome:
+    # The type only: the message of an exception from a sender can hold the URL.
+    log.error(
+        "delivery_send_failed: %s %s",
+        claimed.delivery.pk,
+        type(exc).__name__,
+        extra=_about(claimed.delivery),
+    )
+    return Outcome(
+        AttemptOutcome.ERROR,
+        final=True,
+        reason=Reason.SEND_FAILED,
+        error="send_failed",
+    )
 
 
 # --- recording ------------------------------------------------------------------
@@ -703,7 +738,8 @@ def open_count(destination: Destination) -> int:
 
 def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
     """Called with the destination (or what the deliveries belong to) locked: every
-    pending one ends skipped. One being sent finishes and is recorded."""
+    pending one ends skipped. One being sent is left to its worker, which sends it
+    only if its destination is still there right before the request."""
     skipped = list(
         deliveries.select_for_update(no_key=True)
         .filter(status=DeliveryStatus.PENDING)
@@ -719,13 +755,19 @@ def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
 
 def skip_left_by_deletion() -> list[int]:
     """Called by an organization's restore, in its schema, with its row locked:
-    every delivery still waiting ends skipped, organization_was_deleted. A pending
-    one, and a sending one whose lease has passed (its worker died; its attempt is
-    lease_lost). One whose lease still holds finishes and is recorded
+    every delivery still waiting ends skipped, organization_was_deleted
     (docs/adr/0061)."""
+    return end_unfinished(Delivery.objects.all(), Reason.ORGANIZATION_WAS_DELETED)
+
+
+def end_unfinished(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
+    """Called with what the deliveries belong to locked: each pending one, and each
+    sending one whose lease has passed (its worker died; its attempt ends
+    lease_lost), ends skipped with `reason`, in id order. One whose lease still holds
+    is left: it finishes and is recorded. The ids ended."""
     now = database_clock()
     waiting = list(
-        Delivery.objects.select_for_update(no_key=True)
+        deliveries.select_for_update(no_key=True)
         .filter(
             Q(status=DeliveryStatus.PENDING)
             | Q(status=DeliveryStatus.SENDING, lease_expires_at__lte=now)
@@ -740,14 +782,14 @@ def skip_left_by_deletion() -> list[int]:
     Delivery.objects.filter(pk__in=abandoned).update(
         last_error=AttemptOutcome.LEASE_LOST
     )
-    skipped = [pk for pk, _ in waiting]
-    Delivery.objects.filter(pk__in=skipped).update(
+    ended = [pk for pk, _ in waiting]
+    Delivery.objects.filter(pk__in=ended).update(
         status=DeliveryStatus.SKIPPED,
-        reason=Reason.ORGANIZATION_WAS_DELETED,
+        reason=reason,
         lease_token=None,
         lease_expires_at=None,
     )
-    return skipped
+    return ended
 
 
 def _about(delivery: Delivery) -> dict[str, Any]:
