@@ -159,8 +159,9 @@ preflight: ## Before starting new code: list every monitor of every organization
 releases: ## The release that last migrated each schema, and each one not at the release that runs; changes nothing
 	$(STACK) run --build --rm api python manage.py schema_releases
 
-migrate-orgs-back: ## With every process stopped, undo the orgs migrations after TO: make migrate-orgs-back TO=0005. Undo: make up
-	@test -n "$(TO)" || { echo "Name the migration to go back to: make migrate-orgs-back TO=0005"; exit 1; }
+migrate-orgs-back: ## Development only, with every process stopped: undo every orgs migration after TO, and the data each one holds: make migrate-orgs-back TO=<migration>. Undo: make up
+	@test -z "$(PULSE_VERSION)" || { echo "make migrate-orgs-back is for development only: a release goes back by restoring a backup (docs/RESTORE.md)"; exit 1; }
+	@test -n "$(TO)" || { echo "Name the migration to go back to: make migrate-orgs-back TO=<migration>"; exit 1; }
 	$(DEV) run --build --rm api python manage.py migrate orgs $(TO)
 
 seed: ## Create the development organizations acme and globex, and shop's monitors in acme
