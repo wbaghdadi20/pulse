@@ -355,8 +355,8 @@ neither check passes on a null.
 
 **Never sent again.** The purge sets `content_purged_at`. The claim ends a waiting
 delivery of such a notification `skipped`, `monitor_deleted`, with no request; the
-sweep (ADR 0062) leaves it out; the manual retry (ticket 36, not built yet) refuses
-it with 409 `content_purged`.
+sweep (ADR 0062) leaves it out; the manual retry (ADR 0063) refuses it with 409
+`content_purged`, after reading the notification again under its locks.
 
 **A destination's purge** strips that destination's deliveries and their
 attempts by the same allowlist and never touches a notification: a notification

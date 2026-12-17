@@ -241,7 +241,10 @@ then delivery rows, then attempt rows**. The claim and the record take the
 destination before the delivery; the claim `FOR SHARE`, the record `FOR NO KEY
 UPDATE`, since it writes the destination's health (amended 2026-12-15, ADR 0063:
 two records of one destination queue instead of deadlocking). A destination's test
-takes only the destination, `FOR NO KEY UPDATE`. `change_destination` and
+takes only the destination, `FOR NO KEY UPDATE`. A manual retry (amended
+2026-12-17, ADR 0063) takes the destination `FOR SHARE`, then every delivery of its
+order (destination and ordering key) `FOR NO KEY UPDATE` in id order, and no claim
+lock: a claim of the same order waits for it, or it for the claim. `change_destination` and
 `delete_destination` take the destination (`FOR NO KEY UPDATE`), then update its
 deliveries. `FOR SHARE` conflicts with `FOR NO KEY UPDATE`, so a claim and a
 destination change wait for each other: no attempt starts after a switch-off or a
@@ -296,7 +299,8 @@ ignored.
 ### At least once
 
 Receivers may see a repeat: a worker killed after sending and before recording, a
-lease taken over, a manual retry later. Every repeat carries the same `webhook-id`;
+lease taken over, a manual retry later (ADR 0063: a new cycle on the same row).
+Every repeat carries the same `webhook-id`;
 receivers drop repeats by it (README).
 
 ## Slack and email
@@ -412,8 +416,8 @@ release drops the three columns and the stub (the contract half).
 - Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
   next release.
 - Timestamped signatures and the body's ids
-  ("Signed time and payload version"); ping, the delivery log and manual retry;
-  routes; the fallback; purging deliveries.
+  ("Signed time and payload version"); routes; the fallback; purging deliveries.
+  Ping, the delivery log and manual retry are ADR 0063's.
 
 ## Consequences
 

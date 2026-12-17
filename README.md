@@ -1461,7 +1461,34 @@ The owner and admins read it; a member gets `403`, and so does every API key
   end of the retry window, once tried) and `expires_at` (when it is given up if
   never claimed). `next_attempt_at` can be after `retry_until`: a receiver's
   `Retry-After` past the window is waited for once. `fallback` is always `false`
-  until fallback routes exist.
+  until fallback routes exist. `monitor_id` names the monitor it is about, still
+  once a purge removed the monitor; `content_purged_at` says when that purge
+  removed what it said.
+- **Sending one again.** `POST /t/<slug>/deliveries/<id>/retry/` sends a `failed` or
+  `expired` delivery again: `202` `{"id": 41, "status": "pending"}`, then the
+  `deliveries` worker sends it as any delivery, with a new retry window
+  (`PULSE_DELIVERY_RETRY_MINUTES` from its first attempt) and its age counted from
+  the retry, so an old `expired` one is sent too. Its earlier attempts stay as they
+  were, the next ones are numbered after them, and it carries the same `webhook-id`:
+  a receiver that saw it before drops the repeat. An incident's opening sent again
+  brings its ending after it: a `failed` or `expired` ending is sent again too, one
+  the destination was never owed (its opening never tried) is made, and a `skipped`
+  one stays skipped. Refused, in this order: `404` for a delivery of another
+  organization or none, `404` when its destination was deleted, then `409` with
+  `code` `in_progress` (pending or being sent), `already_sent`, `not_retryable`
+  (skipped), `content_purged` (a purge of its monitor removed what it said),
+  `destination_inactive`, `superseded` (its incident's ending was sent, or is being
+  sent, to this destination: "opened" would arrive after it); then `429`
+  (`manual_retries_per_hour`, 60 a clock hour for the organization). A retry
+  refused before it is counted spends nothing; one refused under the lock (its
+  delivery changed meanwhile) has spent a count.
+- **Cycles.** `cycles` in the detail are the attempts between two retries and how
+  each set ended, oldest first, with who sent it again and when (`retried_by`:
+  an email, or `system` for an ending sent again with its opening); the last is the
+  one running, or the one it ended with. They are read from the `delivery.retried`
+  audit entries, which keep no error text: an ended cycle's `error` is its last
+  attempt's. Once a purge stripped the delivery, an ended cycle shows no error and
+  no `retried_by`.
 - **A monitor's alerts.** `GET /t/<slug>/monitors/<id>/alerts/`, newest first, for
   everyone who reads the monitor, API keys too: each alert with `routed` and, for
   each destination told, the delivery's status, reason, attempts, last status and
@@ -1486,10 +1513,16 @@ The owner and admins read it; a member gets `403`, and so does every API key
 | Not sent in time | `expired` | `not_sent_in_time` |
 | Cancelled | `skipped` | `destination_deleted`, `destination_inactive`, `monitor_deleted`, `organization_was_deleted` |
 | Not routed | none | the alert's `routed` is `false` |
+| Superseded: not a state, a refused retry of "opened" after its ending was sent | unchanged (`failed` or `expired`) | `409` `superseded` from the retry |
 
 ```bash
 curl "localhost:8100/t/my-team/deliveries/?status=failed" -H "Authorization: Bearer $TOKEN"
+curl -X POST localhost:8100/t/my-team/deliveries/<id>/retry/ -H "Authorization: Bearer $TOKEN"
 ```
+
+The first lists what was refused for good; the second (`-X POST`) sends one of
+them again, `<id>` being its `id` from the first. `$TOKEN` is an owner's or
+admin's access token with its second factor proven.
 
 ### The expected status
 
@@ -3579,8 +3612,9 @@ gone), no monitor is checked and no notification is sent. Missed checks are not 
 up afterwards: the history has a gap, and a service that failed and recovered inside
 it is never recorded. Alert work Pulse had already recorded waits in Postgres and is
 sent when `deliveries` runs again, up to `PULSE_DELIVERY_MAX_AGE_HOURS` (48) after its
-event; older work is `expired` and stays in the delivery log (`?status=expired`). It
-cannot be sent again until the manual retry (ADR 0063) exists.
+event; older work is `expired` and stays in the delivery log (`?status=expired`),
+from where an owner or admin sends it again (`POST /t/<slug>/deliveries/<id>/retry/`,
+_The delivery log_).
 
 **An independent monitor** closes that gap: a service on another network and another
 provider than Pulse's host polls `https://<pulse>/ready/pipeline` every minute and
@@ -3897,7 +3931,8 @@ minute with one key and 600 with all of them, 100 mails an hour, 3 resends of on
 invite an hour, 2 deliveries sent at once and 600 attempts an hour, and one test of a
 destination a clock minute and ten a clock hour (`destination_pings_per_minute`,
 `destination_pings_per_hour`; the test at its creation is not counted, _Alert
-destinations_).
+destinations_), and 60 deliveries sent again by hand a clock hour
+(`manual_retries_per_hour`, _The delivery log_).
 
 ### The secrets key
 

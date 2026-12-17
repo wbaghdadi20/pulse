@@ -491,6 +491,7 @@ flowchart TB
         strategies["<b>notifications/strategies.py</b><br/>[Strategy]<br/>webhook, slack, email: validate a type's<br/>fields, what is shown, what is sealed,<br/>a new webhook's secret; send one message<br/>and classify the answer"]
         deliverylog["<b>notifications/log.py</b><br/>the delivery log: deliveries filtered,<br/>one with its attempts, its cycles; what an<br/>item derives (next attempt, retry window,<br/>expiry, who accepted it); reads only"]
         delivering["<b>notifications/deliveries.py</b><br/>claim under the organization's lock, the<br/>destination FOR SHARE, the delivery FOR NO KEY<br/>UPDATE; attempt outside any transaction;<br/>record while the lease is this attempt's, the<br/>destination FOR NO KEY UPDATE, its health;<br/>the retry policy, order and pacing"]
+        resending["<b>notifications/resend.py</b><br/>a failed or expired delivery sent again:<br/>checked, counted per organization, checked<br/>again under the destination FOR SHARE and<br/>its order's deliveries FOR NO KEY UPDATE;<br/>a new cycle, its ending brought after it,<br/>delivery.retried entries, queued after commit"]
         pinging["<b>notifications/ping.py</b><br/>a destination's test: counted per destination,<br/>queued after commit, sent by the worker<br/>through the type's strategy; its result<br/>and the health written on the destination"]
         messages["<b>notifications/messages.py</b><br/>[Registry]<br/>a renderer per kind, registered by the<br/>app that produces it; the payload's own<br/>wording otherwise"]
         orgtemplate["<b>orgs/template.py</b><br/>The template schema: migrate_template,<br/>check_template; lock_for_clone (its lock<br/>shared, then the clone lock), clone_into<br/>(the schema, the template's<br/>migration records, constraint names restored)"]
@@ -622,6 +623,11 @@ flowchart TB
     tasks -- "send_delivery" --> delivering
     tasks -- "ping_destination" --> pinging
     destviews -- "ping" --> pinging
+    destviews -- "retry" --> resending
+    resending -- "its_order, rearm, bring_the_ending, queue" --> delivering
+    resending -- "require(actor, MANAGE_DESTINATIONS)" --> policy
+    resending -- "delivery.retried" --> audit
+    deliverylog -- "cycles: delivery.retried entries" --> audit
     pinging -- "opened_credentials, send_with, observed" --> delivering
     delivering --> destmodels
     delivering --> messages
@@ -1755,6 +1761,31 @@ slow finds it in flight, ended or not due, and does nothing. A claim refused for
 pacing or a busy lock sets the delivery's `next_attempt_at` to its own time, its
 message coming again in 2 s, so the sweep never queues a second one beside it.
 
+A failed or expired delivery sent again by hand (ADR 0063):
+
+```mermaid
+sequenceDiagram
+    participant O as an owner or admin
+    participant V as DeliveryRetryView
+    participant S as resend.retry_delivery
+    participant DB as Postgres
+    participant R as Redis
+    participant D as deliveries
+
+    O->>V: POST /t/<slug>/deliveries/<id>/retry/
+    V->>S: retry_delivery(actor, id)
+    S->>DB: read the delivery, its destination, its order: refuse 404 or 409
+    S->>R: count manual_retries_per_hour (key with the schema): 429, or 503 without Redis
+    S->>DB: BEGIN; the destination FOR SHARE, its order's deliveries FOR NO KEY UPDATE by id
+    S->>DB: SELECT content_purged_at of its notification; the same checks again
+    S->>DB: UPDATE the delivery to pending, a new cycle (status failed or expired)
+    S->>DB: re-arm a failed or expired ending, or INSERT the ending owed
+    S->>DB: INSERT delivery.retried (the person's; the system's for the ending); COMMIT
+    S->>R: after commit: send_delivery(id)
+    S-->>O: 202 {"id", "status": "pending"}
+    R->>D: send_delivery(id): claim, attempt, record; ending it queues the ending
+```
+
 Deleting a monitor writes in the same way, in its own transaction: it locks the
 monitor, closes its open incidents (`monitor_deleted`), skips the monitor's
 `opened` deliveries not yet attempted (`monitor_deleted`), and inserts a `closed`
@@ -2439,6 +2470,8 @@ stateDiagram-v2
     sending --> pending: temporary failure within the window, or the lease taken over
     sending --> failed: a final answer, a blocked address, unreadable credentials, or the window ended
     sending --> skipped: temporary failure, the destination deleted or switched off meanwhile
+    failed --> pending: sent again by hand (POST .../retry/), a new cycle
+    expired --> pending: sent again by hand, aged from then
     sent --> [*]
     failed --> [*]
     expired --> [*]
@@ -2710,7 +2743,7 @@ table after them lists every record.
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period |
 | [0061](docs/adr/0061-deleted-organizations.md) | Accepted, built: a deleted organization keeps its row and schema with `deleted_at`, `purge_after` (from `PULSE_GRACE_DAYS`, on the database clock), who deleted it and why; it is left out of `active()`, so of routing, serving and every loop over organizations; each of its tasks stops where it starts; `migrate_all` migrates it, one organization per call, and skips a deleted one whose grace period is over and whose schema is gone; every request under its slug answers as an unknown slug; the owner deletes it (`DELETE /t/<slug>/`, 202) and restores it before `purge_after` (`POST /me/organizations/<slug>/restore`, everyone else 404), the restore ending every delivery still waiting |
 | [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each |
-| [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in parts (the delivery log and a monitor's alerts first; ping and health, then manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently |
+| [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in three parts (the delivery log and a monitor's alerts; ping and health; manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently; a failed or expired delivery sent again by an owner or admin (`POST .../retry/`, 60 a clock hour per organization) as a new cycle on the same row, under the destination `FOR SHARE` and its order's rows, an incident's ending re-armed or made after its opening; 404 for a deleted destination, then 409 `in_progress`, `already_sent`, `not_retryable`, `content_purged`, `destination_inactive`, `superseded`; `cycles` read from `delivery.retried` audit entries, a stripped delivery's without error or person |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2861,6 +2894,9 @@ request.
 | An organization sends at most two deliveries at once, one per destination | a burst to many destinations goes out in turn, each refused claim tried again 2 s later | when a customer needs more: `concurrent_deliveries` per organization (ADR 0054) |
 | An emptied destination stays while a delivery names it | the purge removes its secret, its configuration and its deliveries' text but keeps its name, type and scope for the delivery log; no delivery is deleted before the deliveries' retention, so until then it stays, and its name can say who it reaches | the deliveries' retention (ADR 0063); accepted: ADR 0059 |
 | A destination's private host is trusted whatever it resolves to, for every organization | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` is one list; empty in production | per-organization grants (ticket 54) |
+| A manual retry refused only under its lock has spent a count | its delivery changed between the check before counting and the one under the lock (a claim, a switch-off, another retry) | accepted (ADR 0063) |
+| A delivery's `cycles` are as old as the audit log keeps | they are read from the `delivery.retried` entries; with an audit retention shorter than the deliveries', the oldest cycles are no longer told apart | a cycle stored on the delivery, if audit retention is set shorter (ADR 0063) |
+| An opening retried in the instant its incident's ending is inserted may get no ending | its opening expired untried, so the ending owed it nothing, and neither transaction sees the other's row; the opening still says the incident ended | accepted (ADR 0063) |
 | The delivery log is for the owner and admins only | a member gets 403 on `/deliveries/`, though the alerts view shows them each alert's deliveries by destination name | personal destinations (ADR 0063) |
 | `fallback` and `fallback_used` are always false | nothing routes to a fallback yet | fallback routes (ADR 0063) |
 | A deleted monitor's alerts are not listed | `/monitors/<id>/alerts/` answers 404 until it is restored; its deliveries stay in the log | accepted: as every read of a deleted monitor (ADR 0048) |
