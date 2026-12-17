@@ -7,8 +7,9 @@ from orgs import purge
 
 class Command(BaseCommand):
     help = (
-        "Purge now what was deleted and is past its purge_after, in every "
-        "organization, as the daily job does. No undo: restore from a backup."
+        "Purge now what was deleted and is past its purge_after, organizations "
+        "first, and release the slugs whose hold is over, as the daily job does. "
+        "No undo: restore from a backup."
     )
 
     def handle(self, *args: Any, **options: Any) -> None:

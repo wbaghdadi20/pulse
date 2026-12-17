@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from typing import Any
 
 from django.core.management import call_command
@@ -16,6 +16,7 @@ from orgs import preflight, releases, services, template
 from orgs.errors import PreflightFailed
 from orgs.models import Organization
 from orgs.preflight import PlannedStop, Refusal
+from orgs.purge import ORGANIZATION_LOCK
 
 log = logging.getLogger(__name__)
 
@@ -152,7 +153,8 @@ class Command(BaseCommand):
             )
             for org in organizations:
                 started.append(org.schema_name)
-                self.migrate_organization(org, verbosity, interactive)
+                with lock.organization(org.pk):
+                    self.migrate_organization(org, verbosity, interactive)
         except AnotherRun:
             raise
         except Exception as exc:
@@ -170,7 +172,7 @@ class Command(BaseCommand):
                 failed = f"{failed}, {named[failed][0]} ({named[failed][1]}),"
             raise CommandError(
                 f"Migrating {failed} failed; the schemas after it were not migrated: "
-                f"{problem_of(exc, holder='a backup or a long transaction')}"
+                f"{problem_of(exc, holder='a backup, the purge or a long transaction')}"
             ) from exc
         else:
             # Outside the handler above: no schema failed.
@@ -185,14 +187,18 @@ class Command(BaseCommand):
         self, org: Organization, verbosity: int, interactive: bool
     ) -> None:
         """A deleted organization is migrated while it can be restored; once its
-        schema is purged, the row it keeps is skipped (docs/adr/0061)."""
+        schema is purged, the row it keeps is skipped (docs/adr/0061). Read under
+        the organization's lock: a purge that committed meanwhile is seen."""
         if releases.is_purged(org.schema_name):
             log.warning(
                 "schema_missing_not_migrated",
-                extra={"organization": org.slug, "organization_id": str(org.public_id)},
+                extra={
+                    "organization": org.slug or "",
+                    "organization_id": str(org.public_id),
+                },
             )
             self.stdout.write(
-                f"{org.schema_name}: {org.slug} ({org.public_id}) not migrated: "
+                f"{org.schema_name}: {org} not migrated: "
                 "deleted, and its schema no longer exists"
             )
             return
@@ -265,6 +271,22 @@ class AnotherRun(CommandError):
 class RunLock:
     def __init__(self, holder: BaseDatabaseWrapper) -> None:
         self.holder = holder
+
+    @contextmanager
+    def organization(self, pk: int) -> Iterator[None]:
+        """Held while its schema is migrated: the purge leaves a locked organization
+        to its next run, and never drops a schema under a migration, whose next
+        statement would create tenant tables in public (docs/adr/0059)."""
+        with self.holder.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(%s, %s)", [ORGANIZATION_LOCK, pk])
+        try:
+            yield
+        finally:
+            # A session that ended has let it go already.
+            with suppress(DatabaseError), self.holder.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_unlock(%s, %s)", [ORGANIZATION_LOCK, pk]
+                )
 
     def still_held(self, *, after_every_schema: bool = False) -> None:
         """Before each `ready`, and at the end: a session ended by hand would let a

@@ -55,7 +55,7 @@ class Report:
 
 def run(checks: Iterable[Check]) -> Report:
     """An organization whose schema is missing is left to migrate_all, which names it
-    when it fails there."""
+    when it fails there; so is one whose schema the purge drops while it is read."""
     checks = list(checks)
     organizations = 0
     refusals: list[Refusal] = []
@@ -70,6 +70,8 @@ def run(checks: Iterable[Check]) -> Report:
                     found = check.find(cursor)
                 refusals += [Refusal(slug, pk, check.problem) for pk in found]
         except DatabaseError as exc:
+            if _dropped(schema):
+                continue
             raise PreflightFailed(slug) from exc
     return Report(organizations, refusals)
 
@@ -92,6 +94,8 @@ def due(stops: Iterable[PlannedStop]) -> list[PlannedStop]:
         try:
             applied = _applied_migrations(schema)
         except DatabaseError as exc:
+            if _dropped(schema):
+                continue
             raise PreflightFailed(name) from exc
         if applied is None:
             continue
@@ -132,6 +136,14 @@ def _organizations() -> list[tuple[str, str]]:
             [PUBLIC_SCHEMA],
         )
         return list(cursor.fetchall())
+
+
+def _dropped(schema: str) -> bool:
+    """Whether the schema is gone now: a purge dropped it while it was read."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT to_regnamespace(%s) IS NULL", [schema])
+        gone: bool = cursor.fetchone()[0]
+    return gone
 
 
 def _applied_migrations(schema: str) -> set[tuple[str, str]] | None:

@@ -605,7 +605,7 @@ def test_the_dry_run_says_delete_empty_or_wait(acme):
     delivery_to(busy, "sending", lease=timedelta(minutes=1))
     before = text_of_deliveries_to(used)
 
-    lines = run.dry_run()
+    lines = run.dry_run().lines
 
     def line_of(destination: Destination) -> str:
         (line,) = [

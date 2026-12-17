@@ -237,10 +237,10 @@ status: ## Print the state of each monitor on an organization's status page: mak
 rollup: ## Run the hourly roll-up of checks now
 	$(DEV) exec worker celery -A config call monitors.tasks.roll_up_checks
 
-purge: ## Purge now what was deleted and is past its purge_after, as the daily job does, and print the summary. No undo: restore from a backup
+purge: ## Purge now what was deleted and is past its purge_after, and release the slugs whose hold is over, as the daily job does, and print the summary. No undo: restore from a backup
 	$(STACK) exec worker python manage.py purge
 
-purge-dry-run: ## What the purge would do now, one line per object; reads only, takes no lock
+purge-dry-run: ## What the purge would do now, one line per object and per slug due for release; reads only, takes no lock
 	$(STACK) exec worker python manage.py purge_dry_run
 
 hold-slug: ## Hold an organization's slug for ever, whatever its state, so that no one else gets it after its purge: make hold-slug SLUG=<slug> REASON="<why>" OPERATOR=<your name>. No undo: lifting a hold is not built

@@ -9,11 +9,15 @@ loadtest/compare.py.
 
 import uuid
 
+from django.db import DatabaseError, connection
 from django.http import HttpRequest
+from psycopg import errors
+
+from core.db import ClockTimestamp
 
 from . import slugs
 from .models import Organization
-from .tenancy import request_schema
+from .tenancy import in_public, request_schema
 
 
 def routable(slug: str) -> Organization | None:
@@ -47,8 +51,17 @@ def no_longer_served(request: HttpRequest) -> bool:
 
 
 def slug_is_held(slug: str) -> bool:
-    """Reserved, or any organization's, whatever state it is in."""
-    return slug in slugs.RESERVED or Organization.objects.filter(slug=slug).exists()
+    """Reserved, or any organization's, whatever state it is in, unless its hold is
+    over: the release takes it next, and a sign-up meeting the release in progress
+    waits for it on uq_organization_slug (docs/adr/0059)."""
+    if slug in slugs.RESERVED:
+        return True
+    held: bool = (
+        Organization.objects.filter(slug=slug)
+        .exclude(purged_at__isnull=False, slug_held_until__lte=ClockTimestamp())
+        .exists()
+    )
+    return held
 
 
 def find(
@@ -65,3 +78,25 @@ def find(
     )
     org: Organization | None = found.first()
     return org
+
+
+def gone_under(exc: BaseException, schema: str) -> bool:
+    """Whether `exc` is a statement that found no table because the organization of
+    `schema` was deleted or purged while it ran: no active organization has the
+    schema now, or the schema is gone. Postgres skips a dropped schema of
+    search_path and public holds no tenant table, so the statement failed instead
+    of reading public (docs/adr/0059). A missing table in a live schema is a bug:
+    False, as when the answer cannot be read."""
+    if not isinstance(exc.__cause__, errors.UndefinedTable):
+        return False
+    try:
+        with in_public(), connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT to_regnamespace(%s) IS NULL OR NOT EXISTS (SELECT FROM"
+                " public.organizations WHERE schema_name = %s AND deleted_at IS NULL)",
+                [schema, schema],
+            )
+            (gone,) = cursor.fetchone()
+    except DatabaseError:
+        return False
+    return bool(gone)

@@ -161,7 +161,7 @@ def test_the_dry_run_prints_each_object_and_takes_no_lock(due_in_both, acme):
         "deliveries_stripped 1, attempts_stripped 1, deliveries_ended 0, "
         "deliveries_failed 0, deliveries_expired 0"
     )
-    assert lines[-1] == "2 objects past their purge_after"
+    assert lines[-1] == "2 objects past their purge_after, 0 slugs past their hold"
     with acme:
         assert everything_of(ours) == before
     sql = [q["sql"] for q in queries]
