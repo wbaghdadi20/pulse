@@ -2316,7 +2316,9 @@ tenant middleware answers the unknown slug's 404, `OrganizationTask` stops witho
 a retry, each after reading in `public` that the organization is gone
 (`orgs.lookup.gone_under`). `migrate_all` holds `pg_advisory_lock(ORGANIZATION_LOCK,
 id)` on its lock connection while it migrates that schema, so no migration runs in
-a schema dropped under it (it would create tenant tables in `public`).
+a schema dropped under it (it would create tenant tables in `public`). The drop of
+an unclaimed organization goes through the same `orgs.purge.drop_schema`, its lock
+and its checks; refused while `migrate_all` holds the lock.
 
 A restore needs `purge_after` later than the clock and the purge not later, both
 under the monitor's row lock: at most one of them applies. A monitor someone holds

@@ -593,6 +593,11 @@ What is recorded of an organization's purge:
   only once it holds it. Its five-second lock timeout applies: a purge that holds
   the lock longer stops the run, which names the lock and is run again. Its
   preflight skips a schema dropped while it reads it, as it skips a missing one.
+- The drop of an unclaimed organization (ADR 0049) drops its schema through the
+  same `orgs.purge.drop_schema` (`org_<id>`, the lock tried, the public-tables
+  check), in its own transaction, and is refused with `OrganizationsBusy` while
+  `migrate_all` holds the lock. `migrate_all` skips an organization whose row is gone
+  once it holds its lock.
 - `make restore-tenant` refuses an organization the running database has purged,
   naming its public id: bringing a kept row back to life from a dump is not
   specified (later in the ticket). A full restore brings back what the dump held;

@@ -298,9 +298,10 @@ Part 3). Postgres skips a schema of `search_path` that does not exist, so a stat
 still running in a dropped organization's schema would read and write `public`'s
 table of the same name. What is checked, and when: each start of the API, the
 worker and beat refuses while `public` holds a table, view or other relation named
-as one of a tenant app's (`pulse.E042`); the purge reads it again right before each
-`DROP SCHEMA` and drops nothing while one is there (Part 4). Between those, a
-relation someone creates in `public` is not seen until the next start or purge.
+as one of a tenant app's (`pulse.E042`); the purge and the drop of an unclaimed
+organization read it again right before each `DROP SCHEMA` and drop nothing while
+one is there (Part 4, `orgs.purge.drop_schema`). Between those, a relation someone
+creates in `public` is not seen until the next start or drop.
 A start that cannot reach the database warns (`pulse.W005`) and goes on: nothing is
 served from a database that does not answer. `tests/orgs/test_public_tables_check.py`,
 `tests/orgs/test_organization_purge.py`; the real processes in
@@ -312,12 +313,14 @@ the tenant middleware then reads, in `public`, whether its organization is still
 active and its schema still there, and answers the unknown slug's 404 when not (a
 WARNING with the public id); `OrganizationTask` stops the task the same way, with
 no retry. A missing table in a live schema stays a 500. `migrate_all` holds an
-advisory lock per organization while it migrates it, and the purge leaves a locked
-one to the next night, so no `migrate_all` migration runs in a schema dropped under
-it. A plain `manage.py migrate` or `migrate_schemas` (django-tenants' commands, which
-Pulse's runbooks use only with every process stopped) takes no such lock: run while
-the purge drops the schema it migrates, its next statement could create a tenant
-table in `public`; the next drop and the next start refuse while it is there
+advisory lock per organization while it migrates it; the purge leaves a locked
+one to the next night and the drop of an unclaimed organization refuses it (both
+through `orgs.purge.drop_schema`, which also reads `public` for tenant tables), so
+no `migrate_all` migration runs in a schema dropped under it. A plain
+`manage.py migrate` or `migrate_schemas` (django-tenants' commands, which Pulse's
+runbooks use only with every process stopped) takes no such lock: run while the
+purge or an unclaimed drop drops the schema it migrates, its next statement could
+create a tenant table in `public`; the next drop and the next start refuse while it is there
 (`pulse.E042`), so the cost is downtime and its removal, not another organization's
 rows (ADR 0059 Part 4, Known limits). `tests/orgs/test_organization_purge_races.py`
 (two real connections each).
@@ -1053,9 +1056,10 @@ ones in its SQL itself.
 `test_a_hostile_slug_is_refused_before_any_sql`, in `tests/orgs/test_organizations.py`
 and `tests/accounts/test_signup_organization.py`, sends
 `x"; DROP SCHEMA public CASCADE; --` and others through the service and `/signup`,
-and asserts that no query ran at all. Dropping an organization nobody joined
-(`orgs/onboarding.py`) runs `DROP SCHEMA` on the schema name read from its row,
-quoted by `psycopg.sql.Identifier`; the slug it is found by goes only into a
+and asserts that no query ran at all. Dropping an organization nobody joined goes
+through `orgs.purge.drop_schema`, as the purge does: it refuses a row whose schema
+name is not `org_<id>` of its own id, then runs `DROP SCHEMA` on that name, quoted by
+`psycopg.sql.Identifier`; the slug the organization is found by goes only into a
 parameter.
 
 ## 7. Reading Pulse from another site (CORS)
