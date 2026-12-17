@@ -897,7 +897,7 @@ erDiagram
     ACCOUNT_EVENT {
         bigint id PK
         bigint user_id FK "cascade"
-        varchar action "login, login_failed, logout, refresh_reused, reauth, reauth_failed, recovery_issued, recovery_login"
+        varchar action "login, login_failed, logout, refresh_reused, reauth, reauth_failed, recovery_issued, recovery_login, password_reset, mfa_enrolled, mfa_replaced, mfa_removed, mfa_code_required, mfa_code_failed, mfa_recovery_code_used, mfa_recovery_codes_replaced, mfa_reset_by_operator"
         inet address "nullable"
         varchar request_id
         timestamptz at

@@ -547,10 +547,12 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   `password_reset` (a new password set with a mailed link), and for a second
   factor `mfa_enrolled`, `mfa_replaced` (moved to a new phone), `mfa_removed`,
   `mfa_code_required` (the right password on `/login`, waiting for a code),
-  `mfa_code_failed` (a wrong code), `mfa_recovery_code_used` and
-  `mfa_recovery_codes_replaced`, each with the address and the request id,
-  whichever organization
-  you were in. An email without an account records nothing. Events are kept 90
+  `mfa_code_failed` (a wrong code), `mfa_recovery_code_used`,
+  `mfa_recovery_codes_replaced` and `mfa_reset_by_operator` (the operator reset
+  your second factor and ended every session). Each carries the address and the
+  request id, whichever organization you were in, except the two the operator's
+  commands write (`recovery_issued` and `mfa_reset_by_operator`), which have
+  neither. An email without an account records nothing. Events are kept 90
   days. Any token of yours can read it, so someone holding a stolen session sees
   your addresses until you end it.
 - **At most 10 sessions a person, besides those in use, and never more than 20.**
