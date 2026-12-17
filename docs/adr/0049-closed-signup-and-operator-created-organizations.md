@@ -96,7 +96,12 @@ The drop takes the organization's row lock, refuses if anyone has or had a
 membership or used an invite, then drops the schema, its `schema_releases` row and
 the organization's row in one transaction. A membership's foreign key is checked at
 each statement, so a membership that got there makes the DELETE fail in the
-service, not at COMMIT. Without `--confirm` it only says what it would drop.
+service, not at COMMIT. The schema goes through the purge's `orgs.purge.drop_schema`
+(ADR 0059, Part 4): `org_<id>` of its own id, `ORGANIZATION_LOCK` tried, refused
+while `migrate_all` migrates it, and no tenant table in `public`. A schema already
+missing (dropped by hand, or a restore that never made it) does not stop the drop:
+the row, its invites and its release row still go, so the slug is free again.
+Without `--confirm` it only says what it would drop.
 
 ### D6. The slug of a dropped organization
 
@@ -136,6 +141,7 @@ connections (`tests/orgs/test_onboarding_race.py`):
 | The owner accepts, the operator drops | The drop first: the acceptance finds no organization and answers the invalid-invite 400. The acceptance first: the drop is refused |
 | The owner accepts, the operator resends | The resend first: the old token is refused, the new one works. The acceptance first: the resend is refused |
 | Two resends | They take turns; one owner invitation stays pending |
+| `migrate_all` migrates it, the operator drops | The drop is refused at once ("Organizations are busy: run it again."), nothing changed. The drop first: `migrate_all`, once it holds the organization's lock, finds its row gone and skips it ("not migrated: dropped meanwhile") |
 
 ## Consequences
 
