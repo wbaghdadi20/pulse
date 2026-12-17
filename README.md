@@ -4950,8 +4950,10 @@ Install the git hooks once after cloning (requires [pre-commit](https://pre-comm
     pre-commit install
 
 Run all checks manually with `pre-commit run --all-files`.
-The hooks run gitleaks on what is staged, ruff and mypy (strict, with
-django-stubs). Run the type checker alone with `mypy`. pre-commit downloads Go to
+The hooks fix a missing final newline and trailing whitespace, check YAML files,
+large files and private keys (pre-commit-hooks), validate the Dependabot file and
+the workflows against their schemas (check-jsonschema), and run gitleaks on what is
+staged, ruff and mypy (strict, with django-stubs). Run the type checker alone with `mypy`. pre-commit downloads Go to
 build gitleaks the first time, which takes a minute; no Go install is needed.
 
 `compose.override.yaml` is merged automatically by Docker Compose. It builds the
@@ -4975,19 +4977,20 @@ One `Dockerfile`, two images
 
 | Target    | Contains                                                         | Built by                                  |
 | --------- | ---------------------------------------------------------------- | ----------------------------------------- |
-| `runtime` | the packages in `requirements.txt` and the four app packages     | `compose.yaml`, CI, the release           |
+| `runtime` | the packages in `requirements.txt` and the nine app packages     | `compose.yaml`, CI, the release           |
 | `dev`     | the same, plus `requirements-dev.txt` and the whole repository   | `compose.override.yaml`                   |
 
 A `builder` stage installs the runtime packages into `/venv`; `runtime` copies
 that one directory and the code onto a clean `python:3.14-slim`, then
 `collectstatic` copies the files the docs pages load into `/static`, which
 WhiteNoise serves at `/static/` (outside `/app`, which the development containers
-mount over). Both run as the user `app`, not root (`docker compose exec api whoami`), and `api`, `worker` and
-`beat` are the same image started with different commands.
+mount over). Both run as the user `app`, not root (`docker compose exec api whoami`), and `api`, `worker`,
+`deliveries`, `scheduler` and `beat` are the same image started with different commands.
 
 Every base image is pinned by tag and digest
-(`FROM python:3.14-slim@sha256:...`; the backup image's `postgres:16`, compose's
-`postgres:16` and `redis:7` the same way), so CI and the release start from the
+(`FROM python:3.14-slim@sha256:...`; the backup image's `golang` (which builds restic)
+and `postgres:16`, compose's `postgres:16`, `redis:7`, `caddy` and `mailpit` the same
+way), so CI and the release start from the
 same bytes. The digest is the multi-platform one, so an arm64 machine builds too.
 Dependabot opens a PR when it moves; to move it by hand, print the new one, on the
 host:
@@ -5013,7 +5016,7 @@ that are no longer copied. Every dependency installs as a ready-made wheel, so t
 builder stage has no compiler to leave behind.
 
 The API docs (2026-11-25) made `runtime` 427 MB on disk, from 389 MB just before
-them, and `dev` 635 MB: drf-spectacular and its dependencies, and Swagger UI's and
+them (django-tenants and tenant-schemas-celery were added after D9), and `dev` 635 MB: drf-spectacular and its dependencies, and Swagger UI's and
 ReDoc's files twice, once installed and once (11 MB) collected into `/static`.
 Without ReDoc, its files are no longer collected: `runtime` is 420 MB with 6 MB in
 `/static`. Compressed, `runtime` went from 73.6 MB to 81.7 MB
@@ -5027,7 +5030,8 @@ docker save pulse:runtime | gzip -1 | wc -c
 The first builds the `runtime` stage (the last one, so no `--target`) and names it
 `pulse:runtime`. `docker save` writes that image as one archive to its output,
 `gzip -1` compresses it quickly (as a registry roughly does), and `wc -c` counts
-the bytes.
+the bytes. Measured again on 2026-12-17 (`main` at `ee09a7a7`), the same way:
+`runtime` is 434 MB on disk and 95.4 MB compressed.
 
 A new dependency goes into one of two files, each pinned:
 
@@ -5050,12 +5054,15 @@ workflow_): new advisories arrive against pins that did not change
 ([ADR 0020](docs/adr/0020-ci-and-releases.md),
 [ADR 0043](docs/adr/0043-supply-chain-checks.md)). GitHub e-mails a scheduled
 run's failure to whoever last changed its `cron` line.
-Five jobs run side by side: `ci`, `compose`, `compat`, `catcher` and `backup`.
+Five jobs run side by side: `ci`, `compose`, `compat`, `catcher` and `backup`. On the
+weekly schedule and on demand, two more scan the newest release's images
+(`released-images-list`, then `released-images`, below).
 The job `ci`, in this order, stopping at the first failure:
 
 | Step                         | Runs                                                                 |
 | ---------------------------- | -------------------------------------------------------------------- |
-| Secrets (gitleaks)           | downloads gitleaks 8.30.1, checks its sha256 against the value in the workflow, then `gitleaks git --config .gitleaks.toml --redact --exit-code 1 --log-opts=HEAD .` on every commit (the checkout has `fetch-depth: 0`). `.gitleaks.toml` adds a rule for Pulse API keys to gitleaks' own and allows only the example key of the API docs and the production template's empty `PULSE_JWT_SECRET=`. |
+| Secrets (gitleaks)           | downloads gitleaks 8.30.1, checks its sha256 against the value in the workflow, then `gitleaks git --config .gitleaks.toml --redact --exit-code 1 --log-opts=HEAD .` on every commit (the checkout has `fetch-depth: 0`). `.gitleaks.toml` adds a rule for Pulse API keys to gitleaks' own and allows only the example key of the API docs, the production template's empty `PULSE_JWT_SECRET=` and the placeholder `PULSE_SECRETS_KEY` values of the templates and tests. |
+| Secrets key                  | a `PULSE_SECRETS_KEY` made for this run: a key published in the repository fails the start checks with `DJANGO_DEBUG` off (`pulse.E033`) |
 | Known vulnerabilities in the packages (pip-audit) | `pip-audit --strict --no-deps --disable-pip --progress-spinner off -r requirements.txt -r requirements-dev.txt`: fails on any known vulnerability in a pinned package. Both files by name: with `--disable-pip` the `-r` inside `requirements-dev.txt` is not followed |
 | Lint (ruff)                  | `ruff check .` and `ruff format --check .`                           |
 | Tenant boundaries (script)   | `python .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py`: fails on a foreign key across schemas, or a schema switch outside `orgs/tenancy.py` and `orgs/middleware.py` (tests and migrations included) without `# noqa: TID251` on one of its lines; prints SQL built in Python for review |
@@ -5065,10 +5072,11 @@ The job `ci`, in this order, stopping at the first failure:
 | API schema is current        | `manage.py spectacular --validate --fail-on-warn` into a temporary file, then `diff -u` with `docs/openapi.yaml`. Fails on a warning, an invalid schema or any difference: run `make openapi` and commit the file |
 | Tests (pytest)               | `pytest -n auto --cov`, with `HYPOTHESIS_PROFILE=ci`                 |
 | Image builds (docker build), or the release's (docker pull) | `docker build .`, or, in a release, `docker pull` of the candidate by digest |
-| Image works                  | `migrate_all`, start the API and a worker from that image, `/ready`, create an organization with `create_organization` and sign up with its owner invitation, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
+| Image works (migrate, API, docs, worker) | `migrate_all`, start the API and a worker from that image, `/ready`, create an organization with `create_organization` and sign up with its owner invitation, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
 | A task sent from the command line runs (celery call) | `celery -A config call monitors.tasks.roll_up_checks` from a new container of the image, then wait up to 30 s for the worker's `rolled up` line with the printed task id |
 | Image refuses a bad setting (API, worker, beat) | the image's `CMD`, `celery -A config --quiet worker` and `celery -A config --quiet beat --schedule /tmp/celerybeat-schedule`, each with `PULSE_FAIL_THRESHOLD=8` and no network: each must exit non-zero with the `(pulse.E014)` line |
 | Image has no fixable high or critical vulnerability (grype) | `anchore/scan-action` runs Grype on `pulse:ci` with `.grype.yaml`: fails on a High or Critical that has a fix, printing the table. Last, so a new advisory does not hide whether the image works |
+| Container logs               | always, even after a failure: the logs of the API and worker containers above |
 
 Called by the release workflow, `ci.yml` is given the two candidate images as
 inputs (`image` and `backup_image`, each `name@sha256:<digest>`). Then the jobs
@@ -5082,26 +5090,40 @@ Postgres and Redis run as service containers. The steps run on the runner itself
 where those are on `localhost` and not under their Compose names; the workflow sets
 `POSTGRES_HOST`, `CELERY_BROKER_URL` and `PULSE_REDIS_URL` accordingly. The job
 `catcher` runs the catcher's tests, and `backup` the backup service's, in its own
-image against a Postgres service container, then scans that image as above. When
-the audit or a scan fails: DEBUGGING.md, _When a supply-chain check fails_.
+image against a Postgres service container, restic's `rest-server` in append-only
+mode and an SFTP server started in the job (the off-site copy's tests), then scans
+that image as above. On the schedule and on demand, `released-images-list` lists the
+newest release's images (`pulse` and `pulse-backup` of that tag, and the pinned
+images of `compose.yaml` outside the `demo` profile), and `released-images` pulls
+each and runs the same Grype scan on it: a new advisory against what hosts run
+fails there. When the audit or a scan fails: DEBUGGING.md, _When a supply-chain
+check fails_.
 
 The job `compose` runs the production stack as a host does
 ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)):
 `docker compose -f compose.yaml -f compose.release.yaml` with an `.env` made from
 `.env.production.example` and secrets generated for the run, never printed. The
-`.env` sets `PULSE_REGISTRY=localhost` and `PULSE_VERSION=ci`, so the overlay runs the
+`.env` also starts the `proxy` profile, with Caddy's own certificate authority
+(`PULSE_PROXY_TLS=internal`) on two free ports. It sets `PULSE_REGISTRY=localhost`
+and `PULSE_VERSION=ci`, so the overlay runs the
 images built in the job as `localhost/pulse:ci` and `localhost/pulse-backup:ci`, a registry
 nothing can pull from, so a missing image fails instead of coming from Docker Hub.
 
 | Step | Checks |
 | --- | --- |
-| Only Pulse's services | the template starts `api backup beat deliveries postgres proxy redis scheduler worker`, no `catcher` or `flaky` |
-| Images, as the release overlay names them | `docker build` of `.` and `backup/`, tagged as above |
+| A production .env from the template | the `.env` above, from `.env.production.example` |
+| Images, as the release overlay names them | `docker build` of `.` and `backup/`, tagged as above, or, in a release, the candidates pulled by digest |
+| Only Pulse's services, and the proxy | the template starts `api backup beat deliveries postgres proxy redis scheduler worker`, no `catcher` or `flaky` |
+| Migrates | `run --rm api python manage.py migrate_all`, as `make up` does first |
 | Starts healthy | `up -d --wait --wait-timeout 300`: nothing is built by Compose, as on a host |
 | Deploy checks | `manage.py check --deploy --fail-level WARNING` in `api` |
 | HTTPS behind the proxy | with `Host` and `X-Forwarded-Proto` sent by hand: plain HTTP answers `301` to `https://`, HTTPS answers carry `Strict-Transport-Security: max-age=31536000`, `/health` and `/ready` answer 200 over HTTP |
+| HTTPS through the proxy | through Caddy with its root trusted: plain HTTP answers `308` to `https://`, HTTPS carries `Strict-Transport-Security`, and six logins from six forged `X-Forwarded-For` addresses get five 401s and a 429: the limit counts the real address |
+| Memory limits and the worker's concurrency | every service but `postgres` has a memory limit, `worker` runs `--concurrency 4`, and each service is on its networks only (`api` on `default` and `edge`, `proxy` on `edge`) |
+| The tick runs in the scheduler | the `queued N checks` line of a tick is in `scheduler`'s log, never in `worker`'s |
 | A stopped process comes back | `kill -TERM 1` in `worker`, `deliveries`, `scheduler`, `beat`, then `api`: each is started again and healthy |
 | Redis keeps its data | a key survives `kill redis`, then `down` and `up` |
+| Container logs | always, even after a failure: every service's log |
 
 
 The job `compat` compares the commit with the last release
@@ -5117,23 +5139,26 @@ rest:
 | The last release (baseline) | `python .github/compat_baseline.py`: the tag, and whether the version allows a breaking change (a new minor below 1.0, a new major from 1.0) |
 | API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field, unless the version allows it. Then `.github/compat_removals.py`, whatever the version: fails an operation removed without a `deprecated` notice and an `x-sunset` that has passed (a path parameter renamed is the same operation) |
 | New migrations keep the previous release working (script) | `check-migrations.py --since <tag>`: in each migration the tag lacks, a drop, a rename, a removed `uq_` constraint or a `NOT NULL` column without a database default fails unless marked `# contract:` |
-| Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, teams, monitors, check now, uptime, status page, a scheduled check). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
+| Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, with a second factor where the release has them, teams, monitors, check now, uptime, status page, a scheduled check, and, where the release has destinations, an incident's alert received by the drill's catcher, signed with its destination's secret). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
 
 To run the drill on a machine, build both images, write an env file whose database
 is empty, and run
-`.github/compat_drill.sh <previous image> <new image> <env file>`, with port 8000
-free. Where the host's network does not reach the host's own ports (Docker
-Desktop), set `COMPAT_NETWORK` to a Docker network that has the Postgres and Redis,
-with `PULSE_ALLOWED_PRIVATE_HOSTS=api` in the env file (the script's header says
-more).
+`.github/compat_drill.sh <previous image> <new image> <env file>`, with ports 8000
+(Pulse) and 8001 (the drill's catcher) free, and in the env file
+`PULSE_ALLOWED_PRIVATE_HOSTS=localhost` and
+`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS=127.0.0.1`. Where the host's network does
+not reach the host's own ports (Docker Desktop), set `COMPAT_NETWORK` to a Docker
+network that has the Postgres and Redis, with `PULSE_ALLOWED_PRIVATE_HOSTS=api` and
+`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS=catcher` in the env file (the script's
+header says more).
 
 To run the job against another baseline, a tag or any commit, start the workflow
 by hand on a branch: on GitHub, _Actions_, _CI_, _Run workflow_, the branch, and
 the tag or commit in `baseline`. Only `compat` uses it; a commit has no published
 image, so the job builds one from its source. Nothing to undo.
 
-GitHub enforces no check: `main` has no branch
-protection, which GitHub offers a private repository only on a paid plan. A pull
+GitHub enforces no check: `main` has no branch protection or ruleset that
+requires one. A pull
 request is merged only when `ci` and `compat` are green on its head, by the project's rule
 ([AGENTS.md](AGENTS.md), _Git and pull requests_), and nothing stops a merge that breaks it.
 
@@ -5149,7 +5174,8 @@ for new versions of the Python packages (weekly, minor and patch together), the
 base images (daily, one PR per image across every Dockerfile), the compose images
 and the actions (weekly). Updates that are not security fixes wait 7 days. It
 never offers Python 3.15 or a new Postgres or Redis major (each a deliberate move:
-CI and the type checker, the data directory, Redis 8's licence), nor `ruff`, whose
+CI and the type checker, the data directory, Redis 8's licence), nor a new
+`python-dateutil` major, nor `ruff`, whose
 pin must equal the pre-commit hook's rev: bump both by hand. Its PRs carry its own
 description, not the template, and are merged like any other once `ci` and `compat` are green.
 
@@ -5173,8 +5199,10 @@ docker compose run --rm backup python3 -m pytest -q  # the backup service's, aga
 ```
 
 Tests live in a root-level `tests/` package, one sub-package per Django app
-(`tests/monitors/`, `tests/core/`, `tests/accounts/`, `tests/orgs/`,
-`tests/teams/`), with the
+(`tests/accounts/`, `tests/apikeys/`, `tests/audit/`, `tests/config/`,
+`tests/core/`, `tests/monitors/`, `tests/notifications/`, `tests/orgs/`,
+`tests/teams/`), and the project's own files (the compose files, the workflows,
+the Makefile, the release scripts) tested at the top of `tests/`, with the
 shared fixtures in `tests/conftest.py` so every app can use them: `api` (a client
 logged in as `user`, with the token of a session opened directly instead of through
 `/login`; `token_for(user)` gives one),
@@ -5211,7 +5239,8 @@ process gets its own Postgres database from pytest-django (`test_pulse_gw0`,
 `test_pulse_gw1`, ...) and its own in-process cache. The Redis tests share one
 Redis database, so the `redis_db` fixture holds a file lock for the length of a
 test and the workers take turns. After a new migration, pass `--create-db` once.
-It is about 9 s with `-n auto` against 22 to 29 s serially (16 cores).
+With `-n auto` on 16 cores, the 5,573 tests took 110 s, their databases created
+again (`--create-db`), measured on 2026-12-17.
 
 The kinds of tests, fastest first:
 
@@ -5220,7 +5249,7 @@ The kinds of tests, fastest first:
 | `tests/monitors/test_incidents.py`, `test_verdict.py`, `test_validators.py` | pure logic: the state machine, the verdict as a table                | nothing           |
 | `tests/monitors/test_incidents_properties.py`                        | Hypothesis: random up/down sequences through `decide()`, four invariants    | nothing           |
 | `tests/monitors/test_checks.py`                                      | `probe()` against `httpx.MockTransport`: every `error_type`, no network     | nothing           |
-| `tests/core/test_outbound.py`, `tests/monitors/test_clients.py`      | the outbound client and the webhook client against a loopback server that counts connections | nothing        |
+| `tests/core/test_outbound.py`, `tests/notifications/test_receiver_answers.py` | the outbound client, and the webhook, Slack and mail sends, against a loopback server (`tests/loopback.py`) that counts connections | nothing        |
 | `tests/monitors/test_api.py`, `test_incident_flow.py`, `test_status_page.py`, `tests/core/` | the full stack through DRF's `APIClient`             | the test database |
 | `tests/monitors/test_claim.py`                                       | claiming due monitors, including a second connection that must not wait      | the test database |
 | `tests/monitors/test_locks.py`, `test_tasks.py`                      | the check lock against a real Redis (database 15, emptied around each test)  | Redis             |
@@ -5230,7 +5259,9 @@ takes an httpx client (tests pass a fake transport; production passes nothing an
 gets the process's shared client from `core/outbound.py`), and
 `get_uptime(..., now=...)` takes the current time. The database tests are the ones marked `django_db`, so
 `-m "not django_db"` is the unit/integration switch: no extra markers to maintain.
-Coverage is configured in `pyproject.toml`; the suite sits at ~97%.
+Coverage is configured in `pyproject.toml`. Its `source` is `accounts`, `core`,
+`monitors`, `orgs` and `teams`, so the figure CI prints leaves out `apikeys`,
+`audit` and `notifications`, which the tests run all the same.
 
 ### Mutation testing
 
@@ -5247,8 +5278,9 @@ docker compose exec api mutmut show <id>  # the diff of one mutant
 ```
 
 Configuration is in `pyproject.toml`. `monitors/incidents.py` on its own had **27
-mutants, 0 survivors**, so the scope is the whole `monitors/` and `core/` source
-(migrations, models, admin and apps excluded). Scores on D5:
+mutants, 0 survivors**, so the scope became the whole `monitors/` and `core/`
+source, and later `accounts/` (migrations, management commands, models, admin and
+apps excluded). The scores below were measured on D5, D6 and D9, and not since:
 
 | Run                                   | Mutants | Survived | Killed |
 | ------------------------------------- | ------- | -------- | ------ |
@@ -5261,9 +5293,9 @@ mutants, 0 survivors**, so the scope is the whole `monitors/` and `core/` source
 
 The 13 D6 survivors killed by one test were the alert payload keys and the
 `Content-Type` header: the webhook contract was sent but never asserted. The 8 that
-remain in `alerting.deliver` are equivalent mutants (`sort_keys`, the JSON separators,
+remained in `alerting.deliver` (since replaced by `notifications/`) were equivalent mutants (`sort_keys`, the JSON separators,
 `refresh_from_db` field list): they change bytes that are signed and verified
-consistently either way, so no behaviour a test could observe. `send_alert` itself has
+consistently either way, so no behaviour a test could observe. `send_alert` itself had
 no survivors.
 
 The 18 killed survivors were real gaps, each now a test: the uptime and incident

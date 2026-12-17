@@ -345,7 +345,8 @@ proxy or load balancer of its own leaves it off.
 ### Build and release
 
 `api`, `worker`, `deliveries`, `scheduler` and `beat` run one image, `pulse`; `backup` runs another,
-`pulse-backup`. A pull request has to pass CI before it can be merged. A version
+`pulse-backup`. A pull request is merged only once CI is green on its head: the
+project's rule (AGENTS.md), which GitHub does not enforce. A version
 tag on `main` builds both images once, pushes them by digest, runs CI on those
 exact bytes, and only then tags them (ADR 0053). CI also compares
 every commit with the last release: its API, its new migrations, and its image
@@ -1725,7 +1726,7 @@ sequenceDiagram
 ```
 
 Delivery is at least once: every attempt of one delivery carries the same
-`webhook-id`, and receivers drop repeats by it (README, _Receiving alerts_). The
+`webhook-id`, and receivers drop repeats by it (README, _Alerts_, _Receiving alerts: dropping repeats_). The
 claim, the lease, the retries and the order per destination are ADR 0054's and
 the state machine "Delivery (ADR 0054)" below. `orgs.tenancy.on_commit` notes the schema the alert
 was written in and queues from there once the transaction commits, whichever
