@@ -1529,7 +1529,7 @@ something new uses the key (then this section changes, with
 | --- | --- | --- | --- |
 | `PULSE_JWT_SECRET` | access tokens' signature | every access token fails; refresh tokens keep working | section 8, _After a leaked `PULSE_JWT_SECRET`_ |
 | `DJANGO_SECRET_KEY` | the Redis keys of the per-email wrong-password and password-reset counts; the password mark of a login waiting for its code | the counts start again; such a login starts again; nothing else | below |
-| `PULSE_SECRETS_KEY` | every webhook URL, webhook secret and Slack URL kept in the database, and in every dump | with the old key in `PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` moves them all, nothing stops working. Dumps taken before still open with the old key, so after a leak the destinations' URLs and secrets are replaced at their source too | README, _The secrets key_ |
+| `PULSE_SECRETS_KEY` | every webhook URL, webhook secret and Slack URL kept in the database, every account's second-factor (TOTP) secret, and the same in every dump | with the old key in `PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` moves them all, nothing stops working. Dumps taken before still open with the old key, so after a leak the destinations' URLs and secrets are replaced at their source too, and every person with a second factor moves it to a new secret | README, _The secrets key_ |
 
 When: after `.env` or the host leaks (then rotate all three, the JWT secret
 first), or by policy. On the host, in the checkout the stack runs from:
