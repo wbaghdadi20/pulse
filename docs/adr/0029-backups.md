@@ -1,6 +1,6 @@
 # 29. Backups: a daily pg_dump of the whole database, kept a week, restored by make targets
 
-- Status: accepted, amended 2026-12-01 (after review), 2026-12-02 (sessions), 2026-12-02 (teams: the locks of a dump) and 2026-12-03 (invites)
+- Status: accepted, amended 2026-12-01 (after review), 2026-12-02 (sessions), 2026-12-02 (teams: the locks of a dump), 2026-12-03 (invites) and 2026-12-17 (the locks of a dump, measured again)
 - Date: 2026-11-27 (Backups and a tried restore)
 
 ## Context
@@ -537,3 +537,22 @@ A dump whose `mfa_*` tables have other columns is refused, as for any shared tab
   WebAuthn): add it to `ACCOUNT_TABLES`; the shared-table test fails until then.
 - **The secrets key moves to a key management service** (ADR 0046): the plan's
   line about the dump-time key changes with it.
+
+## Amended 2026-12-17: the locks of a dump, measured again
+
+Since the measure of 2026-12-02, every organization's schema has gained tables and
+sequences (API keys, the audit log, destinations, notifications, deliveries and
+their attempts, among others). Measured on
+2026-12-17 on a development database (Postgres 16, `max_locks_per_transaction=512`,
+`max_connections` 100), with the dump held on its output and the locks of the
+`pg_dump` session counted in `pg_locks`: 266 locks with one organization, 606 with
+eleven. Each organization's schema accounts for 34 (18 tables, `django_migrations`
+included, and 16 sequences), the template for 34, `public` for 36, the catalog for
+161, and one is not on a relation. So a dump needs 34 x organizations + 232: about
+1,500 organizations with `max_locks_per_transaction=512`, and about 180 with the
+default.
+
+**When to revisit:** the signals above, with these numbers: the count above half
+of the lock table is about 750 organizations today; raise the setting, or dump in
+parts, before then, and measure again whenever a migration adds a table or a
+sequence to the tenant schema.
