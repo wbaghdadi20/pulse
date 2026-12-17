@@ -28,7 +28,7 @@ WINDOW_DAYS = 90
 RECENT_INCIDENTS = 3
 # The last release whose key had no release in it.
 LAST_RELEASE_WITHOUT_KEY = "0.2.0"
-# Kept in place of a deleted organization's page, as long as any page is kept.
+# Left by a deletion's commit in place of its page, as long as any page is kept.
 GONE = "organization_deleted"
 GONE_SECONDS = MAX_STATUS_CACHE_SECONDS
 CachedPage = tuple[dict[str, Any], str]
@@ -57,7 +57,8 @@ def _gone(cached: CachedPage | str | None) -> bool:
     if cached == GONE:
         return True
     if cached is None and lookup.serving(tenancy.current_schema()) is None:
-        cache.add(cache_key(), GONE, GONE_SECONDS)
+        # A page's lifetime: a restore that commits after the read shows within it.
+        cache.add(cache_key(), GONE, settings.PULSE_STATUS_CACHE_SECONDS)
         return True
     return False
 
