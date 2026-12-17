@@ -1,8 +1,9 @@
 # Pulse
 
 Pulse is an uptime monitor and status page. It checks HTTP services on a schedule,
-records every result, opens and resolves incidents, sends signed alerts to a webhook,
-and serves a public status page. Each customer is an organization with its own
+records every result, opens and resolves incidents, sends alerts to each
+organization's webhooks (signed), Slack channels and mailboxes, and serves a public
+status page. Each customer is an organization with its own
 Postgres schema, and its API is under `/t/<slug>/`.
 
 Built with Django, PostgreSQL, Celery, Redis and Docker Compose.
@@ -24,7 +25,8 @@ Taking Pulse over, and what is left for its operators to decide:
   A production host needs Engine 28.3.3 or later: on older engines, other machines can reach the ports Pulse
   publishes on the host's loopback (_Behind a TLS proxy_). Its Compose comes with the same Docker release or is
   newer: `compose.release.yaml` uses `!reset` and `!override` (tried on Compose 5.6.1 and CI's runner)
-- Python 3 (only to generate a secret key; the app itself runs in Docker)
+- Python 3, on the host: to generate the secret keys, to read the JSON answers in the examples, and for
+  `make status`, `make demo-ready` and `make demo-alerts`. The app itself runs in Docker
 - `make`, optional: shortcuts for the commands below (_Everyday commands_)
 
 ## Quick start
@@ -284,12 +286,14 @@ Taking Pulse over, and what is left for its operators to decide:
 | `postgres` | PostgreSQL 16         | `localhost:5433` (bound to 127.0.0.1 only) |
 | `flaky`    | test target (FastAPI); profile `demo`, development only | http://localhost:8200 |
 | `redis`    | Celery's queue (db 0), status page cache, check locks and rate limit counters (db 1); kept in the `redisdata` volume | not published |
-| `worker`   | Celery worker: runs the scheduled checks and sends alerts | no port |
+| `worker`   | Celery worker: runs the checks, the periodic jobs (the hourly roll-up, the nightly clean-ups and the purge) and the mail that is not an alert (invitations, password resets, password and second-factor notices) | no port |
 | `deliveries` | Celery worker on the queue `deliveries`: sends each delivery to its destination (_Alert destinations_) | no port |
-| `beat`     | Celery beat: the clock that queues due checks every 10 s  | no port |
+| `scheduler` | Celery worker on the queue `scheduler`: runs the tick, which queues the checks that are due | no port |
+| `beat`     | Celery beat: the clock; sends the tick every 10 s, the delivery sweep every minute and the periodic jobs at their times | no port |
 | `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
 | `mailpit`  | catches every mail Pulse sends (_Sending mail_); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
 | `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
+| `proxy`    | Caddy, the optional TLS proxy of a release host; profile `proxy`, never in development (_The shipped proxy_) | ports 80 and 443 on every address of the host (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`) |
 
 Host ports 8100 / 8200 / 8400 / 5433 are used instead of 8000 / 5432 so Pulse can run
 alongside other local stacks. The `shop` target is a separate Compose project
@@ -313,7 +317,7 @@ name, without the braces. `<...>` is something you fill in.
 | ---------------------------------------------------- | ------------------------------------------------ |
 | `docker compose up --build -d --wait --wait-timeout 180` | Build and start everything in the background, and return once every service is healthy; fail if one is not within 180 s |
 | `docker compose ps`                                  | Show running services and their health           |
-| `docker compose logs -f {api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks and alerts as they run. `deliveries`: each attempt to a destination |
+| `docker compose logs -f {api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follow one service's logs (Ctrl+C stops following). `api`: requests. `worker`: checks as they run, and mail that is not an alert. `deliveries`: each attempt to a destination. `scheduler`: each tick |
 | `docker compose exec {api\|worker\|deliveries\|scheduler\|beat} python manage.py <command>` | Run a Django management command inside a running container. The five run the same code, so any of them works |
 | `docker compose restart {api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Stop and start one service              |
 | `docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'` | Open `psql` on Pulse's database (`\q` leaves) |
@@ -329,7 +333,8 @@ uses for `migrate_all` before anything is up.
 
 The `Makefile` wraps the commands typed most. It is optional: each target prints
 the commands it runs, and they are the ones in the table above and in
-[LOADTEST.md](LOADTEST.md). `make` alone lists the targets. A value is given as
+[LOADTEST.md](LOADTEST.md); `status`, `demo-ready` and `demo-alerts` print only
+their result. `make` alone lists the targets. A value is given as
 `NAME=value` after the target.
 
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
@@ -348,26 +353,27 @@ release host `demo-break` and `demo-fix` do nothing, since there is no `shop`, a
 
 | Shortcut | What it does |
 | --- | --- |
+| `make help` | Lists every target with its one-line help, as `make` alone does |
 | `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`, and waits up to 180 s for every service to be healthy. In development it starts `catcher`, `flaky` and `mailpit` too (profile `demo`). Needs `.env` (Quick start, steps 2 and 3) |
 | `make down` | Stops Pulse and `shop`. Database and Redis data are kept |
-| `make deploy-check` | On a production host, after editing `.env` and before `make up`: first refuses an `.env` other accounts can read or change (`.env has mode 644, so other accounts can read or change it: chmod 600 .env`), before any Docker command; then Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
+| `make deploy-check` | On a production host, after editing `.env` and before `make up`: first refuses an `.env` or `.env.backup` other accounts can read or change (`.env has mode 644, so other accounts can read or change it: chmod 600 .env`), before any Docker command; then Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
 | `make deployed` | For `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`: the image each container runs and that image's digest in the registry, read with `docker inspect`, to compare with the release notes' _Images_ (docs/DEPLOY.md, _Running one_, step 6). An image built on the host has no digest and says so; a service with no container says `not running`. Reads only |
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
 | `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none, and ends with `this version needs a planned stop` when a migration of it cannot run under the version before (_A planned stop_). Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
 | `make releases` | `manage.py schema_releases` in a new `api` container: one line per schema (`public`, the template, every organization) with the release whose `migrate_all` last finished it and its state, `ready` or `migrating` (a run that is going on, or that stopped there). It changes nothing, and ends with an error naming how many are not `ready` at the release that runs (_Running one_) |
 | `make migrate-orgs-back TO=<migration>` | With every process stopped (`make down` first), `manage.py migrate orgs <TO>` in a one-off `api` container: undoes **every** migration of `orgs` after `TO`, in development only, while writing a new one. Going back before `orgs.0007` also drops roles, invites, schema releases, the operator log, and deletion and purge records, so it is never a way back for a release, which restores a backup instead ([docs/RESTORE.md](docs/RESTORE.md)): with `PULSE_VERSION` set it refuses and runs nothing. Undo: `make up` |
-| `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`), and in `acme` one account per kind of role, to try each by hand: `admin@acme.test` (admin), `lead@acme.test` (lead of team `ERP`), `dev@acme.test` (member of `ERP`) and `member@acme.test` (in no team); it prints every password. In `acme` too: the `shop` and `shop deep` monitors, public and in no team, and `flaky` (`http://flaky:8000/`), private, in `ERP`, with `dev@acme.test` as its contact. Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
+| `make seed` | `manage.py seed_demo`: the organizations `acme` and `globex`, an owner in each (`owner@acme.test`, `owner@globex.test`), and in `acme` one account per kind of role, to try each by hand: `admin@acme.test` (admin), `lead@acme.test` (lead of team `ERP`), `dev@acme.test` (member of `ERP`) and `member@acme.test` (in no team); it prints every password. In `acme` too: the `shop` and `shop deep` monitors, public and in no team, and `flaky` (`http://flaky:8000/`), private, in `ERP`, with `dev@acme.test` as its contact. In each organization, three destinations: the webhook `general` into the catcher's inbox `<slug>-general`, the Slack channel `chat` into `slack-<slug>chat`, and, while mail is on, the mailbox `on-call` (`oncall@<slug>.test`, in Mailpit). Running it again adds nothing. Development only: the passwords are in the code, so it refuses to run unless `DJANGO_DEBUG` is `true` |
 | `make test` | All tests, in parallel. One file: `make test ARGS=tests/monitors/test_retention.py` |
 | `make openapi` | Writes `docs/openapi.yaml` from the code, after changing an endpoint (_API documentation_). Fails, naming the view, on any schema warning |
 | `make release-check TAG=v0.2.0` | Before tagging: whether the tag is `v` + `info.version` of `docs/openapi.yaml`, the release workflow's check (_Releases_) |
 | `make end-sessions OPERATOR=<your name>` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. It writes `sessions.ended` to the operator log with your name (without `OPERATOR`, your login) and your login (_What is recorded_). When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_, and after a full restore ([docs/RESTORE.md](docs/RESTORE.md), A7). Run twice, the second ends nothing |
 | `make reencrypt-secrets OPERATOR=<your name>` | `manage.py reencrypt_secrets` in a new `api` container: after a key change, seals every secret again with `PULSE_SECRETS_KEY` (_The secrets key_). Safe to run again |
-| `make check-secrets` | `manage.py check_secrets` in a new `api` container: opens every secret with the configured keys and prints `ok <n>, failing <n>` per organization; fails when one does not open. Reads only |
+| `make check-secrets` | `manage.py check_secrets` in a new `api` container: opens every secret with the configured keys and prints `public: ok <n>, failing <n>`, the same line per organization (by public id), then `total: ok <n>, failing <n>`; fails when one does not open. Reads only |
 | `make operator-log` | `manage.py operator_log` in the running `api` container: prints the operator log, oldest first, one event a line: the time (UTC), the action, the organization's slug (or `-`), `actor=` and `ran_by=`, the request id and what changed as JSON. `ORG=<slug>` keeps one organization's, a deleted one's too; `SINCE=<YYYY-MM-DD>` those from that day on: `make operator-log ORG=acme SINCE=2026-12-01`. Reads only |
 | `make create-organization SLUG=<slug> NAME=<name> OWNER=<email> OPERATOR=<your name>` | `manage.py create_organization` in the running `api` container: creates a customer organization with no member and an invitation for its first owner, valid 7 days, and prints its public id, then the invitation's token, shown once, alone on the last line; when Pulse sends mail, it mails the invitation to the owner instead and prints no token (_Onboarding a customer organization_). `SLUG`, `NAME` and `OWNER` count only when typed on the command line. Writes `organization.created` and `owner_invite.issued` to the operator log. **Undo, until someone joins: `make drop-unclaimed-organization SLUG=<slug> CONFIRM=yes OPERATOR=<your name>`** |
 | `make resend-owner-invite SLUG=<slug> OPERATOR=<your name>` | `manage.py resend_owner_invite`: for an organization nobody has joined yet, ends its owner invitation, expired or not, and prints a new one for the same email (mails it, when Pulse sends mail). Refused once someone joined: the owner invites people then. No undo needed: the old token already works no more |
 | `make drop-unclaimed-organization SLUG=<slug> OPERATOR=<your name>` | `manage.py drop_unclaimed_organization`: says what dropping an organization nobody ever joined removes (its schema, its invitations, its row), and changes nothing. With `CONFIRM=yes`, drops it, writes `organization.dropped_unclaimed` to the operator log, and says to wait 5 minutes before creating the slug again. Refused for an organization anyone has joined; refused, changing nothing, while `make migrate` migrates it (run it again). **Undo: `make create-organization` again; a new token goes to the owner** |
-| `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof. `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
+| `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof, and writes `recovery.issued` to the operator log (`recovery-proof-end`: `recovery.ended`, when it ended one). `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
 | `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
 | `make mfa-reset EMAIL=<email> OPERATOR=<your name>` | `manage.py reset_mfa` in the running `api` container: for someone who lost their second factor and its recovery codes, once acksession has checked it is them, deletes the factor and the codes, ends every session of the account, writes `mfa.reset` to the operator log and `mfa_reset_by_operator` to their activity, and mails them; prints `Second factor reset for <email>; sessions ended: <n>` (_Resetting someone's second factor_). Refused, changing nothing, for an unknown email and for an account with no factor. `EMAIL` and `OPERATOR` count only when typed on the command line. **No undo: the person sets up a new factor** |
 | `make send-test-email TO=<address>` | `manage.py send_test_email --to <address>` in the running `api` container: sends one message, `[Pulse] test`, through the relay `PULSE_EMAIL_*` name, now, and prints `relay answered <code> <text>` and its `Message-ID`; on a refusal, or a relay it cannot reach or secure, it ends naming it (_Sending mail_). `TO` counts only when typed on the command line. Records nothing and is outside the mail limits. No undo: the message is sent |
@@ -383,18 +389,24 @@ release host `demo-break` and `demo-fix` do nothing, since there is no `shop`, a
 | `make backup` | One dump of the whole database now, into the `backups` volume (_Backups_) |
 | `make backups` | Lists the dumps, oldest first, with their time and size |
 | `make backup-export DIR=<folder>` | Copies the dumps the folder lacks into it, each mode 0600 and owned by the folder's owner: the folder a copy elsewhere is made from |
+| `make backup-offsite-init` | Makes the off-site repository named in `.env.backup`, once (_The off-site copy_) |
+| `make backups-offsite` | Lists the dumps off-site, oldest first, with their time and size |
+| `make backup-offsite-fetch FILE={<dump>\|latest}` | Brings one dump back from off-site into the `backups` volume ([docs/RESTORE.md](docs/RESTORE.md)) |
+| `make backup-offsite-check` | Checks the off-site repository's structure, as each copy does ([DEBUGGING.md](DEBUGGING.md)) |
+| `make backup-offsite-unlock` | Removes the off-site locks a stopped `restic` left ([DEBUGGING.md](DEBUGGING.md)) |
 | `make backup-import FILE=<path of a .dump>` | Copies one dump of this database from elsewhere into the `backups` volume, after a lost disk ([docs/RESTORE.md](docs/RESTORE.md), A2) |
-| `make restore-check FILE=<dump>` | Restores a dump into a new database, `pulse_restore_check`, prints every organization in it (schema, slug and public id) and the rows of every table next to Pulse's, then opens every secret it holds with `.env`'s `PULSE_SECRETS_KEY` in a new `api` container (`manage.py check_secrets`, `ok <n>, failing <n>` per organization), and drops it again whatever that step answered. Fails when a secret does not open. Pulse is not touched |
+| `make restore-check FILE=<dump>` | Restores a dump into a new database, `pulse_restore_check`, prints every organization in it (schema, slug and public id) and the rows of every table next to Pulse's, then opens every secret it holds with `.env`'s `PULSE_SECRETS_KEY` in a new `api` container (`manage.py check_secrets`: `public: ok <n>, failing <n>`, the same line per organization (by public id), then `total: ok <n>, failing <n>`), and drops it again whatever that step answered. Fails when a secret does not open. Pulse is not touched |
 | `make restore FILE=<dump>`, `make restore-undo`, `make restore-done` | The whole database from a dump, with Pulse stopped: [docs/RESTORE.md](docs/RESTORE.md), A. The undo and the drop of the old database say what they would do, and do it with `CONFIRM=yes`. **Undo: `make restore-undo CONFIRM=yes`** until `make restore-done CONFIRM=yes` |
 | `make restore-clear-redis` | After `make restore`, before `make up`: stops `api`, `worker`, `deliveries`, `scheduler` and `beat` and empties the Redis databases of `CELERY_BROKER_URL` and `PULSE_REDIS_URL` (0 and 1: the task queue, the cache and the locks), so nothing from after the dump reaches the restored data ([docs/RESTORE.md](docs/RESTORE.md), A6) |
 | `make restore-tenant FILE=<dump> ORG_ID=<public id>` | Prints the plan for restoring one organization whose schema is gone into the running database, its conflicts included, and changes nothing. With `CONFIRM=yes`, applies it: [docs/RESTORE.md](docs/RESTORE.md), B. Applied, it and its undo each write an event to the operator log with `OPERATOR=<your name>` (without it, your login). **Undo: `make restore-tenant-undo ORG_ID=<public id> CONFIRM=yes`** |
-| `make demo-ready` | Checks what an outage demo needs: Pulse, `worker`, `deliveries`, `scheduler` and `beat`, the three `shop` containers, the catcher, every monitor on `acme`'s status page up (`make seed` puts them there). Each line is `ok`, or `FAIL` with the command that fixes it |
+| `make demo-ready` | Checks what an outage demo needs: Pulse, not in load-test mode, `worker`, `deliveries`, `scheduler` and `beat`, the three `shop` containers, the catcher, Mailpit, every monitor on `acme`'s status page up (`make seed` puts them there). Each line is `ok`, or `FAIL` with the command that fixes it |
 | `make demo-break` | Stops `shop-redis`. The deep monitor on `shop` fails while the shallow one stays up (_shop_). **Undo: `make demo-fix`** |
 | `make demo-fix` | Starts `shop-redis` again |
-| `make demo-watch` | Follows the worker's log, showing only failed checks and alerts sent. Ctrl+C stops it |
-| `make demo-alerts` | Lists the alerts the catcher received, newest first: time, event, monitor, downtime, start of the signature |
+| `make demo-watch` | Follows the logs of `worker` and `deliveries`, showing only failed checks and deliveries sent or failed. Ctrl+C stops it |
+| `make demo-alerts` | Lists what the catcher's inboxes received, newest first: for a webhook the time, inbox, event, monitor, `incident_state` and the start of the signature; for a Slack message the time, inbox and its line |
 | `make loadtest-up`, `make loadtest-seed`, `make loadtest`, `make loadtest-down` | The load test, in that order: [LOADTEST.md](LOADTEST.md), _Running it_. The seed puts everything in one organization, `loadtest`, and the users call `/t/loadtest/...`. **`make loadtest-up` stops the checks until `make loadtest-down`** |
 | `make loadtest-compare BASE=main HEAD=HEAD` | The same load against two commits, five runs each, alternating, in Compose projects of their own: [LOADTEST.md](LOADTEST.md), _Comparing two commits_. The results go to `loadtest/results/`. **If it stopped halfway: `make loadtest-compare-continue RESULTS=<its file>`, or undo with `make loadtest-compare-down`** |
+| `make loadtest-compare-prepare`, `make loadtest-compare-run RESULTS=<file>`, `make loadtest-compare-report RESULTS=<file>` | The parts of `loadtest-compare`, one at a time: build both commits and seed a database for each without measuring; only the next run; every run and each side's mean, min and max ([LOADTEST.md](LOADTEST.md), _Comparing two commits_) |
 
 ### Onboarding a customer organization
 
