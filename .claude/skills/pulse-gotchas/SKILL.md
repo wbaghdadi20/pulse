@@ -68,6 +68,7 @@ holds the how.
 | Changing a slug or public id; naming a schema from the slug | Both are immutable (`Organization.save` refuses); the schema is `org_<id>` | Tests | ADR 0033 |
 | SQL identifiers built with f-strings | `psycopg.sql.Identifier` (`orgs.template._compose`); values as `%s` parameters | Review (`check-tenant-boundaries.py --changed <base> <sha>` lists every raw-SQL call site; `pulse-tenancy`) | SECURITY.md 6 |
 | Comparing times written by two processes | Compare on the database clock (`core.db.database_clock()`, `clock_timestamp()`), not each process's `timezone.now()` | Review | ADR 0035 |
+| Two columns that must agree, each set from `ClockTimestamp()` | `clock_timestamp()` changes within one statement: read it once (`database_clock()`) and write that value to both | Flaky exact-equality tests | `orgs/purge.py` |
 | A status chosen in a view or service | Services raise `core.errors`; `core/exception_handler.py` is the only mapping; no `try/except` in views | Review | ADR 0002; `pulse-django` |
 
 ## Python 3.14 under ruff and mypy strict

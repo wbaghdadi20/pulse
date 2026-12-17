@@ -15,12 +15,12 @@ from typing import Any
 
 from django.conf import settings
 from django.db import ProgrammingError, connection, transaction
-from django.db.models import DateTimeField, ExpressionWrapper, Value
+from django.db.models import Value
 from django.db.models.functions import Greatest
 from django.utils.module_loading import import_string
 from psycopg import sql
 
-from core.db import ClockTimestamp, delete_at_once
+from core.db import ClockTimestamp, database_clock, delete_at_once
 from monitors import status_page
 
 from . import checks, operator_log, schemas
@@ -279,15 +279,13 @@ def purge_organization(pk: int) -> Outcome:
         invites = delete_at_once(Invite.objects.filter(organization=org))
         memberships = delete_at_once(Membership.objects.filter(organization=org))
         counts = {"memberships": memberships, "invites": invites}
-        held = ExpressionWrapper(
-            ClockTimestamp() + Value(timedelta(days=settings.PULSE_SLUG_REUSE_DAYS)),
-            output_field=DateTimeField(),
-        )
+        now = database_clock()
+        held = now + timedelta(days=settings.PULSE_SLUG_REUSE_DAYS)
         Organization.objects.filter(pk=org.pk).update(
             **ORGANIZATION_CLEARED,
-            purged_at=ClockTimestamp(),
+            purged_at=now,
             # Greatest skips a null on Postgres: an earlier, longer hold stays.
-            slug_held_until=Greatest("slug_held_until", held),
+            slug_held_until=Greatest("slug_held_until", Value(held)),
         )
         kept = Organization.objects.values("purged_at", "slug_held_until").get(
             pk=org.pk
