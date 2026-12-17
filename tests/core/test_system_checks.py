@@ -605,6 +605,18 @@ def test_grace_days_bounds_are_inclusive(settings, value):
     assert pulse_errors() == []
 
 
+@pytest.mark.parametrize("value", [29, 3651])
+def test_out_of_range_slug_reuse_days_is_reported(settings, value):
+    settings.PULSE_SLUG_REUSE_DAYS = value
+    assert [e.id for e in pulse_errors()] == ["pulse.E043"]
+
+
+@pytest.mark.parametrize("value", [30, 3650])
+def test_slug_reuse_days_bounds_are_inclusive(settings, value):
+    settings.PULSE_SLUG_REUSE_DAYS = value
+    assert pulse_errors() == []
+
+
 @pytest.mark.parametrize("value", [91, 3661])
 def test_out_of_range_daily_rollup_days_is_reported(settings, value):
     settings.PULSE_DAILY_ROLLUP_DAYS = value

@@ -427,6 +427,9 @@ PULSE_GRACE_DAYS = env_int("PULSE_GRACE_DAYS", default=7)
 # The daily purge of what is past its grace period (orgs/purge.py, docs/adr/0059).
 # Off: it says what it would remove and removes nothing.
 PULSE_PURGE_ENABLED = env_bool("PULSE_PURGE_ENABLED", default=True)
+# Days a purged organization's slug stays held before anyone may take it, stored on
+# its row at the purge.
+PULSE_SLUG_REUSE_DAYS = env_int("PULSE_SLUG_REUSE_DAYS", default=90)
 # Read by nothing since alerts go to destinations; set, they make a start warn.
 PULSE_RETIRED_SETTINGS = [
     name
