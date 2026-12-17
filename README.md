@@ -528,9 +528,11 @@ runs from.
    EMAIL=bob@acme.example OPERATOR=carol`** (step 3).
 
 Where each record lives: the proof's row in `recovery_proofs` keeps `issued_by`
-(your `OPERATOR`), `ran_by` and `created_at`, until 30 days after the proof's end
-(_Data retention_); the person's activity keeps `recovery_issued` and
-`recovery_login` for 90 days; the api log has `recovery proof used`. The line
+(your `OPERATOR`), `ran_by` and `created_at`, until 30 days after its 15 minutes
+run out, used, ended or not (_Data retention_); the person's activity keeps `recovery_issued` and
+`recovery_login` for 90 days; the operator log keeps `recovery.issued` and, when
+one was ended, `recovery.ended`, with your `OPERATOR` and `ran_by` (_What is
+recorded_); the api log has `recovery proof used`. The line
 `recovery proof issued` is printed in your terminal only: a command run with
 `docker compose exec` does not write to the api container's log. No record holds
 the proof, which is stored only as its sha256.
@@ -625,9 +627,14 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   point): a token from a refresh cannot end your other sessions, so a stolen
   session cannot end your new login, while your new login can end it.
 - **A recent password.** Some actions need your password typed in the last 5
-  minutes: so far `POST /logout/all`, ending another of your sessions, inviting an
-  admin, and promoting or demoting one (_People_ below); later, deleting an
-  organization. A password login allows them
+  minutes: `POST /logout/all`, ending another of your sessions, setting up,
+  moving, removing or renewing the recovery codes of your second factor
+  (`/me/mfa`, _A second factor_ below), inviting an admin or resending an admin's
+  invite, promoting or demoting one, handing over ownership (_People_ below),
+  deleting and restoring an organization (_Deleting and restoring an
+  organization_), and making, deleting or restoring a destination, giving one a
+  new `url` or `to`, or switching an inactive one back on (_Alert
+  destinations_). A password login allows them
   for 5 minutes. A token from `/token/refresh` never does, however soon after the
   login. Without one, the answer is 403
   `{"detail": "Confirm your password.", "code": "reauth_required"}`; then
@@ -870,7 +877,7 @@ make openapi
    `tests/accounts/test_authentication.py`).
 5. `make openapi`, and commit `docs/openapi.yaml` with the change.
 
-It runs `docker compose exec api python manage.py spectacular --file docs/openapi.yaml --validate --fail-on-warn`:
+It runs `docker compose --profile demo exec api python manage.py spectacular --file docs/openapi.yaml --validate --fail-on-warn`:
 `spectacular` is drf-spectacular's command that generates the schema, `--file`
 where to write it, `--validate` checks it against the OpenAPI specification, and
 `--fail-on-warn` makes any warning an error, such as a view without its
@@ -914,7 +921,10 @@ so another organization's teams are out of reach (_Database_).
   organization level first."}`, so no monitor ends up in no team without someone
   deciding it. Deleted monitors (_Deleting a monitor_) do not count: they move to
   organization level with the team's deletion, one `monitor.moved` audit entry
-  each. Each deletion writes a log line, `team_deleted`, with who did it.
+  each. A team with API keys in use is not deleted either: 409
+  `{"detail": "This team has 2 API keys in use. Revoke them first."}`; its revoked
+  and expired keys are deleted with it. Each deletion writes a log line,
+  `team_deleted`, with who did it.
 - **Moving a monitor**: `PUT /t/<slug>/monitors/<id>/team/` with
   `{"team_id": <a team's id>}`, or `{"team_id": null}` for organization level, by
   the owner or an admin. Only its team changes: its checks, uptime, incidents,
@@ -1097,7 +1107,7 @@ On a monitor of a team:
 | Who | May |
 | --- | --- |
 | A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public, set maintenance ending at most 24 hours after the window's start, shorten or end any window; leave the team |
-| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one, set longer maintenance, set or clear one's contact (or name any contact on creation); rename the team and set its slow-response default, put members in it and take members out |
+| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one and restore a deleted one, set longer maintenance, set or clear one's contact (or name any contact on creation); rename the team and set its slow-response default and its availability target, put members in it and take members out |
 | The owner, an admin | all of it, on every team's monitors; create and delete teams, make and unmake leads, put anyone in a team or take them out, move a monitor to another team or to organization level |
 | Anyone else in the organization | read them, and step down as the contact of one they are the contact of; nothing more |
 
@@ -1170,8 +1180,9 @@ token the inviter hands over ([ADR 0040](docs/adr/0040-invites-without-email.md)
   most 3 times an invite in a clock hour (429 with `limit`
   `invite_resends_per_hour`); without mail it is a 409: revoke it and invite again.
 - **The member list.** `GET /t/<slug>/members/`, for the owner and admins: each
-  member's membership id, email, role, when they joined and who invited them, by
-  id, 20 a page by default (`?limit`, `?offset`).
+  member's membership id, email, role, when they joined and who invited them
+  (`invited_by`, the inviter's email; `null` for the owner who signed up, or once
+  that account is gone), 20 a page by default (`?limit`, `?offset`).
 - **Promotion and demotion.** `PATCH /t/<slug>/members/<id>/` with
   `{"role": "admin"}` or `{"role": "member"}`, `<id>` from the member list: the
   owner alone, with a recent password. A demoted admin has a member's access from
@@ -1285,7 +1296,9 @@ minutes (and the second factor proven, as for every owner action), answers 202:
 ```
 
 No body is read. An admin or a member gets 403 `role_not_allowed`, an API key 403
-`key_not_allowed`, an owner without a recent password 403 `reauth_required`.
+`key_not_allowed`, an owner whose session has not proven the second factor 403
+`mfa_required` (`mfa_enrollment_required` with none set up), and one without a
+recent password 403 `reauth_required`.
 
 - From the commit on, every URL under `/t/<slug>/` answers 404 to everyone, as an
   unknown slug does, in every API process: members, API keys, the status page
@@ -1321,7 +1334,8 @@ with the organization as `GET /me/organizations` lists it (`organization_id`,
 - 404, with the same body, for a slug that does not exist, an organization that
   is not deleted, one past its `purge_after`, and anyone who is not its owner: an
   admin, a member, someone of another organization. Only the owner learns, from a
-  403 (`mfa_required`, `reauth_required`), that it can be restored.
+  403 (`mfa_required`, `mfa_enrollment_required`, `reauth_required`), that it can
+  be restored.
 
 Only the owner restores: if the owner can no longer log in, nobody can. Why, and
 the other choices: [ADR 0061](docs/adr/0061-deleted-organizations.md).
@@ -1361,8 +1375,9 @@ list and revoke them; nobody else, and no key.
 - **Using one.** `Authorization: Bearer <key>`, as a token is sent, on any URL
   under `/t/<slug>/` of its organization. A key may do what a person with its roles
   may (_Roles_), except act on people (the member list, invites, roles, the people
-  of teams, naming a monitor's contact by id), on keys, transfer ownership, or
-  anything that needs a recent password: those answer 403
+  of teams, naming a monitor's contact by id), on keys, on destinations and the
+  delivery log, transfer ownership, delete the organization, or anything that
+  needs a recent password: those answer 403
   `{"detail": "An API key cannot do this.", "code": "key_not_allowed"}`. Outside
   `/t/<slug>/`, or in another organization, a key is a 401, as a bad token is.
   Where an answer names people (a team's `leads` and `roster`, a monitor's
@@ -1373,7 +1388,8 @@ list and revoke them; nobody else, and no key.
 - **Listing and revoking.** `GET /t/<slug>/api-keys/` lists the keys not revoked,
   newest first, expired ones included, with their `prefix`, who made each, and
   `last_used_at` (written at most once a minute); `?revoked=true` adds the revoked
-  ones. `DELETE /t/<slug>/api-keys/<id>/` revokes one: its next request is a 401.
+  ones, until 90 days after they ended (_Ended API keys_).
+  `DELETE /t/<slug>/api-keys/<id>/` revokes one: its next request is a 401.
   Never the key itself. Each make and revoke writes one log line
   (`api_key_created`, `api_key_revoked`) with the key's id and prefix.
 - **Limits.** 120 requests a minute per key, and 600 a minute for all the keys of
@@ -3146,8 +3162,8 @@ costs: [ADR 0024](docs/adr/0024-check-retention.md).
 
 A session that was logged out, ended or expired is kept for 30 days, then deleted
 with its refresh tokens. An account event is kept for 90 days. A recovery proof is
-kept until 30 days after its end (its 15 minutes, or sooner if it was used or
-ended). Beat queues the three jobs every day, at 03:00 UTC
+kept until 30 days after its 15 minutes run out, whether it was used, ended early
+or not. Beat queues the three jobs every day, at 03:00 UTC
 (`accounts.tasks.delete_ended_sessions`), 03:05 UTC
 (`accounts.tasks.delete_old_account_events`) and 03:10 UTC
 (`accounts.tasks.delete_old_recovery_proofs`), and a worker runs them, in
