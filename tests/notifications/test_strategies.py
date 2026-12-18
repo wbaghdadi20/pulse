@@ -3,8 +3,9 @@
 import pytest
 
 from core.errors import InvalidInputError
+from core.shown_urls import fingerprint
 from notifications.secrets import SECRET_PREFIX
-from notifications.strategies import STRATEGIES, fingerprint
+from notifications.strategies import STRATEGIES
 
 webhook, slack, email = STRATEGIES["webhook"], STRATEGIES["slack"], STRATEGIES["email"]
 SLACK_URL = "https://hooks.slack.com/services/T0123/B0456/abc"

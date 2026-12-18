@@ -17,9 +17,9 @@ from django.utils import timezone
 from accounts.models import User
 from audit.models import AuditEvent
 from core import encryption
+from core.shown_urls import fingerprint
 from notifications.models import Destination
 from notifications.secrets import SECRET_PREFIX, credentials_of
-from notifications.strategies import fingerprint
 from orgs.models import Membership
 from teams.models import TeamRole
 from tests.conftest import (
@@ -770,7 +770,7 @@ def test_a_new_url_is_kept_even_when_its_shown_part_matches_the_old_one(
     admin, monkeypatch
 ):
     """Two URLs of one host whose 32-bit fingerprints collide."""
-    monkeypatch.setattr("notifications.strategies.fingerprint", lambda url: "0" * 8)
+    monkeypatch.setattr("core.shown_urls.fingerprint", lambda url: "0" * 8)
     made = create(admin, url="https://hooks.example.com/old").json()
 
     response = admin.patch(

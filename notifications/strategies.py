@@ -3,7 +3,6 @@ per type, so the services and the delivery machine never ask which type they hol
 Why strategies, and what is shown: docs/adr/0046; what each sends and which answers
 are final: docs/adr/0054."""
 
-import hashlib
 import hmac
 import json
 import math
@@ -25,6 +24,7 @@ from django.core.validators import validate_email
 from core import mail, outbound, ssrf
 from core.errors import InvalidInputError
 from core.models import MailKind
+from core.shown_urls import fingerprint, shown_url
 from orgs.models import Organization
 
 from . import secrets
@@ -117,11 +117,6 @@ class Strategy(Protocol):
         ...
 
 
-def fingerprint(url: str) -> str:
-    """Tells two URLs apart without showing either."""
-    return hashlib.sha256(url.encode()).hexdigest()[:8]
-
-
 class Webhook:
     fields = frozenset({"url"})
     confirmed_by = ConfirmedBy.RECEIVER
@@ -131,11 +126,11 @@ class Webhook:
         self, data: Mapping[str, str], previous: Mapping[str, str] | None
     ) -> Checked:
         url = data["url"]
-        parsed = _judged(url)
+        _judged(url)
         secret = secrets.generate() if previous is None else previous["secret"]
         made = secret if previous is None else None
         return Checked(
-            config={"url": f"{_origin(parsed)}/…", "url_fingerprint": fingerprint(url)},
+            config=shown_url(url),
             credentials={"url": url, "secret": secret},
             secret=made,
         )
@@ -438,7 +433,7 @@ STRATEGIES: dict[str, Strategy] = {
 }
 
 
-def _judged(url: str) -> httpx.URL:
+def _judged(url: str) -> None:
     """The URL rules webhooks and Slack share, in an order where no message repeats
     the URL, ending with the address guard checks use (core/ssrf.py)."""
     if len(url) > MAX_URL_LENGTH:
@@ -464,12 +459,3 @@ def _judged(url: str) -> httpx.URL:
         raise InvalidInputError(INVALID_URL, "url") from None
     except OSError:
         raise InvalidInputError("This host does not resolve.", "url") from None
-    return parsed
-
-
-def _origin(url: httpx.URL) -> str:
-    host = url.raw_host.decode("ascii")
-    if ":" in host:
-        host = f"[{host}]"
-    port = "" if url.port is None else f":{url.port}"
-    return f"{url.scheme}://{host}{port}"
