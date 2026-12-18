@@ -217,7 +217,8 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
   reachable from the host's network segment); a container other than the proxy and api put on `pulse_edge`, anything outside Pulse on `pulse_default` or
   `pulse-targets`, the proxy given `pulse_default`, its ports published on IPv6, or api or worker back on
   `pulse-targets` in `compose.release.yaml`; a Pulse image in the overlay without its `@${PULSE_DIGEST:?…}`, or
-  `deploy/release` taking a digest from anywhere but the release's `release-images.txt`, the committed
+  `deploy/release` taking a digest or an image's name (lower case, ending in `/<image>`, unless a mirror's
+  `PULSE_REGISTRY`) from anywhere but the release's `release-images.txt`, the committed
   `deploy/releases-without-metadata.txt` or its own record, putting an unchecked `.env` value in a URL or command, or
   running Compose before both images passed (ADR 0053, amended 2026-12-18); a `trusted_proxies` or
   `header_up X-Forwarded-*` in `deploy/Caddyfile` (a client's forged address believed); a Pulse service without its

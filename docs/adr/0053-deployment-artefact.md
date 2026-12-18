@@ -3,8 +3,8 @@
 - Status: accepted and built, 2026-12-14: D2 to D4 with the release promotion, D1 and D5 to D9 with the
   production overlay and `docs/DEPLOY.md`. D10 is a step at handover, not built here. Amended 2026-12-18:
   `release.yml` publishes the release page and its digests; a release host runs only the images whose digests the
-  release published, which replaces D4; the weekly scan moves to `image-scan.yml` and reports through issues (all
-  below).
+  release published, which replaces D4; the weekly scan moves to `image-scan.yml` and reports through issues; each
+  image's name comes from its release's record, so no file names the repository's account (all below).
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
@@ -257,7 +257,8 @@ _To do at handover_, and it is a known limit until it is done.
 - **IPv6 clients**: `enable_ipv6` on `pulse_edge` and an IPv6 publish, tried with step 4 of the proxy check.
 - **A second person who may push tags**: a GitHub tag ruleset limiting who may create `v*` tags.
 - **An arm64 host**: a multi-platform build in `build`, and `ci` on each platform.
-- **The registry moves**: `PULSE_REGISTRY` on the hosts, the image names in `release.yml`.
+- **The registry moves**: nothing to change in the repository (the last amendment below); a mirror is
+  `PULSE_REGISTRY` on the hosts.
 - **acksession requires signing or an admission policy**: sign the digests in `promote`.
 - **Untagged candidates exceed about 20**: prune them in a scheduled job.
 - **More than one host**.
@@ -328,9 +329,10 @@ How the host runs exactly those images:
   digest from `deploy/releases-without-metadata.txt` when the version is listed there, else from
   `https://github.com/<origin's owner/repo>/releases/download/<version>/release-images.txt`, which must say
   `version <that version>` and hold one well-formed line for the image. It pulls `<registry>/<image>@<digest>`
+  (the image's name in the record since the last amendment below, or the mirror's)
   (Docker checks the bytes against the digest), then the tag, whose `RepoDigests` must hold that reference. Only
   when both images pass are they written to `.release-images` (in `.gitignore`, mode 644, no secret; a temporary
-  file, then `mv`), one `<version> <image> <digest>` line each, kept across versions. It starts, stops and migrates
+  file, then `mv`), one `<version> <image> <name> <digest>` line each, kept across versions. It starts, stops and migrates
   nothing, and never writes `.env`.
 - `compose <arguments>`: runs `verify` first when a needed pair is not recorded, exports `PULSE_DIGEST`,
   `PULSE_BACKUP_DIGEST` and the versions it verified (an exported value wins over `.env` in Compose), then
@@ -438,3 +440,44 @@ running release more than 3 days after its advisory (then a daily schedule); ack
 tracker or paging (then the `report` job's `gh` calls are the one place to change); the repository turns private
 with GitHub Code Security (then SARIF beside the issues); or the issues are ignored for weeks (then who watches them
 is the question, not the tool).
+
+## Amended 2026-12-18: each image's name comes from its release's record
+
+The image names held the account the repository is under: the default of `PULSE_REGISTRY` in
+`compose.release.yaml`, `deploy/release` and `.env.production.example`, the docs, and the weekly scan's
+`ghcr.io/${{ github.repository_owner }}`, which GitHub does not lowercase although ghcr.io requires it. GitHub
+redirects git and release URLs after a transfer, but container packages belong to the account and stay where they
+are. So after a move every host whose `.env` left `PULSE_REGISTRY` out would look for the next release under the
+old account, and CI's `compat` drill for the last one under the new account; both would fail.
+
+| Option | What a transfer changes | Gives | Costs |
+| --- | --- | --- | --- |
+| One default in one file (`deploy/release`) | that line, then a release | the smallest change | someone must remember the line; until the next release, hosts look in the old account; a rollback across the move takes the wrong one; CI's `compat` stays red until a release exists under the new account |
+| The owner of the checkout's `origin`, lowercased | `git remote set-url` on each host | nothing to edit | releases published before the move resolve to the new account, so rolling back fails unless every old image is copied there; ties the registry to the git host |
+| **Each release's record names its images** (chosen) | nothing | rollback across a move works; a mirror works as before; CI pulls the last release by digest, not by tag | the record's format and `deploy/releases-without-metadata.txt` gain the name; the old packages stay while any host runs a release published there |
+
+The image's name is a fact about a release, and `release-images.txt` already publishes it, locked, next to the
+digest. `deploy/release` takes `pulse ghcr.io/<owner>/pulse sha256:…` from that file (for v0.2.0, from
+`deploy/releases-without-metadata.txt`, now `<version> <image> <name> <digest>`), requires the name to be lower
+case, without `..` or `//`, and to end in `/<image>`, and records `<version> <image> <name> <digest>` in
+`.release-images`; a line without the name is verified again. `compose` exports `PULSE_IMAGE` and
+`PULSE_BACKUP_IMAGE`, separately because `PULSE_BACKUP_VERSION` can name another release, published under another
+account. `compose.release.yaml` requires both and has no default. `PULSE_REGISTRY` keeps its meaning only for a
+mirror: when set, both images are pulled from `<PULSE_REGISTRY>/<image>`, and the tag is checked there as before.
+CI's `compat` drill and the weekly scan take the last release's `pulse` and `pulse-backup` from the same record,
+through `.github/released_image.py` (`gh release download`, the job's own token), and pull them by digest.
+`tests/test_project_files.py` fails on any `ghcr.io/<name>/pulse` or `github.com/<name>/pulse` in a tracked file,
+except `acme` and `globex` in tests and the v0.2.0 record, `deploy/releases-without-metadata.txt`.
+
+A name taken from the record adds nothing that write access to the repository does not already give: the bytes
+are pinned by `@sha256`, and the registry's tag is checked where the record says. The trust stays GitHub's TLS, immutable releases and the checkout's `origin`.
+
+Trade-offs: a transfer still needs `git remote set-url` on each host once GitHub's redirect ends (docs/DEPLOY.md,
+_To do at handover_); the old account's packages must stay while any host runs a release published there; and a
+private repository stops `deploy/release`, which reads `release-images.txt` without a login, until it can send a
+token (docs/HANDOVER.md).
+
+When to revisit: the repository turns private (then `deploy/release` sends a read-only token for the asset); the
+images move to a registry outside GitHub for every release (then `release.yml` publishes there and the record names
+it, with nothing else to change); or a release must be pulled from somewhere its record does not name, other than a
+mirror.

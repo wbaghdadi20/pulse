@@ -22,7 +22,8 @@ def deploy_check(
         shutil.copy2(ROOT / "deploy" / name, tmp_path / "deploy" / name)
     # Verified before (tests/test_release_images.py): no request is made.
     (tmp_path / ".release-images").write_text(
-        f"v0.3.0 pulse sha256:{'1' * 64}\nv0.3.0 pulse-backup sha256:{'2' * 64}\n"
+        f"v0.3.0 pulse ghcr.io/acme/pulse sha256:{'1' * 64}\n"
+        f"v0.3.0 pulse-backup ghcr.io/acme/pulse-backup sha256:{'2' * 64}\n"
     )
     env_file = tmp_path / ".env"
     env_file.write_text("PULSE_VERSION=v0.3.0\n")

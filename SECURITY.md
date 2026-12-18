@@ -1376,9 +1376,12 @@ What runs in Pulse and builds it is pinned, watched and scanned
   published and locked from then on (immutable releases). A host runs only those
   digests: before anything starts or migrates, `deploy/release` reads that file
   from the release (over HTTPS, from the repository the checkout was cloned
-  from), pulls each image by its digest and checks that the registry's tag names
-  the same, then hands the recorded digests to `compose.release.yaml`, which
-  refuses to start without them. A tag moved in the registry stops the upgrade
+  from), pulls each image by its digest, under the name the file gives (lower
+  case, ending in `/pulse` or `/pulse-backup`) or a mirror's, and checks that the
+  registry's tag names the same, then hands the recorded names and digests to
+  `compose.release.yaml`, which refuses to start without them. The name adds
+  nothing that write access to the repository does not already give: the digest
+  pins the bytes, and the registry's tag is checked where the record says. A tag moved in the registry stops the upgrade
   with `not upgrading; nothing was started or migrated`. The version from `.env`
   is checked against the tag's pattern before it reaches a URL or a command, and
   the file's lines are matched, never evaluated. v0.2.0, released before the file,

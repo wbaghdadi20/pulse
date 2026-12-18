@@ -256,7 +256,6 @@ RELEASED = {
     "beat": "pulse",
     "backup": "pulse-backup",
 }
-REGISTRY = "${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/"
 RELEASE_TAG = "${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}"
 VERIFIED = "{}:?use make, or deploy/release compose in place of docker compose (docs/DEPLOY.md)}}"
 
@@ -280,27 +279,21 @@ def test_a_release_pulls_every_image_pulse_builds_and_builds_none():
     }
 
     assert built == set(RELEASED)
-    for name, image in RELEASED.items():
+    for name in RELEASED:
         assert services[name]["build"] == "null", f"{name}: `build: !reset null`"
-        assert services[name]["image"].startswith(f"{REGISTRY}{image}:"), name
     for name in ("api", "worker", "deliveries", "scheduler", "beat"):
         assert services[name]["image"] == (
-            f"{REGISTRY}pulse:{RELEASE_TAG}@${VERIFIED.format('{PULSE_DIGEST')}"
+            f"${VERIFIED.format('{PULSE_IMAGE')}:{RELEASE_TAG}"
+            f"@${VERIFIED.format('{PULSE_DIGEST')}"
         )
 
 
 def test_the_backup_image_follows_the_release_unless_named():
     """PULSE_BACKUP_VERSION only for a rollback to a release without pulse-backup."""
     assert overlay()["backup"]["image"] == (
-        f"{REGISTRY}pulse-backup:${{PULSE_BACKUP_VERSION:-{RELEASE_TAG}}}"
+        f"${VERIFIED.format('{PULSE_BACKUP_IMAGE')}"
+        f":${{PULSE_BACKUP_VERSION:-{RELEASE_TAG}}}"
         f"@${VERIFIED.format('{PULSE_BACKUP_DIGEST')}"
-    )
-
-
-def test_the_registry_deploy_release_checks_is_the_overlays():
-    assert (
-        f"DEFAULT_REGISTRY={REGISTRY.removeprefix('${PULSE_REGISTRY:-').removesuffix('}/')}\n"
-        in (ROOT / "deploy" / "release").read_text()
     )
 
 

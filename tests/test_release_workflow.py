@@ -259,6 +259,20 @@ def test_each_job_pulls_the_given_image_by_digest_instead_of_building():
             assert "if" not in step, f"{job}: the image is always made"
 
 
+def test_the_compat_drill_pulls_the_last_release_from_where_it_published_it():
+    """Its own record names the image (.github/released_image.py), so a transfer of the
+    repository changes nothing here (docs/adr/0053, amended 2026-12-18)."""
+    step = step_named(
+        "compat", "Release drill (the last release on this schema, then a rollback)"
+    )
+
+    assert 'base=$(python .github/released_image.py "$TAG" pulse)' in step["run"]
+    assert "GITHUB_REPOSITORY" not in step["run"]
+    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert step["env"]["GH_REPO"] == "${{ github.repository }}"
+    assert ci()["jobs"]["compat"]["permissions"]["contents"] == "read"
+
+
 def test_the_compose_job_runs_the_release_overlay_by_digest_through_deploy_release():
     """As a host runs it (docs/adr/0053, amended 2026-12-18): every Compose command through
     deploy/release, on digests recorded as `deploy/release verify` records them."""
@@ -292,17 +306,19 @@ def test_the_compose_job_runs_the_release_overlay_by_digest_through_deploy_relea
         '"$registry/pulse@sha256:"*" $registry/pulse-backup@sha256:"*) ;;'
         in step["run"]
     )
+    # Recorded with where the images are, as a host records a release's: no mirror.
     assert (
-        'printf \'v0.0.0-ci pulse %s\\nv0.0.0-ci pulse-backup %s\\n\' "$pulse" "$backup"'
-        " > .release-images"
+        "printf 'v0.0.0-ci pulse %s/pulse %s\\nv0.0.0-ci pulse-backup %s/pulse-backup %s\\n'"
+        ' "$registry" "$pulse" "$registry" "$backup" > .release-images'
     ) in step["run"]
+    assert "PULSE_REGISTRY" not in step["run"]
     bare = step_named("compose", "Only through deploy/release")["run"]
     # Compose may stop at the first image it reads, pulse's or pulse-backup's.
     assert bare.startswith(
         "if docker compose -f compose.yaml -f compose.release.yaml config --quiet"
     )
     assert "exit 1" in bare
-    assert "required variable PULSE_(BACKUP_)?DIGEST is missing a value" in bare
+    assert "required variable PULSE_(BACKUP_)?IMAGE is missing a value" in bare
     assert "--build" not in step_named("compose", "Starts healthy")["run"]
 
 

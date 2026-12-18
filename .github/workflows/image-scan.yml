@@ -66,13 +66,15 @@ jobs:
         env:
           TAG: ${{ steps.release.outputs.tag }}
           BACKUP: ${{ steps.release.outputs.backup }}
-          REGISTRY: ghcr.io/${{ github.repository_owner }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           python .github/image_scan.py images > "$RUNNER_TEMP/images"
-          echo "$REGISTRY/pulse:$TAG" >> "$RUNNER_TEMP/images"
+          python .github/released_image.py "$TAG" pulse >> "$RUNNER_TEMP/images"
           if [ "$BACKUP" = true ]; then
-            docker buildx imagetools inspect "$REGISTRY/pulse-backup:$TAG" > /dev/null
-            echo "$REGISTRY/pulse-backup:$TAG" >> "$RUNNER_TEMP/images"
+            backup=$(python .github/released_image.py "$TAG" pulse-backup)
+            docker buildx imagetools inspect "$backup" > /dev/null
+            echo "$backup" >> "$RUNNER_TEMP/images"
           else
             echo "$TAG published no pulse-backup image: not scanned" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
