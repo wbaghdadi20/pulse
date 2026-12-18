@@ -1368,9 +1368,17 @@ What runs in Pulse and builds it is pinned, watched and scanned
   CI and the scans on those digests, and only then tags them; a host runs both
   from the registry and builds nothing. The release page lists the digests and
   carries them as the file `release-images.txt`, attached before the page is
-  published and locked from then on (immutable releases), and `make deployed`
-  prints what the host runs, to compare
-  ([ADR 0053](docs/adr/0053-deployment-artefact.md)).
+  published and locked from then on (immutable releases). A host runs only those
+  digests: before anything starts or migrates, `deploy/release` reads that file
+  from the release (over HTTPS, from the repository the checkout was cloned
+  from), pulls each image by its digest and checks that the registry's tag names
+  the same, then hands the recorded digests to `compose.release.yaml`, which
+  refuses to start without them. A tag moved in the registry stops the upgrade
+  with `not upgrading; nothing was started or migrated`. The version from `.env`
+  is checked against the tag's pattern before it reaches a URL or a command, and
+  the file's lines are matched, never evaluated. v0.2.0, released before the file,
+  is checked against the digest committed in `deploy/releases-without-metadata.txt`
+  ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18).
 - **Described.** Each released image, `pulse-backup` included, carries an SPDX
   SBOM and SLSA provenance (README, _Releases_).
 
@@ -1814,7 +1822,7 @@ A restore must not hand an organization's data or access to someone else
 | A worker can send once after its last check | right before a request the worker checks its lease, the notification and the destination; one that pauses between that check and the request can still send a delivery whose monitor was purged or whose destination was deleted meanwhile. No transaction is held across a network call (ADRs 0054, 0059) |
 | A release tag on a commit outside `main` is refused only by the tagged commit's own workflow | GitHub runs a tag's `release.yml` from the tagged commit, so `version`'s check catches a mistaken tag on a commit that carries it, not a tag on an older commit without it, a branch that removes it, or a commit merged and later reverted. Anyone with write access can publish. What holds is the release procedure and who may push tags; a GitHub tag ruleset limiting who may create `v*` tags would narrow that further ([ADR 0053](docs/adr/0053-deployment-artefact.md), D2) |
 | The shipped proxy sees each client's address over IPv4 only | Docker hands an IPv6 connection to a published port through its userland proxy, so Caddy would see Docker's gateway and every IPv6 client would share one rate limit. The proxy publishes on IPv4 only and the host name gets no AAAA record. That a remote IPv4 client keeps its address is Docker's documented NAT behaviour, not tried on a real host; docs/DEPLOY.md, _The proxy check_, step 4 checks it ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
-| A release's digests are compared with its notes by hand | a tag overwritten in the registry by someone with package write is caught only when the host runs `make deployed` and compares with the notes' _Images_ (docs/DEPLOY.md, _Running one_, step 6); nothing on the host refuses it. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
+| A host's digests rest on GitHub | `deploy/release` trusts GitHub's TLS, immutable releases (a repository setting: turned off, the asset becomes editable) and the checkout's `origin`. Someone with write access to the repository can publish a new release with digests of their choosing; who may is a matter of tag rules and environments. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18) |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen access token less than 5 minutes after its owner's password can add a receiver of alerts | an admin's token from a password login counts as a recent password until then: it can make, restore or switch back on a destination, or give one a new URL. After that, or from a refresh, each of those answers `reauth_required` ([ADR 0046](docs/adr/0046-destinations.md)) |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |

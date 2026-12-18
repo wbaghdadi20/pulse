@@ -301,7 +301,7 @@ restart nobody asked for, a worker's check missing, a delivery left `sending`.
 Typed on the host, in the checkout:
 
 ```bash
-for service in api worker deliveries scheduler beat redis backup proxy; do echo "$service $(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$(docker compose -f compose.yaml -f compose.release.yaml ps --quiet $service)")"; done
+for service in api worker deliveries scheduler beat redis backup proxy; do echo "$service $(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$(deploy/release compose ps --quiet $service)")"; done
 ```
 
 For each service it prints whether its last end was a kill for memory (`true`)
@@ -317,6 +317,34 @@ then `make up`; undo: the old value, then `make up`. A worker that is killed oft
 lower `PULSE_WORKER_CONCURRENCY` or raise its memory with it. Check the host still
 leaves Postgres room (`free -m`). An OOM kill in production is a signal to revisit
 the defaults (ADR 0053).
+
+## A release host refuses: not upgrading
+
+Every `make` target of a release host that starts, runs or migrates the release's
+containers, and `deploy/release compose`, runs a release only on the digests its
+`release-images.txt` lists, checked against the registry's tags first ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended
+2026-12-18). A refusal ends `not upgrading; nothing was started or migrated`:
+nothing ran, and the version that runs keeps serving. docs/DEPLOY.md, _Running
+one_, step 3, says what each cause means. To see which side disagrees, typed on
+the host, in the checkout (each reads only):
+
+```bash
+git remote get-url origin
+curl --fail --silent --show-error --location https://github.com/wbaghdadi20/pulse/releases/download/v0.3.0/release-images.txt
+docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.3.0
+cat .release-images
+```
+
+`git remote get-url origin` names the repository whose releases are read: it must
+be the one the releases are published in. `curl` prints that release's file
+(`v0.3.0` stands for the version in `.env`, `wbaghdadi20/pulse` for the origin's
+owner and name); `curl: (22) … 404` means the release, or its file, does not exist.
+`imagetools inspect` prints, on its `Digest:` line, the digest the registry's tag
+names now (`ghcr.io/wbaghdadi20` stands for `PULSE_REGISTRY`, `pulse` or
+`pulse-backup` for the image); when it differs from the file's, the tag was moved:
+do not upgrade, and tell whoever cuts releases. `.release-images` lists what this
+host verified before, one `<version> <image> <digest>` line each; a missing file
+means nothing was verified yet.
 
 ## A script gets 401 or 429 with its key
 
@@ -899,7 +927,8 @@ docker compose exec backup python3 backup.py health
 ```
 
 `docker compose exec` reaches the running `backup` container; on a host running a
-release, add `-f compose.yaml -f compose.release.yaml` after `docker compose`.
+release, type `deploy/release compose` in place of `docker compose`: the release's
+files on the digests it verified (docs/DEPLOY.md).
 
 | Its second line | What happened | What to do |
 | --- | --- | --- |

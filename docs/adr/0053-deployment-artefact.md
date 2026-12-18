@@ -2,7 +2,8 @@
 
 - Status: accepted and built, 2026-12-14: D2 to D4 with the release promotion, D1 and D5 to D9 with the
   production overlay and `docs/DEPLOY.md`. D10 is a step at handover, not built here. Amended 2026-12-18:
-  `release.yml` publishes the release page and its digests (below).
+  `release.yml` publishes the release page and its digests; a release host runs only the images whose digests the
+  release published, which replaces D4 (both below).
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
@@ -108,6 +109,9 @@ of v0.2.0 is done from the v0.2.0 checkout, whose overlay builds `backup`.
 | Publish v0.2.0's backup image after the fact | no `PULSE_BACKUP_VERSION` | a build from today's Debian, never tested at that tag |
 
 ### D4. Digests recorded and compared at deploy, not pinned in `.env`
+
+Replaced on 2026-12-18: _Amended 2026-12-18: a release host runs only the images whose digests the release
+published_, below.
 
 | Option | Gives | Costs |
 | --- | --- | --- |
@@ -223,8 +227,8 @@ _To do at handover_, and it is a known limit until it is done.
 
 ## Known limits
 
-- Digests are compared by hand at deploy; a tag swapped in the registry is caught only there. Attestations stay
-  unsigned (ADR 0043).
+- A host trusts GitHub's TLS, immutable releases and its checkout's `origin` for the digests it runs (amendment
+  below); attestations stay unsigned (ADR 0043).
 - Released images age: a base-image fix reaches production only with a PATCH release.
 - Untagged candidates from failed releases stay until deleted by hand.
 - Nobody has yet deployed Pulse from `docs/DEPLOY.md` alone on a fresh host (D10, at handover).
@@ -277,8 +281,8 @@ changelog or GitHub's generated notes, _Deprecated_; relative links pointed at t
 published: a draft found for the tag (a release tool's) gets the asset, then is published; with no release, `gh
 release create` with the asset makes a draft, uploads it, then publishes it (read in gh 2.103's source). A release
 already published is never changed: `notes` succeeds when its asset holds these digests, and fails when the asset
-is missing or names others. D4 is unchanged: the host still compares by hand with `make deployed`; the asset is
-what a later check on the host can read instead of the page's text, which stays editable.
+is missing or names others. D4 was left as it was, the host comparing by hand with `make deployed`; the asset is
+what a check on the host can read instead of the page's text, which stays editable (the next amendment).
 
 Trade-offs: an upgrade file must exist before every release, even one that needs nothing ("**Nothing beyond the
 usual steps**" and "None."); a release whose `notes` cannot attach the asset is never published; a release
@@ -287,3 +291,86 @@ published without the asset (by hand, or before this) can never get it, and is w
 When to revisit: the release page is written by another tool (release-please's draft is already taken as the
 changelog); acksession requires signed release metadata (then the asset is signed or attested in `notes`); or
 immutable releases are turned off, which makes the asset as editable as the text.
+
+## Amended 2026-12-18: a release host runs only the images whose digests the release published
+
+D4 compared digests by hand, after the fact: `make deployed` ran after `make up` had migrated the database and
+replaced the containers, and the tag in `.env` was resolved again on any later pull. A tag moved in the registry
+ran unnoticed unless someone read the digests. The owner's decision of 2026-12-18: no Pulse image runs, and no
+migration starts, unless its digest is the one the release published.
+
+Where a host reads the expected digests:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| The release page's _Images_ table | already written | editable after publishing, so not trusted metadata; Markdown parsed on the host |
+| A file in the tagged tree | the checkout holds it | impossible: the digests exist only after the tag's build |
+| Signatures or attestations of the images | strongest | signing is acksession's (the owner, 2026-12-16); a new tool on the host |
+| **The release's `release-images.txt` (amendment above), fetched with `curl` over HTTPS** (chosen) | locked once published; written from the digests `promote` tagged, never typed | one file per release; releases before it need another source (v0.2.0, below); the trust is GitHub's TLS and immutable releases |
+
+How the host runs exactly those images:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Tag in `.env`, verified once, then the local image | no new file | the tag is resolved again on any pull or after a prune |
+| Digests typed into `.env` (D4's rejected option) | Compose sees them everywhere | two values typed per upgrade and rollback; a stale digest under a new `PULSE_VERSION` runs the old image under the new name |
+| **The verified digests recorded on the host in `.release-images` and handed to Compose by `deploy/release compose`; the overlay requires them** (chosen) | nothing typed; every image runs as `name:tag@sha256:…`, resolved by digest; a rollback to a release verified before needs no network | one script; every hand-typed Compose command of the docs changes |
+
+`deploy/release` (POSIX `sh`), typed in the checkout's root folder:
+
+- `verify`: reads `PULSE_VERSION`, `PULSE_BACKUP_VERSION` and `PULSE_REGISTRY` as the Makefile does (the
+  environment, else `.env`) and refuses a version that is not a tag before it goes into a URL or a command. For
+  `pulse` at `PULSE_VERSION` and `pulse-backup` at `PULSE_BACKUP_VERSION` (else `PULSE_VERSION`) it takes the
+  digest from `deploy/releases-without-metadata.txt` when the version is listed there, else from
+  `https://github.com/<origin's owner/repo>/releases/download/<version>/release-images.txt`, which must say
+  `version <that version>` and hold one well-formed line for the image. It pulls `<registry>/<image>@<digest>`
+  (Docker checks the bytes against the digest), then the tag, whose `RepoDigests` must hold that reference. Only
+  when both images pass are they written to `.release-images` (in `.gitignore`, mode 644, no secret; a temporary
+  file, then `mv`), one `<version> <image> <digest>` line each, kept across versions. It starts, stops and migrates
+  nothing, and never writes `.env`.
+- `compose <arguments>`: runs `verify` first when a needed pair is not recorded, exports `PULSE_DIGEST`,
+  `PULSE_BACKUP_DIGEST` and the versions it verified (an exported value wins over `.env` in Compose), then
+  `exec docker compose -f compose.yaml -f compose.release.yaml <arguments>`.
+- Any failure exits 1 with one sentence naming the image, version and cause, ending
+  `not upgrading; nothing was started or migrated`.
+
+`compose.release.yaml` names each Pulse image `…/pulse:${PULSE_VERSION:?…}@${PULSE_DIGEST:?…}` (and
+`PULSE_BACKUP_DIGEST` for `backup`), so a bare `docker compose -f compose.yaml -f compose.release.yaml` fails at
+interpolation before it does anything. The Makefile's release mode runs `deploy/release compose` as its `STACK`,
+so every target that starts, runs or migrates the release's containers verifies first when it must, and
+`loadtest-up` and `loadtest-seed`, which would run an `api` built from the checkout in the release's project, refuse; `make verify-release` runs the check alone, before an upgrade or a
+rollback. `make deployed` stays, now an after-the-fact look.
+
+v0.2.0 published no asset. `deploy/releases-without-metadata.txt` holds its one line,
+`v0.2.0 pulse sha256:e22ca5ac…`, copied from its release run's log (Actions run 48690279953) and checked against
+the registry's tag; a test keeps the list closed. v0.2.0 published no `pulse-backup`, so a rollback to it keeps
+`PULSE_BACKUP_VERSION` at the newer release, verified from that release's asset.
+
+CI's `compose` job runs every Compose command through `deploy/release compose`. On a pull request it pushes the two
+images it built to a registry of its own (`registry:2`, pinned by digest), reads their digests from it, removes the
+local copies and records the digests under `v0.0.0-ci`, a tag the registry does not have: Compose pulls by digest,
+as it does a release's candidates, which are recorded from their references.
+
+Trade-offs:
+- The host needs `curl` and GitHub at every first run of a version. A rollback to a release verified before works
+  offline; one never verified on that host needs the network.
+- The checkout's `origin` decides whose releases are read: a fork or a mirror reads its own. `docs/DEPLOY.md`
+  says to clone from the repository the releases are published in.
+- Someone with write access to the repository can still publish a new release with its own asset: who may is a
+  matter of tag rules and environments (acksession's).
+- Images copied to another registry must keep their tags (`docker buildx imagetools create --tag` does): the tag
+  check refuses a copy without them.
+- Every hand-typed Compose command in the docs is `deploy/release compose …`; an operator's own scripts that call
+  `docker compose -f compose.yaml -f compose.release.yaml` stop working at the first release with this change
+  (its commit is marked breaking).
+- A checkout from before this change (v0.2.0's) verifies nothing; it is kept only on a host that still runs v0.2.0.
+
+When to revisit:
+- acksession signs the images or their provenance: `verify` checks the signature (`cosign verify`,
+  `gh attestation verify`) instead of fetching the asset, and the asset becomes a convenience.
+- Immutable releases are turned off, or the repository moves where they are not available: the asset is then as
+  editable as the page, and verification trusts nothing more than the tag did.
+- acksession runs Pulse on another platform than Compose: the platform's own digest pinning (a Kubernetes image
+  reference by digest, an admission policy) replaces `deploy/release`.
+- A host must install a release with GitHub unreachable: the asset is copied to the host beforehand and read from a
+  file.

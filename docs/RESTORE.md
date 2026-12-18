@@ -19,11 +19,12 @@ call and B8's key id, run in the repository's root folder on the machine Pulse r
 
 - **On the production host, `PULSE_VERSION` is set in `.env`**, as for running a
   release (docs/DEPLOY.md, _Running one_); exported works too, but a new shell or `sudo`
-  loses it. The make targets then run
-  `docker compose -f compose.yaml -f compose.release.yaml`, on the released images,
-  and leave `shop` alone; without it they run the development stack, which builds
-  its image from the checkout. Each target prints the commands it runs: its
-  `docker compose` lines name `compose.release.yaml`, and `shop`'s print as `:`.
+  loses it. The make targets then run `deploy/release compose`, which is
+  `docker compose -f compose.yaml -f compose.release.yaml` on the released images by
+  the digests the release published, checked first (docs/DEPLOY.md, _Running one_,
+  step 3), and leave `shop` alone; without it they run the development stack, which
+  builds its image from the checkout. Each target prints the commands it runs: its
+  Compose lines start `deploy/release compose`, and `shop`'s print as `:`.
   The checkout is the tag `PULSE_VERSION` names, or newer: the Compose files and
   the make targets come from it, and `backup` runs the release's `pulse-backup`
   image (docs/DEPLOY.md, _Running one_). A host on v0.2.0 keeps the v0.2.0 checkout, since
@@ -200,7 +201,7 @@ new machine with Docker, the commands typed in the repository's folder:
    Then ask Compose what the release's stack will use:
 
    ```bash
-   docker compose -f compose.yaml -f compose.release.yaml config --format json | jq '.services as $s | ($s.worker.environment // {}) as $w | {proxy_absent: ($s | has("proxy") | not), webhook_is_rehearsal: (($w.PULSE_WEBHOOK_URL // "http://127.0.0.1:9/rehearsal") == "http://127.0.0.1:9/rehearsal"), mail_host_empty: (($w.PULSE_EMAIL_HOST // "") == ""), mail_user_empty: (($w.PULSE_EMAIL_USER // "") == ""), mail_password_empty: (($w.PULSE_EMAIL_PASSWORD // "") == "")}'
+   deploy/release compose config --format json | jq '.services as $s | ($s.worker.environment // {}) as $w | {proxy_absent: ($s | has("proxy") | not), webhook_is_rehearsal: (($w.PULSE_WEBHOOK_URL // "http://127.0.0.1:9/rehearsal") == "http://127.0.0.1:9/rehearsal"), mail_host_empty: (($w.PULSE_EMAIL_HOST // "") == ""), mail_user_empty: (($w.PULSE_EMAIL_USER // "") == ""), mail_password_empty: (($w.PULSE_EMAIL_PASSWORD // "") == "")}'
    ```
 
    `config --format json` prints the stack as Compose resolves it from `.env` and
@@ -497,11 +498,11 @@ dump.
    place of `0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00`. On the production host:
 
    ```bash
-   docker compose -f compose.yaml -f compose.release.yaml logs --no-log-prefix --since 2026-12-02T02:00:00Z api | jq -R -c 'fromjson? | select(.action == "api_key_revoked" and .organization_id == "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00") | {time, api_key_id, target}'
+   deploy/release compose logs --no-log-prefix --since 2026-12-02T02:00:00Z api | jq -R -c 'fromjson? | select(.action == "api_key_revoked" and .organization_id == "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00") | {time, api_key_id, target}'
    ```
 
-   On the development stack, the same without `-f compose.yaml -f
-   compose.release.yaml`:
+   On the development stack, the same with `docker compose` in place of
+   `deploy/release compose`:
 
    ```bash
    docker compose logs --no-log-prefix --since 2026-12-02T02:00:00Z api | jq -R -c 'fromjson? | select(.action == "api_key_revoked" and .organization_id == "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00") | {time, api_key_id, target}'
@@ -659,8 +660,8 @@ dump.
   alerts fail and none is sent: in A9 `deliveries` logs `delivery_failed: <id>,
   cannot_decrypt` (or, for mail, retries until `retry_window_ended`) for each, never
   `delivery_sent: <id>`, and production's receivers get nothing from that machine. Check that no proxy runs there: on the host, in
-  the repository's folder, `docker compose -f compose.yaml -f compose.release.yaml
-  ps` (the running containers of the release's stack) lists no `proxy`. Write the
+  the repository's folder, `deploy/release compose ps` (the running containers of
+  the release's stack) lists no `proxy`. Write the
   times
   under _Done once_ and in ADR 0052's _Measured restore time_, and compare the
   total with the RTO the operator sets (4 hours proposed).
