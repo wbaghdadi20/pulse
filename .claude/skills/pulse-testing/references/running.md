@@ -49,7 +49,7 @@ Report the real numbers (passed, failed, skipped, time) in the PR's "How it was 
 | A 404 where a 403 was expected | The caller is not a member of that organization, or the role check runs before the lookup |
 | `TemplateNotReady` in a test that migrates | The template was left behind, or a test left its `schema_releases` row `migrating` or at another release: migrate with `migrate_all`, or `--create-db` |
 | Hypothesis `Flaky` or a deadline in CI only | Reproduce from the `print_blob` output; CI has no example database |
-| CI fails, local passes | An environment variable or a host name (README "Continuous integration") |
+| CI fails, local passes | An environment variable or a host name (docs/DEVELOPMENT.md "Continuous integration") |
 | `compat` fails, `ci` passes | The change breaks the last release: its API (oasdiff, a removal before its sunset), a migration the previous release cannot run on (`check-migrations.py --since <tag>`, `pulse-data`), or the release drill (README "Continuous integration", the `compat` table) |
 
-Coverage (`pytest --cov`) and mutation testing (`mutmut`): README "Tests" and "Mutation testing".
+Coverage (`pytest --cov`) and mutation testing (`mutmut`): docs/DEVELOPMENT.md "Tests" and "Mutation testing".

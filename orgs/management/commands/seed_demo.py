@@ -31,8 +31,8 @@ PEOPLE: list[tuple[str, Membership.Role, TeamRole | None]] = [
     ("dev", Membership.Role.MEMBER, TeamRole.MEMBER),
     ("member", Membership.Role.MEMBER, None),
 ]
-# The D10 demo: shop with and without its dependencies (README, shop), the
-# organization's own, created by its owner.
+# The D10 demo: shop with and without its dependencies (docs/DEVELOPMENT.md,
+# shop), the organization's own, created by its owner.
 DEMO_MONITORS: list[dict[str, Any]] = [
     {
         "name": "shop",
@@ -61,7 +61,8 @@ TEAM_MONITOR: dict[str, Any] = {
     "timeout_s": 5,
     "interval_s": 30,
 }
-# Each organization's destinations, at the catcher (README, catcher) and Mailpit.
+# Each organization's destinations, at the catcher (docs/DEVELOPMENT.md, catcher)
+# and Mailpit.
 CATCHER = "http://catcher:8000"
 
 
