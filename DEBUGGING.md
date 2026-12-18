@@ -271,19 +271,35 @@ image.
    once its date has passed: then look again, and remove it or renew it with a
    new reason.
 
-**The weekly scan of what production runs is red** (`released-images`, Mondays
-and on demand; never on a pull request or a release). Its matrix names the image:
-one of `compose.yaml`'s postgres, redis or caddy, or the newest release's `pulse`
-or `pulse-backup`. Grype's table reads as above. The way back:
+**The weekly image scan opened an issue** (`image-scan.yml`, Mondays at 05:23
+UTC and on demand; label `image-scan`). The scan never blocks a pull request, a
+merge or a release; its run is red, and on the schedule the `report` job comments
+on the open issue with the same title or opens it. Each image's job summary says
+what it found, and its log lists the findings. Two issues, never mixed:
 
-- An upstream image: step 2 above for its digest in `compose.yaml` (Dependabot
-  watches it). With no fixed digest yet, nothing to do but wait for upstream, and
-  the run stays red: that is the known limit (ADR 0053).
-- A released image: the fix is in `main` once step 1, 2 or 3 is done there; then a
-  PATCH release (README, _When to release_). A host that runs it gets it at its
-  next upgrade.
+- _Weekly image scan: fixable vulnerabilities in what production runs_: its table
+  reads as Grype's above, one section per image. The way back:
+  - one of the newest release's `pulse` or `pulse-backup`: the fix is in `main`
+    once step 1, 2 or 3 is done there; then a PATCH release (README, _When to
+    release_). A host that runs it gets it at its next upgrade;
+  - one of `compose.yaml`'s postgres, redis or caddy: step 2 above for its digest
+    in `compose.yaml` (Dependabot watches it), then a PATCH release, since hosts
+    run the release's `compose.yaml`, and the scan reads that release's, so the
+    issue stays until the PATCH release is out. With no fixed digest yet, nothing to do but
+    wait for upstream, and each week's run comments again: that is the known
+    limit (ADR 0053).
+- _Weekly image scan: could not complete_: an image could not be pulled, Grype
+  failed without a finding (its database could not be downloaded, say) or left
+  no readable report, or the list of images could not be made. Each line names
+  the image and the step. What it could not check is not known to be clean. Run
+  it again (_Actions_ tab, _Image scan_, _Run workflow_ on `main`); if it fails
+  the same way twice, read that step's log: a pull that fails every time is a
+  registry problem (the release's images moved or were deleted), not a
+  vulnerability.
 
-Run it on demand after a fix: _Actions_ tab, _CI_, _Run workflow_ on `main`.
+Close an issue once a later run is clean; the scan never closes one. Who acts on
+it, and how fast, is acksession's (docs/HANDOVER.md). A run on demand opens or
+comments on an issue only with `report` ticked.
 
 **A pin test fails.** `test_every_action_is_pinned_to_a_commit_with_its_version`
 names the file and line of a `uses:` that is not `owner/repo@<40 hex> # vX.Y.Z`;

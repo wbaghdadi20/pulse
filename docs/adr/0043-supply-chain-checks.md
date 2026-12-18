@@ -251,3 +251,10 @@ for the version Pulse uses").
   reproducibility trade-off decided again.
 - restic publishes its binaries with a Go and modules free of fixable Highs, and Go findings in it stay rare: its
   release binary again (the build stage costs about 35 s a build and a module line to keep).
+
+## Amended 2026-12-18: the weekly scan of what production runs has its own workflow
+
+`ci.yml`'s `released-images` jobs moved to `.github/workflows/image-scan.yml` ([ADR 0053](0053-deployment-artefact.md),
+amendment 2026-12-18). The Grype gate is the same (`.grype.yaml`, fixed only, High and above); a scan that could not
+finish is now red and reported as such, never clean, and a red scheduled run opens or comments on an `image-scan`
+issue instead of e-mailing whoever last changed the `cron` line. The gates in `ci` and `backup` are unchanged.

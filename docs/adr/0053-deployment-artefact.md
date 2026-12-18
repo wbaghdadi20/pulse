@@ -3,7 +3,8 @@
 - Status: accepted and built, 2026-12-14: D2 to D4 with the release promotion, D1 and D5 to D9 with the
   production overlay and `docs/DEPLOY.md`. D10 is a step at handover, not built here. Amended 2026-12-18:
   `release.yml` publishes the release page and its digests; a release host runs only the images whose digests the
-  release published, which replaces D4 (both below).
+  release published, which replaces D4; the weekly scan moves to `image-scan.yml` and reports through issues (all
+  below).
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
@@ -189,6 +190,8 @@ reading a container's environment already takes root. Signal: a platform that mo
 
 ### D8. A weekly scan of what production runs
 
+(Amended 2026-12-18: its own workflow, and issues; below.)
+
 Jobs `released-images-list` and `released-images` in `ci.yml`, on `schedule` and `workflow_dispatch` only, so they
 block no pull request, merge or release. They run Grype as the other gates do (`.grype.yaml`, fixed only, High and
 above) on the newest release that is not withdrawn (`.github/compat_baseline.py`), both its images, and on every
@@ -238,8 +241,8 @@ _To do at handover_, and it is a known limit until it is done.
   host (D6); `docs/DEPLOY.md`, _The proxy check_, step 4 checks it.
 - Postgres has no memory limit. A container killed at its limit restarts; a worker loses its running check and can
   leave an alert `pending`; Redis loses about a second of queue.
-- Upstream postgres, redis and caddy can carry fixable Highs Pulse cannot fix; the weekly scan reports them and a
-  red run is seen only by whoever watches the repository's Actions.
+- Upstream postgres, redis and caddy can carry fixable Highs Pulse cannot fix; the weekly scan comments on its
+  `image-scan` issue every week until upstream ships a fix, seen by whoever watches the repository's issues.
 - The memory defaults come from one machine and one load, and the worker's grew during the measurement; another
   load needs its own measurement.
 - amd64 only.
@@ -375,3 +378,63 @@ When to revisit:
   reference by digest, an admission policy) replaces `deploy/release`.
 - A host must install a release with GitHub unreachable: the asset is copied to the host beforehand and read from a
   file.
+
+## Amended 2026-12-18: the weekly scan runs in its own workflow and reports through issues
+
+D8's two jobs ran inside `ci.yml`. A red scheduled `ci.yml` run could be any of its jobs; one Grype step failed the
+same way on a finding and on a database download error, and a failed pull failed the job too, so red never said
+whether anything was found. GitHub e-mails a scheduled run's failure only to whoever last changed its `cron` line,
+which after handover is nobody. The jobs had no recorded run (they were added after the last scheduled one).
+
+Where the scan runs:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Keep the jobs in `ci.yml` and add a report job there | fewer files | a red scheduled run stays ambiguous; `issues: write` in the workflow every pull request runs; a dispatch of `ci.yml` scans too |
+| **`.github/workflows/image-scan.yml`, on `schedule` (Mondays 05:23 UTC) and `workflow_dispatch` with a `report` input, off by default** (chosen) | a red run means the scan; `issues: write` lives in a workflow no pull request starts; `ci.yml` keeps its own weekly run for the rest of CI | one more workflow |
+
+How a result is told apart: each image's `scan` job pulls it and runs the same Grype action as before (`.grype.yaml`,
+fixed only, High and above, `fail-build`), both with `continue-on-error`, the report as JSON. `python
+.github/image_scan.py classify` then reads both outcomes and the report: a failed pull is _could not pull_; Grype
+red with at least one High or Critical match that has a fix is _findings_; Grype red otherwise, or green with no
+readable report, or skipped, is _could not scan_; Grype green with its report is _clean_. That step decides the
+job's colour and has no `continue-on-error`: a scan that did not finish is never green and never reported clean.
+Grype's verdict stays its own; the classification only says why it was red. A failed `list` job, or one that lists
+nothing, is _could not list_, and an image with no result is _could not scan_.
+
+Which third-party images: those of the scanned release's own `compose.yaml`, read from its tag (`python
+.github/image_scan.py images`), since a host runs the checkout of that tag (docs/DEPLOY.md). D8 read `main`'s, which
+scanned an image no host ran yet (caddy, absent at v0.2.0) and would call a merged digest pull request clean while
+every host still ran the old digest. Now a fix in `compose.yaml` counts once a PATCH release carries it.
+
+How it reports:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| The red run only (before) | nothing new | the `cron` line's last editor is told, after handover nobody; findings and failures look alike |
+| One issue per vulnerability | precise | dozens of issues from one upstream image |
+| One issue per image and class | each image tracked | up to twelve issues; a new release changes the image's tag, so its issue's identity |
+| **One issue per class, matched by its exact title and the label `image-scan`: _fixable vulnerabilities in what production runs_, and _could not complete_** (chosen) | at most two open; "found something" is never mixed with "could not look"; each week comments on the same issue instead of opening another | a person reads the per-image list inside it, and closes it once a later run is clean |
+| SARIF to code scanning | findings in the Security tab | needs GitHub Code Security on a private repository, which is paid (ADR 0043): rejected |
+
+The `report` job runs on the schedule, or on demand with `report`, only when `list` or a `scan` job failed. It is
+the only job in the repository with `issues: write` (a test holds it). It creates the label if missing, lists the
+open issues with it, and comments on the oldest with the exact title or creates the issue; it never closes or edits
+one, and says in the run's summary when more than one is open. `gh` is called with argument lists, bodies go by
+file. A body gives the run's link, the release scanned and, per image, what was found or which step failed; for
+findings a table of id, severity, package, installed and fixed versions, type and advisory URL, 50 rows an image
+then a count, the body cut at the last line break before 60,000 characters. Every value is stripped of backticks,
+`|` and control characters and put in a code span, so a package name cannot mention anyone, link or break the table;
+the `scan` job's log prints each value the same way, so none can start a workflow command (`::add-mask::`, say). Grype's raw output, paths
+inside images and secrets never reach an issue; what does is published advisory data. Release-time scanning is
+unchanged: `ci` and `backup` still gate every candidate.
+
+Trade-offs: issues are as public as the repository; watching issues is how anyone is told; a run on demand reports
+only with `report` ticked, so a person checking a fix does not comment on the issue; an upstream finding Pulse
+cannot fix comments every week until upstream ships a fix.
+
+When to revisit: acksession sets a time to fix shorter than a week for a fixable Critical, or one is found in the
+running release more than 3 days after its advisory (then a daily schedule); acksession wants findings in its own
+tracker or paging (then the `report` job's `gh` calls are the one place to change); the repository turns private
+with GitHub Code Security (then SARIF beside the issues); or the issues are ignored for weeks (then who watches them
+is the question, not the tool).
