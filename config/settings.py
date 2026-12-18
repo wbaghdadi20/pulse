@@ -43,8 +43,9 @@ PULSE_HSTS_SECONDS = env_int("PULSE_HSTS_SECONDS", default=31_536_000)
 if PULSE_HTTPS:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = True
-    # Docker's health check and monitors of /ready call the api directly, over HTTP.
-    SECURE_REDIRECT_EXEMPT = [r"^(health|ready)$"]
+    # Docker's health check, monitors of /ready and Pulse's self-watch on
+    # /ready/pipeline call the api directly, over HTTP.
+    SECURE_REDIRECT_EXEMPT = [r"^(health|ready|ready/pipeline)\Z"]
     SECURE_HSTS_SECONDS = PULSE_HSTS_SECONDS
     CSRF_COOKIE_SECURE = True
 # includeSubDomains and preload: not before Pulse has a host name of its own.

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from django.test import Client
 
 from tests.conftest import TenantClient, create_monitor
 from tests.test_start_checks import ROOT, base_env
@@ -20,7 +21,7 @@ YEAR_S = 31_536_000
 HTTPS_SETTINGS = {
     "SECURE_PROXY_SSL_HEADER": ("HTTP_X_FORWARDED_PROTO", "https"),
     "SECURE_SSL_REDIRECT": True,
-    "SECURE_REDIRECT_EXEMPT": [r"^(health|ready)$"],
+    "SECURE_REDIRECT_EXEMPT": [r"^(health|ready|ready/pipeline)\Z"],
     "SECURE_HSTS_SECONDS": YEAR_S,
     "CSRF_COOKIE_SECURE": True,
 }
@@ -57,17 +58,27 @@ def test_hsts_of_zero_seconds_sends_no_header(https, settings, acme):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("path", ["/health", "/ready"])
+@pytest.mark.parametrize("path", ["/health", "/ready", "/ready/pipeline"])
 def test_the_health_probes_answer_over_plain_http(https, anon, path):
-    """Docker's probe and a monitor of /ready call the api directly, over HTTP."""
+    """Docker's probe, a monitor of /ready and Pulse's self-watch on /ready/pipeline
+    call the api directly, over HTTP."""
     response = anon.get(path)
 
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("path", ["/healthz", "/t/acme/ready", "/health/"])
+@pytest.mark.parametrize(
+    "path",
+    ["/healthz", "/t/acme/ready", "/health/", "/ready/pipeline/", "/ready/pipelines"],
+)
 def test_only_the_exact_probe_paths_are_exempt(https, anon, path):
     assert anon.get(path).status_code == 301
+
+
+@pytest.mark.parametrize("path", ["/health%0A", "/ready%0A", "/ready/pipeline%0A"])
+def test_a_probe_path_with_a_trailing_newline_is_not_exempt(https, path):
+    """In Python's re, `$` also matches before a final newline."""
+    assert Client().get(path).status_code == 301
 
 
 def test_links_pulse_builds_are_https_through_the_proxy(https, api):
@@ -127,7 +138,7 @@ def test_pulse_https_sets_what_a_proxy_in_front_needs(tmp_path):
     assert values == {
         "SECURE_PROXY_SSL_HEADER": ["HTTP_X_FORWARDED_PROTO", "https"],
         "SECURE_SSL_REDIRECT": True,
-        "SECURE_REDIRECT_EXEMPT": [r"^(health|ready)$"],
+        "SECURE_REDIRECT_EXEMPT": [r"^(health|ready|ready/pipeline)\Z"],
         "SECURE_HSTS_SECONDS": YEAR_S,
         "CSRF_COOKIE_SECURE": True,
         "SECURE_HSTS_INCLUDE_SUBDOMAINS": False,
