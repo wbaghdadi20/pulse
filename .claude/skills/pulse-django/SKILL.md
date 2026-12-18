@@ -79,6 +79,11 @@ days and one release before, whatever the version number.
 - The release notes' "Deprecated" section names it (`.github/release-notes-template.md`, from README "Cutting one").
   CI's `compat` job fails a removal before its `x-sunset`.
 
+A break itself (README "Compatibility"): mark its commit `feat!:` (or `fix(api)!:`) with a `BREAKING CHANGE:` footer.
+`compat` fails any oasdiff error unless a commit since the last release is so marked while the version is still that
+release's, or the version is already on a new line. Once release-please cuts releases, the mark also sets the number;
+until then the number is set by hand (README "Cutting one").
+
 ## Decisions the code does not show
 
 - Every member reads everything in the organization (ADR 0036). Never filter reads by role in a view; a future
