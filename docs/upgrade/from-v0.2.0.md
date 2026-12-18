@@ -84,6 +84,16 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   ([DEPLOY.md → Rolling back](../DEPLOY.md#rolling-back)).
 - **Every container but Postgres has a memory limit**, the defaults above. A container that reaches its limit
   is killed and restarted.
+- **The host runs only the images whose digests the release published.** Every `make` target that starts,
+  runs or migrates the release's containers checks `pulse` and `pulse-backup` against this release's `release-images.txt` and
+  the registry's tags first, and stops with `not upgrading; nothing was started or migrated` when they differ
+  ([DEPLOY.md → Running one](../DEPLOY.md#running-one), step 3, `make verify-release`). The host needs `curl`,
+  and the checkout's `origin` must be this repository on GitHub, `https://github.com/wbaghdadi20/pulse` or
+  `git@github.com:wbaghdadi20/pulse.git` (`git remote get-url origin`). `make loadtest-up` and
+  `make loadtest-seed`, which run an `api` built from the checkout, refuse on a release host.
+  A Compose command typed by hand, or in a script of yours, is `deploy/release compose …` in place of
+  `docker compose -f compose.yaml -f compose.release.yaml …`, which now refuses to start
+  (`required variable PULSE_DIGEST is missing a value`).
 
 ### Database and migration
 

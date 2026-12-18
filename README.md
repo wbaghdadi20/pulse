@@ -29,8 +29,9 @@ _Packages_ list. They are Docker images, not Python packages:
 Both carry the release's tag, the same version as `docs/openapi.yaml`'s
 `info.version`; `pulse-backup` is published from v0.3.0 on, and v0.2.0 shipped
 `pulse` alone. A host pulls them and builds nothing: it names its version in
-`PULSE_VERSION`, and `compose.release.yaml` refuses to start without one
-([docs/DEPLOY.md](docs/DEPLOY.md)). Development builds `pulse` from the checkout
+`PULSE_VERSION`, and `compose.release.yaml` refuses to start without one; it runs
+each image only by the digest the release published, checked before anything
+starts ([docs/DEPLOY.md](docs/DEPLOY.md)). Development builds `pulse` from the checkout
 instead (_Try it_). How a release is cut and tested: _Releases_, below.
 
 ## Prerequisites
@@ -426,8 +427,10 @@ The Compose commands of development, and what `make` itself does:
 
 With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
 (_Running one_), every target that drives Pulse's stack runs
-`docker compose -f compose.yaml -f compose.release.yaml` instead, on the released
-images, and leaves `shop` alone: `make up`, `down`, `migrate`, `deploy-check`,
+`deploy/release compose` instead: `docker compose -f compose.yaml -f
+compose.release.yaml` on the release's images by the digests the release published,
+checked first and recorded (`make verify-release`; [docs/DEPLOY.md](docs/DEPLOY.md),
+_Running one_, step 3). It leaves `shop` alone: `make up`, `down`, `migrate`, `deploy-check`,
 `deployed`, `preflight`, `releases`, `logs`, `end-sessions`, `reencrypt-secrets`,
 `check-secrets`, `operator-log`, `recovery-proof`, `recovery-proof-end`,
 `mfa-reset`, `create-organization`, `resend-owner-invite`,
@@ -446,8 +449,9 @@ _Shortcuts_](docs/DEVELOPMENT.md#shortcuts).
 | --- | --- |
 | `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`, and waits up to 180 s for every service to be healthy. In development it starts `catcher`, `flaky` and `mailpit` too (profile `demo`). Needs `.env` (Quick start, steps 2 and 3) |
 | `make down` | Stops Pulse and `shop`. Database and Redis data are kept |
+| `make verify-release` | On a release host, before an upgrade or a rollback: reads the release's `release-images.txt` from the repository the checkout was cloned from, pulls `pulse` and `pulse-backup` by those digests, checks that the registry's tags name the same images, and records them in `.release-images` for every later target to run by digest. It prints one `verified` line per image, or exits 1 ending `not upgrading; nothing was started or migrated` (docs/DEPLOY.md, _Running one_, step 3). Starts nothing |
 | `make deploy-check` | On a production host, after editing `.env` and before `make up`: first refuses an `.env` or `.env.backup` other accounts can read or change (`.env has mode 644, so other accounts can read or change it: chmod 600 .env`), before any Docker command; then Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
-| `make deployed` | For `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`: the image each container runs and that image's digest in the registry, read with `docker inspect`, to compare with the release notes' _Images_ (docs/DEPLOY.md, _Running one_, step 6). An image built on the host has no digest and says so; a service with no container says `not running`. Reads only |
+| `make deployed` | For `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`: the image each container runs and that image's digest in the registry, read with `docker inspect`: on a release host, the digests `make verify-release` recorded (docs/DEPLOY.md, _Running one_, step 7). An image built on the host has no digest and says so; a service with no container says `not running`. Reads only |
 | `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
 | `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none, and ends with `this version needs a planned stop` when a migration of it cannot run under the version before (_A planned stop_). Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
 | `make releases` | `manage.py schema_releases` in a new `api` container: one line per schema (`public`, the template, every organization) with the release whose `migrate_all` last finished it and its state, `ready` or `migrating` (a run that is going on, or that stopped there). It changes nothing, and ends with an error naming how many are not `ready` at the release that runs (_Running one_) |
@@ -4480,8 +4484,10 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
    release. Run again, `notes` changes nothing on a published release and
    succeeds; it fails if that release lacks `release-images.txt` or names other
    digests. Such a release is not one to install: list it in
-   `.github/withdrawn_releases.txt` and release the next version. Nothing to
-   undo.
+   `.github/withdrawn_releases.txt` and release the next version. Hosts read this
+   file before they run anything of the release (`make verify-release`;
+   [docs/DEPLOY.md](docs/DEPLOY.md), _Running one_, step 3), and refuse a release
+   without it. Nothing to undo.
 
 Tag `main`, after the pull request is merged. "Rebase and merge" gives the
 commits new hashes, so a tag made on the branch names commits that never reach

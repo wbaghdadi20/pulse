@@ -99,7 +99,12 @@ A release is cut by hand: a pull request sets the version, then an annotated tag
 `main` starts `release.yml`, which builds, tests and tags the images, then
 publishes the release page from the upgrade notes written on `main`
 (`docs/upgrade/`), with the digests attached as `release-images.txt`
-([README, _Cutting one_](../README.md#cutting-one)). Automating the version bump
+([README, _Cutting one_](../README.md#cutting-one)). A host runs only those digests:
+`deploy/release` checks them against that file and the registry's tags before
+anything runs ([docs/DEPLOY.md](DEPLOY.md), _Running one_, step 3). That check
+rests on immutable releases staying on for the repository, and on each host's
+checkout being cloned from the repository the releases are published in: after a
+move, `git remote set-url origin <the new URL>` on every host. Automating the version bump
 with a release pull request (release-please) is planned and not built at this
 commit; until it is, _Cutting one_ is the procedure.
 
@@ -120,7 +125,8 @@ The ones with the widest effect:
 - **One host, no high availability.** The tested configuration is a single point of
   failure ([ADR 0053, _Known limits_](adr/0053-deployment-artefact.md#known-limits)).
 - **GitHub enforces no check, and nothing is signed.** A red pull request can be
-  merged; a release's digests are compared with its notes by hand at deploy
+  merged; a host trusts GitHub's release files for the digests it runs, and anyone
+  who may publish a release may publish others
   ([SECURITY.md](../SECURITY.md#what-is-still-open)).
 - **Backups on the server are not encrypted, and one key opens every
   organization's secrets.** Whoever reads the `backups` volume reads every

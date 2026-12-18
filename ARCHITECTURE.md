@@ -330,9 +330,11 @@ production host a TLS proxy reaches `api` on the host's loopback (README _Behind
 proxy_), and mail goes to the operator's relay, outside both projects, instead of
 `mailpit` (README _Sending mail_).
 
-A release host runs `compose.yaml` with `compose.release.yaml` on top
-([ADR 0053](docs/adr/0053-deployment-artefact.md), [docs/DEPLOY.md](docs/DEPLOY.md)): the
-images come from the registry, nothing of Pulse's is built; api, worker, deliveries,
+A release host runs `compose.yaml` with `compose.release.yaml` on top, through
+`deploy/release compose` ([ADR 0053](docs/adr/0053-deployment-artefact.md), [docs/DEPLOY.md](docs/DEPLOY.md)): the
+images come from the registry by the digests the release published, checked against
+its `release-images.txt` and the registry's tags before anything runs, and nothing of
+Pulse's is built; api, worker, deliveries,
 scheduler, beat, redis, backup and the proxy each have a memory limit (Postgres none);
 the worker runs a fixed
 number of checks at once; api and worker leave `pulse-targets`, and api joins `pulse_edge`,
@@ -349,7 +351,8 @@ proxy or load balancer of its own leaves it off.
 project's rule (AGENTS.md), which GitHub does not enforce. A version
 tag on `main` builds both images once, pushes them by digest, runs CI on those
 exact bytes, only then tags them, and publishes the release page with their digests
-and the upgrade notes written on `main` (ADR 0053). CI also compares
+and the upgrade notes written on `main` (ADR 0053); a host runs only those digests.
+CI also compares
 every commit with the last release: its API, its new migrations, and its image
 running on the commit's schema, before and after a rollback (ADR 0041).
 
@@ -365,7 +368,8 @@ flowchart LR
     notes["<b>notes</b><br/>[release.yml, contents: write]<br/>release page: docs/upgrade notes,<br/>digests, changelog;<br/>release-images.txt"]
     releases[("<b>GitHub release</b><br/>[immutable once published]<br/>vX.Y.Z page and its asset")]
     registry[("<b>ghcr.io/wbaghdadi20</b><br/>[Container registry]<br/>pulse and pulse-backup<br/>:vX.Y.Z and :latest")]
-    run["<b>compose.release.yaml</b><br/>api, worker, deliveries, scheduler, beat and backup<br/>from a published version;<br/>make deployed shows the digests"]
+    verify["<b>deploy/release verify</b><br/>[on the host, before anything runs]<br/>release-images.txt's digests,<br/>pulled by digest, the tag the same;<br/>recorded in .release-images"]
+    run["<b>compose.release.yaml</b><br/>[through deploy/release compose]<br/>api, worker, deliveries, scheduler, beat and backup<br/>as name:tag@digest, the recorded digests"]
 
     dependabot["<b>Dependabot</b><br/>[GitHub]<br/>PRs for packages, base images,<br/>compose images and actions"]
 
@@ -385,7 +389,10 @@ flowchart LR
     promote -- "imagetools create" --> registry
     promote -- "tagged" --> notes
     notes -- "draft, asset, publish" --> releases
-    registry -- "docker pull" --> run
+    releases -- "release-images.txt over HTTPS" --> verify
+    registry -- "pull by digest, then the tag" --> verify
+    verify -- "recorded digests" --> run
+    registry -- "docker pull by digest" --> run
 ```
 
 Every action is pinned by commit and every base image by digest, so CI and the
@@ -2740,7 +2747,7 @@ table after them lists every record.
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted, built: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`; sign-up without an invitation closed by default (`PULSE_SIGNUP`, `open` the operator's choice), 403 `signup_closed` |
 | [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset and, amended, invites by email with a resend route (the create answer's `token` null with mail on: a breaking change, shipped on the 0.3 line by the owner's decision): a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
 | [0052](docs/adr/0052-offsite-backups.md) | Accepted, built: each dump copied off-site with restic to any remote repository the operator chooses (Pulse picks no provider), encrypted before it leaves; secrets in `.env.backup`, read by `backup` alone; `restic check` after each upload, 35 days kept from the newest; `health` fails on a failed or late copy (interval + 2 h), and 39 publishes `.offsite`'s fields; RPO 1 h and RTO 4 h proposed; restore from the copy on a fresh host |
-| [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); a tag on a commit `main` lacks refused by the release's own check (a guard against mistakes, not writers); `pulse-backup` published beside `pulse`; digests in the release notes, compared on the host with `make deployed`; amended: `notes` publishes the release page from `docs/upgrade/` with the digests as the asset `release-images.txt`, attached before publishing; what Pulse ships and tests is Compose on one Linux host with the release images, the platform being the operator's; `compose.release.yaml` as the production overlay (memory limits, worker concurrency, api and worker off `pulse-targets`); Caddy as an optional TLS proxy, off by default, on a network of its own with the api, IPv4 only; `.env` mode 600; a weekly scan of what production runs; `docs/DEPLOY.md`. The timed drill is a step at handover |
+| [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); a tag on a commit `main` lacks refused by the release's own check (a guard against mistakes, not writers); `pulse-backup` published beside `pulse`; amended: `notes` publishes the release page from `docs/upgrade/` with the digests as the asset `release-images.txt`, attached before publishing; amended: a host runs only those digests, `deploy/release` checking them against the asset (v0.2.0's from `deploy/releases-without-metadata.txt`) and the registry's tags before anything runs, recording them in `.release-images` and passing them to `compose.release.yaml`, which requires them (D4's comparison by hand replaced); what Pulse ships and tests is Compose on one Linux host with the release images, the platform being the operator's; `compose.release.yaml` as the production overlay (memory limits, worker concurrency, api and worker off `pulse-targets`); Caddy as an optional TLS proxy, off by default, on a network of its own with the api, IPv4 only; `.env` mode 600; a weekly scan of what production runs; `docs/DEPLOY.md`. The timed drill is a step at handover |
 | [0054](docs/adr/0054-delivery-per-destination.md) | Accepted: alerts are notifications, deliveries per destination and one row per attempt in each organization; a claim in one short transaction (the organization's advisory lock, the destination `FOR SHARE`, the delivery `FOR NO KEY UPDATE`) and a lease of 2T + 10 s; the attempt outside any transaction, recorded only under its lease; a 30-minute retry window with capped backoff and `Retry-After`; order per destination and incident; one attempt at a time per destination, two per organization, 600 an hour; the queue and the container `deliveries`; reasons as codes; 409 `open_incidents` before a destination's address changes or it is deleted |
 | [0055](docs/adr/0055-reliability-reporting.md) | Accepted, built: which team a monitor was in and when, in `monitor_team_periods`, written by a trigger on `monitors` after an INSERT and after a change of `team_id`, so every writer is covered, the previous release included; each monitor's complete UTC days summed up once into `check_days` by the hourly job (a row per team, hours given to the team at the hour's start, coverage judged by the uptime endpoint's SQL), never changed, kept `PULSE_DAILY_ROLLUP_DAYS` (400); no foreign keys, so both outlive the purge and a team's deletion; the report, `GET /t/<slug>/reliability/`, per monitor, team and organization over 7, 30 or 90 UTC days or a UTC month: availability by checks, a team's as the mean of its monitors', time without checks never up, low coverage flagged (`PULSE_LOW_COVERAGE_PERCENT`), incidents per kind to the team of their opening |
 | [0056](docs/adr/0056-mfa.md) | Accepted, built in parts (enrolment, the two-step login, enforcement, the operator's reset and the notices, the restore of a factor with its account, replacing a phone): a second factor (TOTP through `pyotp`, ten single-use recovery codes) for every action only owners and admins hold (`orgs.policy.MFA_ACTIONS`), proven per session (`sessions.mfa_at`, read in the query every request makes); a two-step login with a challenge in Redis; a recent password also needs a recent code once enrolled; codes counted per account per hour and per address, 503 without Redis; replays refused by the last step used; the secret sealed with `PULSE_SECRETS_KEY`; the operator's `make mfa-reset` the only reset by someone else; API keys unaffected |
@@ -2834,7 +2841,7 @@ request.
 | A release tag outside `main` is refused only by the tagged commit's own workflow | it catches a mistaken tag, not a writer or an older commit without the check | accepted: ADR 0053; the release procedure and write access hold |
 | Nobody has deployed Pulse from `docs/DEPLOY.md` alone on a fresh host | a gap in the document shows only then | at handover, on acksession's staging host (`docs/DEPLOY.md`, _To do at handover_) |
 | Upstream postgres, redis and caddy can carry fixable Highs Pulse cannot fix | the weekly `released-images` run is red until upstream ships a fix | accepted: ADR 0053; a digest pull request then |
-| A release's digests are compared with the notes by hand | a tag swapped in the registry is caught only when the host runs `make deployed` and compares | accepted: ADR 0053 |
+| A host trusts GitHub for the digests it runs | `deploy/release` reads them from the release's `release-images.txt` over HTTPS, locked by immutable releases; someone with write access can still publish a new release, and the first run of a version needs GitHub | accepted: ADR 0053 (amended 2026-12-18); signing is acksession's |
 | Untagged candidates of failed releases stay in the registry | they take space until deleted by hand | past about 20: a pruning job (ADR 0053) |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |

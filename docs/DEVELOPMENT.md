@@ -406,19 +406,25 @@ fails there. When the audit or a scan fails: DEBUGGING.md, _When a supply-chain
 check fails_.
 
 The job `compose` runs the production stack as a host does
-([ADR 0042](adr/0042-production-defaults-on-one-compose-host.md)):
-`docker compose -f compose.yaml -f compose.release.yaml` with an `.env` made from
+([ADR 0042](adr/0042-production-defaults-on-one-compose-host.md),
+[ADR 0053](adr/0053-deployment-artefact.md)): every Compose command through
+`deploy/release compose`, on images named by digest, with an `.env` made from
 `.env.production.example` and secrets generated for the run, never printed. The
 `.env` also starts the `proxy` profile, with Caddy's own certificate authority
-(`PULSE_PROXY_TLS=internal`) on two free ports. It sets `PULSE_REGISTRY=localhost`
-and `PULSE_VERSION=ci`, so the overlay runs the
-images built in the job as `localhost/pulse:ci` and `localhost/pulse-backup:ci`, a registry
-nothing can pull from, so a missing image fails instead of coming from Docker Hub.
+(`PULSE_PROXY_TLS=internal`) on two free ports. On a pull request the two images
+are built in the job and pushed to a registry of its own (`registry:2` on
+`localhost:5000`), so a missing image fails instead of coming from Docker Hub; their
+digests are read from that registry, the local copies removed, and the digests
+written to `.release-images` under `PULSE_VERSION=v0.0.0-ci`, a tag the registry
+does not have. Compose then pulls each by digest, as a host does a release's
+images, and as this job does a release's candidates, recorded from their
+references.
 
 | Step | Checks |
 | --- | --- |
 | A production .env from the template | the `.env` above, from `.env.production.example` |
-| Images, as the release overlay names them | `docker build` of `.` and `backup/`, tagged as above, or, in a release, the candidates pulled by digest |
+| Images by digest, recorded as a host records them | `docker build` of `.` and `backup/`, pushed and recorded as above, or, in a release, the candidates' digests recorded |
+| Only through deploy/release | a bare `docker compose -f compose.yaml -f compose.release.yaml` refuses: `required variable PULSE_DIGEST is missing a value`, or `PULSE_BACKUP_DIGEST`'s, whichever image Compose reads first |
 | Only Pulse's services, and the proxy | the template starts `api backup beat deliveries postgres proxy redis scheduler worker`, no `catcher` or `flaky` |
 | Migrates | `run --rm api python manage.py migrate_all`, as `make up` does first |
 | Starts healthy | `up -d --wait --wait-timeout 300`: nothing is built by Compose, as on a host |
