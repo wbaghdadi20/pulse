@@ -215,7 +215,8 @@ _To do at handover_, and it is a known limit until it is done.
 ## Consequences
 
 - What a host runs is the image CI tested, byte for byte, for both images.
-- A failed release leaves untagged candidates in the registry; they are deleted by hand.
+- A failed release leaves untagged candidates in the registry; they are deleted by hand, never one a tag needs
+  ([DEPLOY.md, _The two images_](../DEPLOY.md#the-two-images)).
 - `build` and `ci` have run once on GitHub, in a rehearsal on `main` (2026-12-15, run 49432583367, all green, nothing
   tagged). `promote` and the tag checks of `version` run for the first time at the next tag.
 - A rehearsal's candidates are deleted by hand; GitHub refuses to delete a package's last version, so one untagged

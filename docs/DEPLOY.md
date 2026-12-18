@@ -16,7 +16,56 @@ limits and the networks below. Where to run it (a VM, a cluster, a managed
 container service) is the operator's choice; [ADR 0053](adr/0053-deployment-artefact.md)
 lists what changes on other platforms.
 
-What runs on the host, from `compose.yaml` and `compose.release.yaml`:
+### The two images
+
+The repository's _Packages_ on GitHub are these two container images, in GitHub's
+registry. They are Docker images, not Python packages:
+
+| | `ghcr.io/wbaghdadi20/pulse` | `ghcr.io/wbaghdadi20/pulse-backup` |
+|---|---|---|
+| Holds | Pulse's code on `python:3.14-slim`: its Python packages from `requirements.txt` only (no development tools) and its static files; runs as the user `app` | the `postgres:16` image (its `pg_dump` and `pg_restore` match the server's major version), Python 3 (its standard library, and pytest for its tests), `openssh-client`, restic 0.20.0 and `backup.py`; runs as the user `postgres` (`make backup-export` and `backup-import` as `root`, to write and read a folder of the host). No Pulse code, no key and no password: at run time the `backup` service gets the database's login and `.env.backup`, which no other service reads |
+| Runs as | `api` (gunicorn), `worker`, `deliveries`, `scheduler` and `beat`: one image, started with five commands | `backup`; most of the `make backup*` and `restore*` targets run in a one-off container of it |
+| Built from | `Dockerfile`, its `runtime` stage. Its `dev` stage, which development runs, is never published | `backup/Dockerfile` |
+| Tags | `v<version>`, such as `v0.3.0`: the git tag, which is `info.version` of `docs/openapi.yaml`. A full release also moves `latest`; a pre-release such as `v0.3.0-rc.1` does not | the same tags, from the same release. Published from v0.3.0 on: v0.2.0 shipped `pulse` alone |
+
+Each release builds both once, runs CI on those exact bytes, and only then tags
+them (README, _Releases_). Its release page lists each image's digest under
+_Images_, and attaches them as `release-images.txt`. On the host, `make verify-release`
+checks the registry's images against that list before anything runs, and `make deployed`
+prints the image and digest each service runs.
+
+A tag names an index. The image itself (`linux/amd64`) and its attestation, which
+holds the SBOM and provenance (`unknown/unknown`), are separate manifests inside it,
+and the package's page on GitHub lists each of them as an **untagged version**, next
+to the tag. Untagged does not mean unused: deleting one of those breaks pulling
+that release, and so rolling back to it, or removes its SBOM and provenance. Before
+deleting any untagged version, such as a failed release's candidates (README,
+_Releases_), list the digests each tag needs, on any machine with Docker and `jq`:
+
+```sh
+docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --raw | jq -r '.manifests[].digest'
+```
+
+`imagetools inspect --raw` prints the tag's index as the registry holds it, and `jq`
+prints the digest of each manifest in it. Run it for every tag of both images
+(`pulse` and `pulse-backup`, each `v<version>`), and delete only a version whose
+digest no tag lists and which carries no tag itself.
+
+A host always names its release: `PULSE_VERSION=v0.3.0` in `.env`. `make` and
+`deploy/release` refuse `latest`, or anything else that is not a release's tag.
+`PULSE_BACKUP_VERSION` is not a setting to tune: it exists only to roll back to
+v0.2.0, which published no `pulse-backup` (_Rolling back_). `PULSE_REGISTRY` moves both images to another
+registry ([CONFIGURATION.md](CONFIGURATION.md)).
+
+The images are not the only things named `pulse`: so are the product, the
+repository, the Compose project (hence the networks `pulse_default` and
+`pulse_edge`) and the database (`POSTGRES_DB`). Development's own containers,
+`catcher`, `flaky`, `shop` and `mailpit`, are not part of a release: Pulse
+publishes none of them.
+
+### What runs on the host
+
+From `compose.yaml` and `compose.release.yaml`:
 
 | Service | Image | Memory limit (`.env`) | Networks |
 |---|---|---|---|
