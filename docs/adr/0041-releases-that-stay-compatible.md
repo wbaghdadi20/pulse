@@ -316,3 +316,46 @@ schema-change tools, blue/green deployment, a contract-testing framework.
   from where `release.yml` publishes.
 - oasdiff blocks a change the team judges compatible more than once a month:
   configure its rules rather than bump versions to get past it.
+
+## Amended 2026-12-18: a commit marked breaking lets a break through
+
+Decision B6 let oasdiff's errors through only when `info.version` was already on a new line. The version is typed by
+hand, so a breaking pull request bumped it in the middle of a cycle (0.3.0, on 2026-12-14). The owner chose
+release-please (2026-12-16): the next number is read from the Conventional Commits since the last release, and the
+version moves only in its release pull request. Under B6 alone, every breaking pull request before that one would
+fail `compat`.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Keep the bump by hand; release-please follows a `Release-As:` footer | `compat` unchanged | two sources of the number; release-please proposes what the commits say, and a hand bump it disagrees with has to be repeated in a footer |
+| The version from the tag at build time | never typed | rejected in [ADR 0020](0020-ci-and-releases.md)'s 2026-11-25 amendment: the committed schema could only hold a placeholder |
+| **A commit since the baseline marked breaking also lets a break through (chosen)** | one mark, in the commit that breaks, opens the gate and sets the number; a version already on a new line (a release pull request, a hand bump) still passes as before | the author must mark the break; a mark on a change that breaks nothing costs a MINOR bump; once one marked commit is on `main`, a later unmarked break passes too until the release |
+
+- **The mark** is Conventional Commits 1.0's, as release-please reads it: `!` before the colon and space of the first
+  line (`feat!: `, `fix(api)!: `; a scope is never empty), or a body line starting `BREAKING CHANGE: ` or
+  `BREAKING-CHANGE: `. The word alone, in the subject or mid-line, is not a mark, nor is a `fixup!` or a revert's
+  quoted subject.
+- **Only while the version is the baseline's.** The mark stands for the number the next release will take. Once
+  `info.version` has moved (a release pull request, a hand bump), it is the release's number and B6 decides alone: a
+  PATCH, or from 1.0 a MINOR, allows no break, whatever was marked.
+- **The commits read** are `git log <baseline>..HEAD`: on a pull request, GitHub's merge ref, so the pull request's
+  own commits and those merged to `main` since the release. With `COMPAT_BASELINE` given, the same range from it.
+- `compat_baseline.py` prints `breaking_allowed=true` when the version is on a new line, or is still the baseline's
+  and a commit is marked, and the run's summary names which: the version, or the first marked commit's short SHA and
+  subject.
+- Unchanged: `compat_removals.py` and the deprecation policy hold whatever the mark (B3, B6); `PREVIOUS_RELEASE` is
+  still required on a version bump; the migration check and the drill do not read the mark.
+- AGENTS.md, _Git and pull requests_, makes marking a rule: a change that breaks a client or needs an operator's
+  action is marked, with a footer saying what to do.
+
+Known limits:
+- The gate stays open from the first marked commit to the release: a later break that nobody marked passes `compat`.
+  oasdiff still prints it, as text and as annotations on the pull request, and review reads them.
+- A commit's text cannot be corrected once it is on `main`: a wrong mark stays, and a missing one is caught only by
+  oasdiff (API) or review (everything oasdiff cannot see, such as a webhook payload or an `.env` change).
+
+When to revisit:
+- A non-conventional commit, or a break without its mark, reaches `main`: add a commit-message check to CI on pull
+  requests (none today: the 288 commits from v0.2.0 to 2026-12-18 all follow Conventional Commits).
+- A release ships an unmarked break that a marked one let through: narrow the range to the pull request's own
+  commits.

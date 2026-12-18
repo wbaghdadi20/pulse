@@ -523,7 +523,8 @@ jobs:
           # Both files are ours; no $ref is fetched from anywhere.
           oasdiff="$RUNNER_TEMP/bin/oasdiff breaking $RUNNER_TEMP/base.yaml docs/openapi.yaml --deprecation-days-stable 90 --allow-external-refs=false"
           $oasdiff --format text
-          # A new version line lets a break through; the notice below holds anyway.
+          # A commit marked breaking or a new version line lets a break through;
+          # the notice below holds anyway.
           if [ "$BREAKING_ALLOWED" = true ]; then
             $oasdiff --format githubactions
           else

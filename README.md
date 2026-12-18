@@ -802,7 +802,8 @@ release decides the sunset. A deprecated field in an answer cannot be counted: P
 client reads it.
 
 CI compares `docs/openapi.yaml` with the last release's (`oasdiff breaking`) and
-fails a breaking change unless the version went up as _Which number_ says; and it
+fails a breaking change unless its commit is marked breaking or the version went
+up as _Which number_ says (both there); and it
 fails an operation removed before its sunset, or never deprecated, whatever the
 version (`.github/compat_removals.py`). The webhook payload is not in the schema:
 review alone checks it.
@@ -4745,7 +4746,13 @@ previous version has to do:
 Pulse stays below 1.0 until it is released to its users or handed over; 1.0.0
 comes then. Until then, as semantic versioning allows for `0.` versions, a breaking
 change bumps MINOR (0.3.0 after 0.2.x) instead of MAJOR; from 1.0.0 on, only MAJOR.
-CI's `compat` job fails a breaking API change unless the version went up that way.
+Mark every change of the MAJOR row in its commit, as Conventional Commits do: `!`
+after the type (`feat!:`, `fix(api)!:`) or a `BREAKING CHANGE:` footer saying what
+the operator or the client has to do. CI's `compat` job fails a breaking API change
+unless a commit since the last release is marked so while the version is still that
+release's, or the version already went up that way (a version moved to a PATCH, or
+from 1.0 a MINOR, allows no break, marked or not) ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md), amended
+2026-12-18).
 The number only signals a break: from the first client API key on, the deprecation
 notice (_API_, _Compatibility_) holds whatever the version, below 1.0 too, and CI
 fails a removal before its sunset at any number. A release that needs a planned
@@ -5014,8 +5021,8 @@ rest:
 
 | Step | Runs |
 | --- | --- |
-| The last release (baseline) | `python .github/compat_baseline.py`: the tag, and whether the version allows a breaking change (a new minor below 1.0, a new major from 1.0) |
-| API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field, unless the version allows it. Then `.github/compat_removals.py`, whatever the version: fails an operation removed without a `deprecated` notice and an `x-sunset` that has passed (a path parameter renamed is the same operation) |
+| The last release (baseline) | `python .github/compat_baseline.py`: the tag, and whether a breaking change is allowed: a commit since the tag is marked breaking (`type!: ` or a `BREAKING CHANGE:` footer) while the version is still the tag's, or the version is on a new line (a new minor below 1.0, a new major from 1.0). The run's summary names the commit or the version that allowed it |
+| API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field, unless the step before allows it. Then `.github/compat_removals.py`, whatever the version: fails an operation removed without a `deprecated` notice and an `x-sunset` that has passed (a path parameter renamed is the same operation) |
 | New migrations keep the previous release working (script) | `check-migrations.py --since <tag>`: in each migration the tag lacks, a drop, a rename, a removed `uq_` constraint or a `NOT NULL` column without a database default fails unless marked `# contract:` |
 | Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, teams, monitors, check now, uptime, status page, a scheduled check). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
 
