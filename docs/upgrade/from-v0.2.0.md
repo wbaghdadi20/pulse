@@ -12,7 +12,7 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   `deliveries`, `scheduler` and `beat` stop at start, naming it. It seals every secret Pulse keeps in the
   database: destinations' webhook URLs and secrets, Slack URLs and second-factor secrets. Make one on the host
   and keep a copy where the other keys are kept, never with the dumps
-  ([README → The secrets key](../../README.md#the-secrets-key)):
+  ([CONFIGURATION.md → The secrets key](../CONFIGURATION.md#the-secrets-key)):
   `python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`.
   `PULSE_SECRETS_KEY_PREVIOUS` stays blank until the key is ever changed.
 - **Sign-up without an invitation is closed by default (`PULSE_SIGNUP`).** A `.env` without the line answers
@@ -30,7 +30,7 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   `pulse.I001` (the setting sends nothing now); `make deploy-check` passes and ends
   `System check identified 1 issue (2 silenced).`
 - **New optional variables, each with a default** (`.env.production.example` lists them; what each does is in
-  [README → Configuration](../../README.md#configuration)): mail (`PULSE_EMAIL_*`, `PULSE_PUBLIC_URL`, the
+  [CONFIGURATION.md](../CONFIGURATION.md)): mail (`PULSE_EMAIL_*`, `PULSE_PUBLIC_URL`, the
   password reset limits; a blank `PULSE_EMAIL_HOST` keeps mail off, as in v0.2.0), deliveries
   (`PULSE_DELIVERY_TIMEOUT_S`, `PULSE_DELIVERY_RETRY_MINUTES`, `PULSE_DELIVERY_MAX_AGE_HOURS`), destinations
   (`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, `PULSE_SLACK_WEBHOOK_BASE`), deleting (`PULSE_GRACE_DAYS`,

@@ -2637,7 +2637,7 @@ table after them lists every record.
   other check never opens an incident, because the failures are never consecutive;
   one N and M for every monitor, whatever it watches. 3 and 2 are HAProxy's
   `fall` and `rise` defaults, a convention and not something derived from
-  Pulse's targets (README, _Choosing N and M_).
+  Pulse's targets (docs/CONFIGURATION.md, _Choosing N and M_).
 - Full record: [0004](docs/adr/0004-incident-detection.md).
 
 ### Deep health checks: JSON assertions instead of the status code

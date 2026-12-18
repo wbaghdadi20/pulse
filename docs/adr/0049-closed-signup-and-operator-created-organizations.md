@@ -160,7 +160,7 @@ connections (`tests/orgs/test_onboarding_race.py`):
   joined yet.
 - `PULSE_SIGNUP=open` on a host on the internet is public registration with no
   email verification: anyone creates accounts, organizations and schemas, bounded
-  only by the auth rate limit. README "Configuration" and SECURITY.md say so.
+  only by the auth rate limit. docs/CONFIGURATION.md and SECURITY.md say so.
 - The CI image smoke and the release drill create their organizations with
   `create_organization` and sign up with the printed token. The drill decides by
   the answer (403 `signup_closed`), not by the version, so a previous release with

@@ -252,7 +252,7 @@ rows are listed or found.
 
 - A dump holds ciphertext for every webhook URL, webhook secret and Slack URL;
   the shown host, the fingerprints and email addresses stay readable.
-- The key is kept apart from the dumps (README, "The secrets key"); a restore
+- The key is kept apart from the dumps (docs/CONFIGURATION.md, "The secrets key"); a restore
   needs it (docs/RESTORE.md).
 - A key change is: the new key current, the old one previous, a restart,
   `make reencrypt-secrets`, then the previous key blank and a restart.
