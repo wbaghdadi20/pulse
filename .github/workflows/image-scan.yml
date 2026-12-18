@@ -1,0 +1,179 @@
+name: Image scan
+
+# What production runs, scanned every week (docs/adr/0053, D8): the newest release's
+# pulse and pulse-backup, and every third-party image of that release's compose.yaml
+# outside the demo profile. A red run means this scan: an image with findings, or one that could
+# not be pulled or scanned. On the schedule, and on demand with `report`, the report
+# job opens or comments on an issue labelled image-scan (DEBUGGING.md).
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      report:
+        description: "Open or comment on the image-scan issue when the scan is not clean"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+# A dispatch during the scheduled run waits for it, and sees the issue it opened.
+concurrency:
+  group: image-scan
+  cancel-in-progress: false
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      images: ${{ steps.images.outputs.images }}
+      tag: ${{ steps.release.outputs.tag }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: The newest release
+        id: release
+        run: python .github/released_tag.py >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A release from before pulse-backup was published is said and skipped; from then
+      # on, any registry error fails here rather than leaving the image unscanned.
+      - name: The images
+        id: images
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          BACKUP: ${{ steps.release.outputs.backup }}
+          REGISTRY: ghcr.io/${{ github.repository_owner }}
+        run: |
+          python .github/image_scan.py images > "$RUNNER_TEMP/images"
+          echo "$REGISTRY/pulse:$TAG" >> "$RUNNER_TEMP/images"
+          if [ "$BACKUP" = true ]; then
+            docker buildx imagetools inspect "$REGISTRY/pulse-backup:$TAG" > /dev/null
+            echo "$REGISTRY/pulse-backup:$TAG" >> "$RUNNER_TEMP/images"
+          else
+            echo "$TAG published no pulse-backup image: not scanned" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          cat "$RUNNER_TEMP/images"
+          echo "images=$(jq --raw-input . "$RUNNER_TEMP/images" | jq --slurp --compact-output .)" >> "$GITHUB_OUTPUT"
+
+  scan:
+    needs: [list]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.list.outputs.images) }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull
+        id: pull
+        continue-on-error: true
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker pull "$IMAGE"
+
+      - name: No fixable high or critical vulnerability (grype)
+        id: scan
+        if: steps.pull.outcome == 'success'
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ matrix.image }}
+          config: .grype.yaml
+          only-fixed: true
+          severity-cutoff: high
+          fail-build: true
+          output-format: json
+          output-file: ${{ runner.temp }}/grype.json
+
+      - name: What the scan showed
+        env:
+          IMAGE: ${{ matrix.image }}
+          PULL: ${{ steps.pull.outcome }}
+          SCAN: ${{ steps.scan.outcome }}
+          REPORT: ${{ runner.temp }}/grype.json
+          RESULT: ${{ runner.temp }}/scan-result.json
+        run: python .github/image_scan.py classify
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: scan-result-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/scan-result.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    needs: [list, scan]
+    if: always() && (github.event_name == 'schedule' || inputs.report) && (needs.list.result != 'success' || needs.scan.result != 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      # None to download when the list failed: every image then counts as not scanned.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: scan-result-*
+          path: ${{ runner.temp }}/results
+
+      - name: Open or comment on the image-scan issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LISTED: ${{ needs.list.result }}
+          IMAGES: ${{ needs.list.outputs.images }}
+          TAG: ${{ needs.list.outputs.tag }}
+          RESULTS: ${{ runner.temp }}/results
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python .github/image_scan.py report
