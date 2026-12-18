@@ -119,7 +119,7 @@ real prune and `evaluate_incidents`, for N and for M.
      `decide()` and its property and mutation tests. This is the later ticket
      "Time-based confirmation with quick re-checks".
 
-The cap of 10 is Route 53's and ALB's (README, _Choosing N and M_). Their
+The cap of 10 is Route 53's and ALB's (docs/CONFIGURATION.md, _Choosing N and M_). Their
 intervals stay within 5 to 300 s, so neither meets a daily one: Pulse, which
 allows both a count and a day-long interval, has to bound the pair itself.
 
@@ -216,7 +216,7 @@ for the organization looked at: its schema is named after its id (ADR 0033).
   ```
 
   Signal: more than a fifth of a monitor's incidents reopened, on some monitors but
-  not others. One global M then cannot serve both (README, _Choosing N and M_, the
+  not others. One global M then cannot serve both (docs/CONFIGURATION.md, _Choosing N and M_, the
   symptom table): thresholds per monitor (two nullable columns, the Consequences
   above), or the time-based ticket, whose recovery period is a duration. With
   per-monitor values the customer chooses both N and `interval_s`, and this startup

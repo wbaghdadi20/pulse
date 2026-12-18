@@ -312,7 +312,7 @@ off). Then what each uses now, against its limit:
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
 ```
 
-Raise that service's `PULSE_<SERVICE>_MEMORY` in `.env` (README, _Configuration_),
+Raise that service's `PULSE_<SERVICE>_MEMORY` in `.env` (docs/CONFIGURATION.md),
 then `make up`; undo: the old value, then `make up`. A worker that is killed often:
 lower `PULSE_WORKER_CONCURRENCY` or raise its memory with it. Check the host still
 leaves Postgres room (`free -m`). An OOM kill in production is a signal to revisit
@@ -809,7 +809,7 @@ means the sweep is not running: `beat` or `deliveries` is stopped, or the queue
 ## A secret does not open
 
 Webhook and Slack destinations keep their URL and secret sealed with
-`PULSE_SECRETS_KEY` (README, _The secrets key_). Count the ones the configured keys
+`PULSE_SECRETS_KEY` (docs/CONFIGURATION.md, _The secrets key_). Count the ones the configured keys
 do not open, from the host, in the repository's folder:
 
 ```bash
@@ -829,7 +829,7 @@ and `total: ok <n>, failing <n>`. Reads only.
 | `failing` on a few rows, and no copy of their key exists | those secrets are lost | enter those destinations again; a webhook's receiver gets its new secret |
 | `public: failing accounts.MfaFactor <id>` after `make restore-tenant` | an account the restore brought back came with its second factor, sealed with the key of the dump's time (docs/adr/0029-backups.md, amended 2026-12-15) | docs/RESTORE.md, B8: that key (the plan's key id names it; with two ids, each in turn) as `PULSE_SECRETS_KEY_PREVIOUS`, `make up`, then `make reencrypt-secrets OPERATOR=<your name>`; with no copy of it, the person's recovery codes still log in, and once acksession has checked it is them, `make mfa-reset EMAIL=<their email> OPERATOR=<your name>` |
 | api, worker, deliveries, scheduler and beat stop at start with `pulse.E026` or `pulse.E027` | a key in `.env` is not a Fernet key exactly as base64 writes it (cut short, quoted, or with a space, a dot or a line break in it or around it) | the 44 characters as generated, unquoted, nothing else on the line |
-| api, worker, deliveries, scheduler and beat stop at start with `pulse.E033` | `.env.example`'s development key (or another published placeholder) with `DJANGO_DEBUG` off | generate a key of your own (README, _The secrets key_) |
+| api, worker, deliveries, scheduler and beat stop at start with `pulse.E033` | `.env.example`'s development key (or another published placeholder) with `DJANGO_DEBUG` off | generate a key of your own (docs/CONFIGURATION.md, _The secrets key_) |
 
 `make reencrypt-secrets` names each row no key opens in an ERROR line of its output
 (`no configured key opens notifications.Destination <id> in organization <public
@@ -903,7 +903,7 @@ release, add `-f compose.yaml -f compose.release.yaml` after `docker compose`.
 
 | Its second line | What happened | What to do |
 | --- | --- | --- |
-| `off-site settings refused: <variable> ...` (unhealthy) | a setting in `.env.backup` cannot work: an unknown name, a missing password or key, a kind Pulse refuses, a number out of range, or one of Pulse's keys (`.env.backup` made from `.env`: make it again from `.env.backup.example`). Only the off-site copy stops; dumps and restores go on | the variable it names, in `.env.backup` (`.env.backup.example`, README _Configuration_), then `make up` |
+| `off-site settings refused: <variable> ...` (unhealthy) | a setting in `.env.backup` cannot work: an unknown name, a missing password or key, a kind Pulse refuses, a number out of range, or one of Pulse's keys (`.env.backup` made from `.env`: make it again from `.env.backup.example`). Only the off-site copy stops; dumps and restores go on | the variable it names, in `.env.backup` (`.env.backup.example`, docs/CONFIGURATION.md), then `make up` |
 | `off-site fetch only: PULSE_BACKUP_OFFSITE_FETCH_ONLY is true, ...` (healthy) | a machine set up to rehearse a restore: nothing is copied | on a production host, remove `PULSE_BACKUP_OFFSITE_FETCH_ONLY` from `.env.backup`, then `make up` |
 | `off-site copy off: PULSE_BACKUP_OFFSITE_REPOSITORY is not set` | no `.env.backup`, or its address is blank: nothing leaves the server (healthy) | README, _The off-site copy_, to set it up |
 | `off-site copies failing since <time>: no repository at the configured address: make backup-offsite-init` | the address names no repository | the address in `.env.backup`; `make backup-offsite-init` only for a new, empty one. The failure then clears at the next try, within 15 minutes, or at once with `make down` and `make up` (`make up` alone does not restart `backup` when its settings did not change) |

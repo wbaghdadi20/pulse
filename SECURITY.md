@@ -1537,7 +1537,7 @@ something new uses the key (then this section changes, with
 | --- | --- | --- | --- |
 | `PULSE_JWT_SECRET` | access tokens' signature | every access token fails; refresh tokens keep working | section 8, _After a leaked `PULSE_JWT_SECRET`_ |
 | `DJANGO_SECRET_KEY` | the Redis keys of the per-email wrong-password and password-reset counts; the password mark of a login waiting for its code | the counts start again; such a login starts again; nothing else | below |
-| `PULSE_SECRETS_KEY` | every webhook URL, webhook secret and Slack URL kept in the database, every account's second-factor (TOTP) secret, and the same in every dump | with the old key in `PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` moves them all, nothing stops working. Dumps taken before still open with the old key, so after a leak the destinations' URLs and secrets are replaced at their source too, and every person with a second factor moves it to a new secret | README, _The secrets key_ |
+| `PULSE_SECRETS_KEY` | every webhook URL, webhook secret and Slack URL kept in the database, every account's second-factor (TOTP) secret, and the same in every dump | with the old key in `PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` moves them all, nothing stops working. Dumps taken before still open with the old key, so after a leak the destinations' URLs and secrets are replaced at their source too, and every person with a second factor moves it to a new secret | docs/CONFIGURATION.md, _The secrets key_ |
 
 When: after `.env` or the host leaks (then rotate all three, the JWT secret
 first), or by policy. On the host, in the checkout the stack runs from:
@@ -1685,7 +1685,7 @@ URL or a secret. The key is required at start and checked to be a Fernet key
 (`pulse.E026`); it is never in a dump and the `backup` container never receives
 it (`tests/test_project_files.py`). A key change keeps the old key as
 `PULSE_SECRETS_KEY_PREVIOUS` until `make reencrypt-secrets` has moved every
-secret (README, _The secrets key_); `make check-secrets` and `make restore-check`
+secret (docs/CONFIGURATION.md, _The secrets key_); `make check-secrets` and `make restore-check`
 say how many secrets do not open with the configured keys. A deleted destination
 past `purge_after` loses its sealed credentials and its configuration from its
 row at the purge: deleted, or emptied and kept by name while a delivery names it
@@ -1908,7 +1908,7 @@ A restore must not hand an organization's data or access to someone else
 | A captured webhook request can be replayed | the signature covers the body only: `webhook-id` and the time it was sent are not signed, so someone who captured one request can send it again under a new `webhook-id`, and dropping repeats by that id does not catch it. Signed time and ids come with "Signed time and payload version" ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Not done here_) |
 | A receiver may get one notification twice | delivery is at least once: a worker killed after sending and before recording, or a lease taken over, sends again with the same `webhook-id`, by which receivers drop repeats ([ADR 0054](docs/adr/0054-delivery-per-destination.md)) |
 | One installation key opens every organization's sealed secrets | whoever holds `PULSE_SECRETS_KEY` and a dump reads every webhook URL, webhook secret and Slack URL; a key per organization comes with a key management service ([ADR 0046](docs/adr/0046-destinations.md), _When to revisit_) |
-| Losing every copy of `PULSE_SECRETS_KEY` loses the destinations' secrets | Pulse starts with a new key, but each webhook and Slack destination is entered again, and webhook receivers get new secrets (README, _The secrets key_) |
+| Losing every copy of `PULSE_SECRETS_KEY` loses the destinations' secrets | Pulse starts with a new key, but each webhook and Slack destination is entered again, and webhook receivers get new secrets (docs/CONFIGURATION.md, _The secrets key_) |
 | A destination's URL fingerprint is 32 bits of an unsalted SHA-256 | it tells two URLs apart; it does not hide a URL that can be guessed, whose host is shown anyway |
 | GitHub enforces no check on `main` | a pull request with a red or unfinished `ci`, or with no review, can be merged; only the rule in [AGENTS.md](AGENTS.md), _Git and pull requests_, stops it. Branch protection needs a paid plan or a public repository ([ADR 0020](docs/adr/0020-ci-and-releases.md), amended 2026-12-07) |
 
