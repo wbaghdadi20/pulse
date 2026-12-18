@@ -2,6 +2,8 @@
 with, and whether its version allows a breaking API change (.github/compat_baseline.py)."""
 
 import runpy
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -65,9 +67,170 @@ def test_a_break_needs_a_new_minor_below_1_0_and_a_new_major_after(base, head, a
 
 
 def test_no_baseline_says_so():
-    assert SCRIPT["summary"](None, False, SCHEMA.format("0.2.0")) == (
+    assert SCRIPT["summary"](None, "") == (
         "No release since v0.2.0 to stay compatible with: nothing to compare."
     )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "feat!: the invite answer no longer says who is a member",
+        "fix(api)!: a monitor's interval is in seconds",
+        "feat: one answer for every invite\n\nBREAKING CHANGE: clients read `status`.",
+        "refactor: tokens\n\nWhy.\n\nBREAKING-CHANGE: set PULSE_SECRETS_KEY first.\n",
+    ],
+)
+def test_a_commit_is_marked_breaking_by_its_bang_or_its_footer(message):
+    assert SCRIPT["marked_breaking"](message) is True
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "feat: breaking the invite answer into two",
+        "fix: what BREAKING CHANGE: meant in the notes",
+        "docs: x\n\nThis is no BREAKING CHANGE: it only reads.",
+        "feat: x\n\nbreaking change: lower case is not the footer",
+        # Conventional Commits needs ": " after the mark and a non-empty scope.
+        "feat!:no space",
+        "feat()!: an empty scope",
+        "fixup! feat!: x",
+        'Revert "feat!: drop `role`"\n\nThis reverts commit abc1234.',
+    ],
+)
+def test_the_word_without_the_mark_is_not_a_mark(message):
+    assert SCRIPT["marked_breaking"](message) is False
+
+
+def test_the_first_marked_commit_is_named_by_its_sha_and_subject():
+    log = (
+        "1111111 docs: notes\n\x00\n"
+        "2222222 feat(api)!: drop `role`\n\nBody.\n\x00\n"
+        "3333333 fix!: another\n\x00\n"
+    )
+
+    assert SCRIPT["first_marked"](log) == "2222222 feat(api)!: drop `role`"
+    assert SCRIPT["first_marked"]("1111111 docs: notes\n\x00\n") is None
+    assert SCRIPT["first_marked"]("") is None
+
+
+def fake_git(monkeypatch, base: str, log: str) -> None:
+    """`git show <tag>:docs/openapi.yaml` gives a schema at `base`; `git log`, `log`."""
+    answers = {"show": SCHEMA.format(base), "log": log}
+    monkeypatch.setitem(
+        SCRIPT["main"].__globals__, "_git", lambda *args: answers[args[0]]
+    )
+
+
+@pytest.fixture
+def head(tmp_path, monkeypatch):
+    """This commit's schema, written per test, compared with v0.3.0."""
+    monkeypatch.setenv("COMPAT_BASELINE", "v0.3.0")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    schema = tmp_path / "openapi.yaml"
+    monkeypatch.setitem(SCRIPT["main"].__globals__, "SCHEMA", schema)
+    return schema
+
+
+def test_main_allows_a_break_marked_since_the_baseline(
+    head, tmp_path, monkeypatch, capsys
+):
+    head.write_text(SCHEMA.format("0.3.0"))
+    fake_git(monkeypatch, "0.3.0", "abc1234 feat!: drop `role`\n\x00\n")
+
+    assert SCRIPT["main"]() == 0
+
+    captured = capsys.readouterr()
+    assert captured.out == "tag=v0.3.0\nbuild=false\nbreaking_allowed=true\n"
+    sentence = (
+        "Compared with v0.3.0. Breaking changes allowed: abc1234 feat!: drop `role`"
+        " is marked breaking.\n"
+    )
+    assert captured.err == sentence
+    assert (tmp_path / "summary.md").read_text() == sentence
+
+
+def test_main_fails_a_break_neither_marked_nor_on_a_new_line(head, monkeypatch, capsys):
+    head.write_text(SCHEMA.format("0.3.0"))
+    fake_git(monkeypatch, "0.3.0", "abc1234 feat: breaking `role`\n\x00\n")
+
+    assert SCRIPT["main"]() == 0
+
+    captured = capsys.readouterr()
+    assert captured.out == "tag=v0.3.0\nbuild=false\nbreaking_allowed=false\n"
+    assert captured.err == "Compared with v0.3.0: a breaking API change fails.\n"
+
+
+def test_main_names_the_new_line_before_any_mark(head, monkeypatch, capsys):
+    head.write_text(SCHEMA.format("0.4.0"))
+    fake_git(monkeypatch, "0.3.0", "abc1234 feat!: drop `role`\n\x00\n")
+
+    assert SCRIPT["main"]() == 0
+
+    assert capsys.readouterr().err == (
+        "Compared with v0.3.0. Breaking changes allowed: 0.4.0 is a new major"
+        " (a new minor below 1.0).\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("base", "version"), [("0.3.0", "0.3.1"), ("1.2.0", "1.2.1"), ("1.2.0", "1.3.0")]
+)
+def test_once_the_version_moved_only_a_new_line_allows_a_break(
+    monkeypatch, base, version
+):
+    """The mark stands for the next number only while the version is the baseline's."""
+    fake_git(monkeypatch, base, "abc1234 feat!: drop `role`\n\x00\n")
+
+    assert SCRIPT["why_breaking_allowed"](f"v{base}", SCHEMA.format(version)) == ""
+
+
+def git(repository: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=ci", "-c", "user.email=ci@example.com", *args],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def test_main_reads_the_marks_from_git_since_the_tag(tmp_path, monkeypatch, capsys):
+    """A real repository: the marked commit before the tag does not count, the one
+    after it does, and its footer is in the body, under a blank line."""
+    (tmp_path / "docs").mkdir()
+    schema = tmp_path / "docs" / "openapi.yaml"
+    schema.write_text(SCHEMA.format("0.3.0"))
+    git(tmp_path, "init", "--quiet")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "--quiet", "-m", "feat!: before the release")
+    git(tmp_path, "tag", "-a", "v0.3.0", "-m", "v0.3.0")
+    git(tmp_path, "commit", "--quiet", "--allow-empty", "-m", "fix: a typo")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("COMPAT_BASELINE", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setitem(SCRIPT["main"].__globals__, "SCHEMA", schema)
+
+    assert SCRIPT["main"]() == 0
+    assert capsys.readouterr().out.endswith("breaking_allowed=false\n")
+
+    git(
+        tmp_path,
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "feat: one invite answer",
+        "-m",
+        "BREAKING CHANGE: clients read `status`.",
+    )
+    sha = git(tmp_path, "rev-parse", "--short", "HEAD").strip()
+
+    assert SCRIPT["main"]() == 0
+    captured = capsys.readouterr()
+    assert captured.out == "tag=v0.3.0\nbuild=false\nbreaking_allowed=true\n"
+    assert f"{sha} feat: one invite answer is marked breaking" in captured.err
 
 
 def test_main_writes_the_outputs_and_the_step_summary(tmp_path, monkeypatch, capsys):
@@ -88,7 +251,10 @@ def test_a_baseline_commit_given_is_built_from_source(monkeypatch, capsys):
     shown = (ROOT / "docs" / "openapi.yaml").read_text()
     monkeypatch.setenv("COMPAT_BASELINE", "0123abcd")
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    monkeypatch.setitem(SCRIPT["main"].__globals__, "_git", lambda *args: shown)
+    answers = {"show": shown, "log": "0123abcd docs: notes\n\x00\n"}
+    monkeypatch.setitem(
+        SCRIPT["main"].__globals__, "_git", lambda *args: answers[args[0]]
+    )
 
     assert SCRIPT["main"]() == 0
 

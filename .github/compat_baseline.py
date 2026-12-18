@@ -4,9 +4,11 @@ not withdrawn (WITHDRAWN: a release rolled back in production, so the one before
 is what runs). COMPAT_BASELINE, when set, names the baseline instead: a tag or a
 commit, whose image is then built from source. On a version bump, the release
 orgs/releases.py says this code was proven against (PREVIOUS_RELEASE) must be the
-baseline: migrate_all refuses a database that never ran it. Prints `tag=<tag, commit or
-nothing>`, `build=<true|false>` and `breaking_allowed=<true|false>` for
-$GITHUB_OUTPUT, and a sentence to stderr and $GITHUB_STEP_SUMMARY:
+baseline: migrate_all refuses a database that never ran it. A breaking API change is
+allowed when the version is on a new line, or when a commit since the baseline is
+marked breaking as Conventional Commits mark it (the 2026-12-18 amendment). Prints
+`tag=<tag, commit or nothing>`, `build=<true|false>` and `breaking_allowed=<true|false>`
+for $GITHUB_OUTPUT, and a sentence to stderr and $GITHUB_STEP_SUMMARY:
 
     python .github/compat_baseline.py
 """
@@ -29,6 +31,9 @@ RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 # A tag or a commit: never an option to git, never a second output line.
 GIVEN = re.compile(r"[0-9A-Za-z._/][0-9A-Za-z._/-]*")
 PREVIOUS = re.compile(r'^PREVIOUS_RELEASE = "([^"]*)"$', re.MULTILINE)
+# Conventional Commits 1.0: `type!: ` or `type(scope)!: ` first, or a footer line.
+MARKED_HEADER = re.compile(r"\w+(\([^)]+\))?!: ")
+MARKED_FOOTER = re.compile(r"^BREAKING[ -]CHANGE: ", re.MULTILINE)
 
 Version = tuple[int, int, int]
 
@@ -68,6 +73,22 @@ def breaking_allowed(base_schema: str, head_schema: str) -> bool:
     return head[0] > base[0]
 
 
+def marked_breaking(message: str) -> bool:
+    header, _, body = message.partition("\n")
+    return bool(MARKED_HEADER.match(header) or MARKED_FOOTER.search(body))
+
+
+def first_marked(log: str) -> str | None:
+    """`<short sha> <subject>` of the first commit marked breaking, from
+    `git log --reverse --format=%h %B%x00`."""
+    for record in log.split("\0"):
+        sha, _, message = record.strip("\n").partition(" ")
+        if marked_breaking(message):
+            subject = message.partition("\n")[0]
+            return f"{sha} {subject}"
+    return None
+
+
 def _version(schema: str) -> Version:
     stated = str(yaml.safe_load(schema)["info"]["version"])
     found = parse(f"v{stated.split('-')[0]}")
@@ -90,16 +111,28 @@ def previous_release_problem(tag: str | None, head_schema: str, previous: str) -
     )
 
 
-def summary(tag: str | None, allowed: bool, head_schema: str) -> str:
+def why_breaking_allowed(tag: str, head_schema: str) -> str:
+    """Empty when a breaking API change fails; otherwise what allows it."""
+    base_schema = _git("show", f"{tag}:docs/openapi.yaml")
+    if breaking_allowed(base_schema, head_schema):
+        version = yaml.safe_load(head_schema)["info"]["version"]
+        return f"{version} is a new major (a new minor below 1.0)"
+    # A mark stands for the next number only while the version is still the
+    # baseline's; a version already moved is the release's number (ADR 0041, B6).
+    if _version(head_schema) != _version(base_schema):
+        return ""
+    log = _git("log", "--reverse", "--format=%h %B%x00", f"{tag}..HEAD")
+    if marked := first_marked(log):
+        return f"{marked} is marked breaking"
+    return ""
+
+
+def summary(tag: str | None, why: str) -> str:
     if tag is None:
         floor = ".".join(map(str, COMPAT_FLOOR))
         return f"No release since v{floor} to stay compatible with: nothing to compare."
-    if allowed:
-        version = yaml.safe_load(head_schema)["info"]["version"]
-        return (
-            f"Compared with {tag}. Breaking changes allowed: {version} is a new "
-            "major (a new minor below 1.0)."
-        )
+    if why:
+        return f"Compared with {tag}. Breaking changes allowed: {why}."
     return f"Compared with {tag}: a breaking API change fails."
 
 
@@ -128,14 +161,12 @@ def main() -> int:
         if problem:
             print(problem, file=sys.stderr)
             return 1
-    allowed = tag is not None and breaking_allowed(
-        _git("show", f"{tag}:docs/openapi.yaml"), head_schema
-    )
+    why = why_breaking_allowed(tag, head_schema) if tag is not None else ""
     print(f"tag={tag or ''}")
     # A release has an image on ghcr.io; any other commit is built.
     print(f"build={str(bool(given) and parse(given) is None).lower()}")
-    print(f"breaking_allowed={str(allowed).lower()}")
-    sentence = summary(tag, allowed, head_schema)
+    print(f"breaking_allowed={str(bool(why)).lower()}")
+    sentence = summary(tag, why)
     print(sentence, file=sys.stderr)
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(path, "a") as step_summary:
