@@ -367,8 +367,8 @@ flowchart LR
     promote["<b>promote</b><br/>[release.yml, packages: write]<br/>tags the tested digests,<br/>prints them in the summary"]
     notes["<b>notes</b><br/>[release.yml, contents: write]<br/>release page: docs/upgrade notes,<br/>digests, changelog;<br/>release-images.txt"]
     releases[("<b>GitHub release</b><br/>[immutable once published]<br/>vX.Y.Z page and its asset")]
-    registry[("<b>ghcr.io/wbaghdadi20</b><br/>[Container registry]<br/>pulse and pulse-backup<br/>:vX.Y.Z and :latest")]
-    verify["<b>deploy/release verify</b><br/>[on the host, before anything runs]<br/>release-images.txt's digests,<br/>pulled by digest, the tag the same;<br/>recorded in .release-images"]
+    registry[("<b>ghcr.io/#lt;owner#gt;</b><br/>[Container registry]<br/>pulse and pulse-backup<br/>:vX.Y.Z and :latest")]
+    verify["<b>deploy/release verify</b><br/>[on the host, before anything runs]<br/>release-images.txt's names and digests,<br/>pulled by digest, the tag the same;<br/>recorded in .release-images"]
     run["<b>compose.release.yaml</b><br/>[through deploy/release compose]<br/>api, worker, deliveries, scheduler, beat and backup<br/>as name:tag@digest, the recorded digests"]
 
     dependabot["<b>Dependabot</b><br/>[GitHub]<br/>PRs for packages, base images,<br/>compose images and actions"]

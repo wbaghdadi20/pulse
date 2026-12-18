@@ -30,7 +30,7 @@ author's machine, and "the version of Pulse" meant whatever `main` was that day.
 1. **Every push to `main` publishes `latest`.** No one can say which version is
    running or go back to the one before.
 2. **A semantic version tag publishes that version** (chosen): `v0.1.0` becomes
-   `ghcr.io/wbaghdadi20/pulse:v0.1.0` and `:latest`.
+   `ghcr.io/<owner>/pulse:v0.1.0` and `:latest`.
 3. **Publish from CI on `main`, and have the tag only re-label that image.** The
    image that was tested is the image that ships, byte for byte. Needs a push on
    every commit and a second registry step. The right next move.

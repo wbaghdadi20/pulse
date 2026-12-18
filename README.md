@@ -23,12 +23,13 @@ _Packages_ list. They are Docker images, not Python packages:
 
 | Image | What it runs | Built from |
 | --- | --- | --- |
-| `ghcr.io/wbaghdadi20/pulse` | Pulse itself: `api`, `worker`, `deliveries`, `scheduler` and `beat`, one image started with five commands | `Dockerfile`, its `runtime` stage |
-| `ghcr.io/wbaghdadi20/pulse-backup` | the `backup` service: Postgres 16's `pg_dump` and restic, which dump Pulse's database and copy the dumps off-site. It is not a backup of Pulse and holds no Pulse code | `backup/Dockerfile` |
+| `ghcr.io/<owner>/pulse` | Pulse itself: `api`, `worker`, `deliveries`, `scheduler` and `beat`, one image started with five commands | `Dockerfile`, its `runtime` stage |
+| `ghcr.io/<owner>/pulse-backup` | the `backup` service: Postgres 16's `pg_dump` and restic, which dump Pulse's database and copy the dumps off-site. It is not a backup of Pulse and holds no Pulse code | `backup/Dockerfile` |
 
 Both carry the release's tag, the same version as `docs/openapi.yaml`'s
 `info.version`; `pulse-backup` is published from v0.3.0 on, and v0.2.0 shipped
-`pulse` alone. A host pulls them and builds nothing: it names its version in
+`pulse` alone. `<owner>` here and below is the GitHub account the repository is
+under; each release's page lists its images' full names. A host pulls them and builds nothing: it names its version in
 `PULSE_VERSION`, and `compose.release.yaml` refuses to start without one; it runs
 each image only by the digest the release published, checked before anything
 starts ([docs/DEPLOY.md, _The two images_](docs/DEPLOY.md#the-two-images)). Development builds `pulse` from the checkout
@@ -56,7 +57,7 @@ _Prerequisites_ above, `make` included.
 1. Get the code and make your `.env`:
 
    ```bash
-   git clone https://github.com/wbaghdadi20/pulse.git
+   git clone https://github.com/<owner>/pulse.git
    cd pulse
    cp .env.example .env
    ```
@@ -152,7 +153,7 @@ out are listed in _Moved sections_, at the end.
 1. Clone the repo:
 
    ```bash
-   git clone https://github.com/wbaghdadi20/pulse.git
+   git clone https://github.com/<owner>/pulse.git
    cd pulse
    ```
 
@@ -3386,8 +3387,8 @@ period; why, and what would repair the lost alert better:
   server and Pulse share no TLS version. The check is `down`. It is usually the
   service's failure; a proxy or firewall on the path that cuts handshakes gives
   `tls` too, so check the certificate first, then the path.
-- **`denied` when pulling `ghcr.io/wbaghdadi20/pulse` or `pulse-backup`**: both
-  packages are public (_Releases_), so the name is wrong (`PULSE_REGISTRY`, or
+- **`denied` when pulling `ghcr.io/<owner>/pulse` or `pulse-backup`**: both
+  packages are public (_Releases_), so the name is wrong (a mirror's `PULSE_REGISTRY`, or
   `pulse-backup` for v0.2.0, which published none: docs/DEPLOY.md, _Running one_), or
   the package was made private and the host has no login (docs/DEPLOY.md, _The
   host_).
@@ -3453,7 +3454,7 @@ A release is a version tag on `main`. Pushing the tag runs
 | `version` | checks that the tag is the API version the docs show; nothing is pushed when it fails |
 | `build` | builds the two images, `pulse` (api, worker, deliveries, scheduler and beat) and `pulse-backup` (the backup service), and pushes each to GitHub's registry by its digest only, with no tag |
 | `ci` | every check of a pull request ([docs/DEVELOPMENT.md, _Continuous integration_](docs/DEVELOPMENT.md#continuous-integration)), on the tagged commit, with those two images pulled by digest instead of built: the bytes tested are the bytes that ship |
-| `promote` | adds the tags `<tag>` and `latest` (not on a pre-release) to the same two digests, `ghcr.io/wbaghdadi20/pulse` and `ghcr.io/wbaghdadi20/pulse-backup`, reads each tag back, and lists the digests in the run's summary under _Images_ |
+| `promote` | adds the tags `<tag>` and `latest` (not on a pre-release) to the same two digests, `ghcr.io/<owner>/pulse` and `ghcr.io/<owner>/pulse-backup`, reads each tag back, and lists the digests in the run's summary under _Images_ |
 | `notes` | publishes the release page: the upgrade notes written on `main`, those two digests and the changelog, with the digests attached as `release-images.txt` (_Cutting one_, step 4) |
 
 A failed check leaves the candidates untagged in the registry, where nothing pulls
@@ -3481,11 +3482,11 @@ stored next to it in the registry; they are not signed
 with Docker:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/<owner>/pulse:v0.2.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/<owner>/pulse:v0.2.0 --format '{{ json .Provenance }}'
 ```
 
-The same works for `ghcr.io/wbaghdadi20/pulse-backup`, from v0.3.0 on.
+The same works for `ghcr.io/<owner>/pulse-backup`, from v0.3.0 on.
 
 Both packages are public, as the repository is: reading and pulling them needs
 no login (checked with an empty Docker configuration on 2026-12-15). `pulse-backup`
@@ -3596,8 +3597,8 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
 
    ```text
    version v0.2.0
-   pulse ghcr.io/wbaghdadi20/pulse sha256:<64 hex>
-   pulse-backup ghcr.io/wbaghdadi20/pulse-backup sha256:<64 hex>
+   pulse ghcr.io/<owner>/pulse sha256:<64 hex>
+   pulse-backup ghcr.io/<owner>/pulse-backup sha256:<64 hex>
    ```
 
    `notes` attaches it while the release is still a draft, then publishes the

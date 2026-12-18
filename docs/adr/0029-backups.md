@@ -491,7 +491,7 @@ service (ADR 0046).
 ## Amended 2026-12-14: the backup image is published ([ADR 0053](0053-deployment-artefact.md))
 
 The table "Where a release host's `backup` comes from" now takes its second option: the release publishes
-`ghcr.io/wbaghdadi20/pulse-backup:<tag>` and `compose.release.yaml` runs it, so the checkout no longer has to
+`ghcr.io/<owner>/pulse-backup:<tag>` and `compose.release.yaml` runs it, so the checkout no longer has to
 match the release for `backup`. After a rollback to a release that published none (v0.2.0),
 `PULSE_BACKUP_VERSION` keeps the backup image of the release that migrated the database.
 

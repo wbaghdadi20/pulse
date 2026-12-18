@@ -4,10 +4,12 @@ import re
 import runpy
 import shelve
 import shlex
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from core.system_checks import MAX_DELIVERY_TIMEOUT_S
@@ -295,6 +297,80 @@ def test_the_backup_image_follows_the_release_unless_named():
         f":${{PULSE_BACKUP_VERSION:-{RELEASE_TAG}}}"
         f"@${VERIFIED.format('{PULSE_BACKUP_DIGEST')}"
     )
+
+
+# A transfer of the repository changes no file: each release's record names its images
+# (docs/adr/0053, amended 2026-12-18). Tests may name the example owners; the one other
+# file is a dated record of where v0.2.0 was published.
+OWNER_PATH = re.compile(
+    r"(?i)(?:ghcr\.io|github\.com)[/:]([a-z0-9][a-z0-9-]*)/pulse(?:-backup)?\b"
+)
+EXAMPLE_OWNERS = {"acme", "globex"}
+HISTORY = {"deploy/releases-without-metadata.txt"}
+
+
+def owner_paths(name: str, text: str) -> list[str]:
+    return [
+        f"{name}:{number}: {found[0]}"
+        for number, line in enumerate(text.splitlines(), start=1)
+        for found in OWNER_PATH.finditer(line)
+        if not (name.startswith("tests/") and found[1] in EXAMPLE_OWNERS)
+    ]
+
+
+def test_no_file_names_the_repositorys_owner():
+    if not (ROOT / ".git").exists():
+        pytest.skip("not a git checkout: CI's pytest runs in one")
+    names = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split("\0")
+    found = []
+    for name in filter(None, names):
+        path = ROOT / name
+        if name in HISTORY or not path.is_file():
+            continue
+        try:
+            text = path.read_text()
+        except UnicodeDecodeError:
+            continue
+        found += owner_paths(name, text)
+
+    assert found == []
+
+
+# Written with {SOMEONE} so this file passes the guard itself.
+SOMEONE = "somebody"
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("README.md", f"git clone https://github.com/{SOMEONE}/pulse.git"),
+        (
+            "docs/DEPLOY.md",
+            f"docker pull ghcr.io/{SOMEONE.title()}/pulse-backup:v0.3.0",
+        ),
+        (".github/workflows/ci.yml", f"base=ghcr.io/{SOMEONE}/pulse:$TAG"),
+        ("deploy/release", f"origin git@github.com:{SOMEONE}/pulse.git"),
+        ("tests/test_x.py", f"ghcr.io/{SOMEONE}/pulse"),
+        ("docs/x.md", "ghcr.io/acme/pulse"),
+    ],
+)
+def test_the_owner_guard_catches_any_owner_outside_the_examples(name, line):
+    assert owner_paths(name, line) != []
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("README.md", "git clone https://github.com/<owner>/pulse.git"),
+        (".github/workflows/release.yml", 'pulse=ghcr.io/${GITHUB_REPOSITORY,,}"'),
+        ("tests/test_x.py", "https://github.com/acme/pulse.git ghcr.io/globex/pulse"),
+        ("docs/x.md", "https://github.com/acme/other"),
+    ],
+)
+def test_the_owner_guard_leaves_placeholders_and_the_examples_in_tests(name, line):
+    assert owner_paths(name, line) == []
 
 
 MEMORY = re.compile(r"\$\{(?P<name>PULSE_[A-Z]+_MEMORY):-(?P<default>\d+[mg])\}")
