@@ -3744,15 +3744,12 @@ Slack channel beside the email, say. It is a setup, not code (ADR 0058).
     -d '{"name": "pulse-pipeline", "url": "http://api:8000/ready/pipeline", "team_id": null, "interval_s": 60, "timeout_s": 15}'
   ```
 
-- **Not behind HTTPS yet.** With `PULSE_HTTPS=true` (every host behind a TLS proxy),
-  `http://api:8000/ready/pipeline` answers `301` to `https://api:8000/ready/pipeline`
-  before the endpoint runs: only `/health` and `/ready` are exempt from the
-  redirect (`SECURE_REDIRECT_EXEMPT` in `config/settings.py`), and checks never
-  follow redirects, so this monitor is `down` at every check, whatever the
-  pipeline does. Until `/ready/pipeline` is exempt too (not built), the self-watch
-  works only where `PULSE_HTTPS` is `false`, such as development; behind a proxy,
-  only the independent monitor below, which polls `https://<pulse>/ready/pipeline`
-  through the proxy, watches the pipeline.
+- **Behind HTTPS too.** With `PULSE_HTTPS=true` (every host behind a TLS proxy),
+  plain HTTP is redirected to HTTPS, and checks never follow redirects. The
+  monitor calls `api` directly over HTTP, so `/ready/pipeline` is exempt from that
+  redirect, like `/health` and `/ready` (`SECURE_REDIRECT_EXEMPT` in
+  `config/settings.py`, ADR 0042 amended 2026-12-17): it answers the pipeline's
+  state, not a `301`.
 - **Pulse may check `api`.** In development `api` is in `PULSE_ALLOWED_PRIVATE_HOSTS`
   and `DJANGO_ALLOWED_HOSTS` (`.env.example`). The production template leaves both
   without it, because that allow-list is shared by every organization: adding `api`
@@ -4114,7 +4111,7 @@ name>` lists them.
 | `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR` | Wrong second-factor codes an hour for one account, on every route that checks one (`/login/mfa`, `/reauth`, `/me/mfa/confirm`), from every address together. Over it, even the right code waits for the next hour (ADR 0056). 1–60, default `10` (`pulse.E038`). |
 | `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE` | Wrong passwords a minute on `/login` for one email, from every address together, and on `/reauth` for one session. Over it, even the right password waits for the next minute. 1–60, default `10`. |
 | `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. `1` behind one TLS proxy; `2` with a load balancer or CDN in front of that proxy (_Behind a TLS proxy_). |
-| `PULSE_HTTPS`          | `true` only behind a TLS proxy that sets `X-Forwarded-Proto` (_Behind a TLS proxy_): plain HTTP is then redirected to HTTPS, except `/health` and `/ready`, and answers carry HSTS. Default `false`. |
+| `PULSE_HTTPS`          | `true` only behind a TLS proxy that sets `X-Forwarded-Proto` (_Behind a TLS proxy_): plain HTTP is then redirected to HTTPS, except `/health`, `/ready` and `/ready/pipeline`, and answers carry HSTS. Default `false`. |
 | `PULSE_HSTS_SECONDS`   | With `PULSE_HTTPS`, seconds browsers keep to HTTPS for this host once they saw it. 0–63,072,000, default `31536000` (a year); `0` sends no HSTS. Without `includeSubDomains` or `preload` ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)). |
 | `PULSE_EMAIL_HOST`     | The SMTP relay every message goes through (_Sending mail_). Blank (the default) turns mail off: nothing that sends mail works, and `make send-test-email` says so. `mailpit` in development. With `DJANGO_DEBUG` false, `mailpit` is a warning at start (`pulse.W001`). |
 | `PULSE_EMAIL_PORT`     | The relay's port. 1–65,535, default `587`; usually `587` with `starttls`, `465` with `tls`; `1025` for Mailpit. |
@@ -4293,11 +4290,11 @@ things keep it that way on a production host:
 
 What `PULSE_HTTPS=true` does in Pulse: a request that did not come through HTTPS
 (no `X-Forwarded-Proto: https`) is answered `301` to the same URL in `https://`,
-before anything else, except `/health` and `/ready`, which Docker's health check and
-monitors call directly over HTTP. Answers over HTTPS carry
-`Strict-Transport-Security: max-age=<PULSE_HSTS_SECONDS>`, the links Pulse builds
-(pagination's `next` and `previous`) start with `https://`, and the CSRF cookie is
-sent over HTTPS only.
+before anything else, except `/health`, `/ready` and `/ready/pipeline`, which
+Docker's health check, monitors and Pulse's self-watch call directly over HTTP.
+Answers over HTTPS carry `Strict-Transport-Security: max-age=<PULSE_HSTS_SECONDS>`,
+the links Pulse builds (pagination's `next` and `previous`) start with `https://`,
+and the CSRF cookie is sent over HTTPS only.
 
 The first time, on the production host, in the repository's root folder:
 

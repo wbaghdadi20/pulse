@@ -1,6 +1,7 @@
 # 42. Production defaults on one Compose host
 
-- Status: accepted, amended 2026-12-14 (the proxy, the `deliveries` container, no alert receiver to set)
+- Status: accepted, amended 2026-12-14 (the proxy, the `deliveries` container, no alert receiver to set) and
+  2026-12-17 (`/ready/pipeline` exempt from the HTTPS redirect)
 - Date: 2026-12-10 (production-readiness review of 2026-12-10, items A2b, A3b for Compose, A3c)
 
 ## Context
@@ -186,3 +187,26 @@ host gets a memory limit of its own, `PULSE_DELIVERIES_MEMORY` (768m). `make dep
 destinations ([ADR 0054](0054-delivery-per-destination.md)), so there is no operator receiver to require. Pulse
 starts without them. `.env` keeps them one release after the upgrade, so the previous image still starts on a
 rollback; the README's upgrade note says so.
+
+## Amended 2026-12-17: `/ready/pipeline` is exempt from the HTTPS redirect
+
+The self-watch ([ADR 0058](0058-readiness-and-pipeline-health.md)) is a monitor on `http://api:8000/ready/pipeline`,
+checked by `worker` over plain HTTP inside the host. With `PULSE_HTTPS=true`, §4's redirect answered it `301` before
+the endpoint ran, and checks never follow redirects (ADR 0015), so the monitor was `down` at every check on every
+host behind a proxy.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Exempt `/ready/pipeline` as `/health` and `/ready` are** | the self-watch works the same in development and behind a proxy; one pattern in `SECURE_REDIRECT_EXEMPT` | a request that reaches `api` over plain HTTP on that exact path is answered rather than redirected (below) |
+| Point the self-watch at `https://<pulse>/ready/pipeline` through the proxy | no change to Pulse | the check leaves the host and comes back through the proxy and the public name; `worker` needs that name on the allow-list, and a proxy outage then reads as a pipeline outage |
+| Let checks follow a redirect to HTTPS | no exemption | weakens ADR 0015 (a redirect may name any host); `https://api:8000` has no TLS listener, so it fails anyway |
+
+Chosen: the exemption, `^(health|ready|ready/pipeline)\Z`, exact paths only. What it costs: who can reach `api`
+over plain HTTP is the host's loopback (`127.0.0.1:8100`) and the containers on `pulse_default` and `pulse_edge`.
+From outside, the proxy answers plain HTTP itself with a redirect (the shipped Caddy, and README "Behind a TLS proxy"
+requires the same of any other). Without the metrics token, the answer is only `{"status": "ok"}` or `"degraded"`.
+With the token, the caller has already sent it in the clear, and the redirect would not have protected it.
+
+**When to revisit:** when Pulse runs where its own checks cannot reach `api` over the internal network (another
+platform, ADR 0053 D1). The self-watch would then go through the proxy over HTTPS, and the exemption can go. Also
+when anything on `/ready/pipeline` without the token starts to answer more than its status.
