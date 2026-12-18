@@ -57,12 +57,12 @@ from apikeys import keys
 from apikeys.models import ApiKey
 from core import encryption, ssrf, throttling
 from core.ratelimit import fixed_window
+from core.shown_urls import fingerprint
 from monitors import clients, progress
 from monitors.models import Monitor
 from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
 from notifications.secrets import seal_credentials
-from notifications.strategies import fingerprint
 from orgs import invites, lookup, middleware, purge, releases, schemas, template
 from orgs import services as orgs
 from orgs.models import DeleteReason, Membership, Organization

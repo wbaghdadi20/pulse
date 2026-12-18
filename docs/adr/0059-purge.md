@@ -273,7 +273,8 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
 ### Known limits
 
 - Audit entries (`monitor.created`, `monitor.updated`) keep a purged monitor's
-  name, URL and assertions, and a hand-opened incident's cause, until audit
+  name, URL origin and fingerprint ([ADR 0044](0044-audit-log.md), amended
+  2026-12-18) and assertions, and a hand-opened incident's cause, until audit
   retention (ticket 60); the operator log keeps slugs and names.
 - Purged rows stay in the dumps until `PULSE_BACKUP_KEEP_DAYS` and the off-site
   retention remove them; restoring a dump taken before a purge brings them back

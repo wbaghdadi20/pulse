@@ -12,6 +12,7 @@ from django.core import mail as django_mail
 from core import mail, pipeline
 from core.db import database_clock
 from core.models import OutgoingMail
+from core.shown_urls import fingerprint
 from notifications import deliveries, services
 from notifications.models import (
     AttemptOutcome,
@@ -25,7 +26,6 @@ from notifications.models import (
     Scope,
 )
 from notifications.secrets import seal_credentials
-from notifications.strategies import fingerprint
 from tests.core import test_mail_smtp
 from tests.notifications.conftest import START, due, notify
 

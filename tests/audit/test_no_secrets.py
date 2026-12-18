@@ -1,7 +1,7 @@
 """No entry and no operator event holds a password, an access or refresh token, an
-invite token, an API key, a recovery proof or a destination's URL or secret, nor any
-of their sha256s, after every action the logs record has been done once with known
-secrets."""
+invite token, an API key, a recovery proof, a monitor's or a destination's URL or a
+token in it, or a destination's secret, nor any of their sha256s, after every action
+the logs record has been done once with known secrets."""
 
 import hashlib
 import json
@@ -190,7 +190,15 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     run.seen.add(made["key"])
     with_key = TenantClient(SLUG)
     with_key.credentials(HTTP_AUTHORIZATION=f"Bearer {made['key']}")
-    monitor = ok(with_key.post("/monitors/", MONITOR_PAYLOAD, format="json"))["id"]
+    tokens = [generate(), generate()]
+    urls = [
+        f"https://api.example.com/health?api_key={tokens[0]}",
+        f"https://api.example.com/status/{tokens[1]}",
+    ]
+    run.seen |= {*tokens, *urls}
+    monitor = ok(
+        with_key.post("/monitors/", {**MONITOR_PAYLOAD, "url": urls[0]}, format="json")
+    )["id"]
 
     # A team and its people.
     team = ok(owner.post("/teams/", {"name": "ERP"}, format="json"))["id"]
@@ -220,6 +228,7 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     end = (timezone.now() + timedelta(hours=1)).isoformat()
     ok(owner.patch(path, {"maintenance_until": end}, format="json"))
     ok(owner.patch(path, {"is_public": True}, format="json"))
+    ok(owner.patch(path, {"url": urls[1]}, format="json"))
     ok(owner.put(f"{path}team/", {"team_id": team}, format="json"))
     contact = {"contact_id": member("dan@example.com")}
     ok(owner.put(f"{path}contact/", contact, format="json"))

@@ -195,13 +195,16 @@ tests/apikeys/
 .claude/skills/pulse-workflow/
 AGENTS.md
 CLAUDE.md
-# Secrets sealed at rest, the destinations that hold them, and their commands
+# Secrets sealed at rest, the destinations that hold them, their commands, and what
+# is shown or recorded of a URL that may hold one
 core/encryption.py
+core/shown_urls.py
 notifications/
 orgs/sealed.py
 orgs/management/commands/reencrypt_secrets.py
 orgs/management/commands/check_secrets.py
 tests/core/test_encryption.py
+tests/core/test_shown_urls.py
 tests/orgs/test_secret_commands.py
 tests/orgs/test_secret_races.py
 tests/notifications/
