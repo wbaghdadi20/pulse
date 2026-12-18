@@ -37,8 +37,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   `PULSE_PURGE_ENABLED`, `PULSE_SLUG_REUSE_DAYS`), `PULSE_DAILY_ROLLUP_DAYS`, `PULSE_LOW_COVERAGE_PERCENT`,
   `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR`, `PULSE_METRICS_TOKEN`. A value outside its bounds stops the services at
   start, naming it.
-- **New variables read by Compose on a release host, each with a default**: `PULSE_REGISTRY` (where the images
-  are pulled from), the memory limits `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`,
+- **New variables read by Compose on a release host, each with a default**: `PULSE_REGISTRY` (a mirror the
+  images are pulled from instead; unset, each comes from where its release published it), the memory limits `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`,
   `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY` and
   `PULSE_PROXY_MEMORY`, `PULSE_WORKER_CONCURRENCY`, and the optional TLS proxy's `PULSE_DOMAIN`,
   `PULSE_PROXY_TLS` and ports (off unless `COMPOSE_PROFILES=proxy`).
@@ -88,12 +88,12 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   runs or migrates the release's containers checks `pulse` and `pulse-backup` against this release's `release-images.txt` and
   the registry's tags first, and stops with `not upgrading; nothing was started or migrated` when they differ
   ([DEPLOY.md → Running one](../DEPLOY.md#running-one), step 3, `make verify-release`). The host needs `curl`,
-  and the checkout's `origin` must be this repository on GitHub, `https://github.com/wbaghdadi20/pulse` or
-  `git@github.com:wbaghdadi20/pulse.git` (`git remote get-url origin`). `make loadtest-up` and
+  and the checkout's `origin` must be the GitHub repository the releases are published in, as
+  `https://github.com/<owner>/pulse` or `git@github.com:<owner>/pulse.git` (`git remote get-url origin`). `make loadtest-up` and
   `make loadtest-seed`, which run an `api` built from the checkout, refuse on a release host.
   A Compose command typed by hand, or in a script of yours, is `deploy/release compose …` in place of
   `docker compose -f compose.yaml -f compose.release.yaml …`, which now refuses to start
-  (`required variable PULSE_DIGEST is missing a value`).
+  (`required variable PULSE_IMAGE is missing a value`).
 
 ### Database and migration
 

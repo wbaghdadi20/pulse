@@ -420,7 +420,7 @@ references.
 | --- | --- |
 | A production .env from the template | the `.env` above, from `.env.production.example` |
 | Images by digest, recorded as a host records them | `docker build` of `.` and `backup/`, pushed and recorded as above, or, in a release, the candidates' digests recorded |
-| Only through deploy/release | a bare `docker compose -f compose.yaml -f compose.release.yaml` refuses: `required variable PULSE_DIGEST is missing a value`, or `PULSE_BACKUP_DIGEST`'s, whichever image Compose reads first |
+| Only through deploy/release | a bare `docker compose -f compose.yaml -f compose.release.yaml` refuses: `required variable PULSE_IMAGE is missing a value`, or `PULSE_BACKUP_IMAGE`'s, whichever image Compose reads first |
 | Only Pulse's services, and the proxy | the template starts `api backup beat deliveries postgres proxy redis scheduler worker`, no `catcher` or `flaky` |
 | Migrates | `run --rm api python manage.py migrate_all`, as `make up` does first |
 | Starts healthy | `up -d --wait --wait-timeout 300`: nothing is built by Compose, as on a host |

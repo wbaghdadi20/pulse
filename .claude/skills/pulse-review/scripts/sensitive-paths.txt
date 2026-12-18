@@ -124,6 +124,7 @@ tests/orgs/test_every_route.py
 tests/test_supply_chain.py
 tests/test_release_workflow.py
 tests/test_release_images.py
+tests/test_released_image.py
 tests/test_image_scan.py
 tests/orgs/test_response_contract.py
 tests/orgs/test_route_actions.py

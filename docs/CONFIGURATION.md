@@ -91,9 +91,9 @@ What each one does on the host: [docs/DEPLOY.md](DEPLOY.md),
 | Variable | Description |
 | --- | --- |
 | `PULSE_VERSION` | The released tag the host runs. Required on a production host; without it the make targets run the development stack. |
-| `PULSE_REGISTRY` | Where the images are pulled from, without a trailing `/`. Default `ghcr.io/wbaghdadi20`. Images copied there keep their tags: `make verify-release` checks that each tag names the digest the release published. |
+| `PULSE_REGISTRY` | A mirror the images are pulled from instead, without a trailing `/`. Unset by default: each image comes from where its release's `release-images.txt` says it was published. Images copied to the mirror keep their names and tags: `make verify-release` checks that each tag names the digest the release published. |
 | `PULSE_BACKUP_VERSION` | The `pulse-backup` tag, when it must differ from `PULSE_VERSION`: only to roll back to v0.2.0, which published none. Unset by default. |
-| `PULSE_DIGEST`, `PULSE_BACKUP_DIGEST` | Never in `.env`: `deploy/release compose` sets them to the digests recorded in `.release-images`, and its value wins over any other. Without them `compose.release.yaml` refuses to start. |
+| `PULSE_IMAGE`, `PULSE_DIGEST`, `PULSE_BACKUP_IMAGE`, `PULSE_BACKUP_DIGEST` | Never in `.env`: `deploy/release compose` sets them to the image names and digests recorded in `.release-images`, and its value wins over any other. Without them `compose.release.yaml` refuses to start. |
 | `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`, `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY`, `PULSE_PROXY_MEMORY` | The memory a container may use before it is killed and restarted, in Docker's units (`512m`, `1g`). Defaults `512m`, `960m`, `768m`, `256m`, `192m`, `128m`, `128m`, `128m`. Postgres has none. |
 | `PULSE_WORKER_CONCURRENCY` | Checks (and periodic jobs) the worker runs at once, on a release host; `deliveries` runs 4 at once whatever it says. Default `4`. Raise `PULSE_WORKER_MEMORY` with it. |
 | `PULSE_DOMAIN` | The host name the shipped proxy serves and gets a certificate for. Required with `COMPOSE_PROFILES=proxy`; the proxy stops at start without it. |

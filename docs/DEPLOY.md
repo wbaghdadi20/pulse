@@ -19,9 +19,10 @@ lists what changes on other platforms.
 ### The two images
 
 The repository's _Packages_ on GitHub are these two container images, in GitHub's
-registry. They are Docker images, not Python packages:
+registry. They are Docker images, not Python packages. `<owner>` is the GitHub account
+the repository is under:
 
-| | `ghcr.io/wbaghdadi20/pulse` | `ghcr.io/wbaghdadi20/pulse-backup` |
+| | `ghcr.io/<owner>/pulse` | `ghcr.io/<owner>/pulse-backup` |
 |---|---|---|
 | Holds | Pulse's code on `python:3.14-slim`: its Python packages from `requirements.txt` only (no development tools) and its static files; runs as the user `app` | the `postgres:16` image (its `pg_dump` and `pg_restore` match the server's major version), Python 3 (its standard library, and pytest for its tests), `openssh-client`, restic 0.20.0 and `backup.py`; runs as the user `postgres` (`make backup-export` and `backup-import` as `root`, to write and read a folder of the host). No Pulse code, no key and no password: at run time the `backup` service gets the database's login and `.env.backup`, which no other service reads |
 | Runs as | `api` (gunicorn), `worker`, `deliveries`, `scheduler` and `beat`: one image, started with five commands | `backup`; most of the `make backup*` and `restore*` targets run in a one-off container of it |
@@ -43,7 +44,7 @@ deleting any untagged version, such as a failed release's candidates (README,
 _Releases_), list the digests each tag needs, on any machine with Docker and `jq`:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.2.0 --raw | jq -r '.manifests[].digest'
+docker buildx imagetools inspect ghcr.io/<owner>/pulse:v0.2.0 --raw | jq -r '.manifests[].digest'
 ```
 
 `imagetools inspect --raw` prints the tag's index as the registry holds it, and `jq`
@@ -54,8 +55,9 @@ digest no tag lists and which carries no tag itself.
 A host always names its release: `PULSE_VERSION=v0.3.0` in `.env`. `make` and
 `deploy/release` refuse `latest`, or anything else that is not a release's tag.
 `PULSE_BACKUP_VERSION` is not a setting to tune: it exists only to roll back to
-v0.2.0, which published no `pulse-backup` (_Rolling back_). `PULSE_REGISTRY` moves both images to another
-registry ([CONFIGURATION.md](CONFIGURATION.md)).
+v0.2.0, which published no `pulse-backup` (_Rolling back_). Each image is pulled from where its
+release published it, as its `release-images.txt` says, so moving the repository changes no
+file (_To do at handover_). `PULSE_REGISTRY` names a mirror instead ([CONFIGURATION.md](CONFIGURATION.md)).
 
 The images are not the only things named `pulse`: so are the product, the
 repository, the Compose project (hence the networks `pulse_default` and
@@ -94,19 +96,19 @@ what to raise: DEBUGGING.md, _A container was killed for its memory_.
   `!override` were tried on Compose 5.6.1 and on CI's runner.
 - An account that runs Docker and owns the checkout and `.env` (the deploy
   account).
-- `curl` (`curl --version`), and the checkout cloned from the repository the
-  releases are published in, `https://github.com/wbaghdadi20/pulse`: before
-  anything runs, `deploy/release` reads the release's digests from that
+- `curl` (`curl --version`), and the checkout's `origin` is the repository the
+  releases are published in: before anything runs, `deploy/release` reads the release's digests from that
   repository's releases over HTTPS (`git remote get-url origin` names it). A
   checkout of a fork or a mirror would read that repository's releases instead.
-- Pulling the images: the packages `ghcr.io/wbaghdadi20/pulse` and
-  `ghcr.io/wbaghdadi20/pulse-backup`. Both are public, so pulling needs no login.
+- Pulling the images: the packages each release's `release-images.txt` names,
+  `ghcr.io/<owner>/pulse` and `ghcr.io/<owner>/pulse-backup`. Both are public, so
+  pulling needs no login.
   If they are ever made private, log in once, as the deploy account, with a
   GitHub token that has the `read:packages` scope and no other (never the token
   that publishes):
   `docker login ghcr.io --username <GitHub account>`, then the token at the
   `Password:` prompt. Docker keeps it in `~/.docker/config.json`. Undo:
-  `docker logout ghcr.io`. Images moved to another registry: `PULSE_REGISTRY` in
+  `docker logout ghcr.io`. Images copied to a mirror: `PULSE_REGISTRY` in
   `.env` ([CONFIGURATION.md](CONFIGURATION.md)), the images copied with their tags, which the
   check reads.
 - Outbound access to the monitored services, and the firewall rules of README,
@@ -129,7 +131,7 @@ what to raise: DEBUGGING.md, _A container was killed for its memory_.
 
 From nothing to a running release, `v0.3.0` standing for it.
 
-1. `git clone --branch v0.3.0 https://github.com/wbaghdadi20/pulse.git pulse`, then
+1. `git clone --branch v0.3.0 https://github.com/<owner>/pulse.git pulse`, then
    `cd pulse`: the release's Compose files and `Makefile` (`--branch` takes a tag;
    git says it is in a detached HEAD). Undo: `cd ..`, then `rm -rf pulse`.
 2. `cp .env.production.example .env`, then `chmod 600 .env`: the deploy account
@@ -363,12 +365,12 @@ A release withdrawn after a rollback (_Rolling back_) is not one to install: the
 release after it is proven against the one that runs.
 
 `compose.release.yaml` replaces the `build:` of `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`
-with the published images, `ghcr.io/wbaghdadi20/pulse:<tag>@<digest>` and
-`ghcr.io/wbaghdadi20/pulse-backup:<tag>@<digest>`, the digests the release
-published (step 3): nothing of Pulse's is built on the host, `--build` builds
-nothing, and Docker runs those bytes whatever the tag names later. `PULSE_REGISTRY` in `.env` names another registry
-for both (`registry.example.com/pulse-team`, without a trailing `/`), once the
-images move there. `catcher`, `flaky` and `mailpit` are test tools in the `demo`
+with the published images, `<image>:<tag>@<digest>`, each image's name and digest
+as the release's `release-images.txt` lists them (step 3): nothing of Pulse's is built
+on the host, `--build` builds nothing, and Docker runs those bytes whatever the tag
+names later. `PULSE_REGISTRY` in `.env` names a mirror for both
+(`registry.example.com/pulse-team`, without a trailing `/`), once the images are
+copied there. `catcher`, `flaky` and `mailpit` are test tools in the `demo`
 profile, which a production `.env` does not have: they are neither built nor
 started.
 The checkout gives the Compose files and the `Makefile`, so it is the tag
@@ -388,8 +390,8 @@ of Pulse_). Use `make` with `PULSE_VERSION` set, or type `deploy/release compose
 where you would type `docker compose`: it names both files and passes the verified
 digests. A bare `docker compose up` merges `compose.override.yaml`, the development
 build under `runserver`, and `docker compose -f compose.yaml -f compose.release.yaml`
-refuses to start without the digests (`required variable PULSE_DIGEST is missing a
-value`).
+refuses to start without the names and digests (`required variable PULSE_IMAGE is
+missing a value`).
 
 Read the upgrade notes of the release you leave first: the release page's _Before
 upgrading_, which is also `docs/upgrade/from-v<the version that runs>.md` in the
@@ -432,8 +434,8 @@ they ask of `.env` is done in step 2, before step 4 checks it.
    - `the registry's tag … names another image than the release published`, or
      `… cannot be pulled: check the network, or tell whoever cuts releases`: the
      registry no longer holds what CI tested; do not upgrade;
-   - `is not v0.3.0's`, or `has no line for it`: the release's file is wrong;
-     tell whoever cuts releases.
+   - `is not v0.3.0's`, `has no line for it`, or `names no pulse image for it`:
+     the release's file is wrong; tell whoever cuts releases.
 
    It starts, stops and migrates nothing, and never writes `.env`. Nothing to
    undo. After a refusal, every `make` target refuses the same way, `make backup`
@@ -461,7 +463,7 @@ they ask of `.env` is done in step 2, before step 4 checks it.
    with the new images, one by one, and waits for each to be healthy. Undo: _Rolling back_.
 7. `make deployed`: for `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`, the image each runs
    and its digest in the registry
-   (`api: ghcr.io/wbaghdadi20/pulse:v0.3.0@sha256:… ghcr.io/wbaghdadi20/pulse@sha256:…`).
+   (`api: ghcr.io/<owner>/pulse:v0.3.0@sha256:… ghcr.io/<owner>/pulse@sha256:…`).
    Each digest is the one step 3 verified for that image, as `.release-images`
    records it, since Compose runs them by digest. A different one means a
    container was started some other way: `make up` again. It changes nothing.
@@ -690,6 +692,24 @@ this file alone, with each step timed:
 Write the host, the date, the two releases and the times in _Tried on_. Until it
 is done, nobody has deployed Pulse from this file on a fresh machine: that is a
 known limit (ADR 0053).
+
+Moving the repository to another account changes no file: each release's
+`release-images.txt` names where its images are, so releases published before the
+move keep pulling from the old account's packages and later ones from the new.
+
+1. Transfer the repository on GitHub. Git, web and release-download URLs redirect
+   to the new account until a repository is created at the old location.
+   Undo: the new account transfers it back.
+2. On each host, in the checkout, before the old account is renamed or deleted:
+   `git remote set-url origin https://github.com/<new owner>/pulse.git`. Once the
+   old name is free anyone can claim it, and a `pulse` repository under it would
+   serve the release records of a host still on the old `origin`.
+   Undo: `git remote set-url origin https://github.com/<old owner>/pulse.git`.
+3. Keep the old account's packages while any host runs a release published there
+   (`make deployed` shows each service's image name), and until a release exists
+   under the new account (CI's `compat` drill and the weekly scan pull the last
+   one). They are public, which GitHub cannot undo, so hosts and CI pull them
+   without a login, and they need no link to the new repository.
 
 ## Tried on
 

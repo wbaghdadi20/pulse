@@ -346,20 +346,20 @@ the host, in the checkout (each reads only):
 
 ```bash
 git remote get-url origin
-curl --fail --silent --show-error --location https://github.com/wbaghdadi20/pulse/releases/download/v0.3.0/release-images.txt
-docker buildx imagetools inspect ghcr.io/wbaghdadi20/pulse:v0.3.0
+curl --fail --silent --show-error --location https://github.com/<owner>/pulse/releases/download/v0.3.0/release-images.txt
+docker buildx imagetools inspect ghcr.io/<owner>/pulse:v0.3.0
 cat .release-images
 ```
 
 `git remote get-url origin` names the repository whose releases are read: it must
 be the one the releases are published in. `curl` prints that release's file
-(`v0.3.0` stands for the version in `.env`, `wbaghdadi20/pulse` for the origin's
+(`v0.3.0` stands for the version in `.env`, `<owner>/pulse` for the origin's
 owner and name); `curl: (22) … 404` means the release, or its file, does not exist.
 `imagetools inspect` prints, on its `Digest:` line, the digest the registry's tag
-names now (`ghcr.io/wbaghdadi20` stands for `PULSE_REGISTRY`, `pulse` or
-`pulse-backup` for the image); when it differs from the file's, the tag was moved:
+names now (`ghcr.io/<owner>/pulse` stands for the image's name in that file, or
+`PULSE_REGISTRY/pulse` with a mirror); when it differs from the file's, the tag was moved:
 do not upgrade, and tell whoever cuts releases. `.release-images` lists what this
-host verified before, one `<version> <image> <digest>` line each; a missing file
+host verified before, one `<version> <image> <name> <digest>` line each; a missing file
 means nothing was verified yet.
 
 ## A script gets 401 or 429 with its key

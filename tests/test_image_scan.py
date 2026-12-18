@@ -582,15 +582,22 @@ def test_the_weekly_scan_covers_both_release_images_and_every_third_party_one():
     )
     assert images["env"]["TAG"] == "${{ steps.release.outputs.tag }}"
     assert jobs["list"]["steps"][0]["with"]["fetch-depth"] == 0
-    assert '"$REGISTRY/pulse:$TAG"' in images["run"]
-    assert '"$REGISTRY/pulse-backup:$TAG"' in images["run"]
+    # Where the release published them, by digest (.github/released_image.py).
+    assert (
+        'python .github/released_image.py "$TAG" pulse >> "$RUNNER_TEMP/images"\n'
+        in images["run"]
+    )
+    assert (
+        'backup=$(python .github/released_image.py "$TAG" pulse-backup)\n'
+        in (images["run"])
+    )
+    assert "REGISTRY" not in images["env"]
+    assert images["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert images["env"]["GH_REPO"] == "${{ github.repository }}"
     # The release on main's head counts (released_tag.py), and once a release has
     # pulse-backup, a registry error fails instead of skipping it.
     assert release_step["run"] == 'python .github/released_tag.py >> "$GITHUB_OUTPUT"'
-    assert (
-        'docker buildx imagetools inspect "$REGISTRY/pulse-backup:$TAG" > /dev/null\n'
-        in images["run"]
-    )
+    assert 'docker buildx imagetools inspect "$backup" > /dev/null\n' in images["run"]
     assert "if docker buildx imagetools inspect" not in images["run"]
     assert "||" not in images["run"]
     for name in ("list", "scan"):

@@ -346,18 +346,17 @@ jobs:
             pulse=${IMAGE#*@}
             backup=${BACKUP_IMAGE#*@}
           fi
-          echo "PULSE_REGISTRY=$registry" >> .env
-          printf 'v0.0.0-ci pulse %s\nv0.0.0-ci pulse-backup %s\n' "$pulse" "$backup" > .release-images
+          printf 'v0.0.0-ci pulse %s/pulse %s\nv0.0.0-ci pulse-backup %s/pulse-backup %s\n' "$registry" "$pulse" "$registry" "$backup" > .release-images
 
-      # A bare docker compose cannot start a release without the digests. Compose may
+      # A bare docker compose cannot start a release without the names and digests. Compose may
       # stop at the first image it reads, pulse's or pulse-backup's.
       - name: Only through deploy/release
         run: |
           if docker compose -f compose.yaml -f compose.release.yaml config --quiet 2> "$RUNNER_TEMP/bare"; then
-            echo "docker compose read the release's files without the digests"; exit 1
+            echo "docker compose read the release's files without the names and digests"; exit 1
           fi
           cat "$RUNNER_TEMP/bare"
-          grep -E 'required variable PULSE_(BACKUP_)?DIGEST is missing a value' "$RUNNER_TEMP/bare"
+          grep -E 'required variable PULSE_(BACKUP_)?IMAGE is missing a value' "$RUNNER_TEMP/bare"
 
       - name: Only Pulse's services, and the proxy
         run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat deliveries postgres proxy redis scheduler worker"
@@ -584,6 +583,8 @@ jobs:
           TAG: ${{ steps.baseline.outputs.tag }}
           BUILD: ${{ steps.baseline.outputs.build }}
           IMAGE: ${{ inputs.image }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         # The drill prints its containers' logs when a phase fails.
         run: |
           case "$IMAGE" in
@@ -591,11 +592,11 @@ jobs:
             *@sha256:*) docker pull "$IMAGE" && docker tag "$IMAGE" pulse:head ;;
             *) echo "not a reference by digest: $IMAGE"; exit 1 ;;
           esac
-          # Image names are lower case; release.yml publishes under this one.
-          base="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
           if [ "$BUILD" = true ]; then
             base=pulse:base
             git archive --format=tar "$TAG" | docker build --tag "$base" -
+          else
+            base=$(python .github/released_image.py "$TAG" pulse)
           fi
           env | grep -E '^(DJANGO|POSTGRES|CELERY|PULSE)_' > compat.env
           .github/compat_drill.sh "$base" pulse:head compat.env
