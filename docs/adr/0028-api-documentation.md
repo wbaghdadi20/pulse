@@ -94,7 +94,7 @@ still to come, and each needs documenting when it is built.
   and ReDoc's page loads no Google Fonts. `persistAuthorization` is off: a reload
   forgets the token.
 - From here on, a pull request that adds or changes an endpoint updates its
-  annotations, examples and `docs/openapi.yaml` (README, _API documentation_).
+  annotations, examples and `docs/openapi.yaml` (docs/DEVELOPMENT.md, _Changing the API_).
 
 ## Consequences
 

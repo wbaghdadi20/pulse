@@ -26,7 +26,7 @@ backup service and an optional TLS proxy ([README](../README.md),
 | Architecture: C4 levels 1 to 3, data model, flows, state machines | [ARCHITECTURE.md](../ARCHITECTURE.md) |
 | Decisions, each with its options and trade-offs, and all but ADRs 0007, 0011, 0012 and 0021 with when to revisit | [docs/adr/](adr/), indexed in [ARCHITECTURE.md, _Decisions_](../ARCHITECTURE.md#decisions) |
 | Designs decided before they were built | [docs/design/](design/) |
-| Trying it on a laptop | [README, _Quick start_](../README.md#quick-start), [_Everyday commands_](../README.md#everyday-commands) |
+| Trying it on a laptop | [README, _Quick start_](../README.md#quick-start); [docs/DEVELOPMENT.md, _Everyday commands_](DEVELOPMENT.md#everyday-commands) |
 | Installing on a host, the TLS proxy, memory limits | [docs/DEPLOY.md, _First deployment_](DEPLOY.md#first-deployment), [README, _Behind a TLS proxy_](../README.md#behind-a-tls-proxy), [ADR 0042](adr/0042-production-defaults-on-one-compose-host.md), [ADR 0053](adr/0053-deployment-artefact.md) |
 | Configuration, every variable with its bounds | [README, _Configuration_](../README.md#configuration) |
 | Secrets: what they are, where they live, rotating them | [README, _The secrets key_](../README.md#the-secrets-key), [SECURITY.md, _Secrets_](../SECURITY.md#secrets) |
@@ -47,9 +47,9 @@ backup service and an optional TLS proxy ([README](../README.md),
 | Security: each threat, the attack tried and the fix | [SECURITY.md](../SECURITY.md) |
 | Data retention | [README, _Data retention_](../README.md#data-retention) |
 | Capacity and load | [LOADTEST.md](../LOADTEST.md) |
-| Automated tests and CI | [README, _Tests_](../README.md#tests), [_Continuous integration_](../README.md#continuous-integration) |
+| Automated tests and CI | [docs/DEVELOPMENT.md, _Tests_](DEVELOPMENT.md#tests), [_Continuous integration_](DEVELOPMENT.md#continuous-integration); the job `compat`: [README, _Continuous integration_](../README.md#continuous-integration) |
 | Evidence so far: drills and trial runs | [docs/RESTORE.md, _Done once_](RESTORE.md#done-once), [docs/DEPLOY.md, _Tried on_](DEPLOY.md#tried-on), [LOADTEST.md, _Baseline_](../LOADTEST.md#baseline) |
-| The demo targets | [README, _Watch it work_](../README.md#watch-it-work), [_flaky_](../README.md#flaky-a-target-you-control), [_shop_](../README.md#shop-a-target-with-real-dependencies), [_catcher_](../README.md#catcher-the-alert-inbox) |
+| The demo targets | [docs/DEVELOPMENT.md, _Watch it work_](DEVELOPMENT.md#watch-it-work), [_flaky_](DEVELOPMENT.md#flaky-a-target-you-control), [_shop_](DEVELOPMENT.md#shop-a-target-with-real-dependencies), [_catcher_](DEVELOPMENT.md#catcher-the-alert-inbox) |
 | Rules for changing the code | [AGENTS.md](../AGENTS.md) |
 
 The production acceptance procedure and the end-to-end demo are planned, not
@@ -76,13 +76,13 @@ there is to decide, and where it is documented.
 | Item | Today | To decide | Documented in |
 | --- | --- | --- | --- |
 | Signing images, SBOM and provenance | SBOM and provenance are published with each image, unsigned | whether to sign, and how; `promote` in `release.yml` is where it goes | [ADR 0043](adr/0043-supply-chain-checks.md), [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit) |
-| Branch protection or rulesets on `main` | none: the merge rule (`ci` and `compat` green, reviews passed) is in AGENTS.md only | which checks GitHub enforces, on which plan | [README, _Continuous integration_](../README.md#continuous-integration), [ADR 0020](adr/0020-ci-and-releases.md), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
+| Branch protection or rulesets on `main` | none: the merge rule (`ci` and `compat` green, reviews passed) is in AGENTS.md only | which checks GitHub enforces, on which plan | [docs/DEVELOPMENT.md, _Continuous integration_](DEVELOPMENT.md#continuous-integration), [ADR 0020](adr/0020-ci-and-releases.md), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
 | Environment protection | no GitHub environments | for example reviewers before `release.yml` tags a release | this file |
 | Tag rules (`v*`) | none: anyone with write access can push a tag; `version` refuses a commit outside `main` only from the tagged commit's own workflow | who may create release tags | [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
 | Immutable releases | on (a repository setting) | keeping it on after the repository moves | this file |
 | Registry | GitHub's registry under the repository's current account: `release.yml` and CI derive the name from the repository; `compose.release.yaml` and `.env.production.example` name it in `PULSE_REGISTRY` | namespace, visibility, retention and who may publish; after a move, `PULSE_REGISTRY` on every host, and the last release's images under the new name, or CI's `compat` drill and the weekly scan cannot pull them | [docs/DEPLOY.md, _The host_](DEPLOY.md#the-host), [ADR 0053](adr/0053-deployment-artefact.md) |
 | Scan policy | Grype fails a build on a fixable High or Critical; `.grype.yaml` holds the exceptions; released and upstream images are scanned weekly | severities, exceptions, cadence, time to fix | [ADR 0043](adr/0043-supply-chain-checks.md), [DEBUGGING.md, _When a supply-chain check fails_](../DEBUGGING.md#when-a-supply-chain-check-fails) |
-| Who watches the weekly scan | CI runs every Monday at 05:23 UTC; GitHub e-mails a failure only to whoever last changed the `cron` line | who reads a red run and acts on it | [README, _Continuous integration_](../README.md#continuous-integration), [ADR 0053, _Known limits_](adr/0053-deployment-artefact.md#known-limits) |
+| Who watches the weekly scan | CI runs every Monday at 05:23 UTC; GitHub e-mails a failure only to whoever last changed the `cron` line | who reads a red run and acts on it | [docs/DEVELOPMENT.md, _Continuous integration_](DEVELOPMENT.md#continuous-integration), [ADR 0053, _Known limits_](adr/0053-deployment-artefact.md#known-limits) |
 | Repository and package visibility | public, repository and both packages; the owner makes all three private at handover | what follows from private: branch protection needs a paid plan, CI runs on the plan's Actions minutes, and each host pulls with a `read:packages` login | [docs/DEPLOY.md, _The host_](DEPLOY.md#the-host), [ADR 0020](adr/0020-ci-and-releases.md) |
 | Licence | the repository has no licence file | under which terms the code is held and shared | this file |
 | Monitoring Pulse itself, and paging | nothing outside Pulse watches it; a complete outage silences every alert | whether to run an independent monitor (README suggests polling `/ready/pipeline` from another network and provider), and who is paged | [README, _What Pulse can and cannot detect about itself_](../README.md#what-pulse-can-and-cannot-detect-about-itself), [ADR 0058](adr/0058-readiness-and-pipeline-health.md) |
@@ -91,7 +91,7 @@ there is to decide, and where it is documented.
 | Hosting platform and the host's firewall | tested on Docker Compose on one Linux host; no production network rules are written | where Pulse runs and what may reach it | [docs/DEPLOY.md, _What Pulse ships and tests_](DEPLOY.md#what-pulse-ships-and-tests), [ADR 0053](adr/0053-deployment-artefact.md) |
 | MFA on their GitHub accounts | Pulse requires a second factor of its owners and admins; GitHub accounts are outside Pulse | requiring it for everyone who can write to the repository or the packages | this file |
 | Dependabot alerts and GitHub's refusal of unpinned actions | off; tests and the weekly run hold the same rules | whether to turn them on | [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open), [ADR 0043](adr/0043-supply-chain-checks.md) |
-| Jira | the `jira` check fails a pull request with neither a `BGERP-<number>` link nor the label `no-jira` | which tracker and project; then the key in `.github/workflows/jira.yml` and `.github/pull_request_template.md` | [README, _Continuous integration_](../README.md#continuous-integration) |
+| Jira | the `jira` check fails a pull request with neither a `BGERP-<number>` link nor the label `no-jira` | which tracker and project; then the key in `.github/workflows/jira.yml` and `.github/pull_request_template.md` | [docs/DEVELOPMENT.md, _Continuous integration_](DEVELOPMENT.md#continuous-integration) |
 
 ## Releases today
 

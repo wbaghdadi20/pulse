@@ -120,7 +120,7 @@ red.
 | GitHub Pro (or Team), then branch protection with `ci` required, for administrators too | the Decision as written: a red pull request cannot be merged | a paid plan per person |
 | Make the repository public | branch protection for free | the code, its history and its issues are public |
 
-README (_Development_, _Continuous integration_) says what holds.
+docs/DEVELOPMENT.md (_Continuous integration_) says what holds.
 
 When to revisit: a second person who can merge, the repository made public or moved
 to a paid plan (then require `ci`, and `jira`, on `main`), or a merge found on a red
