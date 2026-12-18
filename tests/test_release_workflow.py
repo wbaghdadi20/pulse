@@ -39,11 +39,46 @@ def steps_using(job: dict[str, Any], action: str) -> list[dict[str, Any]]:
 def test_the_release_checks_the_tag_then_builds_then_tests_then_promotes():
     jobs = release()["jobs"]
 
-    assert set(jobs) == {"version", "build", "ci", "promote"}
+    assert set(jobs) == {"version", "build", "ci", "promote", "notes"}
     assert needs(jobs["version"]) == set()
     assert needs(jobs["build"]) == {"version"}
     assert needs(jobs["ci"]) == {"build"}
     assert needs(jobs["promote"]) == {"version", "build", "ci"}
+
+
+def test_the_release_page_is_published_only_after_promote_and_only_for_a_tag():
+    job = release()["jobs"]["notes"]
+
+    assert needs(job) == {"version", "build", "promote"}
+    assert job["if"] == "startsWith(github.ref, 'refs/tags/v')"
+
+
+def test_only_notes_can_write_the_repository_and_its_checkout_keeps_no_token():
+    jobs = release()["jobs"]
+    writers = {
+        name
+        for name, job in jobs.items()
+        if job.get("permissions", {}).get("contents") == "write"
+    }
+    (checkout,) = steps_using(jobs["notes"], "actions/checkout")
+
+    assert writers == {"notes"}
+    assert jobs["notes"]["permissions"] == {"contents": "write"}
+    assert checkout["with"]["persist-credentials"] is False
+
+
+def test_notes_publishes_the_tested_digests_handed_through_env_only():
+    (publish,) = [step for step in release()["jobs"]["notes"]["steps"] if "run" in step]
+
+    assert publish["run"] == "python .github/release_notes.py publish"
+    assert publish["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "GH_REPO": "${{ github.repository }}",
+        "TAG": "${{ github.ref_name }}",
+        "PULSE": "${{ needs.build.outputs.pulse }}",
+        "BACKUP": "${{ needs.build.outputs.backup }}",
+    }
+    assert "continue-on-error" not in publish
 
 
 def test_ci_runs_on_the_digests_the_build_pushed():
