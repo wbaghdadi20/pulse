@@ -8,14 +8,30 @@ Postgres schema, and its API is under `/t/<slug>/`.
 
 Built with Django, PostgreSQL, Celery, Redis and Docker Compose.
 
-How it fits together: [ARCHITECTURE.md](ARCHITECTURE.md) (C4 diagrams, data model,
-request and task flows, the main decisions). Why it is built this way:
-[docs/adr/](docs/adr/). How it was attacked and fixed: [SECURITY.md](SECURITY.md).
-How much load it takes and what limits it: [LOADTEST.md](LOADTEST.md).
-How to bring the data back from a backup: [docs/RESTORE.md](docs/RESTORE.md).
-Designs decided and not built yet, each with its ADRs: [docs/design/](docs/design/).
-Taking Pulse over, and what is left for its operators to decide:
-[docs/HANDOVER.md](docs/HANDOVER.md).
+It is made for one installation, run by an operator for its customers. Each
+customer is an organization, with its people, roles and teams inside it. Sign-up
+is closed by default (`PULSE_SIGNUP`): the operator creates each organization, and
+people join through an invitation. Pulse watches services and tells people when
+they fail; it is not a paging or on-call tool, nor an observability platform. What
+it does not do, and why: [ARCHITECTURE.md, _Known limits_](ARCHITECTURE.md#known-limits).
+
+## What a release is
+
+A release is a version tag on `main`, such as `v0.2.0`, and the container images
+published with it on GitHub's registry. These are what the repository's
+_Packages_ list. They are Docker images, not Python packages:
+
+| Image | What it runs | Built from |
+| --- | --- | --- |
+| `ghcr.io/wbaghdadi20/pulse` | Pulse itself: `api`, `worker`, `deliveries`, `scheduler` and `beat`, one image started with five commands | `Dockerfile`, its `runtime` stage |
+| `ghcr.io/wbaghdadi20/pulse-backup` | the `backup` service: Postgres 16's `pg_dump` and restic, which dump Pulse's database and copy the dumps off-site. It is not a backup of Pulse and holds no Pulse code | `backup/Dockerfile` |
+
+Both carry the release's tag, the same version as `docs/openapi.yaml`'s
+`info.version`; `pulse-backup` is published from v0.3.0 on, and v0.2.0 shipped
+`pulse` alone. A host pulls them and builds nothing: it names its version in
+`PULSE_VERSION`, and `compose.release.yaml` refuses to start without one
+([docs/DEPLOY.md](docs/DEPLOY.md)). Development builds `pulse` from the checkout
+instead (_Try it_). How a release is cut and tested: _Releases_, below.
 
 ## Prerequisites
 
@@ -28,6 +44,107 @@ Taking Pulse over, and what is left for its operators to decide:
 - Python 3, on the host: to generate the secret keys, to read the JSON answers in the examples, and for
   `make status`, `make demo-ready` and `make demo-alerts`. The app itself runs in Docker
 - `make`, optional: shortcuts for the Compose commands ([docs/DEVELOPMENT.md, _Everyday commands_](docs/DEVELOPMENT.md#everyday-commands))
+
+## Try it
+
+On your own machine, in development: Compose builds Pulse from this checkout and
+starts it with helpers that exist only in development: `shop` and `flaky` to watch,
+the alert inbox `catcher`, and Mailpit, which catches every mail. It needs the
+_Prerequisites_ above, `make` included.
+
+1. Get the code and make your `.env`:
+
+   ```bash
+   git clone https://github.com/wbaghdadi20/pulse.git
+   cd pulse
+   cp .env.example .env
+   ```
+
+   In `.env`, set `DJANGO_SECRET_KEY` and `PULSE_JWT_SECRET` to two different
+   values, each printed by
+   `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`, and
+   `POSTGRES_PASSWORD` to a password of your own.
+
+2. Start Pulse, then fill it with two demo organizations, `acme` and `globex`, with
+   their people, monitors and alert destinations:
+
+   ```bash
+   make up
+   make seed
+   ```
+
+   `make up` builds the image, migrates the database, and returns once every
+   service is healthy. `make seed` prints each demo account and its password.
+
+3. Open acme's status page, which updates by itself:
+   http://localhost:8100/t/acme/status/live.
+
+4. Break something and watch the alerts. `make demo-break` stops `shop`'s Redis.
+   In about a minute and a half the page shows `shop deep` as `down`, and the
+   alerts arrive: the signed webhook and the Slack line in the catcher
+   (http://localhost:8400), and the mail in Mailpit (http://127.0.0.1:8025).
+   `make demo-fix` starts that Redis again. About half a minute later the incident
+   resolves, and an alert says `shop deep` is up again:
+
+   ```bash
+   make demo-break
+   make demo-fix
+   ```
+
+Undo: `make down` stops everything and keeps the data, and `docker compose down -v`
+then deletes Pulse's database too. Next, the API by hand, from an organization of
+your own to its first monitor: _Quick start_ below. Every development command and
+target: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Services and ports
+
+| Service    | Description           | URL / port on your machine                 |
+| ---------- | --------------------- | ------------------------------------------ |
+| `api`      | Django app            | http://localhost:8100 (bound to 127.0.0.1 only) |
+| `postgres` | PostgreSQL 16         | `localhost:5433` (bound to 127.0.0.1 only) |
+| `flaky`    | test target (FastAPI); profile `demo`, development only | http://localhost:8200 |
+| `redis`    | Celery's queue (db 0), status page cache, check locks and rate limit counters (db 1); kept in the `redisdata` volume | not published |
+| `worker`   | Celery worker: runs the checks, the periodic jobs (the hourly roll-up, the nightly clean-ups and the purge) and the mail that is not an alert (invitations, password resets, password and second-factor notices) | no port |
+| `deliveries` | Celery worker on the queue `deliveries`: sends each delivery to its destination (_Alert destinations_) | no port |
+| `scheduler` | Celery worker on the queue `scheduler`: runs the tick, which queues the checks that are due | no port |
+| `beat`     | Celery beat: the clock; sends the tick every 10 s, the delivery sweep every minute and the periodic jobs at their times | no port |
+| `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
+| `mailpit`  | catches every mail Pulse sends (_Sending mail_); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
+| `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
+| `proxy`    | Caddy, the optional TLS proxy of a release host; profile `proxy`, never in development (_The shipped proxy_) | ports 80 and 443 on every address of the host (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`) |
+
+Host ports 8100 / 8200 / 8400 / 5433 are used instead of 8000 / 5432 so Pulse can run
+alongside other local stacks. The `shop` target is a separate Compose project
+(`shop/compose.yaml`) on http://localhost:8300.
+
+`catcher`, `flaky` and `mailpit` are in the Compose profile `demo`: they start only
+when it is asked for. `.env.example` asks for it (`COMPOSE_PROFILES=demo`), and so does every
+`make` target of the development stack, whatever `.env` says. A production `.env`
+never has it, so a production host neither builds nor starts them.
+
+Every Pulse service (`api`, `worker`, `deliveries`, `scheduler`, `beat`, `redis`, `postgres`, `backup`) has
+`restart: unless-stopped`: Docker starts it again after a crash or a reboot, and
+leaves it stopped after `docker compose stop` or `make down` (_Health and readiness_).
+
+## Documentation
+
+| You are | Read |
+| --- | --- |
+| using Pulse in an organization: people, teams, monitors, alerts, the status page | this README, from _API_ on; each endpoint at http://localhost:8100/docs |
+| integrating with the API | `/docs` and [docs/openapi.yaml](docs/openapi.yaml); this README's _API_, _Compatibility_, _API keys_, _Which endpoints are idempotent_ and _Alerts_ |
+| installing, upgrading or rolling back a host | [docs/DEPLOY.md](docs/DEPLOY.md) |
+| running it day to day | this README's _Configuration_, _Backups_, _Data retention_, _Logs_, _Health and readiness_, _Sending mail_ and _Troubleshooting_; [DEBUGGING.md](DEBUGGING.md) |
+| bringing data back from a backup | [docs/RESTORE.md](docs/RESTORE.md) |
+| learning how it is built and why | [ARCHITECTURE.md](ARCHITECTURE.md) (C4 diagrams, data model, request and task flows, the main decisions), [docs/adr/](docs/adr/), designs decided and not built yet in [docs/design/](docs/design/) |
+| checking its security | [SECURITY.md](SECURITY.md): how it was attacked and fixed |
+| sizing it | [LOADTEST.md](LOADTEST.md): how much load it takes and what limits it |
+| changing the code | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), [AGENTS.md](AGENTS.md) |
+| cutting a release | _Releases_ below |
+| taking Pulse over | [docs/HANDOVER.md](docs/HANDOVER.md): what is handed over, and what is left for its operators to decide |
+
+The sections after this one are still to be given files of their own
+([ADR 0064](docs/adr/0064-documentation-by-audience.md)). Sections already moved
+out are listed in _Moved sections_, at the end.
 
 ## Quick start
 
@@ -299,36 +416,6 @@ Taking Pulse over, and what is left for its operators to decide:
 
     Expected: `HTTP/1.1 204 No Content`. `-i` prints the status line, since a 204
     has no body.
-
-## Services and ports
-
-| Service    | Description           | URL / port on your machine                 |
-| ---------- | --------------------- | ------------------------------------------ |
-| `api`      | Django app            | http://localhost:8100 (bound to 127.0.0.1 only) |
-| `postgres` | PostgreSQL 16         | `localhost:5433` (bound to 127.0.0.1 only) |
-| `flaky`    | test target (FastAPI); profile `demo`, development only | http://localhost:8200 |
-| `redis`    | Celery's queue (db 0), status page cache, check locks and rate limit counters (db 1); kept in the `redisdata` volume | not published |
-| `worker`   | Celery worker: runs the checks, the periodic jobs (the hourly roll-up, the nightly clean-ups and the purge) and the mail that is not an alert (invitations, password resets, password and second-factor notices) | no port |
-| `deliveries` | Celery worker on the queue `deliveries`: sends each delivery to its destination (_Alert destinations_) | no port |
-| `scheduler` | Celery worker on the queue `scheduler`: runs the tick, which queues the checks that are due | no port |
-| `beat`     | Celery beat: the clock; sends the tick every 10 s, the delivery sweep every minute and the periodic jobs at their times | no port |
-| `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
-| `mailpit`  | catches every mail Pulse sends (_Sending mail_); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
-| `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
-| `proxy`    | Caddy, the optional TLS proxy of a release host; profile `proxy`, never in development (_The shipped proxy_) | ports 80 and 443 on every address of the host (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`) |
-
-Host ports 8100 / 8200 / 8400 / 5433 are used instead of 8000 / 5432 so Pulse can run
-alongside other local stacks. The `shop` target is a separate Compose project
-(`shop/compose.yaml`) on http://localhost:8300.
-
-`catcher`, `flaky` and `mailpit` are in the Compose profile `demo`: they start only
-when it is asked for. `.env.example` asks for it (`COMPOSE_PROFILES=demo`), and so does every
-`make` target of the development stack, whatever `.env` says. A production `.env`
-never has it, so a production host neither builds nor starts them.
-
-Every Pulse service (`api`, `worker`, `deliveries`, `scheduler`, `beat`, `redis`, `postgres`, `backup`) has
-`restart: unless-stopped`: Docker starts it again after a crash or a reboot, and
-leaves it stopped after `docker compose stop` or `make down` (_Health and readiness_).
 
 ## Everyday commands
 

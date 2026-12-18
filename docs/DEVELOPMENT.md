@@ -2,7 +2,7 @@
 
 Working on Pulse's code: the development stack and its commands, the targets it
 watches, how the image is built, what CI runs, and the tests. Getting it running
-the first time: [README, _Quick start_](../README.md#quick-start). The rules for a change
+the first time: [README, _Try it_](../README.md#try-it). The rules for a change
 and a pull request: [AGENTS.md](../AGENTS.md).
 
 Install the git hooks once after cloning (requires [pre-commit](https://pre-commit.com/)):
@@ -278,7 +278,8 @@ marks it as generated). Reviewers expand it whenever the API contract changes.
 The root `Dockerfile` has two build targets of the `pulse` image
 ([ADR 0019](adr/0019-image-stages-and-requirements.md)); only `runtime` is
 published. The release's other image, `pulse-backup`, is built from
-`backup/Dockerfile` and holds no Pulse code:
+`backup/Dockerfile` and holds no Pulse code ([README, _What a release
+is_](../README.md#what-a-release-is)):
 
 | Target    | Contains                                                         | Built by                                  |
 | --------- | ---------------------------------------------------------------- | ----------------------------------------- |
