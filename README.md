@@ -884,7 +884,8 @@ decided (one under 90 days after `since` fails at import); for a field,
 `extend_schema_serializer(deprecate_fields=[...])` on its serializer; for a request
 parameter, `OpenApiParameter(deprecated=True)` or `deprecate_fields`, and
 `core.deprecation.deprecated_parameters("<name>")` on the view's method; a line in
-the release notes' _Deprecated_ section either way; then `make openapi`.
+the upgrade notes' _Deprecated_ section either way (_Releases_, _When to release_);
+then `make openapi`.
 
 Each use is logged at INFO, `deprecated operation used` or
 `deprecated parameter used`, with the route, the method, a person's membership
@@ -4591,6 +4592,7 @@ A release is a version tag on `main`. Pushing the tag runs
 | `build` | builds the two images, `pulse` (api, worker, deliveries, scheduler and beat) and `pulse-backup` (the backup service), and pushes each to GitHub's registry by its digest only, with no tag |
 | `ci` | every check of a pull request ([docs/DEVELOPMENT.md, _Continuous integration_](docs/DEVELOPMENT.md#continuous-integration)), on the tagged commit, with those two images pulled by digest instead of built: the bytes tested are the bytes that ship |
 | `promote` | adds the tags `<tag>` and `latest` (not on a pre-release) to the same two digests, `ghcr.io/wbaghdadi20/pulse` and `ghcr.io/wbaghdadi20/pulse-backup`, reads each tag back, and lists the digests in the run's summary under _Images_ |
+| `notes` | publishes the release page: the upgrade notes written on `main`, those two digests and the changelog, with the digests attached as `release-images.txt` (_Cutting one_, step 4) |
 
 A failed check leaves the candidates untagged in the registry, where nothing pulls
 them; they are deleted by hand (the package's page on GitHub, _Package settings_).
@@ -4650,6 +4652,29 @@ and `docker pull` ignores it.
 Every release is cut from `main` once `ci` and `compat` are green on it, and has
 its notes (_Cutting one_, step 4).
 
+Its upgrade notes are written before it, in `docs/upgrade/from-v<the last
+release>.md` (`docs/upgrade/from-v0.2.0.md` for v0.3.0): each pull request that
+changes what an operator or a client must do adds its item there, and the first
+one copies `.github/release-notes-template.md` to that name. They hold _Before
+upgrading_, _Highlights_ (optional) and _Deprecated_, written by the template's
+comments. Once a version bump makes the release different from `PREVIOUS_RELEASE`,
+CI fails while the file is missing or unfinished (`tests/test_release_notes.py`),
+naming each problem. To check it before pushing, in the checkout:
+
+```bash
+python .github/release_notes.py check docs/upgrade/from-v0.2.0.md
+```
+
+It prints `docs/upgrade/from-v0.2.0.md: nothing stops it from being published.`,
+or each problem (a comment or a `vX.Y.Z` left in, a missing section, no bold first
+line, a link that is not a path from `docs/upgrade/` to a file of the repository)
+and exits 1. Every statement is checked against the code; links are relative to
+the file (`../DEPLOY.md#running-one`), and the release page points them at the
+files at the tag; a guarantee is in precise words (what is automated and what is
+not, what was tested, what can be undone); the tone is factual. Data loss, a
+planned stop and anything clients must do come first; the _Deprecated_ section is
+always there.
+
 ### Cutting one
 
 CI's `compat` job has compared every pull request with the last release: its API
@@ -4673,7 +4698,8 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
    `make release-check` runs the release workflow's check early
    (`.github/release_version.py`, in the `api` container): it prints
    `v0.2.0 is the API version in docs/openapi.yaml.` Commit the three files and
-   open a pull request. Undo: close the pull request.
+   open a pull request: its CI also checks the upgrade notes of the release this
+   one follows (_When to release_). Undo: close the pull request.
 2. After it is merged, tag `main` and push the tag:
 
    ```bash
@@ -4693,32 +4719,31 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
    nothing was tagged: fix the cause in a pull request, delete the tag, and tag
    the new `main`. If only `promote` failed (the registry, a token), run that job
    again from the run's page (_Re-run failed jobs_): it tags the digests `ci`
-   tested, and tagging them twice gives the same result.
-4. Publish its notes. The release workflow publishes the image but makes no
-   release page on GitHub: this step makes it. In the checkout, on your machine,
-   copy the template outside the checkout, fill it in by its comments (and delete
-   them), then publish it:
+   tested, and tagging them twice gives the same result. If only `notes` failed
+   (GitHub's API), the same: until it succeeds the release is unpublished, and a
+   published one is left as it is.
+4. Read the release page. Once `promote` has tagged the images, the job `notes`
+   publishes it, in this order: _Before upgrading_ and _Highlights_ from the
+   upgrade notes at the tag, _Images_ (the two digests `promote` tagged, as in the
+   run's summary), _What is new since v<the last release>_ (the changelog GitHub
+   generates from the pull requests since that release) and _Deprecated_. The same
+   digests are attached as the file `release-images.txt`:
 
-   ```bash
-   cp .github/release-notes-template.md /tmp/notes-v0.2.0.md
-   gh run list --workflow release.yml --branch v0.2.0 --limit 1
-   gh release create v0.2.0 --verify-tag --title v0.2.0 --notes-file /tmp/notes-v0.2.0.md
+   ```text
+   version v0.2.0
+   pulse ghcr.io/wbaghdadi20/pulse sha256:<64 hex>
+   pulse-backup ghcr.io/wbaghdadi20/pulse-backup sha256:<64 hex>
    ```
 
-   `gh run list` prints the release run of the tag (`--branch` takes a tag too);
-   on its page on GitHub, the summary's _Images_ table holds the two digests
-   `promote` tagged: copy it into the notes' _Images_ section, which every host
-   compares with what it runs (_Running one_). Notes without both digests are not
-   published: a release whose `promote` did not finish is not one to install.
-   `--verify-tag` stops if the tag is not on GitHub, `--title` names the page and
-   `--notes-file` is its text. A pre-release adds `--prerelease`, so the page is
-   never shown as the latest release. Undo: `gh release delete v0.2.0 --yes`,
-   which deletes the page and keeps the tag and the image.
-   Every statement in the notes is checked against the code at the tag; links go to
-   README sections at the tag (`https://github.com/wbaghdadi20/pulse/blob/v0.2.0/README.md#<section>`);
-   a guarantee is in precise words (what is automated and what is not, what was
-   tested, what can be undone); the tone is factual. Data loss, a planned stop and
-   anything clients must do come first; the _Deprecated_ section is always there.
+   `notes` attaches it while the release is still a draft, then publishes the
+   draft: immutable releases (a repository setting, on since 2026-12-16) lock the
+   asset and the tag from then on; the title and text stay editable on GitHub. A
+   pre-release (a `-` in the tag) is published as one, and never as the latest
+   release. Run again, `notes` changes nothing on a published release and
+   succeeds; it fails if that release lacks `release-images.txt` or names other
+   digests. Such a release is not one to install: list it in
+   `.github/withdrawn_releases.txt` and release the next version. Nothing to
+   undo.
 
 Tag `main`, after the pull request is merged. "Rebase and merge" gives the
 commits new hashes, so a tag made on the branch names commits that never reach
@@ -4805,45 +4830,8 @@ while an organization has no slug or no creation time.
 
 [docs/DEPLOY.md](docs/DEPLOY.md#first-install-or-upgrading-from-v010), _First install, or upgrading from v0.1.0_.
 
-Upgrading from v0.2.0:
-
-- Alerts go to each organization's destinations, no longer to
-  `PULSE_WEBHOOK_URL` ([ADR 0054](docs/adr/0054-delivery-per-destination.md)). Set
-  nothing new: every delivery setting has a default. Keep `PULSE_WEBHOOK_URL` and
-  `PULSE_WEBHOOK_SECRET` in `.env` until the next release, so the previous version
-  still starts on a rollback. Remove `PULSE_WEBHOOK_TIMEOUT_S` and
-  `PULSE_ALERT_MAX_ATTEMPTS` before upgrading ([DEPLOY.md](docs/DEPLOY.md#running-one),
-  _Running one_, step 2): nothing reads them now, and each left in `.env` is a warning
-  that fails `make deploy-check`. The previous version reads both with a default of
-  5, so a rollback starts without them (add them back only if they held other
-  values). After the
-  upgrade, the owner or an admin of each organization creates its destinations
-  (_Alert destinations_): until it has one, its alerts go nowhere. An alert the
-  previous version made and had not sent yet goes to the destinations the
-  organization has when the new version picks it up. An incident open across the
-  upgrade gets no ending: its opening went to the old receiver, and no
-  destination was told. Undo: the previous version, whose alerts go to
-  `PULSE_WEBHOOK_URL` again; deliveries still pending wait until the next upgrade.
-- While `PULSE_WEBHOOK_URL` is still in `.env`, every start and `make
-  deploy-check` print the information `pulse.I001`: the setting sends nothing now,
-  and alerts go to each organization's destinations. `make deploy-check` passes
-  with it and ends `System check identified 1 issue (2 silenced).` It goes away
-  once the line is removed, with the next release.
-
-- Sign-up without an invitation is closed by default (`PULSE_SIGNUP`,
-  _Configuration_). A `.env` without that line answers 403 `signup_closed` to every
-  `POST /signup` without an invite's token; invitations, existing accounts and
-  their organizations work as before. To keep public sign-up, add the line
-  `PULSE_SIGNUP=open` to `.env` before starting the new version (it is read at
-  start). To close it, leave it out and create each new organization with
-  `make create-organization` (_Onboarding a customer organization_). Undo: change
-  the line, then `make up`.
-- A check reads at most 1 MiB of an answer, decompressed
-  ([ADR 0010](docs/adr/0010-check-deadline.md)). A monitor with `assertions`
-  whose body is longer fails with `assertion_failed`, and opens an incident as
-  any failure does. A monitor without `assertions` on a
-  page over 1 MiB is judged once its first MiB has come, so one that was a
-  `timeout` because the whole page came too late can now pass.
+Upgrading from v0.2.0: [docs/upgrade/from-v0.2.0.md](docs/upgrade/from-v0.2.0.md),
+the next release's notes (_Releases_, _When to release_).
 
 ## Development
 

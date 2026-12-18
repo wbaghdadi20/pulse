@@ -195,6 +195,11 @@ a TLS proxy_). Always name the files with `-f`, as below, or use `make` with
 `PULSE_VERSION` set: a bare `docker compose up` merges `compose.override.yaml`, the
 development build under `runserver`.
 
+Read the upgrade notes of the release you leave first: the release page's _Before
+upgrading_, which is also `docs/upgrade/from-v<the version that runs>.md` in the
+new release's checkout ([from-v0.2.0.md](upgrade/from-v0.2.0.md) for v0.3.0). What
+they ask of `.env` is done in step 2, before step 3 checks it.
+
 1. `git fetch --tags origin`, then `git checkout v0.3.0`: the release's Compose
    files and `Makefile` (`v0.3.0` stands for the version to run). Undo:
    `git checkout <the version that runs>`.
@@ -216,7 +221,7 @@ development build under `runserver`.
    the new image (`--no-deps`, so nothing else starts). It prints
    `System check identified no issues (2 silenced).` when `.env` is fit for
    production. From v0.2.0 to v0.3.0, with `PULSE_WEBHOOK_URL` kept in `.env` as
-   step 2 and the README's upgrade note ask, it shows the information `pulse.I001` (the URL
+   step 2 and the upgrade notes ask, it shows the information `pulse.I001` (the URL
    is no longer read) and ends `System check identified 1 issue (2 silenced).`:
    that passes too. Nothing to undo.
 4. `make preflight`: in a one-off container of the new image (`run --rm`), while
@@ -235,7 +240,7 @@ development build under `runserver`.
    and its digest in the registry
    (`api: ghcr.io/wbaghdadi20/pulse:v0.3.0 ghcr.io/wbaghdadi20/pulse@sha256:…`).
    Each digest must be the one the release notes list under _Images_ for that
-   image. A different one means the tag in the registry no longer names the
+   image (the same as in the release's file `release-images.txt`). A different one means the tag in the registry no longer names the
    images CI tested: roll back (_Rolling back_) and tell whoever cuts releases.
    It changes nothing. Nothing to undo.
 7. `make releases`: every schema should be `ready` at the new version; it ends
