@@ -31,7 +31,7 @@ Both carry the release's tag, the same version as `docs/openapi.yaml`'s
 `pulse` alone. A host pulls them and builds nothing: it names its version in
 `PULSE_VERSION`, and `compose.release.yaml` refuses to start without one; it runs
 each image only by the digest the release published, checked before anything
-starts ([docs/DEPLOY.md](docs/DEPLOY.md)). Development builds `pulse` from the checkout
+starts ([docs/DEPLOY.md, _The two images_](docs/DEPLOY.md#the-two-images)). Development builds `pulse` from the checkout
 instead (_Try it_). How a release is cut and tested: _Releases_, below.
 
 ## Prerequisites
@@ -133,7 +133,7 @@ leaves it stopped after `docker compose stop` or `make down` (_Health and readin
 | --- | --- |
 | using Pulse in an organization: people, teams, monitors, alerts, the status page | this README, from _API_ on; each endpoint at http://localhost:8100/docs |
 | integrating with the API | `/docs` and [docs/openapi.yaml](docs/openapi.yaml); this README's _API_, _Compatibility_, _API keys_, _Which endpoints are idempotent_ and _Alerts_ |
-| installing, upgrading or rolling back a host, its TLS proxy | [docs/DEPLOY.md](docs/DEPLOY.md) |
+| installing, upgrading or rolling back a host, its TLS proxy, what each image holds | [docs/DEPLOY.md](docs/DEPLOY.md) |
 | running it day to day | [docs/CONFIGURATION.md](docs/CONFIGURATION.md); this README's _Backups_, _Data retention_, _Logs_, _Health and readiness_, _Sending mail_ and _Troubleshooting_; [DEBUGGING.md](DEBUGGING.md) |
 | bringing data back from a backup | [docs/RESTORE.md](docs/RESTORE.md) |
 | learning how it is built and why | [ARCHITECTURE.md](ARCHITECTURE.md) (C4 diagrams, data model, request and task flows, the main decisions), [docs/adr/](docs/adr/), designs decided and not built yet in [docs/design/](docs/design/) |
@@ -4206,7 +4206,10 @@ A release is a version tag on `main`. Pushing the tag runs
 | `notes` | publishes the release page: the upgrade notes written on `main`, those two digests and the changelog, with the digests attached as `release-images.txt` (_Cutting one_, step 4) |
 
 A failed check leaves the candidates untagged in the registry, where nothing pulls
-them; they are deleted by hand (the package's page on GitHub, _Package settings_).
+them. A release's own image and attestation are listed as untagged versions too:
+delete a candidate by hand (the package's page on GitHub, _Package settings_) only
+after checking its digest against every tag
+([docs/DEPLOY.md, _The two images_](docs/DEPLOY.md#the-two-images)).
 Started by hand on `main` (_Actions_ tab, _Release_, _Run workflow_), the workflow
 is a rehearsal: `build` and `ci` run, the tag check and `promote` do not, and
 nothing is tagged. Started on another branch, it builds nothing. A tag builds
