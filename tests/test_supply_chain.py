@@ -307,3 +307,17 @@ def test_every_download_in_an_image_is_checked_by_its_sha256():
 
     assert downloads
     assert not unchecked, "Add --checksum=sha256:<hex>:\n" + "\n".join(unchecked)
+
+
+def test_the_backup_image_carries_the_licences_of_what_restic_is_built_from():
+    """restic's binary is redistributed: its licence, Go's and its modules' travel
+    with it (docs/THIRD_PARTY.md)."""
+    dockerfile = (ROOT / "backup" / "Dockerfile").read_text().replace("\\\n", " ")
+
+    assert "go mod vendor" in dockerfile
+    assert "cp LICENSE /licenses/ " in dockerfile
+    assert 'cp "$(go env GOROOT)/LICENSE" /licenses/go/' in dockerfile
+    assert re.search(
+        r"find \. -type f .*-iname 'licen\[cs\]e\*'.*-C /licenses/modules", dockerfile
+    )
+    assert "COPY --from=restic /licenses /usr/share/doc/restic" in dockerfile

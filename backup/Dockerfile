@@ -12,6 +12,16 @@ WORKDIR /src
 RUN tar -xzf /restic.tar.gz --strip-components=1 \
     && go get golang.org/x/net@v0.64.0 \
     && go run build.go --goos "$TARGETOS" --goarch "$TARGETARCH" --output /restic
+# The licences restic's binary must travel with (docs/THIRD_PARTY.md): restic's, Go's
+# standard library's, and those of every module go mod vendor takes, each under its
+# module path.
+RUN go mod vendor \
+    && mkdir -p /licenses/go /licenses/modules \
+    && cp LICENSE /licenses/ \
+    && cp "$(go env GOROOT)/LICENSE" /licenses/go/ \
+    && cd vendor \
+    && find . -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'notice*' \) \
+        | tar -cf - -T - | tar -xf - -C /licenses/modules
 
 # The same Postgres major version as the postgres service: pg_dump refuses a newer
 # server, and its dumps are read by the same pg_restore.
@@ -26,6 +36,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=restic --chmod=0755 /restic /usr/local/bin/restic
+COPY --from=restic /licenses /usr/share/doc/restic
 RUN restic version
 
 ENV PYTHONUNBUFFERED=1 \
