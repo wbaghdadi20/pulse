@@ -326,8 +326,8 @@ each has a health check that gates `up --wait` and shows in `docker compose ps`;
 health check restarts nothing ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md),
 README _Health and readiness_). Redis keeps the queue in the named volume `redisdata`
 with an append-only file, so a crash loses at most about a second of it. On a
-production host a TLS proxy reaches `api` on the host's loopback (README _Behind a TLS
-proxy_), and mail goes to the operator's relay, outside both projects, instead of
+production host a TLS proxy reaches `api` on the host's loopback (docs/DEPLOY.md _TLS in
+front of Pulse_), and mail goes to the operator's relay, outside both projects, instead of
 `mailpit` (README _Sending mail_).
 
 A release host runs `compose.yaml` with `compose.release.yaml` on top, through

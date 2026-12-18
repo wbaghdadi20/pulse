@@ -93,7 +93,7 @@ development and CI over plain HTTP.
   join to reach monitored containers, gets nothing there: the production allow-list is empty, and any container on
   it would reach `api:8000`. Taking `api` off `pulse-targets` in production would need a production overlay, which
   waits for where Pulse runs.
-- No proxy configuration is shipped, since which proxy is not decided. README "Behind a TLS proxy" says what any
+- No proxy configuration is shipped, since which proxy is not decided. docs/DEPLOY.md "TLS in front of Pulse" says what any
   proxy must do and how to check it.
 
 ### 5. No email backend
@@ -169,7 +169,7 @@ own pull request).
 host and put `api` on `pulse_edge` beside the proxy, so nothing but a proxy on `pulse_edge` reaches `api:8000`
 from outside Pulse there (a proxy in a container joins `pulse_edge`, not `pulse_default` as §4 said); it also sets memory limits and the
 worker's concurrency. A TLS proxy is shipped, Caddy in profile `proxy`, off unless `.env` turns it on, with
-`deploy/Caddyfile`; a proxy of the operator's own stays possible and README "Behind a TLS proxy" still says what it
+`deploy/Caddyfile`; a proxy of the operator's own stays possible and docs/DEPLOY.md "TLS in front of Pulse" still says what it
 must do. "When to revisit: where Pulse runs is decided" is ADR 0053's: Pulse does not decide it, and D1 there says
 what changes on each platform.
 
@@ -203,7 +203,7 @@ host behind a proxy.
 
 Chosen: the exemption, `^(health|ready|ready/pipeline)\Z`, exact paths only. What it costs: who can reach `api`
 over plain HTTP is the host's loopback (`127.0.0.1:8100`) and the containers on `pulse_default` and `pulse_edge`.
-From outside, the proxy answers plain HTTP itself with a redirect (the shipped Caddy, and README "Behind a TLS proxy"
+From outside, the proxy answers plain HTTP itself with a redirect (the shipped Caddy, and docs/DEPLOY.md "TLS in front of Pulse"
 requires the same of any other). Without the metrics token, the answer is only `{"status": "ok"}` or `"degraded"`.
 With the token, the caller has already sent it in the clear, and the redirect would not have protected it.
 
