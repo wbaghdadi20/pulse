@@ -66,6 +66,8 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
   GitHub does not enforce either (README, "Continuous integration"). From the third review round on, low-severity
   findings only: `pulse-workflow` step 6 says how the reviews stand for the new head.
 - Small Conventional Commits, each one working on its own; stage files by name, never `git add -A` or `git add .`.
+- Mark a change that breaks a client or needs an operator's action with `!` (`feat!:`) and a `BREAKING CHANGE:` footer
+  saying what to do: CI's `compat` job reads the mark to let a breaking API change through (ADR 0041).
 - Branches: `feat/ fix/ chore/ docs/ refactor/ test/ build/` plus a short plain name. No ticket ids in branch names,
   PR titles or commit messages.
 - The PR body follows `.github/pull_request_template.md`; its first line is the Jira link, or the PR carries the
