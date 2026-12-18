@@ -114,7 +114,7 @@ the api and the worker order on one clock; ties break on `id`.
   itself has no target id: its integer id is never shown ([ADR 0033](0033-organization-identity-and-slug-lifecycle.md)).
 - **Fields** are recorded by their model names, the ones the services change:
   monitors' fifteen editable fields, never `created_at`, `last_checked_at` or
-  `next_check_at`; teams' name and latency threshold; keys' name, prefix, team,
+  `next_check_at`, the URL as its origin and a fingerprint (amended 2026-12-18); teams' name and latency threshold; keys' name, prefix, team,
   role, expiry and revocation, never the hash; invites' email, role, expiry and
   revocation, never the token's hash. Where the API's answers name a field
   otherwise, or do not show it:
@@ -188,7 +188,8 @@ and a person's own account (logins, sessions: `account_events`) are not audited.
   team-role read and, for team changes, the new row lock).
 - An organization whose schema lacks `audit_events` answers 500 to every change
   until `make migrate` completes; reads keep working (DEBUGGING.md).
-- Entries hold monitor URLs as written, invitee emails and the actor's email:
+- Entries hold the origin of monitor URLs (amended 2026-12-18), invitee emails and
+  the actor's email:
   readers of the log (ticket 60) see them, and an API key reads none of the emails
   ([ADR 0039](0039-limits-as-data-and-api-keys.md): a key never reads people's
   emails). Credentials in URLs are already refused.
@@ -270,3 +271,82 @@ memberships, invites}, actor `purge`, in the transaction that drops the schema:
 the organization's own audit log goes with it, and this is what stays of when and
 how its data went. The slug's release later writes no event, only an INFO line
 with the public id: a released slug is kept nowhere it was not already.
+
+## Amended 2026-12-18: a monitor's URL as its origin and a fingerprint
+
+The owner's rule of 2026-12-18: credentials and secrets must not enter audit
+records, whatever field holds them. Pulse refuses a user name or password in a
+monitor's URL ([ADR 0036](0036-visibility-inside-an-organization.md)) but accepts a
+token in its query string or path, which it cannot tell from an ordinary
+parameter. `monitor.created`, `.updated` and `.deleted` copied the URL as typed, so
+such a token entered the log, and stayed in an update's `before` after the URL was
+changed to remove it. Once the log is append-only (ticket 60), only retention would
+remove it.
+
+Options for what an entry keeps of the URL:
+
+| Option | Gives | Costs |
+|---|---|---|
+| (a) The URL as typed, documented | the full history | a token enters the log and outlives its removal from the URL |
+| (b) Origin and path, query values masked, and a fingerprint | the path and the parameter names | a token in the path (`/status/<key>`) still enters |
+| **(c) Origin, `/…` and a fingerprint (chosen)** | nothing after the host and port is kept, so no token in the path, query or fragment enters; the host, the part that matters when a monitor was pointed elsewhere, is kept; a change to the rest shows as a new fingerprint; the form destinations already show ([ADR 0046](0046-destinations.md)), from one function | the log no longer says which path a monitor checked (the live monitor shows its current one) |
+| (d) No URL in the entry | simplest | loses who pointed a monitor at which host |
+
+Decision: (c). `core.shown_urls.shown_url` builds `{"url": "<scheme>://<host>[:<port>]/…",
+"url_fingerprint": <first 8 hex of the full URL's SHA-256>}` for webhook destinations
+and for monitors' entries (Slack keeps its own shown form and shares only the
+fingerprint). The host is read by httpx, which never includes a user name
+or password. `url` is recorded when the origin changes, `url_fingerprint` whenever
+the URL does; sending the same URL again still writes nothing.
+
+Entries written before keep the full URL. Data migration `audit.0002` rewrites them
+in every organization and the template: each `url` value becomes the shown form and
+`url_fingerprint` is added from the full value, in batches of 1,000, each its own
+transaction. An entry that already has `url_fingerprint` is left alone, so a rerun
+carries on after a failure; no other key, column, id or time changes. It logs
+counts per schema, never a value. Its reverse changes nothing: the full URLs are
+gone. The previous release (v0.2.0) has no audit table, so no release running beside
+the migration writes the old form. An installation built from untagged `main` between
+2026-12-10 and this change is the exception: migrating first and then rolling the
+code (ADR 0041), its previous build keeps writing whole URLs until the roll ends, and
+the migration, already recorded, does not run again. Whoever runs such a build runs
+this read-only query in each organization's schema once the roll has ended
+(`make psql`, then `SET search_path TO org_<id>;`):
+
+```sql
+SELECT id, action, at FROM audit_events
+WHERE action IN ('monitor.created', 'monitor.updated', 'monitor.deleted')
+  AND changes ? 'url' AND NOT changes ? 'url_fingerprint';
+```
+
+Any row it lists was written by the previous build. Before ticket 60's trigger lands,
+apply the migration again in that schema, from the directory of the installation's
+compose files: `docker compose exec api python manage.py migrate_schemas audit
+0001_initial --schema=org_<id>` (the reverse changes nothing), then `make migrate`,
+which applies it again and rewrites those rows. Rotate the token their URLs held
+(below). It must land before ticket 60's append-only
+trigger, which would refuse the `UPDATE`. Measured on a development laptop
+(Postgres on tmpfs, inside a test transaction): 200,000 entries in 24 s, about two
+minutes per million, each batch's row locks held for about 0.1 s.
+
+Kept, as they are useful evidence and not credentials:
+
+- **Assertions** (`{key: expected value}`): Pulse sends no credentials with a check,
+  so an expected value is what the URL answers to any request that has the URL.
+- **The fingerprint** of every URL, a removed token's included: 32 bits of an
+  unsalted SHA-256, which tells two URLs apart but does not hide one that can be
+  guessed. Someone who knows the rest of a URL can confirm a short token offline,
+  as ADR 0046 accepts for destinations; such a reader could read the live URL.
+- **Names, an incident's `cause`, an operator's slug-hold `reason`**: labels every
+  member reads (a public monitor's cause is on its status page). Pulse cannot tell a
+  secret from a label, and masking them would remove the accountability the log is
+  for.
+
+A token that was in a monitor URL was readable by every member and is in every dump
+taken since; the migration does not reach dumps. It is rotated at the service it
+opens (SECURITY.md, _In a monitor's URL_).
+
+When to revisit: authenticated checks add credential fields (headers, passwords):
+they stay out of `AUDITED_FIELDS` and are recorded, if at all, as `set: true`; or a
+reader of the log needs the path a monitor checked: record the path with its query
+dropped, accepting option (b)'s cost for path tokens.
