@@ -37,6 +37,7 @@ from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
 from core.db import check_at_each_statement, database_clock, violated_constraint
+from core.shown_urls import shown_url
 from notifications.models import Delivery
 from orgs import policy
 from orgs.members import active_member_with_email, require_active_member
@@ -235,7 +236,7 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
             actor,
             Audited.MONITOR_UPDATED,
             Target.monitor(monitor),
-            before,
+            _for_audit(before),
             _audited(monitor),
         )
     # A monitor made private must leave the page now, not when the cache expires.
@@ -339,7 +340,7 @@ def delete_monitor(actor: Actor, monitor: Monitor) -> None:
             actor,
             Audited.MONITOR_DELETED,
             Target.monitor(monitor),
-            before=before,
+            before=_for_audit(before),
             after={
                 "deleted_at": monitor.deleted_at,
                 "purge_after": monitor.purge_after,
@@ -564,7 +565,13 @@ AUDITED_FIELDS = (
 
 
 def _audited(monitor: Monitor) -> dict[str, Any]:
-    return {field: getattr(monitor, field) for field in AUDITED_FIELDS}
+    return _for_audit({field: getattr(monitor, field) for field in AUDITED_FIELDS})
+
+
+def _for_audit(values: dict[str, Any]) -> dict[str, Any]:
+    """The URL as its origin and a fingerprint: a token anywhere after the host
+    never enters the log, and a change to it still shows (docs/adr/0044)."""
+    return {**values, **shown_url(values["url"])}
 
 
 def _read_again_locked(monitor: Monitor) -> dict[str, Any]:

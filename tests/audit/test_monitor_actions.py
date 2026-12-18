@@ -1,16 +1,18 @@
 """Every change to a monitor writes one entry, through the API; a refused one none."""
 
+import hashlib
 from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import DatabaseError
+from django.db import DatabaseError, connection
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from audit import recording
 from audit.models import AuditEvent
+from core.shown_urls import fingerprint
 from monitors.models import Incident, Monitor
 from orgs.models import Membership
 from teams.models import TeamRole
@@ -28,10 +30,26 @@ from .conftest import REQUEST_ID, actor_of, as_, entries, only_entry, person
 pytestmark = pytest.mark.django_db
 
 NOT_AUDITED = {"created_at", "last_checked_at", "next_check_at", "id"}
+TOKEN = "s3cr3t-token-4d1f"
+WITH_QUERY_TOKEN = f"https://api.example.com/health?api_key={TOKEN}"
+WITH_PATH_TOKEN = f"https://api.example.com/status/{TOKEN}"
 
 
 def iso(value):
     return DjangoJSONEncoder().default(value)
+
+
+def written() -> str:
+    """Every entry of the organization the connection is in, as stored, as text."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT row_to_json(e)::text FROM audit_events e")
+        return "\n".join(text for (text,) in cursor.fetchall())
+
+
+def holds_none_of(*urls: str) -> bool:
+    text = written()
+    forms = {TOKEN, *urls, *(hashlib.sha256(url.encode()).hexdigest() for url in urls)}
+    return not any(form in text for form in forms)
 
 
 def test_creating_a_monitor(api, user, membership):
@@ -49,11 +67,68 @@ def test_creating_a_monitor(api, user, membership):
     assert entry["request_id"] == REQUEST_ID
     changes = entry["changes"]
     assert changes["name"] == {"after": "backend"}
-    assert changes["url"] == {"after": MONITOR_PAYLOAD["url"]}
+    assert changes["url"] == {"after": "http://target:8000/…"}
+    stored_url = Monitor.objects.get(pk=monitor_id).url
+    assert changes["url_fingerprint"] == {"after": fingerprint(stored_url)}
     assert changes["team_id"] == {"after": None}
     assert changes["contact_id"] == {"after": membership.pk}
     assert changes["expected_status_classes"] == {"after": ["2xx"]}
     assert not NOT_AUDITED & set(changes)
+
+
+@pytest.mark.parametrize("url", [WITH_QUERY_TOKEN, WITH_PATH_TOKEN])
+def test_a_token_in_a_new_monitors_url_is_not_recorded(api, url):
+    response = api.post("/monitors/", {**MONITOR_PAYLOAD, "url": url}, format="json")
+
+    assert response.status_code == 201
+    assert only_entry()["changes"]["url"] == {"after": "https://api.example.com/…"}
+    assert only_entry()["changes"]["url_fingerprint"] == {"after": fingerprint(url)}
+    assert holds_none_of(url)
+
+
+def test_a_token_removed_from_the_url_is_not_kept_as_what_it_was(api):
+    made = api.post(
+        "/monitors/", {**MONITOR_PAYLOAD, "url": WITH_QUERY_TOKEN}, format="json"
+    ).json()
+    plain = "https://api.example.com/health"
+
+    response = api.patch(f"/monitors/{made['id']}/", {"url": plain}, format="json")
+
+    assert response.status_code == 200
+    changed = entries()[-1]
+    assert changed["action"] == "monitor.updated"
+    assert changed["changes"] == {
+        "url_fingerprint": {
+            "before": fingerprint(WITH_QUERY_TOKEN),
+            "after": fingerprint(plain),
+        }
+    }
+    assert holds_none_of(WITH_QUERY_TOKEN)
+
+
+def test_a_url_moved_to_another_host_records_both_origins(api, monitor):
+    elsewhere = WITH_PATH_TOKEN
+
+    response = api.patch(f"/monitors/{monitor.pk}/", {"url": elsewhere}, format="json")
+
+    assert response.status_code == 200
+    assert only_entry()["changes"] == {
+        "url": {"before": "http://target:8000/…", "after": "https://api.example.com/…"},
+        "url_fingerprint": {
+            "before": fingerprint(monitor.url),
+            "after": fingerprint(elsewhere),
+        },
+    }
+    assert holds_none_of(elsewhere)
+
+
+def test_sending_the_stored_url_again_writes_nothing(api, monitor):
+    response = api.patch(
+        f"/monitors/{monitor.pk}/", {"url": monitor.url}, format="json"
+    )
+
+    assert response.status_code == 200
+    assert entries() == []
 
 
 def test_a_monitor_created_with_a_team_key(db):
@@ -210,7 +285,8 @@ def test_deleting_a_monitor_keeps_what_it_was(api, monitor):
     assert entry["action"] == "monitor.deleted"
     assert (entry["target_type"], entry["target_id"]) == ("monitor", monitor.pk)
     assert entry["changes"]["name"] == {"before": monitor.name}
-    assert entry["changes"]["url"] == {"before": monitor.url}
+    assert entry["changes"]["url"] == {"before": "http://target:8000/…"}
+    assert entry["changes"]["url_fingerprint"] == {"before": fingerprint(monitor.url)}
     kept = Monitor.all_objects.get(pk=monitor.pk)
     assert entry["changes"]["deleted_at"] == {"after": iso(kept.deleted_at)}
     assert entry["changes"]["purge_after"] == {"after": iso(kept.purge_after)}
