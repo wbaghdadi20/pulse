@@ -391,7 +391,7 @@ curl -s 'localhost:8100/t/my-team/api-keys/?revoked=true' -H "Authorization: Bea
 ```
 
 No entry with that prefix: the key is another organization's, or was deleted 90
-days after it ended (README, _Ended API keys_). `revoked_at` or a past `expires_at`:
+days after it ended (docs/OPERATIONS.md, _Ended API keys_). `revoked_at` or a past `expires_at`:
 make a new key. `last_used_at` moves at most once a minute.
 
 ## Every change answers 500 in one organization
@@ -552,10 +552,10 @@ docker compose logs worker | grep "purge"
   before it: that monitor's transaction rolled back; the others were purged.
 
 An emptied destination (`purged_at` set) that stays is not stuck: it is kept, by
-name, while a delivery names it (README, _The purge_).
+name, while a delivery names it (docs/OPERATIONS.md, _The purge_).
 
 To see what the next run would do, without changing anything: `make
-purge-dry-run`. To run it now: `make purge` (README, _The purge_).
+purge-dry-run`. To run it now: `make purge` (docs/OPERATIONS.md, _The purge_).
 
 ## A deleted organization is not purged, or its slug not released
 
@@ -622,7 +622,7 @@ database did not answer: the process starts, and the check runs at its next star
 ## Mail is not arriving
 
 Pulse hands each message to one SMTP relay and records what the relay said
-(README, _Sending mail_). Find which side it stopped on.
+(docs/OPERATIONS.md, _Sending mail_). Find which side it stopped on.
 
 **Try the relay now**, from the host, in the repository's folder:
 
@@ -632,7 +632,7 @@ make send-test-email TO=<your address>
 
 | It ends with | What happened | What to do |
 | --- | --- | --- |
-| `mail is off: PULSE_EMAIL_HOST is empty` | no relay is set | README, _Sending mail_, steps 3 and 4 |
+| `mail is off: PULSE_EMAIL_HOST is empty` | no relay is set | docs/OPERATIONS.md, _Sending mail_, steps 3 and 4 |
 | `relay answered 250` and the relay's words, then a `Message-ID` | the relay took it | not in the mailbox: look in its spam folder, then the relay's dashboard for that Message-ID (a bounce after acceptance is only there); a spam verdict is the domain's SPF, DKIM or DMARC (step 6) |
 | `MailRefused: 535` and the relay's words, or any `MailRefused` with the ERROR line `mail refused: the relay refused Pulse's login or sender` | the relay refused Pulse's login or its sender | `PULSE_EMAIL_USER`, `PULSE_EMAIL_PASSWORD`, `PULSE_EMAIL_FROM`: the sender must be an address the relay lets this login send as |
 | `MailRefused: 550` (any 5xx) and the relay's words | the relay refused that recipient for good | the address, or the relay's rules for it |
