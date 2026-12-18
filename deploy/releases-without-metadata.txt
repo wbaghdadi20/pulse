@@ -1,0 +1,8 @@
+# Releases published before release.yml attached release-images.txt, with the
+# digest deploy/release checks each against (docs/adr/0053-deployment-artefact.md,
+# amended 2026-12-18). Every release from v0.3.0 on has its release-images.txt.
+#
+# v0.2.0: its release run's log (GitHub Actions run 48690279953, "pushing manifest
+# for ghcr.io/wbaghdadi20/pulse:v0.2.0@sha256:e22ca5ac…"), the same digest the
+# registry's tag named on 2026-12-18. v0.2.0 published no pulse-backup.
+v0.2.0 pulse sha256:e22ca5ac350b094e2912b94b99756d57604221e885236a99c62b126031ad3905

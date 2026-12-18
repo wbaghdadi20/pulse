@@ -1,0 +1,213 @@
+#!/bin/sh
+# A release's stack, run only on the images whose digests the release published
+# (docs/DEPLOY.md; docs/adr/0053-deployment-artefact.md, amended 2026-12-18).
+#
+#   deploy/release verify          checks the images of PULSE_VERSION (and of
+#                                  PULSE_BACKUP_VERSION) against the release's
+#                                  digests and the registry's tags, then records them
+#   deploy/release compose <args>  docker compose -f compose.yaml -f compose.release.yaml <args>
+#                                  on the recorded digests, verifying first what is not
+#
+# Typed in the checkout's root folder; the release-mode make targets run it.
+# PULSE_VERSION, PULSE_BACKUP_VERSION and PULSE_REGISTRY come from the environment,
+# otherwise from .env, read as the Makefile reads it.
+set -eu
+
+RECORD=.release-images
+WITHOUT_METADATA=deploy/releases-without-metadata.txt
+DEFAULT_REGISTRY=ghcr.io/wbaghdadi20
+REFUSED="not upgrading; nothing was started or migrated"
+
+work=
+cleanup() {
+	if [ -n "$work" ]; then rm -rf "$work"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+fail() {
+	printf 'deploy/release: %s; %s\n' "$1" "$REFUSED" >&2
+	exit 1
+}
+
+# The environment's value, else the last assignment in .env, quotes removed.
+setting() {
+	value=$(printenv "$1" || true)
+	if [ -z "$value" ] && [ -f .env ]; then
+		value=$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" .env |
+			tail -n 1 | tr -d "\"'")
+	fi
+}
+
+is_version() {
+	case "$1" in '' | *[!0-9A-Za-z.-]*) return 1 ;; esac
+	printf '%s\n' "$1" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?'
+}
+
+is_digest() {
+	case "$1" in sha256:*) ;; *) return 1 ;; esac
+	hex=${1#sha256:}
+	case "$hex" in '' | *[!0-9a-f]*) return 1 ;; esac
+	[ "${#hex}" -eq 64 ]
+}
+
+read_settings() {
+	setting PULSE_VERSION
+	version=$value
+	is_version "$version" ||
+		fail "PULSE_VERSION must name a release's tag, such as v0.3.0, in .env"
+	setting PULSE_BACKUP_VERSION
+	backup_setting=$value
+	backup_version=${backup_setting:-$version}
+	is_version "$backup_version" ||
+		fail "PULSE_BACKUP_VERSION must name a release's tag, such as v0.3.0, or be left out"
+	setting PULSE_REGISTRY
+	registry_setting=$value
+	registry=${registry_setting:-$DEFAULT_REGISTRY}
+	case "$registry" in
+	'' | *[!0-9A-Za-z._:/-]* | */) fail "PULSE_REGISTRY must be a registry and path, such as registry.example.com/pulse-team, without a trailing /" ;;
+	esac
+}
+
+# owner/repo of the checkout's origin, whose releases publish the digests.
+repository() {
+	origin=$(git remote get-url origin 2>/dev/null || true)
+	repo=
+	case "$origin" in
+	*[!0-9A-Za-z._:/@-]* | *..*) ;;
+	https://github.com/*/* | git@github.com:*/*)
+		repo=${origin#https://github.com/}
+		repo=${repo#git@github.com:}
+		repo=${repo%.git}
+		case "$repo" in */*/* | /* | */) repo= ;; esac
+		;;
+	esac
+	[ -n "$repo" ] ||
+		fail "the checkout's origin is not a GitHub repository (https://github.com/<owner>/<repo> or git@github.com:<owner>/<repo>.git), so its releases cannot be read: git remote get-url origin shows it"
+}
+
+# The release's release-images.txt, fetched once per version into $work.
+asset() {
+	if [ -z "$work" ]; then work=$(mktemp -d); fi
+	file=$work/$1
+	[ -f "$file" ] && return 0
+	[ -n "${repo:-}" ] || repository
+	curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+		--max-time 60 --max-filesize 65536 --output "$file" \
+		"https://github.com/$repo/releases/download/$1/release-images.txt" ||
+		{
+			rm -f "$file"
+			fail "$2 $1: its release-images.txt cannot be read: check the network, or that $1 is a published release"
+		}
+}
+
+# Sets digest and source: what the release says the image's digest is.
+expected() {
+	image=$1 at=$2
+	listed=$(grep -v '^#' "$WITHOUT_METADATA" | awk -v v="$at" '$1 == v')
+	if [ -n "$listed" ]; then
+		source=$WITHOUT_METADATA
+		lines=$(printf '%s\n' "$listed" | awk -v i="$image" '$2 == i && NF == 3')
+		[ -n "$lines" ] ||
+			fail "$image $at: never published: set PULSE_BACKUP_VERSION to the release that migrated the database (docs/DEPLOY.md, Rolling back)"
+		digest=$(printf '%s\n' "$lines" | awk '{print $3}')
+		is_digest "$digest" || fail "$image $at: $WITHOUT_METADATA holds no digest for it"
+		return 0
+	fi
+	source="release metadata"
+	asset "$at" "$image"
+	text=$(grep -v '^#' "$work/$at" || true)
+	[ "$(printf '%s\n' "$text" | awk '$1 == "version"')" = "version $at" ] ||
+		fail "$image $at: the release's release-images.txt is not $at's"
+	lines=$(printf '%s\n' "$text" | awk -v i="$image" '$1 == i')
+	digest=$(printf '%s\n' "$lines" | awk 'NF == 3 {print $3}')
+	if [ "$(printf '%s\n' "$lines" | wc -l)" -ne 1 ] || ! is_digest "$digest"; then
+		fail "$image $at: the release's release-images.txt has no line for it, or more than one"
+	fi
+}
+
+verify_image() {
+	image=$1 at=$2
+	expected "$image" "$at"
+	ref=$registry/$image
+	docker pull --quiet "$ref@$digest" >/dev/null ||
+		fail "$image $at: $ref@$digest cannot be pulled: check the network, or tell whoever cuts releases"
+	docker pull --quiet "$ref:$at" >/dev/null ||
+		fail "$image $at: $ref:$at cannot be pulled: check the network, or tell whoever cuts releases"
+	names=$(docker image inspect --format '{{join .RepoDigests " "}}' "$ref:$at") ||
+		fail "$image $at: $ref:$at cannot be inspected"
+	case " $names " in
+	*" $ref@$digest "*) ;;
+	*)
+		docker image rm "$ref:$at" >/dev/null 2>&1 || true
+		fail "$image $at: the registry's tag $ref:$at names another image than the release published ($digest): tell whoever cuts releases"
+		;;
+	esac
+	verified="$verified$at $image $digest
+"
+	said="${said}$image $at: $digest verified ($source and registry tag agree)
+"
+}
+
+verify() {
+	verified='' said=''
+	verify_image pulse "$version"
+	verify_image pulse-backup "$backup_version"
+	if [ -z "$work" ]; then work=$(mktemp -d); fi
+	printf '%s' "$verified" >"$work/verified"
+	next=$(mktemp "$RECORD.XXXXXX")
+	{
+		if [ -f "$RECORD" ]; then
+			awk 'NR == FNR {seen[$1 " " $2] = 1; next} !(($1 " " $2) in seen)' \
+				"$work/verified" "$RECORD"
+		fi
+		printf '%s' "$verified"
+	} >"$next"
+	chmod 644 "$next"
+	mv "$next" "$RECORD"
+	printf '%s' "$said"
+}
+
+# Sets digest to the recorded one, or returns 1.
+recorded() {
+	[ -f "$RECORD" ] || return 1
+	digest=$(awk -v v="$2" -v i="$1" '$1 == v && $2 == i {d = $3} END {print d}' "$RECORD")
+	is_digest "$digest"
+}
+
+[ -f compose.release.yaml ] && [ -f "$WITHOUT_METADATA" ] ||
+	fail "run it in the checkout's root folder"
+
+case "${1:-}" in
+verify)
+	read_settings
+	verify
+	;;
+compose)
+	shift
+	read_settings
+	# On stderr: what Compose prints may be read by a pipe or $(...).
+	if ! recorded pulse "$version" || ! recorded pulse-backup "$backup_version"; then
+		verify >&2
+	fi
+	recorded pulse "$version"
+	pulse_digest=$digest
+	recorded pulse-backup "$backup_version"
+	PULSE_DIGEST=$pulse_digest
+	PULSE_BACKUP_DIGEST=$digest
+	PULSE_VERSION=$version
+	PULSE_BACKUP_VERSION=$backup_setting
+	export PULSE_DIGEST PULSE_BACKUP_DIGEST PULSE_VERSION PULSE_BACKUP_VERSION
+	if [ -n "$registry_setting" ]; then
+		PULSE_REGISTRY=$registry_setting
+		export PULSE_REGISTRY
+	fi
+	cleanup
+	work=
+	exec docker compose -f compose.yaml -f compose.release.yaml "$@"
+	;;
+*)
+	echo "usage: deploy/release verify | deploy/release compose <docker compose arguments>" >&2
+	exit 2
+	;;
+esac
