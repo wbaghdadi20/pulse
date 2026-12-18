@@ -3,7 +3,8 @@ name: Release
 # Pushing a version tag publishes that commit's images, pulse and pulse-backup:
 #   git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
 # Each image is built once and pushed without a tag, CI runs on those exact bytes,
-# and only then are they tagged (docs/adr/0053). Started by hand on main (Actions,
+# only then are they tagged, and then the release page is published with their
+# digests (docs/adr/0053). Started by hand on main (Actions,
 # Release, Run workflow), it builds and tests candidates and tags nothing: a
 # rehearsal. On another branch it builds nothing.
 on:
@@ -190,3 +191,32 @@ jobs:
             echo "| \`${PULSE%@*}\` | $(echo $PULSE_TAGS | sed 's/[^ ]*://g') | \`${PULSE#*@}\` |"
             echo "| \`${BACKUP%@*}\` | $(echo $BACKUP_TAGS | sed 's/[^ ]*://g') | \`${BACKUP#*@}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The release page: the upgrade notes reviewed on main, the digests promote has
+  # just tagged and the changelog, with those digests attached as release-images.txt
+  # while the release is a draft. A published release is locked (immutable
+  # releases): a re-run leaves it as it is, and fails if it lacks the asset or holds
+  # other digests (README, Releases).
+  notes:
+    needs: [version, build, promote]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Publish the release page and its digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PULSE: ${{ needs.build.outputs.pulse }}
+          BACKUP: ${{ needs.build.outputs.backup }}
+        run: python .github/release_notes.py publish
