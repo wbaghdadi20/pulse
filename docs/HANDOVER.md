@@ -27,7 +27,7 @@ backup service and an optional TLS proxy ([README](../README.md),
 | Decisions, each with its options and trade-offs, and all but ADRs 0007, 0011, 0012 and 0021 with when to revisit | [docs/adr/](adr/), indexed in [ARCHITECTURE.md, _Decisions_](../ARCHITECTURE.md#decisions) |
 | Designs decided before they were built | [docs/design/](design/) |
 | Trying it on a laptop | [README, _Try it_](../README.md#try-it), [_Quick start_](../README.md#quick-start); [docs/DEVELOPMENT.md, _Everyday commands_](DEVELOPMENT.md#everyday-commands) |
-| Installing on a host, the TLS proxy, memory limits | [docs/DEPLOY.md, _First deployment_](DEPLOY.md#first-deployment), [README, _Behind a TLS proxy_](../README.md#behind-a-tls-proxy), [ADR 0042](adr/0042-production-defaults-on-one-compose-host.md), [ADR 0053](adr/0053-deployment-artefact.md) |
+| Installing on a host, the TLS proxy, memory limits | [docs/DEPLOY.md, _First deployment_](DEPLOY.md#first-deployment), [_TLS in front of Pulse_](DEPLOY.md#tls-in-front-of-pulse), [ADR 0042](adr/0042-production-defaults-on-one-compose-host.md), [ADR 0053](adr/0053-deployment-artefact.md) |
 | Configuration, every variable with its bounds | [docs/CONFIGURATION.md](CONFIGURATION.md) |
 | Secrets: what they are, where they live, rotating them | [docs/CONFIGURATION.md, _The secrets key_](CONFIGURATION.md#the-secrets-key), [SECURITY.md, _Secrets_](../SECURITY.md#secrets) |
 | Upgrading, a planned stop, rolling back | [docs/DEPLOY.md, _Running one_](DEPLOY.md#running-one), [_A planned stop_](DEPLOY.md#a-planned-stop), [_Rolling back_](DEPLOY.md#rolling-back) |
