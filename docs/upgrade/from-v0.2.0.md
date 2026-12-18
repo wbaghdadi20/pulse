@@ -1,0 +1,98 @@
+# Upgrading from v0.2.0
+
+## Before upgrading: breaking changes and required actions
+
+**One new required variable, `PULSE_SECRETS_KEY`, and two to remove; alerts no longer go to `PULSE_WEBHOOK_URL`;
+the API is not backward-compatible with v0.2.0 for an installation that sends mail. No planned stop: migrate
+first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one)).**
+
+### Configuration
+
+- **Set `PULSE_SECRETS_KEY` before upgrading.** It is new and required: blank or missing, `api`, `worker`,
+  `deliveries`, `scheduler` and `beat` stop at start, naming it. It seals every secret Pulse keeps in the
+  database: destinations' webhook URLs and secrets, Slack URLs and second-factor secrets. Make one on the host
+  and keep a copy where the other keys are kept, never with the dumps
+  ([README → The secrets key](../../README.md#the-secrets-key)):
+  `python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`.
+  `PULSE_SECRETS_KEY_PREVIOUS` stays blank until the key is ever changed.
+- **Sign-up without an invitation is closed by default (`PULSE_SIGNUP`).** A `.env` without the line answers
+  403 `signup_closed` to every `POST /signup` without an invite's token; invitations, existing accounts and
+  their organizations work as before. To keep public sign-up, add `PULSE_SIGNUP=open` to `.env` before starting
+  the new version. Closed, the operator creates each new organization with `make create-organization`
+  ([README → Onboarding a customer organization](../../README.md#onboarding-a-customer-organization)). Any other
+  value stops the services at start (`pulse.E024`). Undo: change the line, then `make up`.
+- **Remove `PULSE_WEBHOOK_TIMEOUT_S` and `PULSE_ALERT_MAX_ATTEMPTS` from `.env`.** Nothing reads them now, and
+  each one left is a warning (`pulse.W002`, `pulse.W003`) that fails `make deploy-check`
+  ([DEPLOY.md → Running one](../DEPLOY.md#running-one), step 2, has the command). v0.2.0 reads both with a
+  default of 5, so a rollback starts without them; add them back only if they held other values.
+- **Keep `PULSE_WEBHOOK_URL` and `PULSE_WEBHOOK_SECRET` until the next release.** v0.2.0 needs them to start on
+  a rollback. While `PULSE_WEBHOOK_URL` is set, every start and `make deploy-check` print the information
+  `pulse.I001` (the setting sends nothing now); `make deploy-check` passes and ends
+  `System check identified 1 issue (2 silenced).`
+- **New optional variables, each with a default** (`.env.production.example` lists them; what each does is in
+  [README → Configuration](../../README.md#configuration)): mail (`PULSE_EMAIL_*`, `PULSE_PUBLIC_URL`, the
+  password reset limits; a blank `PULSE_EMAIL_HOST` keeps mail off, as in v0.2.0), deliveries
+  (`PULSE_DELIVERY_TIMEOUT_S`, `PULSE_DELIVERY_RETRY_MINUTES`, `PULSE_DELIVERY_MAX_AGE_HOURS`), destinations
+  (`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, `PULSE_SLACK_WEBHOOK_BASE`), deleting (`PULSE_GRACE_DAYS`,
+  `PULSE_PURGE_ENABLED`, `PULSE_SLUG_REUSE_DAYS`), `PULSE_DAILY_ROLLUP_DAYS`, `PULSE_LOW_COVERAGE_PERCENT`,
+  `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR`, `PULSE_METRICS_TOKEN`. A value outside its bounds stops the services at
+  start, naming it.
+- **New variables read by Compose on a release host, each with a default**: `PULSE_REGISTRY` (where the images
+  are pulled from), the memory limits `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`,
+  `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY` and
+  `PULSE_PROXY_MEMORY`, `PULSE_WORKER_CONCURRENCY`, and the optional TLS proxy's `PULSE_DOMAIN`,
+  `PULSE_PROXY_TLS` and ports (off unless `COMPOSE_PROFILES=proxy`).
+- **The template's `PULSE_BACKUP_INTERVAL_HOURS` is now 1** (hourly). An existing `.env` keeps its own value;
+  change it if hourly dumps are wanted. Off-site copies are optional, set in `.env.backup`
+  ([ADR 0052](../adr/0052-offsite-backups.md)).
+
+### Application and API
+
+- **Not backward-compatible with v0.2.0 when Pulse sends mail.** `POST /t/<slug>/invites/` then answers 201 with
+  `token` null and `mail_status` `queued`: the person gets the token by mail. A client that reads `token` from
+  that answer gets null. Without mail (`PULSE_EMAIL_HOST` blank) the answer holds the token as before, with
+  `mail_status` `not_sent` ([ADR 0050](../adr/0050-mail-that-carries-a-token.md)).
+- **Alerts go to each organization's destinations, no longer to `PULSE_WEBHOOK_URL`**
+  ([ADR 0054](../adr/0054-delivery-per-destination.md)). After the upgrade, the owner or an admin of each
+  organization creates its destinations ([README → Alert destinations](../../README.md#alert-destinations)):
+  until it has one, its alerts go nowhere. An alert v0.2.0 made and had not sent yet goes to the destinations
+  the organization has when the new version picks it up. An incident open across the upgrade gets no ending:
+  its opening went to the old receiver, and no destination was told. Undo: the previous version, whose alerts go
+  to `PULSE_WEBHOOK_URL` again; deliveries still pending wait until the next upgrade.
+- **Owners and admins must set up a second factor before they change anything**
+  ([ADR 0056](../adr/0056-mfa.md)). From the upgrade, every owner and admin can read and set up a second factor
+  only: every change, and the member list, invites, keys and destinations, answer 403
+  `mfa_enrollment_required` until they do (`POST /me/mfa`, then its confirmation). Members, leads and API keys
+  are not asked. A script acting as an owner or admin with a password moves to an API key or sets up a factor.
+- **New values in answers.** A client that rejects values it does not know must accept: `invalid` in a check's
+  `outcome` and `tls` in its `error_type` (monitor answers and `POST …/check/`), `unknown` in a monitor's
+  `state` on `GET /t/<slug>/status`, and `password_reset` and the `mfa_*` actions in `GET /me/activity`.
+- **A check reads at most 1 MiB of an answer, decompressed** ([ADR 0010](../adr/0010-check-deadline.md)). A
+  monitor with `assertions` whose body is longer fails with `assertion_failed` and opens an incident as any
+  failure does. One without `assertions` on a page over 1 MiB is judged once its first MiB has come, so one that
+  was a `timeout` because the whole page came too late can now pass.
+
+### Deployment
+
+- **The checkout is the tag**: `git checkout v0.3.0`, as [DEPLOY.md → Running one](../DEPLOY.md#running-one)
+  step 1 says. Its Compose files and `Makefile` start two new services beside `api`, `worker` and `beat`:
+  `deliveries`, which sends alerts to destinations, and `scheduler`, which runs beat's tick on a queue of its
+  own ([ADR 0058](../adr/0058-readiness-and-pipeline-health.md)).
+- **`backup` runs the published `pulse-backup` image**, no longer one built from the checkout. `make up` pulls
+  it and recreates `backup`; the `backups` volume, with every dump, is kept. `PULSE_BACKUP_VERSION` is set only
+  after a rollback to v0.2.0, which published no `pulse-backup`
+  ([DEPLOY.md → Rolling back](../DEPLOY.md#rolling-back)).
+- **Every container but Postgres has a memory limit**, the defaults above. A container that reaches its limit
+  is killed and restarted.
+
+### Database and migration
+
+- **No planned stop**: every migration since v0.2.0 works with v0.2.0 running, which CI's `compat` job proves.
+- **Rolling back to v0.2.0 keeps the new tables and columns**, and v0.2.0 ignores them. What v0.2.0 then does
+  with soft-deleted monitors, deleted organizations, emptied destinations and slug holds, and why none of those
+  migrations is unapplied, is in [README → Rolling back](../../README.md#rolling-back).
+
+## Deprecated
+
+None. Nothing in v0.2.0's API was deprecated, given a sunset or removed in this release: the one change a client
+may notice, the invite answer's `token`, is listed above.

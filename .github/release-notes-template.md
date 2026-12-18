@@ -1,19 +1,25 @@
+# Upgrading from vPREVIOUS
+
 <!--
-Release notes for vX.Y.Z (README, Releases, "Cutting one", step 4).
-Every statement is checked against the code at the tag. Links go to README sections at the tag:
-https://github.com/wbaghdadi20/pulse/blob/vX.Y.Z/README.md#<section>
+A release's upgrade notes, written by the pull requests that create the need: copy this file to
+docs/upgrade/from-v<the last release>.md (from-v0.3.0.md after v0.3.0) when the first one does, then each adds
+to it. The release workflow publishes it, after the images are tagged, between the images promote tagged and the
+generated changelog (README, Releases, "Cutting one"); `python .github/release_notes.py check <file>` says what
+stops it, and CI runs that check on the file of the release in the making.
+Every statement is checked against the code. Links are relative to the file (../DEPLOY.md#running-one,
+../../README.md#<section>): the release page points them at the files at the tag.
 Factual tone: what happens and what to do, no adjectives that sell.
-Delete these comments, and any heading the comment says may go, before publishing.
+Delete these comments, and any heading the comment says may go. The title line stays in the repository only.
 -->
 
 ## Before upgrading: breaking changes and required actions
 
 <!--
 One line in bold first: what an upgrade costs (a planned stop, lost data, clients that must change), or
-"Nothing beyond the usual steps: migrate first, then the new code
-([DEPLOY.md → Running one](https://github.com/wbaghdadi20/pulse/blob/vX.Y.Z/docs/DEPLOY.md#running-one))." Then a bullet per action, bold
-lead sentence first, in the four groups below, the worst consequence first. Drop a group with nothing in it;
-keep the section and its line even when the release needs nothing.
+"**Nothing beyond the usual steps: migrate first, then the new code
+([DEPLOY.md → Running one](../DEPLOY.md#running-one)).**" Then a bullet per action, bold lead sentence first,
+in the four groups below, the worst consequence first. Drop a group with nothing in it; keep the section and
+its line even when the release needs nothing.
 -->
 
 ### Database and migration
@@ -46,35 +52,11 @@ Ports, volumes, services, profiles, images: what changes on the host and the com
 operator does once, with where it is typed.
 -->
 
-## Images
-
-<!--
-Always present: the table of the release run's summary, copied as it is (README, Releases, "Cutting one",
-step 4). A host compares each digest with what `make deployed` prints
-([DEPLOY.md → Running one](https://github.com/wbaghdadi20/pulse/blob/vX.Y.Z/docs/DEPLOY.md#running-one), step 6). Notes
-without both digests are not published.
--->
-
-| Image | Tags | Digest |
-|---|---|---|
-| `ghcr.io/wbaghdadi20/pulse` | vX.Y.Z latest | `sha256:<64 hex>` |
-| `ghcr.io/wbaghdadi20/pulse-backup` | vX.Y.Z latest | `sha256:<64 hex>` |
-
 ## Highlights
 
 <!--
 Optional: only when the release is large enough that a reader needs the overview. Up to six lines, one
-capability each, the same words as "What is new". No marketing.
--->
-
-## What is new since vPREVIOUS
-
-<!--
-Grouped by feature (### per group), each paragraph opening with a bold sentence that says the behaviour, not
-the feature's name: "A key acts inside one organization and can never manage people or other keys", not
-"Added API keys". Split a group that covers several distinct capabilities. Guarantees in precise words:
-say what is automated and what is not, what was tested and when, what can be undone and how. Endpoints,
-settings and make targets by their exact names, with a README link where the reader needs the steps.
+capability each. No marketing. The changelog below it is generated from the commits.
 -->
 
 ## Deprecated
