@@ -360,9 +360,9 @@ workflow_): new advisories arrive against pins that did not change
 ([ADR 0020](adr/0020-ci-and-releases.md),
 [ADR 0043](adr/0043-supply-chain-checks.md)). GitHub e-mails a scheduled
 run's failure to whoever last changed its `cron` line.
-Five jobs run side by side: `ci`, `compose`, `compat`, `catcher` and `backup`. On the
-weekly schedule and on demand, two more scan the newest release's images
-(`released-images-list`, then `released-images`, below).
+Five jobs run side by side: `ci`, `compose`, `compat`, `catcher` and `backup`. The
+weekly scan of what production runs is a workflow of its own, `image-scan.yml`
+(_The weekly image scan_, below).
 The job `ci`, in this order, stopping at the first failure:
 
 | Step                         | Runs                                                                 |
@@ -398,12 +398,8 @@ where those are on `localhost` and not under their Compose names; the workflow s
 `catcher` runs the catcher's tests, and `backup` the backup service's, in its own
 image against a Postgres service container, restic's `rest-server` in append-only
 mode and an SFTP server started in the job (the off-site copy's tests), then scans
-that image as above. On the schedule and on demand, `released-images-list` lists the
-newest release's images (`pulse` and `pulse-backup` of that tag, and the pinned
-images of `compose.yaml` outside the `demo` profile), and `released-images` pulls
-each and runs the same Grype scan on it: a new advisory against what hosts run
-fails there. When the audit or a scan fails: DEBUGGING.md, _When a supply-chain
-check fails_.
+that image as above. When the audit or a scan fails: DEBUGGING.md, _When a
+supply-chain check fails_.
 
 The job `compose` runs the production stack as a host does
 ([ADR 0042](adr/0042-production-defaults-on-one-compose-host.md),
@@ -439,6 +435,28 @@ references.
 
 The job `compat`, which compares the commit with the last release, is described in
 [README, _Continuous integration_](../README.md#continuous-integration).
+
+### The weekly image scan
+
+`.github/workflows/image-scan.yml` scans what production runs every Monday at
+05:23 UTC, and on demand (_Actions_ tab, _Image scan_, _Run workflow_), never on a
+pull request, a push or a release, so it blocks nothing
+([ADR 0053](adr/0053-deployment-artefact.md), D8 as amended 2026-12-18). A red run
+means this scan, nothing else.
+
+| Job | Does |
+| --- | --- |
+| `list` | the newest release that is not withdrawn (`.github/released_tag.py`), its `pulse` and `pulse-backup`, and every image of that release's own `compose.yaml`, read from its tag, that is not built and not in the `demo` profile (postgres, redis, and caddy from v0.3.0; a new one is picked up with the release that adds it) |
+| `scan` | one job per image: pulls it, runs Grype as `ci` does (`.grype.yaml`, fixed only, High and above), then `python .github/image_scan.py classify` reads both outcomes and Grype's JSON report and says, in the job's summary, `clean`, fixable vulnerabilities (listed in the log), could not be pulled, or not scanned to the end. The job is red for anything but `clean`: a scan that did not finish is never green |
+| `report` | only on the schedule, or on demand with `report` ticked, and only when `list` or a `scan` job failed: `python .github/image_scan.py report` comments on the open issue labelled `image-scan` with the same title, or opens it. Two titles: _Weekly image scan: fixable vulnerabilities in what production runs_ and _Weekly image scan: could not complete_. It never closes or edits one. The only job in the repository with `issues: write` |
+
+An issue gives the run's link, the release scanned and, per image, what was found
+or which step failed: each fixable High or Critical with its severity, package,
+installed and fixed versions, type and advisory (50 rows an image, then a count).
+Every value is in a code span, so nothing from an image can mention anyone or
+break the table. What to do with one: DEBUGGING.md, _The weekly image scan opened
+an issue_. To be told, watch the repository's issues (GitHub, _Watch_, _Custom_,
+_Issues_).
 
 GitHub enforces no check: `main` has no branch protection or ruleset that
 requires one. A pull

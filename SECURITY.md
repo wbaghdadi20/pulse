@@ -1357,11 +1357,16 @@ What runs in Pulse and builds it is pinned, watched and scanned
   [ADR 0043](docs/adr/0043-supply-chain-checks.md) amendment 2026-12-17). The
   runtime image installs no updates, except a Debian fix pinned to its version
   while no base digest carries it yet (the same amendment).
-  Every Monday, `released-images` runs the
+  Every Monday, `image-scan.yml` runs the
   same scan on what production runs: the newest release's two images, and the
-  postgres, redis and caddy digests of `compose.yaml` (ADR 0053, D8). It is off
-  the merge and release paths: a red run asks for a digest pull request or a PATCH
-  release (DEBUGGING.md, _When a supply-chain check fails_).
+  postgres, redis and caddy digests of that release's `compose.yaml` (ADR 0053,
+  D8, amended 2026-12-18). It is off the merge and release paths. An image that could not be
+  pulled or scanned to the end is red and never reported clean. Its `report` job,
+  the only one with `issues: write`, comments on or opens one issue for findings
+  and one for a scan that could not complete; an issue holds the run's link and,
+  per finding, published advisory data (id, package, versions, advisory URL) in
+  code spans, never Grype's raw output, paths inside the image or a secret
+  (DEBUGGING.md, _When a supply-chain check fails_).
 - **Shipped as tested.** A release builds `pulse` and `pulse-backup` once (from
   this release on, the `version` job refuses a tag on a commit `main` does not
   contain; see _What is still open_ for what that does not stop), runs
@@ -1897,7 +1902,8 @@ A restore must not hand an organization's data or access to someone else
 | A dump is accepted by its name, `<POSTGRES_DB>-<time>.dump` | a dump of another stack with the same `POSTGRES_DB` brought in with `make backup-import` would be restored, with that stack's data and accounts; `make restore-check` names its organizations first (ADR 0029, amended 2026-12-01) |
 | The release's SBOM and provenance are not signed | they say what is in the image and how it was built, but anyone who can push to the package can replace them with the image; signing comes with the registry move or acksession's requirements ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
 | Only fixable High and Critical fail the image scan | a High with no fix yet, and everything Medium and below, ships; Dependabot's digest PRs bring fixes when the base image has them, a week after the new digest (sooner by hand) |
-| Some images are not scanned, and upstream ones only weekly | the catcher, flaky and shop images (local targets) and Mailpit (in the `demo` profile only, never on a production host) are never scanned. The upstream Postgres, Redis and Caddy images a production host runs are scanned every Monday, not on each change, and can carry fixable Highs Pulse cannot fix (on 2026-12-10 `postgres:16` had 35): the run is red until upstream ships a fix, and only whoever watches the repository's Actions sees it ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
+| Some images are not scanned, and upstream ones only weekly | the catcher, flaky and shop images (local targets) and Mailpit (in the `demo` profile only, never on a production host) are never scanned. The upstream Postgres, Redis and Caddy images a production host runs are scanned every Monday, not on each change, and can carry fixable Highs Pulse cannot fix (on 2026-12-10 `postgres:16` had 35, on 2026-12-18 37): each Monday's run comments on the open `image-scan` issue until upstream ships a fix, and only those who watch the repository's issues are told ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
+| The scan's issues are as public as the repository | they list known, published advisories against the images production runs, which anyone can also find by scanning the public images; nothing undisclosed reaches them, since Grype matches packages against published advisories. A private repository keeps them private |
 | CI's service containers and the pre-commit hooks are pinned by tag | Dependabot does not update a workflow's service images; they run for one CI run. The hooks run on developers' machines |
 | The scanner itself is fetched by tag | `anchore/scan-action` is pinned by commit, but downloads Grype v0.122.1 from GitHub when it runs; a tampered release could pass an image falsely. It runs with a read-only token and no secret, never in the publishing job ([ADR 0043](docs/adr/0043-supply-chain-checks.md)) |
 | Dependabot alerts and GitHub's refusal of unpinned actions are off | they are repository settings, the owner's; the tests and the weekly run hold the same rules without them |

@@ -193,12 +193,16 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
 - **Held by**: `tests/test_supply_chain.py` (actions by commit, base images by digest, Dependabot covers every
   manifest, dated exceptions, the audit reads both files, the release's attestations), `tests/test_release_workflow.py`
   (only `build` and `promote` write packages, candidates pulled by digest only, `promote` only on a tag, `build` on a
-  dispatch from `main` only), CI's pip-audit and Grype steps.
+  dispatch from `main` only), CI's pip-audit and Grype steps; `tests/test_image_scan.py` for the weekly
+  `image-scan.yml` (a scan that did not finish never green, `report` the repository's only `issues: write`, no
+  `pull_request` trigger, values from images inert in issues and in the log, the release's own `compose.yaml`).
 - **Look for**: an action by tag, or a commit whose `# vX.Y.Z` comment is not that release; a `FROM` or compose
   `image:` without its digest, or a digest from a platform rather than the index; a `.grype.yaml` entry or
   `--ignore-vuln` line (dated at most 30 days ahead, with a reason, after the ways back in DEBUGGING.md); the scan's
   `only-fixed`/`severity-cutoff` loosened, `fail-build: false`, `continue-on-error`, an `if:`, a `||` after the
-  audit, or the step moved off a job; a Dependabot entry without its `cooldown`; the audit given one
+  audit, or the step moved off a job (in `image-scan.yml` the Pull and Grype steps carry `continue-on-error` by
+  design: there the gate is the classify step right after them, which must have neither; a second `issues: write`, a
+  `pull_request` trigger, a `${{ }}` inside a `run:`, or a scanner value printed or posted without `_code`); a Dependabot entry without its `cooldown`; the audit given one
   requirements file; `insecure-external-code-execution: allow`; a Dependabot ignore that hides more than a deliberate
   major; `sbom` or `provenance` dropped from the release, or a build arg or secret that `mode=max` would publish; a new
   use of `DJANGO_SECRET_KEY` without SECURITY.md's rotation steps changing (`tests/accounts/test_secret_key_rotation.py`).
