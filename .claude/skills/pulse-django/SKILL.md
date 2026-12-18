@@ -76,7 +76,8 @@ days and one release before, whatever the version number.
   after `since`, or it fails at import). `DeprecationMiddleware` adds the headers below 400 and logs each use by an authenticated caller (membership id, or the key's id and prefix).
 - A field: `extend_schema_serializer(deprecate_fields=[...])`. A request parameter: also
   `@deprecated_parameters("<name>")` on the method, which logs each request that sends it.
-- The release notes' "Deprecated" section names it (`.github/release-notes-template.md`, from README "Cutting one").
+- The upgrade notes' "Deprecated" section names it, in the same PR (`docs/upgrade/from-v<last release>.md`, from
+  `.github/release-notes-template.md`; README "When to release").
   CI's `compat` job fails a removal before its `x-sunset`.
 
 A break itself (README "Compatibility"): mark its commit `feat!:` (or `fix(api)!:`) with a `BREAKING CHANGE:` footer.

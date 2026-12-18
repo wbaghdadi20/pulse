@@ -1,7 +1,8 @@
 # 53. Deployment artefact: images built once and promoted, and what Pulse ships and tests
 
 - Status: accepted and built, 2026-12-14: D2 to D4 with the release promotion, D1 and D5 to D9 with the
-  production overlay and `docs/DEPLOY.md`. D10 is a step at handover, not built here.
+  production overlay and `docs/DEPLOY.md`. D10 is a step at handover, not built here. Amended 2026-12-18:
+  `release.yml` publishes the release page and its digests (below).
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
@@ -252,3 +253,37 @@ _To do at handover_, and it is a known limit until it is done.
 - **acksession requires signing or an admission policy**: sign the digests in `promote`.
 - **Untagged candidates exceed about 20**: prune them in a scheduled job.
 - **More than one host**.
+
+## Amended 2026-12-18: `release.yml` publishes the release page and its digests
+
+Before, the release page was made by hand after `promote`: the notes template filled in on a person's machine, the
+_Images_ table copied from the run's summary, then `gh release create`. The notes were written after the merge and
+reviewed by nobody, and a digest could be mistyped. Immutable releases are on for the repository (the owner,
+2026-12-16): once published, a release's tag and assets are locked; its title and text are not.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| The page by hand (before) | no code | notes written after the release and read by nobody first; digests copied by hand; a step after the release that can be forgotten |
+| Upgrade actions only as `BREAKING CHANGE:` footers, printed by a changelog tool | nothing to write apart from the commit | breaking changes only, never a configuration or deployment step; commit text cannot be corrected after merge |
+| **Upgrade notes in the repository, `docs/upgrade/from-v<the last release>.md`, written by the pull requests that create the need and checked by CI; a `notes` job after `promote` composes and publishes the page** (chosen) | every published word was reviewed on `main` before the release; the digests come from the run, never typed; the page exists only once the images are tagged | one file per release, and a check that it exists and is complete |
+
+`notes` needs `version`, `build` and `promote`, runs only on a tag ref, and is the one job with `contents: write`
+(`packages` stays with `build` and `promote`); its checkout keeps no token. `.github/release_notes.py` checks the
+upgrade file (`tests/test_release_notes.py` runs the same check in CI once the version differs from
+`PREVIOUS_RELEASE`), composes the page (_Before upgrading_, _Images_, _Highlights_, _What is new_ from the draft's
+changelog or GitHub's generated notes, _Deprecated_; relative links pointed at the files at the tag of
+`GITHUB_REPOSITORY`), and attaches the digests as `release-images.txt` (`version <tag>`, then one line per image:
+`pulse|pulse-backup <name> sha256:<64 hex>`). The asset goes on while the release is a draft, so it is locked once
+published: a draft found for the tag (a release tool's) gets the asset, then is published; with no release, `gh
+release create` with the asset makes a draft, uploads it, then publishes it (read in gh 2.103's source). A release
+already published is never changed: `notes` succeeds when its asset holds these digests, and fails when the asset
+is missing or names others. D4 is unchanged: the host still compares by hand with `make deployed`; the asset is
+what a later check on the host can read instead of the page's text, which stays editable.
+
+Trade-offs: an upgrade file must exist before every release, even one that needs nothing ("**Nothing beyond the
+usual steps**" and "None."); a release whose `notes` cannot attach the asset is never published; a release
+published without the asset (by hand, or before this) can never get it, and is withdrawn instead.
+
+When to revisit: the release page is written by another tool (release-please's draft is already taken as the
+changelog); acksession requires signed release metadata (then the asset is signed or attested in `notes`); or
+immutable releases are turned off, which makes the asset as editable as the text.

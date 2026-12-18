@@ -43,7 +43,8 @@ rollback, the previous release's api, worker, deliveries, scheduler and beat use
   reminder to ask the same question.
 - **A planned stop** when it cannot be split (a volatile default, a type change, a repair under `LOCK TABLE` on a
   large table): `PlannedStop(("<app>", "<migration>"), "<why>")` in `PLANNED_STOPS` in `migrate_all.py`, and the
-  release notes say so, under "Database and migration" (`.github/release-notes-template.md`). README, Releases,
+  upgrade notes say so, in the same PR, under "Database and migration" (`docs/upgrade/from-v<last release>.md`,
+  from `.github/release-notes-template.md`). README, Releases,
   "A planned stop" is the runbook.
 - **Tasks too**: a Celery task's name and arguments stay accepted for one release (`pulse-celery`).
 
@@ -102,7 +103,7 @@ call_command("migrate_all", "--no-input", verbosity=0)
 A rollback is the previous release's image (README, Releases, "Rolling back"): its `migrate_all` applies nothing,
 since the newer migrations work with its code. The window is one release (N-1): rolling back past one release, or
 skipping a release on the way up, is not supported. Unapplying migrations by hand is only for a planned stop: write its
-steps in the release notes (`migrate_schemas <app> <name> --schema=tenant_template`, then `migrate_schemas <app>
+steps in the upgrade notes (`migrate_schemas <app> <name> --schema=tenant_template`, then `migrate_schemas <app>
 <name>`, template first). `make migrate-orgs-back TO=<n>` undoes `orgs` migrations with every process stopped, in development only (it refuses with `PULSE_VERSION` set).
 After a rollback, `make releases` shows the previous release for every schema, with `newest <the newer one>`; the
 rolled-back tag goes in `.github/withdrawn_releases.txt` so CI compares the next release with the one that runs.

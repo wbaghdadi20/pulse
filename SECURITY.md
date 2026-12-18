@@ -1366,8 +1366,10 @@ What runs in Pulse and builds it is pinned, watched and scanned
   this release on, the `version` job refuses a tag on a commit `main` does not
   contain; see _What is still open_ for what that does not stop), runs
   CI and the scans on those digests, and only then tags them; a host runs both
-  from the registry and builds nothing. The release notes list the digests, and
-  `make deployed` prints what the host runs, to compare
+  from the registry and builds nothing. The release page lists the digests and
+  carries them as the file `release-images.txt`, attached before the page is
+  published and locked from then on (immutable releases), and `make deployed`
+  prints what the host runs, to compare
   ([ADR 0053](docs/adr/0053-deployment-artefact.md)).
 - **Described.** Each released image, `pulse-backup` included, carries an SPDX
   SBOM and SLSA provenance (README, _Releases_).
@@ -1480,6 +1482,12 @@ release drill; the drill's env file is written on the
 runner from those same values and never printed. The oasdiff binary it downloads
 is checked against a pinned SHA-256 before it runs
 ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)).
+
+The release's `notes` job is the only one with `contents: write`, which it needs
+to publish the release page: it runs `.github/release_notes.py` and `gh` only,
+after `promote`, from a checkout that keeps no token, and every value reaches its
+shell through `env:`; the page's text is the repository's own (the upgrade notes
+on `main`, the changelog of its pull requests).
 
 ### The relay's password
 

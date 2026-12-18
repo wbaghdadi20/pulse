@@ -72,8 +72,8 @@ list disagree, the code and its ADR win, and the disagreement goes in the review
 - Data a migration writes is also right in the template.
 - `migrate_all` gives up after 5 s on a lock: no table rewrite of `checks`, no long `ALTER` on a hot table.
 - A migration works with the previous release (ADR 0041): expand now, contract a release later with `# contract:`;
-  `db_default`, not `default=`; or it is registered in `PLANNED_STOPS` and the release notes say so. A task's name and
-  arguments stay accepted for one release.
+  `db_default`, not `default=`; or it is registered in `PLANNED_STOPS` and the upgrade notes (`docs/upgrade/`) say
+  so. A task's name and arguments stay accepted for one release.
 - A refusal's preflight names the organization by slug and the monitor by id, never by URL.
 - A rollback is the previous release's image (README "Rolling back", ADR 0041): the migration must leave it working;
   `make migrate-orgs-back` is for development only and refuses with `PULSE_VERSION` set: never a release's way back.

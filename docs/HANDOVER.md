@@ -96,11 +96,12 @@ there is to decide, and where it is documented.
 ## Releases today
 
 A release is cut by hand: a pull request sets the version, then an annotated tag on
-`main` starts `release.yml`, which builds, tests and tags the images, and the
-notes are published with `gh release create`
+`main` starts `release.yml`, which builds, tests and tags the images, then
+publishes the release page from the upgrade notes written on `main`
+(`docs/upgrade/`), with the digests attached as `release-images.txt`
 ([README, _Cutting one_](../README.md#cutting-one)). Automating the version bump
-and the notes with a release pull request (release-please) is planned and not
-built at this commit; until it is, _Cutting one_ is the procedure.
+with a release pull request (release-please) is planned and not built at this
+commit; until it is, _Cutting one_ is the procedure.
 
 ## Known limitations and residual risks
 
