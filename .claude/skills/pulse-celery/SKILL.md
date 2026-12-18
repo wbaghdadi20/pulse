@@ -62,7 +62,7 @@ and no retry (ADR 0061); one whose schema the purge drops while it runs stops at
    it.
 3. The entry in `CELERY_BEAT_SCHEDULE` (`config/settings.py`, UTC), with a comment saying why that time.
 4. Tests marked `starts_in_public`, with two organizations: one failing does not stop the other.
-5. README "Scheduled checks and alerts" or "Data retention" says what it does and how to run it by hand.
+5. README "Scheduled checks and alerts" or docs/OPERATIONS.md "Data retention" says what it does and how to run it by hand.
 
 Queues (`CELERY_TASK_ROUTES`): the tick, `monitors.tasks.enqueue_due_checks`, goes to `scheduler`, taken only by the
 `scheduler` container (one process; ADR 0058); `notifications.tasks.*` to `deliveries` (ADR 0054), the sweep

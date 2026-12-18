@@ -110,7 +110,7 @@ target: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 | `scheduler` | Celery worker on the queue `scheduler`: runs the tick, which queues the checks that are due | no port |
 | `beat`     | Celery beat: the clock; sends the tick every 10 s, the delivery sweep every minute and the periodic jobs at their times | no port |
 | `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
-| `mailpit`  | catches every mail Pulse sends (_Sending mail_); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
+| `mailpit`  | catches every mail Pulse sends ([docs/OPERATIONS.md, _Sending mail_](docs/OPERATIONS.md#sending-mail)); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
 | `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
 | `proxy`    | Caddy, the optional TLS proxy of a release host; profile `proxy`, never in development ([docs/DEPLOY.md, _The shipped proxy_](docs/DEPLOY.md#the-shipped-proxy)) | ports 80 and 443 on every IPv4 address of the host (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`) |
 
@@ -134,7 +134,7 @@ leaves it stopped after `docker compose stop` or `make down` (_Health and readin
 | using Pulse in an organization: people, teams, monitors, alerts, the status page | this README, from _API_ on; each endpoint at http://localhost:8100/docs |
 | integrating with the API | `/docs` and [docs/openapi.yaml](docs/openapi.yaml); this README's _API_, _Compatibility_, _API keys_, _Which endpoints are idempotent_ and _Alerts_ |
 | installing, upgrading or rolling back a host, its TLS proxy, what each image holds | [docs/DEPLOY.md](docs/DEPLOY.md) |
-| running it day to day | [docs/CONFIGURATION.md](docs/CONFIGURATION.md); this README's _Backups_, _Data retention_, _Logs_, _Health and readiness_, _Sending mail_ and _Troubleshooting_; [DEBUGGING.md](DEBUGGING.md) |
+| running it day to day | [docs/OPERATIONS.md](docs/OPERATIONS.md) (the `make` targets, a new customer, people locked out, mail, retention and the purge, what is recorded, logs); [docs/CONFIGURATION.md](docs/CONFIGURATION.md); this README's _Backups_, _Health and readiness_ and _Troubleshooting_; [DEBUGGING.md](DEBUGGING.md) |
 | bringing data back from a backup | [docs/RESTORE.md](docs/RESTORE.md) |
 | learning how it is built and why | [ARCHITECTURE.md](ARCHITECTURE.md) (C4 diagrams, data model, request and task flows, the main decisions), [docs/adr/](docs/adr/), designs decided and not built yet in [docs/design/](docs/design/) |
 | checking its security | [SECURITY.md](SECURITY.md): how it was attacked and fixed |
@@ -418,238 +418,6 @@ out are listed in _Moved sections_, at the end.
     Expected: `HTTP/1.1 204 No Content`. `-i` prints the status line, since a 204
     has no body.
 
-## Everyday commands
-
-The Compose commands of development, and what `make` itself does:
-[docs/DEVELOPMENT.md, _Everyday commands_](docs/DEVELOPMENT.md#everyday-commands).
-
-### Shortcuts
-
-With `PULSE_VERSION` set, exported or in `.env`, as on a host that runs a release
-(_Running one_), every target that drives Pulse's stack runs
-`deploy/release compose` instead: `docker compose -f compose.yaml -f
-compose.release.yaml` on the release's images by the digests the release published,
-checked first and recorded (`make verify-release`; [docs/DEPLOY.md](docs/DEPLOY.md),
-_Running one_, step 3). It leaves `shop` alone: `make up`, `down`, `migrate`, `deploy-check`,
-`deployed`, `preflight`, `releases`, `logs`, `end-sessions`, `reencrypt-secrets`,
-`check-secrets`, `operator-log`, `recovery-proof`, `recovery-proof-end`,
-`mfa-reset`, `create-organization`, `resend-owner-invite`,
-`drop-unclaimed-organization`, `send-test-email`, `purge`, `purge-dry-run`,
-`hold-slug`, `slug-holds`, and the backup, off-site copy and restore targets. The
-development targets (`seed`, `test`, `openapi`, `release-check`, `psql`,
-`explain`, `rollup`, the load test's and the demo's) keep development's files; on a
-release host `demo-break` and `demo-fix` do nothing, since there is no `shop`, and
-`migrate-orgs-back` refuses.
-
-The development targets (`seed`, `test`, `openapi`, `psql`, the demo's and the load
-test's, and the others named above): [docs/DEVELOPMENT.md,
-_Shortcuts_](docs/DEVELOPMENT.md#shortcuts).
-
-| Shortcut | What it does |
-| --- | --- |
-| `make up` | Creates the `pulse-targets` network if it is missing, applies migrations, then builds and starts Pulse and `shop`, and waits up to 180 s for every service to be healthy. In development it starts `catcher`, `flaky` and `mailpit` too (profile `demo`). Needs `.env` (Quick start, steps 2 and 3) |
-| `make down` | Stops Pulse and `shop`. Database and Redis data are kept |
-| `make verify-release` | On a release host, before an upgrade or a rollback: reads the release's `release-images.txt` from the repository the checkout was cloned from, pulls `pulse` and `pulse-backup` by those digests, checks that the registry's tags name the same images, and records them in `.release-images` for every later target to run by digest. It prints one `verified` line per image, or exits 1 ending `not upgrading; nothing was started or migrated` (docs/DEPLOY.md, _Running one_, step 3). Starts nothing |
-| `make deploy-check` | On a production host, after editing `.env` and before `make up`: first refuses an `.env` or `.env.backup` other accounts can read or change (`.env has mode 644, so other accounts can read or change it: chmod 600 .env`), before any Docker command; then Django's deployment checklist (`manage.py check --deploy --fail-level WARNING`) in a new `api` container. It prints `System check identified no issues (2 silenced).` when `.env` is fit for production. On a development `.env` it fails (`DEBUG` is on). Reads only |
-| `make deployed` | For `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`: the image each container runs and that image's digest in the registry, read with `docker inspect`: on a release host, the digests `make verify-release` recorded (docs/DEPLOY.md, _Running one_, step 7). An image built on the host has no digest and says so; a service with no container says `not running`. Reads only |
-| `make migrate` | `manage.py migrate_all` in the running `api` container: first the checks of `make preflight`, in every organization, and nothing migrated while one refuses; then the shared schema `public`, then the template schema new organizations are copied from, then every organization, oldest first. It stops at the first schema that fails and names it |
-| `make preflight` | `manage.py migrate_all --preflight` in a new `api` container, of the code checked out (or, with `PULSE_VERSION` set, of that release's image): lists every monitor of every organization that one of its migrations would refuse, by organization slug and monitor id, and migrates nothing. It prints `Nothing to refuse in <n> organizations.` when there is none, and ends with `this version needs a planned stop` when a migration of it cannot run under the version before (_A planned stop_). Run it before starting new code (_Running one_); `migrate_all` runs the same first and migrates nothing while one is listed (_Troubleshooting_) |
-| `make releases` | `manage.py schema_releases` in a new `api` container: one line per schema (`public`, the template, every organization) with the release whose `migrate_all` last finished it and its state, `ready` or `migrating` (a run that is going on, or that stopped there). It changes nothing, and ends with an error naming how many are not `ready` at the release that runs (_Running one_) |
-| `make end-sessions OPERATOR=<your name>` | `manage.py end_sessions` in the running `api` container: ends every open session and prints how many. Everyone logs in again; there is no undo. It writes `sessions.ended` to the operator log with your name (without `OPERATOR`, your login) and your login (_What is recorded_). When to run it: [SECURITY.md](SECURITY.md), _8. Using a stolen token_, and after a full restore ([docs/RESTORE.md](docs/RESTORE.md), A7). Run twice, the second ends nothing |
-| `make reencrypt-secrets OPERATOR=<your name>` | `manage.py reencrypt_secrets` in a new `api` container: after a key change, seals every secret again with `PULSE_SECRETS_KEY` ([docs/CONFIGURATION.md, _The secrets key_](docs/CONFIGURATION.md#the-secrets-key)). Safe to run again |
-| `make check-secrets` | `manage.py check_secrets` in a new `api` container: opens every secret with the configured keys and prints `public: ok <n>, failing <n>`, the same line per organization (by public id), then `total: ok <n>, failing <n>`; fails when one does not open. Reads only |
-| `make operator-log` | `manage.py operator_log` in the running `api` container: prints the operator log, oldest first, one event a line: the time (UTC), the action, the organization's slug (or `-`), `actor=` and `ran_by=`, the request id and what changed as JSON. `ORG=<slug>` keeps one organization's, a deleted one's too; `SINCE=<YYYY-MM-DD>` those from that day on: `make operator-log ORG=acme SINCE=2026-12-01`. Reads only |
-| `make create-organization SLUG=<slug> NAME=<name> OWNER=<email> OPERATOR=<your name>` | `manage.py create_organization` in the running `api` container: creates a customer organization with no member and an invitation for its first owner, valid 7 days, and prints its public id, then the invitation's token, shown once, alone on the last line; when Pulse sends mail, it mails the invitation to the owner instead and prints no token (_Onboarding a customer organization_). `SLUG`, `NAME` and `OWNER` count only when typed on the command line. Writes `organization.created` and `owner_invite.issued` to the operator log. **Undo, until someone joins: `make drop-unclaimed-organization SLUG=<slug> CONFIRM=yes OPERATOR=<your name>`** |
-| `make resend-owner-invite SLUG=<slug> OPERATOR=<your name>` | `manage.py resend_owner_invite`: for an organization nobody has joined yet, ends its owner invitation, expired or not, and prints a new one for the same email (mails it, when Pulse sends mail). Refused once someone joined: the owner invites people then. No undo needed: the old token already works no more |
-| `make drop-unclaimed-organization SLUG=<slug> OPERATOR=<your name>` | `manage.py drop_unclaimed_organization`: says what dropping an organization nobody ever joined removes (its schema, its invitations, its row), and changes nothing. With `CONFIRM=yes`, drops it, writes `organization.dropped_unclaimed` to the operator log, and says to wait 5 minutes before creating the slug again. Refused for an organization anyone has joined; refused, changing nothing, while `make migrate` migrates it (run it again). **Undo: `make create-organization` again; a new token goes to the owner** |
-| `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof, and writes `recovery.issued` to the operator log (`recovery-proof-end`: `recovery.ended`, when it ended one). `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
-| `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
-| `make mfa-reset EMAIL=<email> OPERATOR=<your name>` | `manage.py reset_mfa` in the running `api` container: for someone who lost their second factor and its recovery codes, once acksession has checked it is them, deletes the factor and the codes, ends every session of the account, writes `mfa.reset` to the operator log and `mfa_reset_by_operator` to their activity, and mails them; prints `Second factor reset for <email>; sessions ended: <n>` (_Resetting someone's second factor_). Refused, changing nothing, for an unknown email and for an account with no factor. `EMAIL` and `OPERATOR` count only when typed on the command line. **No undo: the person sets up a new factor** |
-| `make send-test-email TO=<address>` | `manage.py send_test_email --to <address>` in the running `api` container: sends one message, `[Pulse] test`, through the relay `PULSE_EMAIL_*` name, now, and prints `relay answered <code> <text>` and its `Message-ID`; on a refusal, or a relay it cannot reach or secure, it ends naming it (_Sending mail_). `TO` counts only when typed on the command line. Records nothing and is outside the mail limits. No undo: the message is sent |
-| `make logs SERVICE={api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
-| `make purge-dry-run` | `manage.py purge_dry_run` in the running `worker` container: one line per organization, monitor or destination past its `purge_after` and per slug past its hold, what the purge would do and the rows it would remove or strip. Reads only, takes no lock (_The purge_) |
-| `make purge` | `manage.py purge` in the running `worker` container: purges now what is past its `purge_after` and releases the slugs past their hold, as the night's run does, and prints the summary. No undo: restore from a backup ([docs/RESTORE.md](docs/RESTORE.md)). Run twice, the second purges nothing more |
-| `make hold-slug SLUG=<slug> REASON="<why>" OPERATOR=<your name>` | `manage.py hold_slug` in the running `api` container: holds the slug for ever on the organization that has it, whatever its state, so that no one else gets it after its purge, and writes `slug.held` to the operator log (_Deleting and restoring an organization_). `SLUG` and `REASON` count only when typed on the command line. Refused, changing nothing, for a malformed or reserved slug and for one no organization has. **No undo: lifting a hold is not built** |
-| `make slug-holds` | `manage.py slug_holds` in the running `api` container: one line per slug held and not released, with its public id, its organization's state (`active`, `deleted`, `purged`) and `for ever` or until when. Reads only |
-| `make backup` | One dump of the whole database now, into the `backups` volume (_Backups_) |
-| `make backups` | Lists the dumps, oldest first, with their time and size |
-| `make backup-export DIR=<folder>` | Copies the dumps the folder lacks into it, each mode 0600 and owned by the folder's owner: the folder a copy elsewhere is made from |
-| `make backup-offsite-init` | Makes the off-site repository named in `.env.backup`, once (_The off-site copy_) |
-| `make backups-offsite` | Lists the dumps off-site, oldest first, with their time and size |
-| `make backup-offsite-fetch FILE={<dump>\|latest}` | Brings one dump back from off-site into the `backups` volume ([docs/RESTORE.md](docs/RESTORE.md)) |
-| `make backup-offsite-check` | Checks the off-site repository's structure, as each copy does ([DEBUGGING.md](DEBUGGING.md)) |
-| `make backup-offsite-unlock` | Removes the off-site locks a stopped `restic` left ([DEBUGGING.md](DEBUGGING.md)) |
-| `make backup-import FILE=<path of a .dump>` | Copies one dump of this database from elsewhere into the `backups` volume, after a lost disk ([docs/RESTORE.md](docs/RESTORE.md), A2) |
-| `make restore-check FILE=<dump>` | Restores a dump into a new database, `pulse_restore_check`, prints every organization in it (schema, slug and public id) and the rows of every table next to Pulse's, then opens every secret it holds with `.env`'s `PULSE_SECRETS_KEY` in a new `api` container (`manage.py check_secrets`: `public: ok <n>, failing <n>`, the same line per organization (by public id), then `total: ok <n>, failing <n>`), and drops it again whatever that step answered. Fails when a secret does not open. Pulse is not touched |
-| `make restore FILE=<dump>`, `make restore-undo`, `make restore-done` | The whole database from a dump, with Pulse stopped: [docs/RESTORE.md](docs/RESTORE.md), A. The undo and the drop of the old database say what they would do, and do it with `CONFIRM=yes`. **Undo: `make restore-undo CONFIRM=yes`** until `make restore-done CONFIRM=yes` |
-| `make restore-clear-redis` | After `make restore`, before `make up`: stops `api`, `worker`, `deliveries`, `scheduler` and `beat` and empties the Redis databases of `CELERY_BROKER_URL` and `PULSE_REDIS_URL` (0 and 1: the task queue, the cache and the locks), so nothing from after the dump reaches the restored data ([docs/RESTORE.md](docs/RESTORE.md), A6) |
-| `make restore-tenant FILE=<dump> ORG_ID=<public id>` | Prints the plan for restoring one organization whose schema is gone into the running database, its conflicts included, and changes nothing. With `CONFIRM=yes`, applies it: [docs/RESTORE.md](docs/RESTORE.md), B. Applied, it and its undo each write an event to the operator log with `OPERATOR=<your name>` (without it, your login). **Undo: `make restore-tenant-undo ORG_ID=<public id> CONFIRM=yes`** |
-
-### Onboarding a customer organization
-
-The operator creates each customer's organization and invites its first owner, who
-sets their own password; the owner then invites everyone else (_People_). Each step
-is typed on the host, in the checkout Pulse runs from, except the 4th, which the
-owner does ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md)).
-
-1. Create it, with the slug the customer will see in every URL (it never changes),
-   its name, and the owner's email:
-   `make create-organization SLUG=globex NAME="Globex" OWNER=carol@globex.test OPERATOR="Ops Dan"`.
-   `SLUG`, `NAME` and `OWNER` are the organization's; `OPERATOR` names you in the
-   operator log (without it, your login). It prints
-   `Organization globex created, public id <uuid>.`, then
-   `Owner invitation for carol@globex.test, valid until <YYYY-MM-DD HH:MM> UTC, shown once:`
-   and the token on the last line: copy it now, Pulse keeps only its hash. When
-   Pulse sends mail (`PULSE_EMAIL_HOST`, [docs/CONFIGURATION.md](docs/CONFIGURATION.md)), the second line ends
-   `sent by mail.` instead and no token is printed: the owner gets the link by
-   mail, and step 3 has nothing to hand over.
-   **Undo: `make drop-unclaimed-organization SLUG=globex CONFIRM=yes OPERATOR="Ops Dan"`.**
-2. Limits and access to private targets, before handing it over: not yet (tickets
-   58 and 54). Nothing to type.
-3. Hand the token to the owner through a channel you knew before (the customer's
-   contact on file), never by posting it where others read. It works once, for 7
-   days, and only for an account with that email. Changes nothing in Pulse.
-4. The owner joins, with their own password, on your installation's address
-   (`https://pulse.example.com` below; `http://localhost:8100` in development).
-   First they put the token you handed over into `INVITE_TOKEN`, in their own
-   shell:
-
-   ```bash
-   INVITE_TOKEN='<the token from step 1>'
-   ```
-
-   Without an account they sign up with it (no organization is created for them):
-
-   ```bash
-   curl -s -X POST https://pulse.example.com/signup -H 'Content-Type: application/json' \
-     -d "{\"email\": \"carol@globex.test\", \"password\": \"their own long passphrase\", \"invite_token\": \"$INVITE_TOKEN\"}" | python3 -m json.tool
-   ```
-
-   It answers 201 with `globex` and the role `owner`. A 409 `An account with this
-   email already exists.` means they have one: they log in, which puts their
-   access token into `THEIR_TOKEN`, and accept:
-
-   ```bash
-   THEIR_TOKEN=$(curl -s -X POST https://pulse.example.com/login -H 'Content-Type: application/json' \
-     -d '{"email": "carol@globex.test", "password": "their own long passphrase"}' | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
-   curl -s -X POST https://pulse.example.com/invites/accept -H "Authorization: Bearer $THEIR_TOKEN" \
-     -H 'Content-Type: application/json' -d "{\"token\": \"$INVITE_TOKEN\"}" | python3 -m json.tool
-   ```
-
-   The first line logs in and keeps the access token; the second accepts the
-   invitation and answers 201 with `globex` and the role `owner`.
-   Then they invite their colleagues (_People_). No undo: the owner is the owner.
-5. Check it: `make operator-log ORG=globex` lists `organization.created` and
-   `owner_invite.issued` with your name. Reads only.
-
-A token lost or expired before the owner joined:
-`make resend-owner-invite SLUG=globex OPERATOR="Ops Dan"` prints a new one, and the
-old one stops working; hand over the new one (step 3). No undo needed.
-An organization nobody will join (the deal fell through, a typo in the slug):
-`make drop-unclaimed-organization SLUG=globex OPERATOR="Ops Dan"` says what it would
-drop; add `CONFIRM=yes` to drop it. Wait 5 minutes before creating the same slug
-again: each API process remembers a slug's organization that long. Once someone
-joined, both are refused.
-
-## Letting someone in during a password flood
-
-While someone sends 10 wrong passwords a minute for an email, every login for it
-answers 429, the right password too, until the minute after they stop. A person
-with an open session keeps working; one with none left (a new laptop) cannot get
-in. A new password does not help, and neither does emptying the counter: the next
-login meets the count again. The operator, the person who runs Pulse's host, can
-issue a recovery proof that lets one login, with the person's password, skip the
-email's count ([ADR 0016](docs/adr/0016-rate-limiting.md), amended 2026-12-10).
-Every step but the 5th is the operator's, typed on the host, in the checkout Pulse
-runs from.
-
-1. Confirm the flood: `make logs SERVICE=api` follows the api's log. A flood is
-   many `"path": "/login", "status": 401` lines a minute, then `"status": 429` on
-   `/login`, which goes on while the person reports that the right password gets
-   `Request was throttled`. Ctrl+C stops following. Changes nothing.
-2. Check it is the person, through a channel you knew before they asked (the
-   company chat account or the phone number on file), never the one the request
-   came from: whoever asks may be the one sending the wrong passwords. Changes
-   nothing.
-3. Issue the proof, with the email and your own name:
-   `make recovery-proof EMAIL=bob@acme.example OPERATOR=carol`. It prints
-   `Recovery proof for bob@acme.example, valid until <date> <time> UTC, for one
-   login and at most 3 passwords:` and the proof, 43 characters, on the next line,
-   once; then its log line `recovery proof issued` with `operator` and `ran_by`
-   (your host login). An unknown email, or an account nobody can log in to, prints
-   `No account that can log in has this email.` and issues nothing. A second run
-   ends the first proof. **Undo: `make recovery-proof-end
-   EMAIL=bob@acme.example OPERATOR=carol`**, which prints `Recovery proofs ended:
-   1`.
-4. Hand the proof over as text, through the channel of step 2. Never read it
-   aloud, and never send it through the channel the request came from.
-5. The person, on their own device, sends it with their email and password to
-   Pulse's address, within 15 minutes (`<Pulse's address>` is the one they log in
-   to; in development, `localhost:8100`):
-
-   ```bash
-   curl -s "<Pulse's address>/login" -H 'Content-Type: application/json' \
-     -d '{"email": "bob@acme.example", "password": "<their password>", "recovery_proof": "<the proof>"}'
-   ```
-
-   It answers the tokens of an ordinary login. A wrong password answers 401 and
-   uses one of the proof's 3 attempts. Once in, they check `GET /me/activity` and
-   `GET /me/sessions`, and `POST /logout/all` if they see a session they do not
-   know (_API_, _Sessions_).
-6. Confirm it was used: `make logs SERVICE=api` shows `recovery proof used` with
-   the person's `user_id` and the new `session_id`, and their activity shows
-   `recovery_login`. Changes nothing.
-7. If it was issued by mistake, or not used: `make recovery-proof-end
-   EMAIL=bob@acme.example OPERATOR=carol`, or let its 15 minutes run out. **No
-   undo: an ended proof stays ended; issue a new one with `make recovery-proof
-   EMAIL=bob@acme.example OPERATOR=carol`** (step 3).
-
-Where each record lives: the proof's row in `recovery_proofs` keeps `issued_by`
-(your `OPERATOR`), `ran_by` and `created_at`, until 30 days after its 15 minutes
-run out, used, ended or not (_Data retention_); the person's activity keeps `recovery_issued` and
-`recovery_login` for 90 days; the operator log keeps `recovery.issued` and, when
-one was ended, `recovery.ended`, with your `OPERATOR` and `ran_by` (_What is
-recorded_); the api log has `recovery proof used`. The line
-`recovery proof issued` is printed in your terminal only: a command run with
-`docker compose exec` does not write to the api container's log. No record holds
-the proof, which is stored only as its sha256.
-
-## Resetting someone's second factor
-
-Someone who lost both the phone with their authenticator app and their recovery
-codes cannot log in, and an owner or admin cannot remove the factor themselves.
-Only the operator, the person who runs Pulse's host, can reset it
-([ADR 0056](docs/adr/0056-mfa.md)). The reset is what someone holding only the
-stolen password would ask for, so it waits for acksession's identity check. Every
-step but the 1st and the 4th is the operator's, typed on the host, in the checkout
-Pulse runs from.
-
-1. acksession checks it is the person, through a channel known before they asked
-   (the company chat account or the phone number on file), never the one the
-   request came from, and tells the operator the account's email. Changes nothing.
-2. Reset it, with the email and your own name:
-   `make mfa-reset EMAIL=bob@acme.example OPERATOR=carol`. It prints
-   `Second factor reset for bob@acme.example; sessions ended: <n>`, then its log
-   line `second factor reset` with `operator`, `ran_by` (your host login) and
-   `sessions_ended`. An unknown email, or an account nobody can log in to, prints
-   `No account that can log in has this email.`; an account without a factor
-   prints `This account has no second factor.`; both change nothing. **No undo:
-   the factor and its recovery codes are deleted; the person sets up a new one**
-   (step 4).
-3. Confirm it: `make operator-log SINCE=<today, YYYY-MM-DD>` prints a line with
-   `mfa.reset`, `actor=carol`, `ran_by=<your login>` and
-   `{"sessions_ended":<n>,"user_id":<their id>}`. Changes nothing.
-4. The person logs in with their password alone, then sets up a new factor at once
-   (`POST /me/mfa`, then `POST /me/mfa/confirm`, _A second factor_): as an owner
-   or admin, every change is refused until they do. When Pulse sends mail, they
-   also get `[Pulse] The second factor of your account was reset`; if they did not
-   ask for it, they tell acksession, and their password is changed too
-   (`POST /password-reset`).
-
-Where each record lives: the operator log keeps `mfa.reset` with your `OPERATOR`
-and login; the person's activity keeps `mfa_reset_by_operator` for 90 days
-(_Data retention_). No record holds the factor's secret or a recovery code.
-
 ## API
 
 Built with Django REST framework. Every endpoint is described in the OpenAPI
@@ -753,14 +521,14 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   [ADR 0030](docs/adr/0030-sessions.md).
 - **Kept out by someone else's wrong passwords.** With a `recovery_proof` the
   operator issued, `POST /login` with your email and password skips the email's
-  count once (_Letting someone in during a password flood_). The limit per address
+  count once ([docs/OPERATIONS.md, _Letting someone in during a password flood_](docs/OPERATIONS.md#letting-someone-in-during-a-password-flood)). The limit per address
   and the password check stay.
 - **After a leaked `PULSE_JWT_SECRET`, or a suspected theft of tokens**: the steps
   are in [SECURITY.md](SECURITY.md), _8. Using a stolen token_ (`make end-sessions`).
 
-**Resetting a forgotten password** (only while Pulse sends mail, _Sending mail_;
+**Resetting a forgotten password** (only while Pulse sends mail, [docs/OPERATIONS.md, _Sending mail_](docs/OPERATIONS.md#sending-mail);
 otherwise both routes answer 404 and the operator's recovery proof is the way back,
-_Letting someone in during a password flood_). `POST /password-reset` with
+[docs/OPERATIONS.md, _Letting someone in during a password flood_](docs/OPERATIONS.md#letting-someone-in-during-a-password-flood)). `POST /password-reset` with
 `{"email": ...}` answers 202 `{"detail": "If an account exists, a mail was sent."}`
 whatever the email, and mails a link to the account's address, if it has one that
 can log in: `<PULSE_PUBLIC_URL>/password-reset#token=<token>`. There is no web page
@@ -814,7 +582,7 @@ has proven it (_Roles_).
 - **Lost the phone and the recovery codes.** With a recovery code left, move the
   factor to a new phone yourself (above). With none, nothing you can do yourself gets
   around the factor: ask whoever runs Pulse for you. Once they have checked it is
-  you, they reset it (_Resetting someone's second factor_): every session ends,
+  you, they reset it ([docs/OPERATIONS.md, _Resetting someone's second factor_](docs/OPERATIONS.md#resetting-someones-second-factor)): every session ends,
   your password alone logs you in, and you set up a new factor.
 - **Notices.** When Pulse sends mail, the account is mailed each time a factor is
   set up, moved to a new phone, removed or reset by the operator, and each time a
@@ -846,7 +614,7 @@ target that can only be checked with credentials cannot be monitored yet
 with it, the `organization_id` of `GET /me/organizations` or `GET /t/<slug>/`, and
 compare the one `GET /t/<slug>/` answers with it before it acts. The public id is
 never given to another organization; the slug of an organization that was
-purged may be, once its hold of `PULSE_SLUG_REUSE_DAYS` is over (_The purge_), and a script holding only the slug would then act
+purged may be, once its hold of `PULSE_SLUG_REUSE_DAYS` is over ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), and a script holding only the slug would then act
 on the new one ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)). Request bodies are JSON (`-H 'Content-Type: application/json'`);
 a form, which is what `curl -d` sends without that header, answers 415.
 
@@ -1370,7 +1138,7 @@ recent password 403 `reauth_required`.
   `purge_after` is `deleted_at` plus `PULSE_GRACE_DAYS` days (default 7), on the
   database's clock, stored at the deletion: changing the setting later changes
   nothing already deleted. Past it, the night's purge removes it for good
-  (_The purge_).
+  ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)).
 - The slug stays taken through the deletion, the purge and
   `PULSE_SLUG_REUSE_DAYS` days after it (90 by default): a sign-up with it answers
   409. Then anyone may take it.
@@ -1446,7 +1214,7 @@ list and revoke them; nobody else, and no key.
 - **Listing and revoking.** `GET /t/<slug>/api-keys/` lists the keys not revoked,
   newest first, expired ones included, with their `prefix`, who made each, and
   `last_used_at` (written at most once a minute); `?revoked=true` adds the revoked
-  ones, until 90 days after they ended (_Ended API keys_).
+  ones, until 90 days after they ended ([docs/OPERATIONS.md, _Ended API keys_](docs/OPERATIONS.md#ended-api-keys)).
   `DELETE /t/<slug>/api-keys/<id>/` revokes one: its next request is a 401.
   Never the key itself. Each make and revoke writes one log line
   (`api_key_created`, `api_key_revoked`) with the key's id and prefix.
@@ -1507,7 +1275,7 @@ alerted.
   `https://hooks.slack.com/services/T…/B…/…` without its last part, which is
   the credential.
 - **A mailbox.** `{"name": "Ops mail", "type": "email", "to": "ops@acme.test"}`:
-  one address, without a display name. Refused while mail is off (_Sending mail_).
+  one address, without a display name. Refused while mail is off ([docs/OPERATIONS.md, _Sending mail_](docs/OPERATIONS.md#sending-mail)).
 - **The URL must be one Pulse may call:** `http` or `https`, no user or password,
   at most 2048 characters, and a public address, as a monitor's URL; private
   hosts only through `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` (`catcher` in
@@ -1529,7 +1297,7 @@ alerted.
   `409` when a live one took its name meanwhile. The night after `purge_after` the
   purge clears its deliveries' error text and shown targets, then deletes it, or,
   while a delivery still names it, removes its URL, secret and configuration from
-  its row and keeps its name for the delivery log (_The purge_). Its audit entries
+  its row and keeps its name for the delivery log ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)). Its audit entries
   keep the address or shown URL they recorded.
 - Names are unique among an organization's live destinations (`409`). Every
   change is in the audit log, without the URL or the secret.
@@ -1577,7 +1345,7 @@ holds back another.
 - **What a mailbox receives.** A plain-text mail from `PULSE_EMAIL_FROM` with the
   subject and text, `Auto-Submitted: auto-generated`, and a `Message-ID` made from
   the delivery's id; an incident's ending answers its opening (`In-Reply-To`), so
-  mail clients thread them. It counts against the mail limits (_Sending mail_):
+  mail clients thread them. It counts against the mail limits ([docs/OPERATIONS.md, _Sending mail_](docs/OPERATIONS.md#sending-mail)):
   over one, it waits for the next slot. A recipient refused for good fails it at
   once (`email_rejected`, the relay's words kept with every address removed); a relay that says "not now", or mail turned off, is
   retried within the window.
@@ -1688,7 +1456,7 @@ The owner and admins read it; a member gets `403`, and so does every API key
 - **Kept** until the deliveries' retention, which is not built yet: until then,
   every delivery is kept, and goes with its organization. A deleted monitor's
   purge does not remove its deliveries: they stay listed with their status,
-  reason, attempts and times, stripped of the alert's content (_The purge_), and
+  reason, attempts and times, stripped of the alert's content ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), and
   are never sent again.
 
 | What became of it | `status` | `reason`, or where it shows |
@@ -1899,7 +1667,7 @@ monitor checked every minute, it answers (each object on one line here):
   when it does.
 - Over 7 days the checks themselves are counted, and the p95s are exact. Over 30
   and 90 days, once the hourly roll-up has reached into the window, its rows are
-  read with the checks not summed up yet (_Data retention_): the counts are the
+  read with the checks not summed up yet ([docs/OPERATIONS.md, _Data retention_](docs/OPERATIONS.md#data-retention)): the counts are the
   same, the window starts at the top of an hour (`from`), and the p95s are within
   5%. Hours summed up before codes and causes were kept, which only development
   and load-test databases have, count in `checks`, `outcomes`, the percentages
@@ -2048,7 +1816,7 @@ What the figures mean:
 - `notes` says these rules in sentences, then each low coverage, then how many
   monitors were in no team for part of the period.
 
-Complete days are read from each monitor's daily figures (_Data retention_), and
+Complete days are read from each monitor's daily figures ([docs/OPERATIONS.md, _Data retention_](docs/OPERATIONS.md#data-retention)), and
 the days not stored yet, today's and until about 00:10 UTC yesterday's, are
 computed by the same statement, so a day reads the same either way. Up to three
 days not stored yet are computed in the request; when more are missing (in the
@@ -2093,7 +1861,7 @@ admin or the owner), answers 204. The monitor is not erased:
   it is deleted, so changing the setting later changes nothing already deleted.
   Until then it can be restored (_Restoring a deleted monitor_). The night after,
   the purge removes it for good, keeping its daily figures for the reliability
-  report and its delivery history, stripped of content (_The purge_).
+  report and its delivery history, stripped of content ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)).
 - Its name is free at once: `POST /monitors/` with the same name answers 201.
 - An incident open at that moment ends as `closed_reason: monitor_deleted`, never
   `recovered`: the outage did not end, monitoring did. `resolved_at` is the
@@ -2184,13 +1952,13 @@ organization's schema, `org_` and the organization's integer id (for example
 its `teams` and `team_members` (who is in which team, as `lead` or `member`), its
 `monitors` (each in at most one team; `team_id` empty: the organization's own),
 `checks` (one row per check result), `check_hours`, `check_days` (each monitor's
-daily figures, _Data retention_), `incidents`
+daily figures, [docs/OPERATIONS.md, _Data retention_](docs/OPERATIONS.md#data-retention)), `incidents`
 (one row per outage; `resolved_at` is empty while it's open), `alerts`, `monitor_team_periods` (which team each monitor was in, and when: written
 by a trigger on `monitors` whenever a monitor is created or its team changes,
 whoever writes it, [ADR 0055](docs/adr/0055-reliability-reporting.md)),
 `purged_monitors` and `incident_summaries` (what the purge keeps of a monitor and
-its incidents for the reliability report, _The purge_), `api_keys`,
-`audit_events` (_What is recorded_), and its `destinations`, `notifications`,
+its incidents for the reliability report, [docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), `api_keys`,
+`audit_events` ([docs/OPERATIONS.md, _What is recorded_](docs/OPERATIONS.md#what-is-recorded)), and its `destinations`, `notifications`,
 `deliveries` and `delivery_attempts` (_Alert destinations_). A new
 organization's schema is a copy of `tenant_template`, which `migrate_all` keeps
 migrated. `monitors.contact_id` and `team_members.membership_id` hold ids of
@@ -2664,7 +2432,7 @@ its alert on `incident.closed` as on `incident.resolved`.
 `organization_id` is the organization the alert is from: its public id, which is
 never given to another organization. `organization` is its slug, for people reading
 the alert; the slug of a purged organization can be given to a new one once its
-hold is over (_The purge_), so a receiver never tells organizations apart by it.
+hold is over ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), so a receiver never tells organizations apart by it.
 `alert_id`, `monitor_id` and `incident_id` are counted per organization.
 
 **Receiving alerts: dropping repeats.** Drop a repeat by its `webhook-id`, the
@@ -3042,455 +2810,6 @@ Without the cache every request runs the 0.4 s aggregate and two workers serve
 request is one Redis read. The cached p99 is the stampede: the first 50 requests
 all missed and all built the page.
 
-## Data retention
-
-A check is kept as its own row for a week. Before it goes, its hour is summed up
-into one row of `check_hours` per monitor: how many checks, how many failed, and
-their latencies counted in buckets. The row also counts each status code received
-(`status_counts`, `{"200": 57, "503": 3}`) and each cause of failure
-(`error_counts`, `{"timeout": 2}`), and keeps the latencies of correct answers apart
-(`passing_latency_buckets`, `up` and `degraded` checks), so an outage's timeouts do
-not hide how fast the endpoint answers. A monitor's breakdown reads them (_A
-monitor's breakdown_). Hours
-rolled up before they existed have `{}` in them; only development and load-test
-databases have such hours. The hourly rows are kept for 91 days, one
-more than the longest window the status page and the uptime endpoint read, so neither
-table grows with time. Each of the two deletions is one `DELETE`: no row passes
-through the worker, and a week of checks of 500 monitors goes in under a second.
-
-Each complete day is then summed up once more, into one row of `check_days`
-per monitor and team: the same counts and jsonb counts as the hours, the
-`invalid_checks` that were no result, and the day's clock hours the monitor was
-alive in, judged as the uptime endpoint judges them (`hours_counted`,
-`hours_maintenance`, `hours_covered`: an hour with no check is counted and not
-covered, never left out). A monitor moved during a day has one row per team, each
-hour going to the team it was in when the hour began (`monitor_team_periods`).
-Days and months are UTC for every organization (the owner's decision,
-2026-12-15): a team in UTC-8 sees a month that starts at 16:00 local time. A day
-is stored once its last hour has settled, about ten past midnight UTC, and is
-never changed again: deleting the monitor's checks and hours later, or the
-monitor, leaves it as it was. These rows hold ids, counts, status codes and cause
-names, nothing else, and are kept `PULSE_DAILY_ROLLUP_DAYS` days (default 400:
-the current month and the 12 before it); so are the team periods that ended within
-them, and a monitor's current period whatever its age. The reliability report
-reads them ([ADR 0055](docs/adr/0055-reliability-reporting.md)). A purged monitor
-leaves its ids and times (`purged_monitors`) and the kind, times and ending of
-each incident (`incident_summaries`), never its name, URL or an incident's cause;
-they go at the same horizon ([ADR 0059](docs/adr/0059-purge.md)).
-
-The first run after the upgrade starts `PULSE_DAILY_ROLLUP_DAYS` days back, at the
-first day a monitor existed if later, and stores 31 days per run, so 400 days take
-13 hourly runs. Days whose hourly rows were already gone are stored as days without
-checks. 31 days of 500 monitors took 5 s on a development laptop.
-
-Beat queues the job at ten past every hour (`monitors.tasks.roll_up_checks`), and
-a worker runs it. To see what it did, search the worker's log for its one line
-per run:
-
-```bash
-docker compose logs worker | grep "rolled up"
-```
-
-It prints lines such as
-`rolled up 72 monitor hours and 3 monitor days, deleted 0 checks, 0 old hours and 0 old days`.
-
-Each organization is rolled up in one transaction that waits at most 1 s for a
-lock (`ROLL_UP_LOCK_TIMEOUT_MS`). An organization whose table a migration holds is
-skipped with `roll_up_checks skipped <slug> (<public id>): waited 1000 ms for a
-lock; the next run catches up` at `WARNING`, and the others are rolled up; the next run sums up
-every hour it missed, and no check is deleted before its hour is summed up.
-
-To run it now and not at ten past (`make rollup`): `celery call` puts one message
-on the queue and prints its id, and the worker picks it up within a second. The
-message can be sent from any container that has the code, so `{api|worker|beat}`
-all work (type one of them); the job itself always runs in `worker`. `celery call`
-sends from `public`, as beat does, which suits the jobs that run in `public` or
-visit every organization from there. It cannot name an organization, so a task
-for one organization, such as `run_check`, sent this way fails: its tables are not
-in `public`.
-
-```bash
-docker compose exec {api|worker|beat} celery -A config call monitors.tasks.roll_up_checks
-```
-
-What a reader of the API sees:
-
-- Uptime and the check count are exact for every window.
-- `p95_latency_ms` over 7 days is exact. Over 30 and 90 days it is read from the
-  buckets and is within 5% of the real one. The hours store buckets and not
-  their own p95 because percentiles of separate hours cannot be combined: the
-  average of hourly p95 was tried first and said 460 ms where the rows said 193.
-- A 30- or 90-day window starts at the top of an hour.
-- The breakdown reads the same windows: its counts are exact for every window,
-  and its p95s are like uptime's.
-
-`PULSE_RAW_CHECK_DAYS` (default 7) is how long raw checks are kept; a window up
-to that long is always computed from them. It must be at least both thresholds,
-which count raw checks ([docs/CONFIGURATION.md, _Choosing N and M_](docs/CONFIGURATION.md#choosing-n-and-m)). Options, measurements and what it
-costs: [ADR 0024](docs/adr/0024-check-retention.md).
-
-### Ended sessions, old account events and recovery proofs
-
-A session that was logged out, ended or expired is kept for 30 days, then deleted
-with its refresh tokens. An account event is kept for 90 days. A recovery proof is
-kept until 30 days after its 15 minutes run out, whether it was used, ended early
-or not. Beat queues the three jobs every day, at 03:00 UTC
-(`accounts.tasks.delete_ended_sessions`), 03:05 UTC
-(`accounts.tasks.delete_old_account_events`) and 03:10 UTC
-(`accounts.tasks.delete_old_recovery_proofs`), and a worker runs them, in
-`public`. Their one line per run each, in the worker's log:
-
-```bash
-docker compose logs worker | grep -E "ended sessions|account events|recovery proofs"
-```
-
-They print lines such as `deleted 3 ended sessions`, `deleted 120 account
-events` and `deleted 1 recovery proofs`. To run one now, `celery call` puts one message on the queue, as for the
-roll-up (_Data retention_): from any of `{api|worker|beat}` (type one of them),
-and the worker runs it, in `public`, within a second.
-
-```bash
-docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_ended_sessions
-docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_old_account_events
-docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_old_recovery_proofs
-```
-
-Run twice, the second deletes nothing.
-
-A password-reset link that was never used is deleted a day after it expired (a
-used one is deleted when used), at 03:25 UTC
-(`accounts.tasks.delete_expired_password_resets`), in `public`, with the line
-`deleted 2 expired password resets`. To run it now:
-
-```bash
-docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_expired_password_resets
-```
-
-### Ended API keys
-
-An API key revoked or expired more than 90 days ago is deleted. Beat queues the
-job every day at 03:15 UTC (`apikeys.tasks.delete_ended_keys`), after the three
-above, and a worker runs it in each organization; one organization that fails
-does not stop the others, and the task fails at the end, naming it. Its one line
-per run, in the worker's log:
-
-```bash
-docker compose logs worker | grep "ended API keys"
-```
-
-It prints lines such as `deleted 2 ended API keys`. To run it now, as above, from
-any of `{api|worker|beat}` (type one of them); it visits every organization from
-`public`:
-
-```bash
-docker compose exec {api|worker|beat} celery -A config call apikeys.tasks.delete_ended_keys
-```
-
-Run twice, the second deletes nothing.
-
-### The purge
-
-A deleted monitor is kept until its `purge_after` (_Deleting a monitor_); then
-the purge removes it for good: its checks, hourly rows, incidents and alerts. Its
-daily figures stay, with its id, team and times (`purged_monitors`) and the kind,
-times and ending of each incident (`incident_summaries`), so the reliability
-report for any period it lived in gives the same figures, with `name` null.
-
-Its delivery history stays too, stripped: each notification about it, its
-deliveries and their attempts remain in the delivery log (_The delivery log_)
-with their ids, status, reason, attempt counts, status codes and times, so a
-failed alert is still on record after the monitor is gone. What could name it or
-its client is cleared: the alert's payload (the monitor's name, the cause, who
-deleted it), each delivery's last error and each attempt's error and shown
-target. A stripped notification is never sent again. These records are stripped,
-not anonymous: their ids and times can still be joined to other records. They are
-kept until the deliveries' retention, which is not built yet, or until their
-organization goes.
-
-Its name, URL, assertions, contact and incident causes are not kept in Pulse's
-tables; the audit log still has them until audit retention (ticket 60). What it
-keeps and why: [ADR 0059](docs/adr/0059-purge.md).
-
-A deleted organization past its `purge_after` goes first: its schema is dropped
-with everything in it (monitors, teams, destinations, deliveries, keys, its audit
-log), its memberships and invites are deleted, and its row is kept with its id,
-public id, schema name, dates and slug, nothing else (no name, no creation time,
-no reason), so that its ids and schema name are never given again. Its former
-members' accounts stay and still log in. Its slug is held `PULSE_SLUG_REUSE_DAYS`
-days (90 by default, the setting at the purge counts; an operator's hold is never
-shortened), then the first run after the hold releases it: the row loses the slug,
-and the next sign-up with it gets a new organization, with a new id, schema and
-public id. The hold exists because links, widgets and bookmarks built on
-`/t/<slug>/...` still say the slug: after the release they show its new holder.
-`make hold-slug` keeps one for ever (_Deleting and restoring an organization_).
-Each purge writes `organization.purged` to the operator log (_What is recorded_),
-with its dates and the memberships and invites removed. A request or a task still
-running in the schema when it is dropped stops at its next statement: a request
-answers 404 as an unknown slug, a task stops, both with a WARNING
-(`request_stopped_organization_gone`, `task_stopped_organization_gone`), never
-reading another schema in its place. An organization `make migrate` is migrating
-that moment waits for the next night.
-
-Beat queues it every day at 03:30 UTC (`orgs.tasks.purge_deleted`), and a worker
-runs it in each organization, one monitor per transaction, on the database's
-clock. A monitor waits for a later run, with a line saying why, while its last
-days are not stored by the hourly roll-up yet, or while a delivery about it is
-being sent (a worker holds it under its lease, minutes at most). A delivery about
-it still waiting to be tried is not waited for: it ends `skipped`,
-`monitor_deleted`, and stays in the delivery log. A monitor that fails is left as
-it was, the others go on, and
-the task fails at the end, naming it. One line per organization or monitor purged or waiting, per slug released, and
-one summary per run, in the worker's log:
-
-```bash
-docker compose logs worker | grep "purge"
-```
-
-It prints lines such as `purged organization <public id> (globex): memberships 4,
-invites 1`, `slug of organization <public id> released` (the slug itself is not
-logged), `purged monitor 12 in acme (<public id>): alerts 2,
-incidents 1, checks 1440, hours 168, notifications_stripped 2,
-deliveries_stripped 2, attempts_stripped 2, deliveries_ended 0,
-deliveries_failed 1, deliveries_expired 0` (the first four removed, the stripped
-ones kept, `deliveries_ended` the waiting ones it ended, and how many of those
-kept had failed or expired) and `purge: purged monitor 1, organization 1;
-waiting 0; failed 0; slugs released 1; 35 ms`.
-
-What it would do now, one line per organization (with the monitors and checks in
-its schema), monitor or destination past its `purge_after` (`purge`, or `wait:`
-and why) and per slug past its hold (`release`), with the same counts, with no
-lock and no write, typed in the checkout on the host:
-
-```bash
-make purge-dry-run
-```
-
-To run it now, as the night's run does, and print its summary (no undo but a
-backup: [docs/RESTORE.md](docs/RESTORE.md)):
-
-```bash
-make purge
-```
-
-A deleted destination past its `purge_after` goes the same night, after the
-monitors. Its deliveries stay in the delivery log, stripped the same way: each
-delivery's last error and each attempt's error and shown target are cleared,
-their status, reason, counts and times kept. The notifications they belong to are
-not touched: other destinations share them, and their deliveries are still sent
-and retried as before. The row is deleted when no delivery names it, else emptied
-(its sealed URL and secret, its key id and its configuration removed) and kept by
-name, type and scope while a delivery names it, then deleted by the run after the
-last one is gone (the deliveries' retention, not built yet, removes them; until
-then it stays). Its name stays with it, and can say more than it should ("CEO
-personal mail"): name a destination for its purpose. It waits, as a monitor does,
-while a delivery to it is being sent under its lease; one still waiting to be
-tried ends `skipped`, `destination_deleted`. Its audit entries keep its
-configuration (SECURITY.md, _What is still open_). Lines read `deleted destination
-4 in acme (<public id>): deliveries_stripped 0, ...` or `emptied destination 5 in
-acme (<public id>): deliveries_stripped 3, attempts_stripped 4, deliveries_ended
-0, deliveries_failed 1, deliveries_expired 0`; the dry run says `delete`, `empty`
-or `wait:` for each.
-
-Run twice, or twice at once, the second purges nothing more.
-`PULSE_PURGE_ENABLED=false` ([docs/CONFIGURATION.md](docs/CONFIGURATION.md)) switches it off without a release:
-it then logs `purge off: monitor 12 in acme (<public id>) left as it is` for each,
-and `purge off: slug of organization <public id> not released`, removes and
-releases nothing, and every start warns (`pulse.W004`) until it is on again. Purged
-rows stay in the dumps until `PULSE_BACKUP_KEEP_DAYS` and the off-site retention
-remove them. A whole restore brings back what its dump held: what was purged since
-comes back deleted, and the next run (or `make purge`, step A11 of
-[docs/RESTORE.md](docs/RESTORE.md)) removes it again; what was deleted after the
-dump was made comes back as it was then, not deleted. Restoring one purged
-organization (`make restore-tenant`) is refused, naming its public id.
-
-### Invites
-
-Invites are not deleted: a used, revoked or expired one stays in `invites`, with
-the invitee's email, until its organization is purged. Who invited whom is in the
-audit log (_What is recorded_); deleting old invites is later
-([ADR 0040](docs/adr/0040-invites-without-email.md), _When to revisit_).
-
-### Audit entries and operator events
-
-Neither is deleted yet: an organization's audit entries stay until its schema is
-deleted, and operator events stay for good (_What is recorded_).
-
-### Outgoing mail records
-
-Each message Pulse sends or holds back leaves one row in `outgoing_mail`, in
-`public` (_Sending mail_), kept 30 days. Beat queues the job every day at 03:20
-UTC (`core.tasks.delete_old_outgoing_mail`), after the others, and a worker runs
-it in `public`. Its one line per run, in the worker's log:
-
-```bash
-docker compose logs worker | grep "outgoing mail records"
-```
-
-It prints lines such as `deleted 12 outgoing mail records`. To run it now, as
-above, from any of `{api|worker|beat}` (type one of them):
-
-```bash
-docker compose exec {api|worker|beat} celery -A config call core.tasks.delete_old_outgoing_mail
-```
-
-Run twice, the second deletes nothing. 30 days is a constant
-(`core.mail.OUTGOING_MAIL_KEPT`).
-
-## What is recorded
-
-Every change a person, an API key or Pulse itself makes to an organization writes
-one audit entry in that organization's schema (`audit_events`), in the change's own
-transaction: the change and its entry commit together, or neither does. A refused
-change (400, 403, 404, 409, 429, 503) and a read write nothing; a change that
-changes nothing (a `PATCH` sending the stored values) writes nothing either
-([ADR 0044](docs/adr/0044-audit-log.md)).
-
-| Actions | When |
-| --- | --- |
-| `monitor.created`, `monitor.updated`, `monitor.moved`, `monitor.deleted`, `monitor.restored` | a monitor is made, changed (its maintenance window included), moved to another team (a deleted one to organization level when its team is deleted), deleted (with `deleted_at`, `purge_after` and the incidents it closed) or restored |
-| `monitor.purged` | the purge removed a deleted monitor past its `purge_after` (by `system`, _The purge_) |
-| `monitor.contact_set`, `monitor.contact_cleared` | its contact is set, cleared, or steps down |
-| `incident.opened` | an incident is opened by hand (automatic incidents are monitoring data, not recorded) |
-| `team.created`, `team.updated`, `team.deleted` | a team is made, renamed or given a threshold, or deleted |
-| `team.member_added`, `team.member_role_changed`, `team.member_removed`, `team.member_left` | a team's people |
-| `invite.created`, `invite.revoked`, `invite.resent`, `member.joined` | an invite made, revoked (by a person, or by Pulse when a demotion or a transfer revokes it), mailed again with a new token, used; the operator's owner invitation made or resent (by `system`) |
-| `member.promoted`, `member.demoted`, `organization.ownership_transferred` | roles and the transfer of ownership |
-| `api_key.created`, `api_key.revoked` | an API key made or revoked (never the key) |
-| `destination.created`, `destination.updated`, `destination.deleted`, `destination.restored`, `destination.purged` | a destination made, changed, deleted, restored, or emptied or removed by the purge (by `system`); never its URL or secret |
-| `delivery.retried` | a failed or expired delivery sent again by hand |
-| `organization.deleted`, `organization.restored` | the owner deleted the organization, or restored it before its `purge_after` |
-| `organization.created` | a signup, or the operator creating it (by `system`), in the new organization's log |
-
-Each entry says who acted (a person's email and account id, `key:<prefix>` for an
-API key, or `system`) with their organization role and their role in the target's
-team then; the action; the target (`monitor`, `team`, `member`, `invite`,
-`api_key`, `destination`, `delivery`, `organization`) and its id as the API shows it; the person the change is
-about; the fields that changed, each with its before and after; the request id; and
-the time on the database's clock. Logins, sessions and other account events are in
-`GET /me/activity`, not here. Passwords, tokens, keys and recovery proofs are never
-recorded ([SECURITY.md](SECURITY.md), _In the audit log_).
-
-Nothing reads entries through the API yet: an operator reads them with SQL, in the
-organization's schema (its name is `org_` and the organization's id):
-
-```bash
-make psql
-```
-
-then, in `psql`, for Acme (`slug = 'acme'`), the newest twenty:
-
-```sql
-SELECT format('SET search_path TO %I', schema_name) FROM organizations WHERE slug = 'acme' \gexec
-SELECT at, actor_email, actor_role, action, target_type, target_id, changes FROM audit_events ORDER BY at DESC, id DESC LIMIT 20;
-```
-
-Operator acts go to `public.operator_events`, which outlives the organization they
-concern: an organization created (`organization.created`, actor `signup`,
-`seed_demo`, `loadtest` or the operator), an owner invitation issued or resent
-(`owner_invite.issued`: its id, its end and the one it replaced, never the email or
-the token), an organization nobody joined dropped
-(`organization.dropped_unclaimed`), a recovery proof issued or ended (`recovery.issued`,
-`recovery.ended`), every session ended (`sessions.ended`), secrets sealed again
-under a new key (`secrets.reencrypted`, one per batch), a second factor reset
-(`mfa.reset`), an organization deleted or restored by its owner
-(`organization.deleted`, `organization.restored`), a slug held for ever (`slug.held`, with
-its reason), an organization purged (`organization.purged`, actor `purge`, with its
-dates and the memberships and invites removed), an organization restored
-from a dump or its restore undone (`organization.restored_from_dump`,
-`organization.restore_undone`). Each names the operator (`OPERATOR=`, else the
-login) and the login that ran it. `make operator-log` prints them; on a fresh
-`make seed`, then `make end-sessions OPERATOR="Ops Carol"`:
-
-```text
-2026-12-11T02:46:09.778497+00:00  organization.created  acme  actor=seed_demo ran_by=  request=  {"name":"Acme","slug":"acme"}
-2026-12-11T02:46:10.145613+00:00  organization.created  globex  actor=seed_demo ran_by=  request=  {"name":"Globex","slug":"globex"}
-2026-12-11T02:46:10.754485+00:00  sessions.ended  -  actor=Ops Carol ran_by=carol  request=  {"sessions_ended":0}
-```
-
-Known limits: anyone with database access can change or delete entries and
-operator events, and they are kept without end (an append-only trigger and
-retention come with reading them over the API); a request id may be chosen by the
-caller, so grouping by it is a hint; a whole-database restore rewinds the operator
-log to the dump; changes made with SQL or outside the services write no entry
-(`make seed` writes its people and team directly; its monitors are recorded). [ARCHITECTURE.md](ARCHITECTURE.md), _Known limits_, lists them all.
-
-## Logs
-
-Every process (`api`, `worker`, `deliveries`, `scheduler`, `beat`) writes one JSON
-object per line to stdout,
-where Docker collects it ([ADR 0017](docs/adr/0017-json-logs-and-request-ids.md)).
-
-```bash
-docker compose logs -f api worker deliveries                   # as written
-docker compose logs --no-log-prefix api | jq -R 'fromjson?'    # readable
-docker compose logs --no-log-prefix worker deliveries scheduler | jq -R -c 'fromjson? | select(.level == "ERROR")'
-```
-
-`jq -R 'fromjson?'` skips the few lines that are not JSON, such as runserver's
-start-up banner in development.
-
-| Key                                         | On                                                        |
-| ------------------------------------------- | --------------------------------------------------------- |
-| `time`, `level`, `logger`, `message`        | every line                                                |
-| `request_id`                                | every line written while a request is served, and by a task that request queued |
-| `organization_id`, `organization`           | every line written for an organization: while a `/t/<slug>/` request is served, while a task runs in its schema, during its pass of the tick or the roll-up, and by work run after a commit there. Its public id, then its slug as in the URL. Absent in public. Search one organization's lines by `organization_id`: a slug can belong to another organization later |
-| `task_id`, `task`                           | every line written inside a Celery task                   |
-| `method`, `path`, `status`, `duration_ms`   | `request finished`, one per request                       |
-| `exc_info`                                  | a line that logs an exception: the traceback, as one string |
-| `api_key_id`, `api_key_prefix`              | every line written while a request made with an API key is served: the key's id and its 8 shown characters. `api_key_created` and `api_key_revoked` carry `api_key_id` too, for the key they changed |
-
-`PULSE_LOG_LEVEL` sets the level for all five.
-
-### Following one request
-
-Each request gets an id: the caller's `X-Request-ID` if it sent one of 1 to 64
-characters from `[A-Za-z0-9._-]`, otherwise a new uuid4. It comes back in the
-response's `X-Request-ID` header and is on every line the request causes,
-including in the containers that run the tasks it queues. Here the third failed
-"check now" opens an incident, and the alert it queues is delivered by
-`deliveries` under the same id:
-
-```bash
-curl -X POST localhost:8100/t/my-team/monitors/8/check/ -H "Authorization: Bearer $TOKEN" \
-  -H 'X-Request-ID: demo-check-3'
-docker compose logs --no-log-prefix api worker deliveries | jq -R -c 'fromjson? | select(.request_id == "demo-check-3")'
-```
-
-```json
-{"level": "INFO", "logger": "core.middleware", "message": "request finished", "method": "POST", "path": "/t/my-team/monitors/8/check/", "status": 200, "duration_ms": 86, "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "time": "2026-11-13T08:02:47.486868+00:00"}
-{"level": "INFO", "logger": "notifications.deliveries", "message": "delivery_sent: 3", "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "task_id": "7dbfae3c-c642-4c6e-a636-5b15427f683f", "task": "notifications.tasks.send_delivery", "time": "2026-11-13T08:02:47.497594+00:00"}
-```
-
-A scheduled check was queued by the tick (`beat` sends it, `scheduler` runs it),
-not by a request, so its lines have a `task_id` and no `request_id`. One
-organization's lines, from the API, the worker, `deliveries` and the scheduler:
-
-```bash
-docker compose logs --no-log-prefix api worker deliveries scheduler | jq -R -c 'fromjson? | select(.organization_id == "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07")'
-```
-
-By `organization_id`, not by the slug: a purged organization hands its slug to a
-new one once its hold is over, and a search by slug would mix the two.
-
-### What is never logged
-
-Query strings, request headers and request bodies: that is where tokens,
-passwords, recovery proofs and keys travel. A recovery proof is printed once, in
-the operator's terminal, and stored only as its sha256. The request line has the path
-only. An API key is never logged, nor its hash: a line names a key by its id and
-prefix. Monitors are
-logged by id, and httpx's own line per outgoing request, which has the full URL,
-is turned off. `tests/core/test_request_id.py` logs in and makes a request with a
-token and a query string, then checks none of the three is in any line, and
-`tests/apikeys/test_never_shown.py` makes, uses and revokes a key and checks it is
-in no line and in no later answer.
-
-Mail is logged by its `Message-ID`, the recipient's domain, its kind and the
-relay's code: never the address, the subject, the body, the relay's login or its
-password. The relay's own words are cut to 200 characters, with the recipient's
-address and the login replaced by `[...]`. `tests/core/test_mail_smtp.py` sends,
-is refused and fails to log in, and looks for each in every line.
-
 ## Health and readiness
 
 |           | `GET /health`                    | `GET /ready`                                         | `GET /ready/pipeline`                                  |
@@ -3848,74 +3167,6 @@ drops a repeat by its `webhook-id`. Pulse keeps the default and relies on the gr
 period; why, and what would repair the lost alert better:
 [ADR 0021](docs/adr/0021-early-ack-and-grace-period.md).
 
-## Sending mail
-
-Pulse sends mail through one SMTP relay the operator chooses: a company
-workspace's relay, Amazon SES, Postmark or another; every provider speaks SMTP
-([ADR 0045](docs/adr/0045-outgoing-email.md)). It mails password reset links and
-their notices, invites (_People_), second-factor notices, alerts to email
-destinations (_Alert destinations_) and `make send-test-email`'s message.
-Without a relay (`PULSE_EMAIL_HOST` blank, the production template's default) mail
-is off.
-
-Every message goes through `core.mail.send`, from a background task: never while
-serving a request, never inside the caller's transaction. It is plain text, one
-connection a message, and nothing passed in can add a header. Before sending it
-reserves a slot under two limits, counted in Postgres: `PULSE_EMAIL_MAX_PER_MINUTE`
-for the installation and `emails_per_hour` (100) for the organization; over one,
-the message is held back and its caller told when a slot frees. Each message
-leaves one row in `outgoing_mail`: its kind, organization, the recipient's domain,
-the result (`sent`, `refused_permanent`, `refused_temporary`, `unavailable`,
-`rate_limited`, or `sending` while the relay talks) and the relay's code. Never
-the address, the subject or the body. Rows go after 30 days (_Data retention_).
-
-Setting up a relay, on the production host, in the repository's folder. Steps 1
-and 2 are done by whoever owns the sending domain and the relay account.
-
-1. **At the relay's provider**: create an SMTP login for Pulse and note the host,
-   the port and whether it wants STARTTLS (usually port 587) or TLS from the first
-   byte (usually 465). Allow the sending address (`alerts@<your domain>`) if the
-   provider asks. Undo: delete the login at the provider.
-2. **In the sending domain's DNS**, the records the provider gives, so receivers
-   trust mail from the relay in your domain's name:
-   - SPF, a TXT record on the domain: `v=spf1 include:<the provider's SPF domain> ~all`
-     (added to the domain's existing SPF record if it has one: one per domain);
-   - DKIM, the record the provider gives at `<selector>._domainkey.<your domain>`;
-   - DMARC, a TXT record at `_dmarc.<your domain>`:
-     `v=DMARC1; p=none; rua=mailto:<an address that reads reports>`, moved to
-     `p=quarantine` once the reports show only the relay sending.
-
-   Undo: delete each record (mail sent meanwhile may land in spam).
-3. **In `.env`**, with the values of step 1:
-
-   ```
-   PULSE_EMAIL_HOST=<the relay's host>
-   PULSE_EMAIL_PORT=587
-   PULSE_EMAIL_USER=<the login>
-   PULSE_EMAIL_PASSWORD=<its password>
-   PULSE_EMAIL_SECURITY=starttls
-   PULSE_EMAIL_FROM="Pulse <alerts@<your domain>>"
-   PULSE_EMAIL_MAX_PER_MINUTE=<the relay's own limit a minute, 60 if none>
-   PULSE_PUBLIC_URL=https://<the host people open Pulse at>
-   ```
-
-   Undo: `PULSE_EMAIL_HOST=` (blank) turns mail off again.
-4. **Restart what reads it**: `make up`. `api`, `worker`, `deliveries`, `scheduler` and `beat` read `.env` at
-   start; a bad value stops them, naming it (`pulse.E017` to `pulse.E023`, `pulse.E031`,
-   _Troubleshooting_). Undo: the `.env` of before, then `make up`.
-5. **Try it**: `make send-test-email TO=<your address>`. It prints
-   `relay answered 250` with the relay's words, and the `Message-ID`, and the message
-   reaches your mailbox. If it ends with `MailRefused` or `MailUnavailable`:
-   [DEBUGGING.md](DEBUGGING.md), _Mail is not arriving_. Undo: none, the message is
-   sent.
-6. **Check the domain**: in the received message's headers ("Show original"),
-   `Authentication-Results` must say `spf=pass`, `dkim=pass` and `dmarc=pass`, and
-   the message must not be in spam. A `fail` is step 2's: fix the record, wait for
-   its TTL, and send again.
-
-In development nothing needs setting: `.env.example` points Pulse at Mailpit, whose
-page is http://127.0.0.1:8025 ([docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
-
 ## Troubleshooting
 
 - **`port is already allocated`**: another program (often another Compose stack) is using
@@ -4006,10 +3257,10 @@ page is http://127.0.0.1:8025 ([docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 - **`(pulse.W001)` in the log of `api`, `worker`, `deliveries`, `scheduler` or `beat` at start**: `DJANGO_DEBUG`
   is false and `PULSE_EMAIL_HOST` is `mailpit`, so production mail would go to the
   development catcher, which a production host does not run. Pulse starts anyway.
-  Set the relay (_Sending mail_, steps 3 and 4).
+  Set the relay ([docs/OPERATIONS.md, _Sending mail_](docs/OPERATIONS.md#sending-mail), steps 3 and 4).
 - **`(pulse.W004)` in the log at start**: `PULSE_PURGE_ENABLED=false` outside
   development. Pulse starts, and what was deleted is kept past its grace period:
-  the purge only logs what it would remove (_The purge_). Set it back to `true` in
+  the purge only logs what it would remove ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)). Set it back to `true` in
   `.env`, then `make up`, once the purge may run again.
 - **Every process stops at start with `(pulse.E042) public.<table> has the name of
   a tenant app's table`**: a table of an organization's schema was made in
@@ -4120,7 +3371,7 @@ page is http://127.0.0.1:8025 ([docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 - **Signup answers 403 `signup_closed`**: sign-up without an invitation is closed
   (`PULSE_SIGNUP=closed`, the default). Create the organization with
   `make create-organization` and sign up with its invitation token
-  (_Onboarding a customer organization_), or join another with an invite's token.
+  ([docs/OPERATIONS.md, _Onboarding a customer organization_](docs/OPERATIONS.md#onboarding-a-customer-organization)), or join another with an invite's token.
 - **Signup answers 503**: with `Retry-After: 5`, other signups were being created,
   or another with the same email had not finished, and this one waited longer than
   `PULSE_SIGNUP_LOCK_TIMEOUT_MS`; try again. With
@@ -4496,7 +3747,7 @@ migrations and `.env` templates still name some of them.
 | Section | Now in |
 | --- | --- |
 | _Everyday commands_ (the Compose commands) | [docs/DEVELOPMENT.md, _Everyday commands_](docs/DEVELOPMENT.md#everyday-commands) |
-| _Shortcuts_ (the development targets) | [docs/DEVELOPMENT.md, _Shortcuts_](docs/DEVELOPMENT.md#shortcuts) |
+| _Shortcuts_ | the operator's targets: [docs/OPERATIONS.md, _Shortcuts_](docs/OPERATIONS.md#shortcuts); the development targets: [docs/DEVELOPMENT.md, _Shortcuts_](docs/DEVELOPMENT.md#shortcuts) |
 | _API documentation_ (after changing an endpoint, adding one) | [docs/DEVELOPMENT.md, _Changing the API_](docs/DEVELOPMENT.md#changing-the-api) |
 | _catcher: the alert inbox_ | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#catcher-the-alert-inbox) |
 | _Watch it work_ | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#watch-it-work) |
@@ -4513,3 +3764,10 @@ migrations and `.env` templates still name some of them.
 | _The secrets key_ | [docs/CONFIGURATION.md](docs/CONFIGURATION.md#the-secrets-key) |
 | _Behind a TLS proxy_ | [docs/DEPLOY.md, _TLS in front of Pulse_](docs/DEPLOY.md#tls-in-front-of-pulse) |
 | _The shipped proxy_ | [docs/DEPLOY.md](docs/DEPLOY.md#the-shipped-proxy) |
+| _Onboarding a customer organization_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#onboarding-a-customer-organization) |
+| _Letting someone in during a password flood_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#letting-someone-in-during-a-password-flood) |
+| _Resetting someone's second factor_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#resetting-someones-second-factor) |
+| _Sending mail_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#sending-mail) |
+| _Data retention_, with _Ended sessions, old account events and recovery proofs_, _Ended API keys_, _The purge_, _Invites_, _Audit entries and operator events_ and _Outgoing mail records_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#data-retention) |
+| _What is recorded_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#what-is-recorded) |
+| _Logs_, with _Following one request_ and _What is never logged_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#logs) |

@@ -19,7 +19,7 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   403 `signup_closed` to every `POST /signup` without an invite's token; invitations, existing accounts and
   their organizations work as before. To keep public sign-up, add `PULSE_SIGNUP=open` to `.env` before starting
   the new version. Closed, the operator creates each new organization with `make create-organization`
-  ([README → Onboarding a customer organization](../../README.md#onboarding-a-customer-organization)). Any other
+  ([OPERATIONS.md → Onboarding a customer organization](../OPERATIONS.md#onboarding-a-customer-organization)). Any other
   value stops the services at start (`pulse.E024`). Undo: change the line, then `make up`.
 - **Remove `PULSE_WEBHOOK_TIMEOUT_S` and `PULSE_ALERT_MAX_ATTEMPTS` from `.env`.** Nothing reads them now, and
   each one left is a warning (`pulse.W002`, `pulse.W003`) that fails `make deploy-check`

@@ -35,17 +35,17 @@ backup service and an optional TLS proxy ([README](../README.md),
 | Backups and the off-site copy | [README, _Backups_](../README.md#backups), [_The off-site copy_](../README.md#the-off-site-copy), [ADR 0029](adr/0029-backups.md), [ADR 0052](adr/0052-offsite-backups.md) |
 | Restoring the whole database or one organization | [docs/RESTORE.md](RESTORE.md) |
 | Health, readiness and what Pulse can see of itself | [README, _Health and readiness_](../README.md#health-and-readiness), [_What Pulse can and cannot detect about itself_](../README.md#what-pulse-can-and-cannot-detect-about-itself) |
-| Logs and what is recorded | [README, _Logs_](../README.md#logs), [_What is recorded_](../README.md#what-is-recorded) |
+| Logs and what is recorded | [docs/OPERATIONS.md, _Logs_](OPERATIONS.md#logs), [_What is recorded_](OPERATIONS.md#what-is-recorded) |
 | Troubleshooting | [README, _Troubleshooting_](../README.md#troubleshooting), [DEBUGGING.md](../DEBUGGING.md) |
-| Organizations, teams, roles, people, API keys | [README, _Onboarding a customer organization_](../README.md#onboarding-a-customer-organization), [_Teams_](../README.md#teams), [_Roles_](../README.md#roles), [_People_](../README.md#people-invites-the-member-list-roles-and-ownership), [_Deleting and restoring an organization_](../README.md#deleting-and-restoring-an-organization), [_API keys_](../README.md#api-keys) |
-| Account recovery an operator does | [README, _Resetting someone's second factor_](../README.md#resetting-someones-second-factor), [_Letting someone in during a password flood_](../README.md#letting-someone-in-during-a-password-flood) |
+| Organizations, teams, roles, people, API keys | [docs/OPERATIONS.md, _Onboarding a customer organization_](OPERATIONS.md#onboarding-a-customer-organization), [README, _Teams_](../README.md#teams), [_Roles_](../README.md#roles), [_People_](../README.md#people-invites-the-member-list-roles-and-ownership), [_Deleting and restoring an organization_](../README.md#deleting-and-restoring-an-organization), [_API keys_](../README.md#api-keys) |
+| Account recovery an operator does | [docs/OPERATIONS.md, _Resetting someone's second factor_](OPERATIONS.md#resetting-someones-second-factor), [_Letting someone in during a password flood_](OPERATIONS.md#letting-someone-in-during-a-password-flood) |
 | Monitors, incidents and maintenance | [README, _Scheduled checks and alerts_](../README.md#scheduled-checks-and-alerts), [_The expected status_](../README.md#the-expected-status), [_Slow responses_](../README.md#slow-responses), [_Incidents and flap protection_](../README.md#incidents-and-flap-protection), [_Maintenance windows_](../README.md#maintenance-windows), [_Deleting a monitor_](../README.md#deleting-a-monitor) |
 | Status page and reliability reporting | [README, _Status page_](../README.md#status-page), [_Availability targets_](../README.md#availability-targets), [_The reliability report_](../README.md#the-reliability-report) |
-| Alert destinations, testing one, the delivery log | [README, _Alert destinations_](../README.md#alert-destinations), [_Sending to a destination_](../README.md#sending-to-a-destination), [_The delivery log_](../README.md#the-delivery-log), [_Sending mail_](../README.md#sending-mail) |
+| Alert destinations, testing one, the delivery log | [README, _Alert destinations_](../README.md#alert-destinations), [_Sending to a destination_](../README.md#sending-to-a-destination), [_The delivery log_](../README.md#the-delivery-log); [docs/OPERATIONS.md, _Sending mail_](OPERATIONS.md#sending-mail) |
 | Alerts that did not arrive | [DEBUGGING.md, _An alert did not reach a destination_](../DEBUGGING.md#an-alert-did-not-reach-a-destination), [_Mail is not arriving_](../DEBUGGING.md#mail-is-not-arriving) |
 | The API and receiving webhooks | [README, _API_](../README.md#api), [_Compatibility_](../README.md#compatibility), [_API documentation_](../README.md#api-documentation), [_Alerts_](../README.md#alerts); the schema is [docs/openapi.yaml](openapi.yaml) |
 | Security: each threat, the attack tried and the fix | [SECURITY.md](../SECURITY.md) |
-| Data retention | [README, _Data retention_](../README.md#data-retention) |
+| Data retention | [docs/OPERATIONS.md, _Data retention_](OPERATIONS.md#data-retention) |
 | Capacity and load | [LOADTEST.md](../LOADTEST.md) |
 | Automated tests and CI | [docs/DEVELOPMENT.md, _Tests_](DEVELOPMENT.md#tests), [_Continuous integration_](DEVELOPMENT.md#continuous-integration); the job `compat`: [README, _Continuous integration_](../README.md#continuous-integration) |
 | Evidence so far: drills and trial runs | [docs/RESTORE.md, _Done once_](RESTORE.md#done-once), [docs/DEPLOY.md, _Tried on_](DEPLOY.md#tried-on), [LOADTEST.md, _Baseline_](../LOADTEST.md#baseline) |
@@ -135,7 +135,7 @@ The ones with the widest effect:
 - **Retention is not complete.** Delivery history and used invites are kept until
   their organization is deleted, until BGERP-13092 is built; audit entries and
   operator events are kept without end, until BGERP-12302 is built
-  ([SECURITY.md](../SECURITY.md#what-is-still-open), [README, _Data retention_](../README.md#data-retention)).
+  ([SECURITY.md](../SECURITY.md#what-is-still-open), [docs/OPERATIONS.md, _Data retention_](OPERATIONS.md#data-retention)).
 - **Failures of the off-site copy show only in Docker's health** until metrics are
   built (BGERP-12318) ([SECURITY.md](../SECURITY.md#what-is-still-open)).
 - **One organization can slow every other's checks** while `/ready/pipeline` stays

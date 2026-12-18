@@ -65,7 +65,7 @@ flowchart TB
 ```
 
 Pulse only reaches services over HTTP, sends mail only to the one relay its
-operator configures (README, _Sending mail_), and copies its dumps only to the
+operator configures (docs/OPERATIONS.md, _Sending mail_), and copies its dumps only to the
 off-site storage named in `.env.backup` (ADR 0052). It never sees a target's database or cache:
 it learns about them through the target's own deep health check.
 
@@ -328,7 +328,7 @@ README _Health and readiness_). Redis keeps the queue in the named volume `redis
 with an append-only file, so a crash loses at most about a second of it. On a
 production host a TLS proxy reaches `api` on the host's loopback (docs/DEPLOY.md _TLS in
 front of Pulse_), and mail goes to the operator's relay, outside both projects, instead of
-`mailpit` (README _Sending mail_).
+`mailpit` (docs/OPERATIONS.md _Sending mail_).
 
 A release host runs `compose.yaml` with `compose.release.yaml` on top, through
 `deploy/release compose` ([ADR 0053](docs/adr/0053-deployment-artefact.md), [docs/DEPLOY.md](docs/DEPLOY.md)): the
