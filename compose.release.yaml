@@ -1,7 +1,8 @@
 # Runs the published images instead of building any, with a production host's
-# limits. Used on top of compose.yaml:
+# limits. Used on top of compose.yaml, through deploy/release, which supplies the
+# digests the release published once it has verified them (docs/DEPLOY.md):
 #
-#   PULSE_VERSION=v0.3.0 docker compose -f compose.yaml -f compose.release.yaml up -d
+#   PULSE_VERSION=v0.3.0 deploy/release compose up -d
 #
 # `!reset null` removes the service's `build:`, so the image can only be pulled.
 # PULSE_REGISTRY moves every image to another registry, without a trailing `/`.
@@ -11,7 +12,7 @@
 # Memory limits, worker concurrency and networks: docs/adr/0053.
 services:
   api:
-    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
+    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}@${PULSE_DIGEST:?use make, or deploy/release compose in place of docker compose (docs/DEPLOY.md)}
     build: !reset null
     networks: !override [default, edge]
     deploy:
@@ -20,7 +21,7 @@ services:
           memory: ${PULSE_API_MEMORY:-512m}
 
   worker:
-    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
+    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}@${PULSE_DIGEST:?use make, or deploy/release compose in place of docker compose (docs/DEPLOY.md)}
     build: !reset null
     command: celery -A config --quiet worker --concurrency ${PULSE_WORKER_CONCURRENCY:-4}
     networks: !override [default]
@@ -30,7 +31,7 @@ services:
           memory: ${PULSE_WORKER_MEMORY:-960m}
 
   deliveries:
-    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
+    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}@${PULSE_DIGEST:?use make, or deploy/release compose in place of docker compose (docs/DEPLOY.md)}
     build: !reset null
     deploy:
       resources:
@@ -38,7 +39,7 @@ services:
           memory: ${PULSE_DELIVERIES_MEMORY:-768m}
 
   scheduler:
-    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
+    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}@${PULSE_DIGEST:?use make, or deploy/release compose in place of docker compose (docs/DEPLOY.md)}
     build: !reset null
     deploy:
       resources:
@@ -46,7 +47,7 @@ services:
           memory: ${PULSE_SCHEDULER_MEMORY:-256m}
 
   beat:
-    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}
+    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse:${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}@${PULSE_DIGEST:?use make, or deploy/release compose in place of docker compose (docs/DEPLOY.md)}
     build: !reset null
     deploy:
       resources:
@@ -61,7 +62,7 @@ services:
           memory: ${PULSE_REDIS_MEMORY:-128m}
 
   backup:
-    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse-backup:${PULSE_BACKUP_VERSION:-${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}}
+    image: ${PULSE_REGISTRY:-ghcr.io/wbaghdadi20}/pulse-backup:${PULSE_BACKUP_VERSION:-${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.3.0}}@${PULSE_BACKUP_DIGEST:?use make, or deploy/release compose in place of docker compose (docs/DEPLOY.md)}
     build: !reset null
     deploy:
       resources:

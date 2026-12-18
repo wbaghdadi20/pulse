@@ -90,7 +90,8 @@ requirements*.txt
 Dockerfile
 */Dockerfile
 compose*.yaml
-# The shipped TLS proxy: which forwarded headers Pulse ends up believing
+# The shipped TLS proxy: which forwarded headers Pulse ends up believing; deploy/release:
+# a release host runs only the digests its release published
 deploy/
 # The operator's procedure (secrets, the registry token) and the guards of the
 # proxy, the networks, the loopback publish and .env's mode
@@ -122,6 +123,7 @@ pyproject.toml
 tests/orgs/test_every_route.py
 tests/test_supply_chain.py
 tests/test_release_workflow.py
+tests/test_release_images.py
 tests/orgs/test_response_contract.py
 tests/orgs/test_route_actions.py
 tests/orgs/test_policy.py

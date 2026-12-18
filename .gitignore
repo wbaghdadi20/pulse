@@ -7,6 +7,9 @@ __pycache__/
 .env
 .env.backup
 
+# The release images a host verified (deploy/release); no secret
+.release-images
+
 # Django local DB
 db.sqlite3
 

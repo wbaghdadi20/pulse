@@ -12,11 +12,12 @@ SHOP     := docker compose -f shop/compose.yaml
 LOADTEST := docker compose -f compose.yaml -f loadtest/compose.loadtest.yaml
 LOCUST   := loadtest/.venv/bin/locust
 # PULSE_VERSION, exported or in .env, selects the release's files (docs/DEPLOY.md, _Running one_).
+# deploy/release runs them only on the digests the release published, verifying first.
 ifndef PULSE_VERSION
 PULSE_VERSION := $(shell sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?PULSE_VERSION[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | tr -d "\"'")
 endif
 ifdef PULSE_VERSION
-STACK    := docker compose -f compose.yaml -f compose.release.yaml
+STACK    := deploy/release compose
 SHOP     := :
 # Compose leaves a profile's containers running on a down without it: catcher and
 # flaky of a host that ran a release from before they moved into the demo profile.
@@ -104,12 +105,16 @@ define typed_here
 @test "$(origin $(1))" = "command line" || { echo "Type $(1)=<...> on the command line: one from the environment or .env does not count"; exit 1; }
 endef
 
+define development_only
+@test -z "$(PULSE_VERSION)" || { echo "make $@ is for development only: it runs api built from the checkout, and a release host runs only the release's verified images"; exit 1; }
+endef
+
 define pulse_stopped
 @test -z "$$($(STACK) ps --quiet api worker deliveries scheduler beat)" || { echo "api, worker, deliveries, scheduler or beat is running: make down first"; exit 1; }
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset send-test-email logs psql explain status rollup purge purge-dry-run hold-slug slug-holds \
+.PHONY: help up down verify-release deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset send-test-email logs psql explain status rollup purge purge-dry-run hold-slug slug-holds \
 	backup backups backup-export backup-import \
 	backup-offsite-init backups-offsite backup-offsite-fetch backup-offsite-check backup-offsite-unlock \
 	restore-check restore restore-undo restore-done \
@@ -135,6 +140,10 @@ down: ## Stop Pulse and shop (database data is kept)
 
 migrate: ## Apply migrations to public, the template schema and every organization
 	$(STACK) exec api python manage.py migrate_all
+
+verify-release: ## Before an upgrade or a rollback: check the release's images against the digests it published and record them; starts nothing
+	@test -n "$(PULSE_VERSION)" || { echo "Set PULSE_VERSION in .env to the release to run: docs/DEPLOY.md, Running one"; exit 1; }
+	deploy/release verify
 
 deploy-check: ## On a production host, after editing .env and before make up: the mode of .env and .env.backup, then Django's deployment checklist
 	@test -f .env || { echo "No .env yet: docs/DEPLOY.md, First deployment, steps 2 and 3"; exit 1; }
@@ -352,10 +361,12 @@ demo-alerts: ## What the catcher's inboxes received, newest first: webhooks (ale
 	@curl -s localhost:8400/ | python3 -c 'import json, sys; about = lambda b: (b["monitor"], "incident_state=%s" % b.get("incident_state", "-")) if "monitor" in b else ("destination=%s" % b["destination_id"],); [print(a["received_at"][11:19], a["inbox"], *((a["body"]["event"], *about(a["body"]), "signature=%s..." % a["headers"]["x-pulse-signature"][:16]) if "event" in a["body"] else (a["body"]["text"],)), sep="  ") for a in json.load(sys.stdin)]'
 
 loadtest-up: ## Run api as it is load-tested: make loadtest-up WORKERS=8. Undo: make loadtest-down
+	$(development_only)
 	$(DEV) stop worker deliveries scheduler beat
 	WEB_CONCURRENCY=$(WORKERS) $(LOADTEST) up -d --build --wait api
 
 loadtest-seed: ## Create the load-test database, its tables and its data (needed once)
+	$(development_only)
 	$(require_loadtest_api)
 	$(DEV) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -lqt | cut -d "|" -f 1 | grep -qw pulse_loadtest || createdb -U "$$POSTGRES_USER" pulse_loadtest'
 	$(LOADTEST) exec api python manage.py migrate_all

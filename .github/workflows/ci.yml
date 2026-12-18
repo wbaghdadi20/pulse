@@ -266,11 +266,11 @@ jobs:
           docker logs api || true
           docker logs worker || true
 
-  # The production stack as a host runs it: compose.yaml and compose.release.yaml,
-  # with an .env made from .env.production.example (docs/adr/0042, 0053). The images
-  # are built here under the names the overlay gives them, or, in a release, are the
-  # candidates. Its secrets are made here for this run and never printed: no
-  # `cat .env`, no `docker compose config`.
+  # The production stack as a host runs it: compose.yaml and compose.release.yaml
+  # through deploy/release, by digest, with an .env made from .env.production.example
+  # (docs/adr/0042, 0053). The images are built here and pushed to the job's own
+  # registry, or, in a release, are the candidates. Its secrets are made here for this
+  # run and never printed: no `cat .env`, no `docker compose config`.
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -279,7 +279,17 @@ jobs:
       # Pulls a release's candidates from ghcr.io (release.yml).
       packages: read
     env:
-      COMPOSE: docker compose -f compose.yaml -f compose.release.yaml
+      COMPOSE: deploy/release compose
+
+    services:
+      registry:
+        image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        ports: ["127.0.0.1:5000:5000"]
+        options: >-
+          --health-cmd "wget -q --spider http://localhost:5000/v2/"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -291,8 +301,7 @@ jobs:
             echo "$name=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" >> .env
           done
           echo "PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')" >> .env
-          echo "PULSE_REGISTRY=localhost" >> .env
-          echo "PULSE_VERSION=ci" >> .env
+          echo "PULSE_VERSION=v0.0.0-ci" >> .env
           printf '%s\n' COMPOSE_PROFILES=proxy PULSE_DOMAIN=pulse.example.com PULSE_PROXY_TLS=internal >> .env
           # The runner's own 80 and 443 may be taken: two free ports instead.
           ports=$(python3 -c '
@@ -310,21 +319,45 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Images, as the release overlay names them
+      # As deploy/release verify records them on a host. A pull request's images are
+      # pushed under another tag and removed here, so Compose pulls them by digest
+      # under a tag the registry does not have, as it does a release's candidates.
+      - name: Images by digest, recorded as a host records them
         env:
           IMAGE: ${{ inputs.image }}
           BACKUP_IMAGE: ${{ inputs.backup_image }}
         run: |
-          case "$IMAGE" in
-            "") docker build --tag localhost/pulse:ci . ;;
-            *@sha256:*) docker pull "$IMAGE" && docker tag "$IMAGE" localhost/pulse:ci ;;
-            *) echo "not a reference by digest: $IMAGE"; exit 1 ;;
-          esac
-          case "$BACKUP_IMAGE" in
-            "") docker build --tag localhost/pulse-backup:ci backup ;;
-            *@sha256:*) docker pull "$BACKUP_IMAGE" && docker tag "$BACKUP_IMAGE" localhost/pulse-backup:ci ;;
-            *) echo "not a reference by digest: $BACKUP_IMAGE"; exit 1 ;;
-          esac
+          digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r .digest; }
+          if [ -z "$IMAGE$BACKUP_IMAGE" ]; then
+            registry=localhost:5000
+            docker build --tag "$registry/pulse:pushed" .
+            docker build --tag "$registry/pulse-backup:pushed" backup
+            docker push --quiet "$registry/pulse:pushed"
+            docker push --quiet "$registry/pulse-backup:pushed"
+            pulse=$(digest "$registry/pulse:pushed")
+            backup=$(digest "$registry/pulse-backup:pushed")
+            docker image rm "$registry/pulse:pushed" "$registry/pulse-backup:pushed"
+          else
+            registry=${IMAGE%/pulse@sha256:*}
+            case "$IMAGE $BACKUP_IMAGE" in
+              "$registry/pulse@sha256:"*" $registry/pulse-backup@sha256:"*) ;;
+              *) echo "not both references by digest, in one registry: $IMAGE $BACKUP_IMAGE"; exit 1 ;;
+            esac
+            pulse=${IMAGE#*@}
+            backup=${BACKUP_IMAGE#*@}
+          fi
+          echo "PULSE_REGISTRY=$registry" >> .env
+          printf 'v0.0.0-ci pulse %s\nv0.0.0-ci pulse-backup %s\n' "$pulse" "$backup" > .release-images
+
+      # A bare docker compose cannot start a release without the digests. Compose may
+      # stop at the first image it reads, pulse's or pulse-backup's.
+      - name: Only through deploy/release
+        run: |
+          if docker compose -f compose.yaml -f compose.release.yaml config --quiet 2> "$RUNNER_TEMP/bare"; then
+            echo "docker compose read the release's files without the digests"; exit 1
+          fi
+          cat "$RUNNER_TEMP/bare"
+          grep -E 'required variable PULSE_(BACKUP_)?DIGEST is missing a value' "$RUNNER_TEMP/bare"
 
       - name: Only Pulse's services, and the proxy
         run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat deliveries postgres proxy redis scheduler worker"

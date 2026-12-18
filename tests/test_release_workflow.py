@@ -5,6 +5,8 @@ from typing import Any
 
 import yaml
 
+from tests.test_supply_chain import IMAGE_TAG_DIGEST
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -257,28 +259,50 @@ def test_each_job_pulls_the_given_image_by_digest_instead_of_building():
             assert "if" not in step, f"{job}: the image is always made"
 
 
-def test_the_compose_job_runs_the_release_overlay_on_both_images():
+def test_the_compose_job_runs_the_release_overlay_by_digest_through_deploy_release():
+    """As a host runs it (docs/adr/0053, amended 2026-12-18): every Compose command through
+    deploy/release, on digests recorded as `deploy/release verify` records them."""
     job = ci()["jobs"]["compose"]
-    step = step_named("compose", "Images, as the release overlay names them")
+    step = step_named("compose", "Images by digest, recorded as a host records them")
 
-    assert job["env"]["COMPOSE"] == (
-        "docker compose -f compose.yaml -f compose.release.yaml"
-    )
+    assert job["env"]["COMPOSE"] == "deploy/release compose"
+    for other in job["steps"]:
+        assert "docker compose" not in other.get("run", "") or other["name"] == (
+            "Only through deploy/release"
+        ), other["name"]
     assert step["env"] == {
         "IMAGE": "${{ inputs.image }}",
         "BACKUP_IMAGE": "${{ inputs.backup_image }}",
     }
-    # A registry nothing can pull from: a missing image fails, never comes from Docker Hub.
     assert (
-        'echo "PULSE_REGISTRY=localhost" >> .env'
-        in (step_named("compose", "A production .env from the template")["run"])
+        'echo "PULSE_VERSION=v0.0.0-ci" >> .env'
+        in step_named("compose", "A production .env from the template")["run"]
     )
-    for local in ("localhost/pulse:ci", "localhost/pulse-backup:ci"):
-        assert local in step["run"]
-    for variable in ("IMAGE", "BACKUP_IMAGE"):
-        assert f'docker pull "${variable}"' in step["run"]
-    assert step["run"].count("*@sha256:*)") == 2, "a tag could be moved meanwhile"
-    assert step["run"].count('echo "not a reference by digest') == 2
+    # A pull request's images: from the job's own registry, never from Docker Hub.
+    (registry,) = job["services"].values()
+    assert IMAGE_TAG_DIGEST.fullmatch(registry["image"])
+    assert registry["ports"] == ["127.0.0.1:5000:5000"]
+    assert "registry=localhost:5000" in step["run"]
+    # Pulled again by digest under a tag the registry does not have, as a candidate is.
+    assert (
+        'docker image rm "$registry/pulse:pushed" "$registry/pulse-backup:pushed"'
+        in (step["run"])
+    )
+    assert (
+        '"$registry/pulse@sha256:"*" $registry/pulse-backup@sha256:"*) ;;'
+        in step["run"]
+    )
+    assert (
+        'printf \'v0.0.0-ci pulse %s\\nv0.0.0-ci pulse-backup %s\\n\' "$pulse" "$backup"'
+        " > .release-images"
+    ) in step["run"]
+    bare = step_named("compose", "Only through deploy/release")["run"]
+    # Compose may stop at the first image it reads, pulse's or pulse-backup's.
+    assert bare.startswith(
+        "if docker compose -f compose.yaml -f compose.release.yaml config --quiet"
+    )
+    assert "exit 1" in bare
+    assert "required variable PULSE_(BACKUP_)?DIGEST is missing a value" in bare
     assert "--build" not in step_named("compose", "Starts healthy")["run"]
 
 

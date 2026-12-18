@@ -15,7 +15,15 @@ pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="needs make
 def deploy_check(
     tmp_path: Path, mode: int, backup_mode: int | None = None
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
-    shutil.copy(ROOT / "Makefile", tmp_path / "Makefile")
+    for name in ("Makefile", "compose.release.yaml"):
+        shutil.copy(ROOT / name, tmp_path / name)
+    (tmp_path / "deploy").mkdir()
+    for name in ("release", "releases-without-metadata.txt"):
+        shutil.copy2(ROOT / "deploy" / name, tmp_path / "deploy" / name)
+    # Verified before (tests/test_release_images.py): no request is made.
+    (tmp_path / ".release-images").write_text(
+        f"v0.3.0 pulse sha256:{'1' * 64}\nv0.3.0 pulse-backup sha256:{'2' * 64}\n"
+    )
     env_file = tmp_path / ".env"
     env_file.write_text("PULSE_VERSION=v0.3.0\n")
     env_file.chmod(mode)
