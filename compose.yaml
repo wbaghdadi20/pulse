@@ -141,7 +141,7 @@ services:
   # The optional TLS proxy of a release host, started only with the `proxy` profile
   # and compose.release.yaml (README, The shipped proxy; deploy/Caddyfile).
   proxy:
-    image: caddy:2.11.8@sha256:4fcafa98afd1c2e642e353e3c5cf9ddbe892fcee14bc990e7ba2c5b78e51f9cf
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     profiles: ["proxy"]
     # Caddy's own errors for an empty site name or issuer do not name the setting.
     command:
