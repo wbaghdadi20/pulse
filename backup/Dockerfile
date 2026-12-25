@@ -3,7 +3,7 @@
 # restic's own build script for the target architecture, with a newer Go and
 # golang.org/x/net than its release binary has (docs/adr/0043). `go get` moves a
 # module down as well as up: drop it when a restic release requires that version.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS restic
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS restic
 ARG TARGETOS
 ARG TARGETARCH
 ADD --checksum=sha256:7def5bbe05e62640f7b030b865b6f304701fd876f7836f5a6a603b56e1f4e30a \
