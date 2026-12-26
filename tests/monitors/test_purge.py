@@ -25,6 +25,7 @@ from monitors.models import (
     Incident,
     IncidentSummary,
     Monitor,
+    MonitorIntervalPeriod,
     MonitorTeamPeriod,
     PurgedMonitor,
 )
@@ -313,6 +314,21 @@ def test_its_team_is_kept_and_its_open_period_closed(acme, settings):
     settings.PULSE_DAILY_ROLLUP_DAYS = 92
     daily.forget_days(period.until + timedelta(days=93))
     assert not MonitorTeamPeriod.objects.filter(monitor_id=monitor.pk).exists()
+
+
+def test_its_interval_history_is_kept_as_its_deletion_left_it(acme):
+    days_stored()
+    monitor = create_monitor()
+    periods = MonitorIntervalPeriod.objects.filter(monitor_id=monitor.pk)
+    periods.update(since=database_clock() - timedelta(days=30))
+    monitor = deleted(monitor)
+    kept = list(periods.values())
+    assert [period["until"] for period in kept] == [monitor.deleted_at]
+
+    purge.purge(monitor.pk)
+
+    assert not Monitor.all_objects.filter(pk=monitor.pk).exists()
+    assert list(periods.all().values()) == kept
 
 
 def test_a_live_monitor_with_its_old_name_is_untouched(due):

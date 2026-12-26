@@ -2,10 +2,16 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from django.conf import settings
-from django.contrib.postgres.fields import ArrayField
+from django.contrib.postgres.constraints import ExclusionConstraint
+from django.contrib.postgres.fields import (
+    ArrayField,
+    BigIntegerRangeField,
+    DateTimeRangeField,
+    RangeOperators,
+)
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import F, Func, Manager, Q
+from django.db.models import F, Func, Manager, Q, Value
 from django.db.models.lookups import Exact
 from django.utils import timezone
 
@@ -437,6 +443,65 @@ class MonitorTeamPeriod(models.Model):
 
     def __str__(self) -> str:
         return f"{self.monitor_id} in {self.team_id} from {self.since:%Y-%m-%d %H:%M}"
+
+
+class MonitorIntervalPeriod(models.Model):
+    """When a monitor was monitored, and at which interval, from `since` until
+    `until` (open while it still is). A gap between two periods is time it was not
+    monitored. Written by the trigger of migration 0037, on every write of
+    monitors.interval_s and deleted_at, and by intervals.resume (docs/adr/0065)."""
+
+    # No foreign key: a period outlives its monitor's purge.
+    monitor_id = models.BigIntegerField()
+    interval_s = models.PositiveIntegerField()
+    since = models.DateTimeField()
+    until = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = "monitor_interval_periods"
+        constraints = [
+            # A monitor's periods never overlap, so at most one is open. The id is a
+            # range of one: GiST compares plain integers only with btree_gist.
+            ExclusionConstraint(
+                expressions=[
+                    (
+                        Func(
+                            F("monitor_id"),
+                            F("monitor_id"),
+                            Value("[]"),
+                            function="int8range",
+                            output_field=BigIntegerRangeField(),
+                        ),
+                        RangeOperators.OVERLAPS,
+                    ),
+                    (
+                        Func(
+                            F("since"),
+                            F("until"),
+                            function="tstzrange",
+                            output_field=DateTimeRangeField(),
+                        ),
+                        RangeOperators.OVERLAPS,
+                    ),
+                ],
+                name="ex_monitor_interval_overlap",
+            ),
+            models.CheckConstraint(
+                condition=Q(until__isnull=True) | Q(until__gte=F("since")),
+                name="ck_monitor_interval_period",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["monitor_id", "since"], name="interval_periods_since_idx"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"{self.monitor_id} every {self.interval_s} s"
+            f" from {self.since:%Y-%m-%d %H:%M}"
+        )
 
 
 class IncidentKind(models.TextChoices):
