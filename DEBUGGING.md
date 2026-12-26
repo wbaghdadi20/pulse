@@ -1006,7 +1006,8 @@ make backup-offsite-check
 
 Anything else restic can do (its `repair` commands, `forget` by hand) is run
 after reading restic's documentation on it, from a shell in a new `backup`
-container (`docker compose run --rm --no-deps backup sh`), with restic's own
+container (`deploy/release compose run --rm --no-deps backup sh` on a host running a
+release, `docker compose run --rm --no-deps backup sh` in development), with restic's own
 variables set from the `PULSE_BACKUP_OFFSITE_*` ones by hand.
 
 **A failure clears itself** once a copy and its check pass: the service tries every
