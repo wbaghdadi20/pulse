@@ -83,8 +83,8 @@ a mistaken tag on a commit that carries the check, which is every commit from th
 on an older commit whose `release.yml` predates it, a branch that edits the step out, or anyone with write access, who
 can also publish through any workflow given `packages: write`. "On `main`" also means "reachable from `main`": a
 commit merged and later reverted passes. What keeps unreviewed code out of the packages is the release procedure
-(tag a commit of `main`, README "Cutting one") and who may push tags (the repository's writers); the check catches
-mistakes within that.
+(tag a commit of `main`, README "Cutting one") and who may push tags (the repository's writers; since 2026-12-25 its admins only, by a
+ruleset an admin can edit or delete); the check catches mistakes within that.
 
 | Option | Gives | Costs |
 | --- | --- | --- |
@@ -256,7 +256,8 @@ _To do at handover_, and it is a known limit until it is done.
   real load and raise its default.
 - **A load balancer of acksession's in front of Pulse**: the shipped proxy stays off, or gets `trusted_proxies`.
 - **IPv6 clients**: `enable_ipv6` on `pulse_edge` and an IPv6 publish, tried with step 4 of the proxy check.
-- **A second person who may push tags**: a GitHub tag ruleset limiting who may create `v*` tags.
+- **A second admin of the repository**: since 2026-12-25 a ruleset lets only admins create `v*` tags, and another lets
+  nobody move or delete one.
 - **An arm64 host**: a multi-platform build in `build`, and `ci` on each platform.
 - **The registry moves**: nothing to change in the repository (the last amendment below); a mirror is
   `PULSE_REGISTRY` on the hosts.
@@ -363,8 +364,9 @@ Trade-offs:
   offline; one never verified on that host needs the network.
 - The checkout's `origin` decides whose releases are read: a fork or a mirror reads its own. `docs/DEPLOY.md`
   says to clone from the repository the releases are published in.
-- Someone with write access to the repository can still publish a new release with its own asset: who may is a
-  matter of tag rules and environments (acksession's).
+- Since 2026-12-25 a ruleset lets only admins create `v*` tags, so only an admin can start a release; an admin can edit
+  or delete the ruleset. Once the tag exists, anyone with write access can publish or edit its release, with an asset of
+  their own, until `release.yml` has published it.
 - Images copied to another registry must keep their tags (`docker buildx imagetools create --tag` does): the tag
   check refuses a copy without them.
 - Every hand-typed Compose command in the docs is `deploy/release compose …`; an operator's own scripts that call

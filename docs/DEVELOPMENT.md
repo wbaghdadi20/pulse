@@ -463,14 +463,14 @@ break the table. What to do with one: DEBUGGING.md, _The weekly image scan opene
 an issue_. To be told, watch the repository's issues (GitHub, _Watch_, _Custom_,
 _Issues_).
 
-GitHub enforces no check: `main` has no branch protection or ruleset that
-requires one. A pull
-request is merged only when `ci` and `compat` are green on its head, by the project's rule
-([AGENTS.md](../AGENTS.md), _Git and pull requests_), and nothing stops a merge that breaks it.
+A ruleset on `main` refuses a merge until `ci`, `compat`, `compose`, `backup` and `catcher`
+are green on the pull request's head, for everyone ([HANDOVER.md](HANDOVER.md#left-for-acksession)
+says how to check that it is on). Reviews are the project's rule only
+([AGENTS.md](../AGENTS.md), _Git and pull requests_): GitHub does not stop a merge without one.
 
 `.github/workflows/jira.yml` fails a pull request whose description names no Jira
 issue (`BGERP-<number>`), unless it has the label `no-jira` (dependency bumps, pure
-chores). Like `ci`, its check `jira` is not enforced by GitHub. A pull request opened in
+chores). GitHub does not require its check, `jira`. A pull request opened in
 the browser starts from `.github/pull_request_template.md`, which begins with that link.
 
 Every action in the workflows is pinned by commit, with its version in a comment

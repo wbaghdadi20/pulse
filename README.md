@@ -3538,9 +3538,11 @@ Started by hand on `main` (_Actions_ tab, _Release_, _Run workflow_), the workfl
 is a rehearsal: `build` and `ci` run, the tag check and `promote` do not, and
 nothing is tagged. Started on another branch, it builds nothing. A tag builds
 the commit it names: from this release on, `version` refuses a commit that `main`
-does not contain. That catches a mistaken tag, not someone with write access, who
+does not contain. That catches a mistaken tag, not an admin of the repository, who
 can edit the check out on a branch or tag an older commit without it. Only tag a
-commit on `main` (_Cutting one_); who may push tags is who may publish.
+commit on `main` (_Cutting one_); only an admin can create a `v*` tag, and so start
+a release, by a ruleset that an admin can edit or delete. Once the tag exists, anyone
+with write access can publish or edit its release until `release.yml` has published it.
 
 Release runs never overlap: a run waits for the one before it. GitHub keeps one
 waiting run at most, so a third run started meanwhile cancels the waiting one. Start
