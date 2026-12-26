@@ -100,5 +100,5 @@ def RoleAllows(action: Action) -> type[BasePermission]:
 def Allows(action: Action) -> type[BasePermission]:
     """The permission class of an organization action, named like one since it is
     used as one: 403 role_not_allowed unless the caller's organization role allows
-    it. After IsMember, where `sensitive(Allows(...))` and the defaults put it."""
+    it. After IsMember, where orgs.views.ActionsByMethod puts it."""
     return type(f"Allows({action})", (_Allows,), {"action": action})
