@@ -85,6 +85,7 @@ def reread_window(monitor: Monitor) -> Standing | None:
         found[f"{kind}_id"] = Subquery(open_one.values("pk")[:1])
         found[f"{kind}_opened_at"] = Subquery(open_one.values("opened_at")[:1])
         found[f"{kind}_cause"] = Subquery(open_one.values("cause")[:1])
+        found[f"{kind}_severity"] = Subquery(open_one.values("severity")[:1])
         found[f"{kind}_passes"] = Subquery(open_one.values("recovery_passes")[:1])
         found[f"{kind}_ended_at"] = Subquery(
             of_kind.filter(resolved_at__isnull=False)
@@ -113,6 +114,7 @@ def reread_window(monitor: Monitor) -> Standing | None:
                 kind=kind,
                 opened_at=row[f"{kind}_opened_at"],
                 cause=row[f"{kind}_cause"],
+                severity=row[f"{kind}_severity"],
                 recovery_passes=row[f"{kind}_passes"],
             )
             for kind in Incident.Kind
@@ -379,7 +381,8 @@ def open_incident_for(
     The monitor's row is locked first: a deletion either closes this incident or
     has committed, and then nothing opens. It opens on the database clock, read under
     that lock: a team move, which updates the row, is dated on the same clock, before
-    or after it (docs/adr/0055).
+    or after it (docs/adr/0055). Its severity and its routes are read from the locked
+    row too: `monitor` may have changed since the caller read it.
     """
     columns: dict[str, Any] = (
         {"cause": cause, "recovery_passes": settings.PULSE_OK_THRESHOLD}
@@ -389,11 +392,13 @@ def open_incident_for(
     try:
         with transaction.atomic():
             live = Monitor.objects.select_for_update(no_key=True).filter(pk=monitor.pk)
-            if not live.exists():
+            locked = live.first()
+            if locked is None:
                 raise MonitorNotFound(monitor.pk)
             incident = Incident.objects.create(
-                monitor=monitor,
+                monitor=locked,
                 kind=kind,
+                severity=locked.severity,
                 opened_at=opened_at or database_clock(),
                 **columns,
             )
