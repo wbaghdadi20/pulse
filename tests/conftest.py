@@ -56,6 +56,7 @@ from accounts.models import MfaFactor, User
 from apikeys import keys
 from apikeys.models import ApiKey
 from core import encryption, ratelimit, ssrf
+from core.middleware import forget_request_id
 from monitors import clients, progress
 from monitors.models import Check, Monitor
 from monitors.verdict import Observation
@@ -924,6 +925,14 @@ def no_worker_record(request, monkeypatch) -> None:
 
 
 TESTS_SECRETS_KEY = Fernet.generate_key().decode()
+
+
+@pytest.fixture(autouse=True)
+def forget_request() -> Iterator[None]:
+    """What the log lines say of a request is forgotten when it finishes; a test that
+    authenticates one without serving it would leave its key to the next test."""
+    yield
+    forget_request_id()
 
 
 @pytest.fixture(autouse=True)
