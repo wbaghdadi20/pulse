@@ -15,10 +15,8 @@ from fractions import Fraction
 from typing import Any, Literal
 
 from django.conf import settings
-from django.contrib.postgres.expressions import ArraySubquery
 from django.db import connection
-from django.db.models import Max, OuterRef, Q, Sum, Value
-from django.db.models.functions import Coalesce, Least
+from django.db.models import Max, Q, Sum
 
 from core.errors import InvalidInputError
 from teams.models import Team
@@ -30,7 +28,6 @@ from .models import (
     IncidentClosedReason,
     IncidentKind,
     Monitor,
-    MonitorTeamPeriod,
     PurgedMonitor,
 )
 from .uptime import percent
@@ -215,12 +212,14 @@ FROM (
     FROM incident_summaries
 ) AS i
 LEFT JOIN LATERAL (
-    SELECT p.team_id FROM monitor_team_periods AS p
-    WHERE p.monitor_id = i.monitor_id
-    ORDER BY p.since <= i.opened_at DESC,
-             CASE WHEN p.since <= i.opened_at THEN p.since END DESC,
-             p.since
-    LIMIT 1
+    (SELECT 1 AS choice, team_id FROM monitor_team_periods
+     WHERE monitor_id = i.monitor_id AND since <= i.opened_at
+     ORDER BY since DESC, id DESC LIMIT 1)
+    UNION ALL
+    (SELECT 2, team_id FROM monitor_team_periods
+     WHERE monitor_id = i.monitor_id
+     ORDER BY since, id LIMIT 1)
+    ORDER BY choice LIMIT 1
 ) AS period ON true
 WHERE i.opened_at < %s AND (i.resolved_at IS NULL OR i.resolved_at > %s)
 """
@@ -334,46 +333,69 @@ def _incidents(period: Period, team: TeamFilter) -> list[IncidentSpan]:
         ]
 
 
-def _monitors(ids: Iterable[int], period: Period) -> dict[int, dict[str, Any]]:
-    """Name, deletion, target and teams of each monitor, deleted or purged or
-    neither: the teams of its periods started before the period's end, newest first.
-    A purged monitor has no name and no target."""
-    teams = ArraySubquery(
-        MonitorTeamPeriod.objects.filter(
-            monitor_id=OuterRef("pk"),
-            since__lt=Least(
-                Value(period.end), Coalesce(OuterRef("deleted_at"), Value(period.end))
-            ),
-        )
-        .order_by("-since")
-        .values("team_id")
-    )
+def _monitors(ids: Iterable[int]) -> dict[int, dict[str, Any]]:
+    """Name, deletion and target of each monitor, deleted or purged or neither. A
+    purged monitor has no name and no target."""
     wanted = list(ids)
     found: dict[int, dict[str, Any]] = {
-        pk: {
-            "name": None,
-            "deleted_at": deleted_at,
-            "availability_target": None,
-            "teams": newest_first,
-        }
-        for pk, deleted_at, newest_first in PurgedMonitor.objects.filter(pk__in=wanted)
-        .annotate(teams=teams)
-        .values_list("id", "deleted_at", "teams")
+        pk: {"name": None, "deleted_at": deleted_at, "availability_target": None}
+        for pk, deleted_at in PurgedMonitor.objects.filter(pk__in=wanted).values_list(
+            "id", "deleted_at"
+        )
     }
     found |= {
-        pk: {
-            "name": name,
-            "deleted_at": deleted_at,
-            "availability_target": target,
-            "teams": newest_first,
-        }
-        for pk, name, deleted_at, target, newest_first in Monitor.all_objects.filter(
+        pk: {"name": name, "deleted_at": deleted_at, "availability_target": target}
+        for pk, name, deleted_at, target in Monitor.all_objects.filter(
             pk__in=wanted
-        )
-        .annotate(teams=teams)
-        .values_list("id", "name", "deleted_at", "availability_target", "teams")
+        ).values_list("id", "name", "deleted_at", "availability_target")
     }
     return found
+
+
+# By the index, newest first, until a period in one of the teams a monitor has rows
+# for: each hour's rows go to the team it began in, so within the last hour or so.
+LAST_TEAMS = """
+SELECT monitor_id, (
+    SELECT coalesce(team_id, 0) FROM monitor_team_periods AS periods
+    WHERE periods.monitor_id = had.monitor_id AND since < had.until
+      AND coalesce(team_id, 0) = ANY (had.team_keys)
+    ORDER BY since DESC, id DESC LIMIT 1
+)
+FROM (
+    SELECT monitor_id, min(until) AS until, array_agg(team_key) AS team_keys
+    FROM unnest(%s::bigint[], %s::bigint[], %s::timestamptz[])
+        AS each (monitor_id, team_key, until)
+    GROUP BY monitor_id
+) AS had
+"""
+
+
+def _last_teams(
+    teams_of: dict[int, set[int | None]],
+    about: dict[int, dict[str, Any]],
+    end: datetime,
+) -> dict[int, int | None]:
+    """Of the teams each monitor has rows for, the one it was in last: a move in the
+    period's last hour counts that hour in the team it left (daily.DAILY)."""
+    last = {
+        pk: min(teams, key=lambda team: (team is None, team))
+        for pk, teams in teams_of.items()
+    }
+    moved = [
+        (pk, team or 0, min(end, about.get(pk, {}).get("deleted_at") or end))
+        for pk, teams in teams_of.items()
+        if len(teams) > 1
+        for team in teams
+    ]
+    if moved:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                LAST_TEAMS, [list(column) for column in zip(*moved, strict=True)]
+            )
+            last |= {
+                pk: key or None for pk, key in cursor.fetchall() if key is not None
+            }
+    return last
 
 
 # --- what is shown ---------------------------------------------------------------
@@ -587,20 +609,12 @@ def _low_coverage_notes(
     return notes
 
 
-def _last_team(rows: set[int | None], about: dict[str, Any] | None) -> int | None:
-    """Of the teams a monitor has rows for, the one it was in last: a move in the
-    period's last hour counts that hour in the team it left (daily.DAILY)."""
-    newest_first = about["teams"] if about else []
-    found = [team for team in newest_first if team in rows]
-    return found[0] if found else min(rows, key=lambda team: (team is None, team))
-
-
 def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
     """The answer of GET /reliability/: `team` an id checked already, "none" for
     organization level, None for all."""
     found = _figures(period, team, now)
     incidents = _incidents(period, team)
-    about = _monitors({pk for pk, _ in found}, period)
+    about = _monitors(pk for pk, _ in found)
     names = {pk: each["name"] for pk, each in about.items()}
 
     whole: dict[int, Figures] = defaultdict(Figures)
@@ -634,13 +648,14 @@ def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
         name=lambda each: each["name"],
         pk=lambda each: each["id"],
     )
+    last_team = _last_teams(teams_of, about, period.end)
     monitors = _ordered(
         (
             _monitor(
                 pk,
                 figures,
                 about.get(pk),
-                _last_team(teams_of[pk], about.get(pk)),
+                last_team[pk],
                 of_monitor[pk],
                 period,
             )
