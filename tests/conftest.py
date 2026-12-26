@@ -707,6 +707,7 @@ def create_destination(
     name: str = "On-call",
     url: str = "https://hooks.example.com/T0/abc123",
     *,
+    secret: str = "whsec_test",
     deleted: bool = False,
 ) -> Destination:
     """A saved webhook destination of the organization the connection is in,
@@ -719,7 +720,7 @@ def create_destination(
         config={"url": "https://hooks.example.com/…"},
         secret_created_at=timezone.now(),
     )
-    seal_credentials(destination, {"url": url, "secret": "whsec_test"})
+    seal_credentials(destination, {"url": url, "secret": secret})
     if deleted:
         destination.deleted_at = timezone.now()
         destination.purge_after = destination.deleted_at + timedelta(
