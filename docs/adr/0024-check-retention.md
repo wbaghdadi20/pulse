@@ -96,8 +96,8 @@ Measured on a copy of the load-test database: 4,666,100 checks of 500 monitors.
 - Deleting does not shrink the `checks` file. Postgres reuses the space for new
   rows; giving it back to the system takes `VACUUM FULL` or option 5.
 - There is no index on `checked_at` alone, so the hourly roll-up and delete
-  each scan the raw table. That is a week of rows once an hour. A BRIN index
-  would fit, since rows arrive in time order, if that scan ever matters.
+  each scan the raw table. That is a week of rows once an hour. (No longer: the
+  amendment of 2026-12-26.)
 - A single check older than a week cannot be looked at any more, only its
   hour's sums. A monitor not checked for a week shows no `latest_check`.
 - Incident detection reads the last N raw checks of a monitor, and resolving the
@@ -310,3 +310,61 @@ When to revisit: the hourly delete takes more than 5 s in an organization
   the few checks kept for an open incident never replace an hour's sums.
 
 Options, the rule and the numbers: ADR 0065. When to revisit: its signals.
+
+## Amended 2026-12-26: the hourly job reads one hour, not the whole tables
+
+Every hour the job read `checks` twice in full, to sum up its newest hour and to
+delete its oldest, and `check_hours` three times in full, to look for rows without
+their time ([ADR 0065](0065-reports-by-time.md), part 2) when there were none. Now it
+finds an hour's checks monitor by monitor, in the index `checks` already has, and
+`check_hours_without_time_idx`, a partial index with no entry in normal running,
+answers the third question from one page.
+
+| Finding an hour's checks | Gives | Costs |
+| --- | --- | --- |
+| **Monitor by monitor, by `(monitor_id, checked_at)`** (chosen) | no new index; reads what it sums up or deletes | a run that catches up is slower than a scan (below) |
+| A B-tree on `checked_at` | the fastest delete, 8 ms against 27 ms | 38 MB for 1.7 million checks, and one more index written by every check |
+| A BRIN index on `checked_at` | 5 ms while the table is new, a few pages | it decays: a delete leaves free pages that new checks fill, and a BRIN range never forgets its oldest value. After 8 simulated days of deleting and refilling, Postgres read the whole table again |
+
+The old checks are deleted by `ctid`, their place in the table, which is safe because
+a check is never updated.
+
+**After a stop.** The first run does the missed hours at once, in one transaction.
+500 monitors, 10,200 checks an hour, the medians of three runs (one for a week),
+JIT off:
+
+| Missed | Checks deleted | Delete before | Delete after | Sum up before | Sum up after |
+| --- | --- | --- | --- | --- | --- |
+| nothing | 10,200 | 0.09 s | 0.03 s | 0.16 s | 0.10 s |
+| a day | 244,800 | 0.2 s | 1.2 s | 2.0 s | 2.1 s |
+| 3 days | 734,400 | 0.5 s | 3.4 s | 9.0 s | 9.8 s |
+| a week | 1,713,600 | 0.9 s | 9.6 s | 12 to 16 s | 16 to 22 s |
+
+It grows with the checks to delete, about 5.6 microseconds each, and Postgres's own
+memory stayed at 10 MB. After a week's stop both take about 31 s where they took 17 s.
+The job has no time limit of its own to pass. It runs once an hour; a run cut short by
+a restart changes nothing, and the next one starts again.
+
+Handing Postgres the places as one array deletes a week in 3.4 s instead of 9.6 s, and
+an hour in 0.01 s. Rejected: it holds every place in memory, 44 MB for that week and
+about 25 bytes a check, so 500 monitors checked every 10 s would need some 760 MB after
+a week's stop.
+
+Measured on Postgres 16, JIT off, before and after in turn, on a shared development
+machine: one organization of 500 monitors (1.7 million checks of 7 days, 1.09 million
+hours; five runs), one of 100 (three rounds of 7), and 40 organizations with 1,425
+monitors in all (two runs):
+
+| One hourly run | Pages before | Pages after | Time in Postgres before | Time after |
+| --- | --- | --- | --- | --- |
+| 500 monitors | 216,600 | 89,900 | 0.54 to 0.60 s | 0.22 to 0.27 s |
+| 100 monitors | 42,000 | 14,600 | 0.13 to 0.14 s | 0.05 s |
+| 40 organizations | 594,000 | 202,000 | 2.3 to 2.9 s | 0.8 s |
+
+**It needs JIT off.** Postgres compiles a statement whose estimated cost passes
+`jit_optimize_above_cost`, and this one can pass it: the estimate moves with the
+statistics. Then 500 monitors took 1.7 to 2.7 s, nearly all of it
+compiling, where the old statements took 0.7 s.
+
+When to revisit: a run that is not catching up takes over 5 s (daily partitions,
+option 5). The partial index goes with the estimate it serves (ADR 0065, "Deferred").

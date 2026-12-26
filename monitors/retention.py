@@ -46,6 +46,7 @@ LATENCY = Incident.Kind.LATENCY.value
 # The time (timeline.MEASURED) is that of every monitor's checks in these hours and of
 # the newest one before them, whose slot may reach in. An hour of invalid checks only,
 # or one a check of an earlier hour stands for, gets a row with checks = 0.
+# The hours' checks are read monitor by monitor, as in PRUNE.
 ROLL_UP = f"""
     WITH picked AS (
         SELECT id, created_at FROM monitors
@@ -63,8 +64,13 @@ ROLL_UP = f"""
                date_trunc('hour', checked_at, 'UTC') AS hour,
                {BUCKET_SQL} AS bucket,
                outcome, during_maintenance, status_code, error_type
-        FROM checks
-        WHERE checked_at >= %(start)s AND checked_at < %(until)s
+        FROM picked
+        CROSS JOIN LATERAL (
+            SELECT * FROM checks
+            WHERE monitor_id = picked.id
+              AND checked_at >= %(start)s AND checked_at < %(until)s
+            OFFSET 0
+        ) AS of_one_monitor
     ),
     judged AS (
         SELECT * FROM hour_checks WHERE outcome <> '{INVALID}'
@@ -186,6 +192,9 @@ LAST_PRUNED_HOUR = """
 # previous release, which stored none.
 # An anti-join, not NOT IN: Postgres stops hashing NOT IN once it expects the list to
 # outgrow work_mem, and then compares every deleted row with every kept one.
+# Old checks are found monitor by monitor, by the index (OFFSET 0 as in timeline.py):
+# no index starts with checked_at, so asking by time alone reads the whole table. By
+# ctid, their place in the table: a check is never updated, so it never moves.
 PRUNE = f"""
     WITH needed AS MATERIALIZED (
         SELECT newest.id
@@ -202,8 +211,18 @@ PRUNE = f"""
         WHERE incidents.resolved_at IS NULL
     )
     DELETE FROM checks
-    WHERE checked_at < %s
-      AND NOT EXISTS (SELECT FROM needed WHERE needed.id = checks.id)
+    USING (
+        SELECT of_one_monitor.*
+        FROM monitors
+        CROSS JOIN LATERAL (
+            SELECT checks.id, checks.ctid AS place
+            FROM checks
+            WHERE checks.monitor_id = monitors.id AND checks.checked_at < %s
+            OFFSET 0
+        ) AS of_one_monitor
+    ) AS old
+    WHERE checks.ctid = old.place
+      AND NOT EXISTS (SELECT FROM needed WHERE needed.id = old.id)
 """
 
 

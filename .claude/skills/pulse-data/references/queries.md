@@ -14,6 +14,8 @@ large tables, in every organization's schema. Everything else is small.
 4. **The covering index** `checks_monitor_checked_outcome` on `(monitor, checked_at)` includes `outcome`, `latency_ms`
    and `during_maintenance` (ADRs 0022, 0037). A query over a window that reads another column of `checks` visits the
    heap: measure it (ADR 0038's amendment has the numbers and the signal to widen the index).
+   No index starts with `checked_at`: a query over every monitor's checks of some time goes monitor by monitor, a
+   `LATERAL ... OFFSET 0` (`retention.ROLL_UP`, `PRUNE`), or it reads the whole table (ADR 0024, amended 2026-12-26).
 5. **Windows longer than the raw retention** read hourly sums from `check_hours` up to `rolled_up_until()` and raw
    checks after (`uptime.Window`, ADR 0024). Coverage (`uptime.COVERAGE`, ADR 0047) is one raw statement over the
    same split: the monitors' query from the ORM (`.query.sql_with_params()`) as its inner query, each monitor's
