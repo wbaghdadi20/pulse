@@ -1816,13 +1816,14 @@ notifications they belong to are left whole, since other destinations share them
 Its audit entries keep its configuration (_What is still open_).
 
 Through the API a webhook's signing secret is answered once, in the `201` that
-makes it, with `Cache-Control: no-store`; no later answer, log line, audit entry
+makes it or the `200` of the rotation that replaces it, with
+`Cache-Control: no-store`; no later answer, log line, audit entry
 or error holds it or the full URL (`tests/notifications/test_destinations.py`,
 `tests/audit/test_no_secrets.py`). Destinations are the owner's and admins' to
 list and change; a member gets `403` first, and no API key may touch them
 (`key_not_allowed`): a leaked key could otherwise move an organization's alerts
 to a URL of its choosing. Making or restoring a destination, giving one a new
-URL or address, switching an inactive one back on, and deleting one need a
+URL or address or a webhook a new secret, switching an inactive one back on, and deleting one need a
 password typed in the last 5 minutes, so a stolen session alone cannot add a
 receiver of every alert, nor revive one an admin switched off after a leak (the
 owner's decision, 2026-12-14, ADR 0046). The switch-on is checked again under the
@@ -1831,6 +1832,16 @@ row's lock, so one switched off meanwhile is not revived without it
 incidents, a new URL or address and a delete also need `?confirm=true` (409
 `open_incidents` otherwise), since its endings would go to the new address or
 nowhere.
+
+A leaked signing secret is answered with an `immediate` rotation
+([ADR 0068](docs/adr/0068-secret-rotation.md)): the old one is erased from the row, and
+no attempt claimed after that commits is signed with it. One already claimed is sent and
+logged (`signed_with_destroyed_secret`). A `planned` rotation keeps the old one, sealed,
+to sign beside the new one for 24 hours; its end is judged at every attempt, and the
+sweep erases it. A URL change made beside a rotation keeps the secret it finds under the
+row's lock, so it never brings a destroyed one back. Pulse only stops signing: a
+receiver that still accepts the old secret can still be fooled with it.
+`tests/notifications/test_rotation.py`, `test_rotation_races.py`.
 
 The delivery log ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
 shows where each attempt went as the destination shows it: a webhook's scheme and
@@ -1910,7 +1921,10 @@ A restore must not hand an organization's data or access to someone else
   restore of that organization, or a full one, brings its keys back as they were
   at the dump: a key revoked since works again. [docs/RESTORE.md](docs/RESTORE.md)
   says how to find them (the `api_key_revoked` log lines since the dump) and
-  revoke them again, right after the restore.
+  revoke them again, right after the restore. **So do replaced webhook secrets**, a
+  leaked one included, URLs changed since, and destinations switched off or deleted
+  since, which receive alerts again: the same runbook finds them (`destination_rotated`,
+  `destination_updated`, `destination_deleted`) and has each done again.
 - **Removed second factors and spent recovery codes come back.** A full restore
   brings back each account's factor and recovery codes as the dump had them: a
   factor removed since (a phone stolen) works again, so does one moved to a new
@@ -1939,7 +1953,7 @@ A restore must not hand an organization's data or access to someone else
 | Only the newest version gets security fixes | a fix is released from `main` at once, and Pulse cannot release from another branch yet. A host that cannot take `main`, for example because of a breaking change, stays exposed to a published fix until it upgrades (docs/DEVELOPMENT.md, _Fixing a released version_) |
 | A host's digests rest on GitHub | `deploy/release` trusts GitHub's TLS, immutable releases (a repository setting: turned off, the asset becomes editable) and the checkout's `origin`. Only an admin can create a `v*` tag (a ruleset, which an admin can edit or delete), so only an admin can start a release. But once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it: with digests of their choosing, and for as long as a failed run stays failed. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18) |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
-| A stolen access token less than 5 minutes after its owner's password can add a receiver of alerts | an admin's token from a password login counts as a recent password until then: it can make, restore or switch back on a destination, or give one a new URL. After that, or from a refresh, each of those answers `reauth_required` ([ADR 0046](docs/adr/0046-destinations.md)) |
+| A stolen access token less than 5 minutes after its owner's password can add a receiver of alerts | an admin's token from a password login counts as a recent password until then: it can make, restore or switch back on a destination, or give one a new URL or signing secret. After that, or from a refresh, each of those answers `reauth_required` ([ADR 0046](docs/adr/0046-destinations.md)) |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). A password reset by email does not help: the new password meets the same count. There is no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
 | Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Issuing and ending a proof also write an operator event, with the same two names and the proof's id, which outlives the row ([ADR 0044](docs/adr/0044-audit-log.md)) |
@@ -2004,7 +2018,7 @@ A restore must not hand an organization's data or access to someone else
 | An API key is not bound to an address and need not expire | a leaked key works from anywhere until it is revoked; `expires_in_days: null` makes one that never ends. Binding keys to addresses, and requiring an expiry, are later ([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)) |
 | No rotation endpoint, and no scoped keys | rotating a key is four steps a person follows (README); a key holds a whole role, not a list of actions. Both are in ADR 0039's "When to revisit" |
 | Wrong API keys are counted per address | a runner that shares its address with someone sending bad keys gets 429 on its own keys for as long as that goes on; an attacker with many addresses gets 10 lookups a minute from each |
-| A restore brings back API keys revoked since the dump | until they are revoked again; docs/RESTORE.md says how |
+| A restore brings back API keys revoked, webhook secrets and URLs replaced, and destinations switched off or deleted since the dump | until each is done again; docs/RESTORE.md says how |
 | The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
 | HTTPS is the proxy's job | with `PULSE_HTTPS` on, Pulse believes `X-Forwarded-Proto`, and with `PULSE_NUM_PROXIES` above 0, `X-Forwarded-For`, from whoever reaches the api. Only the proxy should: the api is published on the host's loopback (`127.0.0.1:8100`). A different publish, any container on `pulse_edge` other than the proxy, any container outside Pulse's own on `pulse_default` (or, in development, `pulse-targets`), or a machine on the host's network segment while Docker Engine is older than 28.3.3 (before 28.0.0 by design; 28.2.0 to 28.3.2 after a firewalld reload, CVE-2025-54388) can claim HTTPS and any client address, and so escape the rate limits per address. docs/DEPLOY.md, _TLS in front of Pulse_, gives the engine floor and a firewall rule for older engines ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)). On a release host api and worker are off `pulse-targets`. Pulse ships no proxy: that the operator's replaces a client's own `X-Forwarded-Proto`, and puts the address it sees after a client's own `X-Forwarded-For`, is theirs to check (docs/DEPLOY.md, _What must stand in front of Pulse_). CI's `compose` job proves Pulse's half through the login limit: the client's entry is not believed ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | HSTS without `includeSubDomains` or `preload` | a first visit over plain HTTP to another subdomain is not covered, and Pulse is not on browsers' preload list. Both wait for Pulse's own host name ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md), _When to revisit_) |
@@ -2036,6 +2050,7 @@ A restore must not hand an organization's data or access to someone else
 | Anyone can send Pulse's `User-Agent` | `Pulse-UptimeCheck` and `Pulse-Webhook` are public, fixed values: a service that opens something to them, or a firewall that skips its rules for them, does so for everyone. README and the API description say they are for filtering; a webhook is proven by its signature, a check by nothing Pulse sends ([ADR 0001](docs/adr/0001-shared-http-clients.md), amended 2026-12-28) |
 | A captured webhook request can be replayed for a few minutes | the id, the time and the body are signed ([ADR 0074](docs/adr/0074-standard-webhooks.md)), so a receiver refuses it once the time is outside its window (5 minutes in the Standard Webhooks libraries), and before that drops it by its `webhook-id`. Pulse cannot make a receiver check either: one that skips the window accepts a replay for ever, and the libraries leave dropping repeats to the receiver |
 | A receiver may get one notification twice | delivery is at least once: a worker killed after sending and before recording, or a lease taken over, sends again with the same `webhook-id`, by which receivers drop repeats ([ADR 0054](docs/adr/0054-delivery-per-destination.md)) |
+| An alert can arrive signed with a secret an immediate rotation destroyed | only one whose attempt was claimed before the rotation, within that attempt's hard limit (65 s at the longest timeout, 135 s in the exception ADR 0054 names); it is logged when recorded, not if its worker dies first ([ADR 0068](docs/adr/0068-secret-rotation.md)) |
 | One installation key opens every organization's sealed secrets | whoever holds `PULSE_SECRETS_KEY` and a dump reads every webhook URL, webhook secret and Slack URL; a key per organization comes with a key management service ([ADR 0046](docs/adr/0046-destinations.md), _When to revisit_) |
 | Losing every copy of `PULSE_SECRETS_KEY` loses the destinations' secrets | Pulse starts with a new key, but each webhook and Slack destination is entered again, and webhook receivers get new secrets (docs/CONFIGURATION.md, _The secrets key_) |
 | GitHub enforces no review on `main` | a pull request with green checks and no review can be merged; only the rule in [AGENTS.md](AGENTS.md), _Git and pull requests_, stops it. The ruleset that requires the checks needs a public repository or a paid plan ([docs/HANDOVER.md](docs/HANDOVER.md#left-for-acksession)) |

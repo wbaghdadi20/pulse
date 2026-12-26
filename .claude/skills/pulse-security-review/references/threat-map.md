@@ -173,11 +173,11 @@ lookup.
 
 Redis reachable only inside the stack; tasks carry their schema and a message naming an unknown one fails; locks
 released only by their owner; alerts are deliveries to each destination, a webhook's signed as Standard Webhooks says
-(`webhook-signature: v1,`, HMAC-SHA256 of the id, the time and the body with the destination's own secret, ADR 0074),
-claimed under a lease, delivered at least once (ADR 0054).
+(`webhook-signature: v1,`, HMAC-SHA256 of the id, the time and the body with the destination's own secret, ADR 0074,
+and the replaced one's for 24 hours after a planned rotation, ADR 0068), claimed under a lease, delivered at least once (ADR 0054).
 
 - **Held by**: `tests/orgs/test_task_schemas.py`, `tests/monitors/test_locks.py`, `test_alerts.py`,
-  `tests/notifications/test_deliveries.py` (the claim, the lease, the retries), `test_webhook.py`, `tests/config/test_celery_call.py`.
+  `tests/notifications/test_deliveries.py` (the claim, the lease, the retries), `test_webhook.py`, `test_rotation.py`, `test_rotation_races.py`, `tests/config/test_celery_call.py`.
 - **Look for**: a task argument that is a whole object or a secret (messages sit in Redis in clear); a task that
   trusts a schema or id from its message without the worker's check; a lock released without its token; a result
   backend turned on; an unsigned webhook payload; a Redis port published outside the compose network.

@@ -433,7 +433,7 @@ flowchart TB
         orgviews["<b>orgs/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET /me/organizations, POST /invites/accept,<br/>GET /t/{slug}/ with the caller's teams,<br/>the invites and members under it;<br/>Allows(action) by method"]
         teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/teams/,<br/>GET, PATCH and DELETE<br/>/t/{slug}/teams/{id}/; POST .../members/,<br/>PATCH and DELETE .../members/{membership_id}/"]
         keyviews["<b>apikeys/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/api-keys/,<br/>DELETE /t/{slug}/api-keys/{id}/;<br/>MANAGE_API_KEYS checked before the body"]
-        destviews["<b>notifications/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/destinations/,<br/>GET .../deleted/, GET, PATCH and DELETE<br/>.../{id}/, POST .../{id}/restore/;<br/>RecentPassword on create, restore<br/>and DELETE, in the service for a new URL;<br/>GET /t/{slug}/deliveries/ and .../{id}/,<br/>newest first (ADR 0063)"]
+        destviews["<b>notifications/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/destinations/,<br/>GET .../deleted/, GET, PATCH and DELETE<br/>.../{id}/, POST .../{id}/restore/ and<br/>.../{id}/rotate/; RecentPassword on create,<br/>restore, rotate and DELETE, in the service for a new URL;<br/>GET /t/{slug}/deliveries/ and .../{id}/,<br/>newest first (ADR 0063)"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
         tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert (one release:<br/>an earlier release's alert handed over);<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public; notifications/tasks.py send_delivery,<br/>ping_destination and sweep_deliveries<br/>(every organization), on the queue deliveries"]
@@ -451,7 +451,7 @@ flowchart TB
         limits["<b>orgs/limits.py</b><br/>limits_of(organization): an organization's<br/>limits, defaults in code; require_below<br/>raises LimitReached"]
         keyservices["<b>apikeys/services.py</b><br/>create_key (under the organization's lock,<br/>the team's row, at most 50 not revoked),<br/>list_keys, revoke_key, delete_ended_keys;<br/>usable_key: failures per address,<br/>last_used_at at most once a minute"]
         keyformat["<b>apikeys/keys.py</b><br/>[Pure function]<br/>generate, checksum (CRC32 in base62),<br/>is_well_formed, prefix_of, hash_of"]
-        destservices["<b>notifications/services.py</b><br/>list, create, change, delete and restore<br/>an organization's destinations: the URL<br/>judged before the transaction, the row under<br/>FOR NO KEY UPDATE, names by the unique index;<br/>a new URL or address needs a recent password,<br/>and ?confirm=true while incidents are open;<br/>notify and notify_ending: a notification and<br/>its deliveries in the producer's transaction"]
+        destservices["<b>notifications/services.py</b><br/>list, create, change, delete and restore<br/>an organization's destinations, and replace<br/>a webhook's secret (ADR 0068): the URL<br/>judged before the transaction, the row under<br/>FOR NO KEY UPDATE, names by the unique index;<br/>a new URL or address needs a recent password,<br/>and ?confirm=true while incidents are open;<br/>notify and notify_ending: a notification and<br/>its deliveries in the producer's transaction"]
         strategies["<b>notifications/strategies.py</b><br/>[Strategy]<br/>webhook, slack, email: validate a type's<br/>fields, what is shown, what is sealed,<br/>a new webhook's secret; send one message<br/>and classify the answer"]
         deliverylog["<b>notifications/log.py</b><br/>the delivery log: deliveries filtered,<br/>one with its attempts, its cycles; what an<br/>item derives (next attempt, retry window,<br/>expiry, who accepted it); reads only"]
         delivering["<b>notifications/deliveries.py</b><br/>claim under the organization's lock, the<br/>destination FOR SHARE, the delivery FOR NO KEY<br/>UPDATE; attempt outside any transaction;<br/>record while the lease is this attempt's, the<br/>destination FOR NO KEY UPDATE, its health;<br/>the retry policy, order and pacing"]
@@ -755,8 +755,9 @@ one, by id and without a foreign key (`monitors.contact_id`,
 `team_members.membership_id`, `api_keys.created_by_id`,
 `destinations.membership_id`); a shared one never points into a tenant.
 A column that holds a sealed secret is declared on its model (`ENCRYPTED`,
-ADR 0046): `destinations.credentials_ciphertext` and
-`mfa_factors.secret_ciphertext`, each with its `key_id`.
+ADR 0046): `destinations.credentials_ciphertext`,
+`destinations.previous_secret_ciphertext` (ADR 0068) and
+`mfa_factors.secret_ciphertext`, each with its key id.
 
 ```mermaid
 erDiagram
@@ -931,6 +932,9 @@ erDiagram
         bytea credentials_ciphertext "Fernet token; null for email"
         varchar key_id "the sealing key's id; blank for email"
         timestamptz secret_created_at "nullable"
+        bytea previous_secret_ciphertext "a replaced webhook secret that still signs; nullable"
+        varchar previous_key_id "blank without one"
+        timestamptz previous_secret_valid_until "24 h after a planned rotation; nullable"
         timestamptz created_at
         timestamptz deleted_at "nullable"
         timestamptz purge_after "set with deleted_at"
@@ -1776,7 +1780,9 @@ sequenceDiagram
     R->>D: send_delivery(delivery_id): the claim sends, takes over, skips or expires it
 ```
 
-The sweep takes no lock and writes no row. A message for a delivery that was only
+The sweep takes no lock on a delivery and writes none. Once it has queued them, it
+erases the webhook secrets whose overlap ended (ADR 0068), passing over a destination
+another transaction holds. A message for a delivery that was only
 slow finds it in flight, ended or not due, and does nothing. A claim refused for
 pacing or a busy lock sets the delivery's `next_attempt_at` to its own time, its
 message coming again in 2 s, so the sweep never queues a second one beside it.
@@ -2828,10 +2834,11 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0059](docs/adr/0059-purge.md) | The purge | Accepted |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Availability targets and error budgets | Accepted; replaced in part by 0065 |
 | [0061](docs/adr/0061-deleted-organizations.md) | Deleted organizations | Accepted |
-| [0062](docs/adr/0062-unsent-deliveries.md) | Unsent deliveries are sent | Accepted |
+| [0062](docs/adr/0062-unsent-deliveries.md) | Unsent deliveries are sent | Accepted; replaced in part by 0068 |
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Ping, delivery log and manual retry: the delivery log is the dead-letter record | Accepted |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Documentation by audience: a short README and one file per reader's task | Accepted |
 | [0065](docs/adr/0065-reports-by-time.md) | Reports by time | Accepted |
+| [0068](docs/adr/0068-secret-rotation.md) | Replacing a webhook's secret, planned or immediate | Accepted |
 | [0071](docs/adr/0071-addresses-no-allow-list-opens.md) | Some addresses are refused whatever an allow list names | Accepted |
 | [0074](docs/adr/0074-standard-webhooks.md) | Webhooks signed as Standard Webhooks says | Accepted |
 
@@ -2946,7 +2953,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | An entry's `request_id` may be chosen by the caller (`X-Request-ID`) | grouping entries by it is a hint, not proof | accepted: ADR 0044 |
 | A whole-database restore rewinds the operator log to the dump; `restore-tenant` brings an organization's audit entries back as of the dump | the entries after the dump are lost with the rows they describe; the restore itself is an operator event | accepted: ADR 0044 |
 | Changes made with SQL or outside the services write no audit entry | a change made in the database shell leaves no trace in the log; `seed_demo` writes its people and team directly (its monitors are recorded) | accepted: ADR 0044, with the signal for triggers |
-| Removals, deleting and restoring organizations and monitors, limits, secret rotation and private targets have no actions yet | none of them exists; the guard test makes each ticket that builds one add its actions | tickets 45 to 48, 58, 37 and 54 |
+| Removals, deleting and restoring organizations and monitors, limits and private targets have no actions yet | none of them exists; the guard test makes each ticket that builds one add its actions | tickets 45 to 48, 58 and 54 |
 | Backups are `pg_dump`s on the same disk, copied off-site | a restore loses the writes since the newest dump with a checked off-site copy (hourly in production, daily in development); without `.env.backup` a lost disk takes the dumps too | accepted (ADR 0052); WAL archiving is a research note (ADR 0029) |
 | A dump holds a lock on every table and sequence | 42 per organization and 238 more (measured 2026-12-26), out of 51,200 slots (`max_locks_per_transaction=512`): about 1,210 organizations. Past them `pg_dump` fails: no new backup, and `backup` unhealthy | raise `max_locks_per_transaction` at about 600 organizations, half the slots (README, _Backups_) |
 | Postgres crashes when its shared memory is full | `/dev/shm` holds about 40 KB of statistics per organization, parallel queries' memory and, during a dump, 30 MB more: 256 MB is about 4,900 organizations, half of that beside a restored copy. Nothing watches it but `df` (DEBUGGING.md, _Postgres's shared memory fills up_) | raise `shm_size` when half of it is used (ADR 0053, amended 2026-12-26) |
@@ -2983,6 +2990,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | `alerts.status`, `attempts` and `sent_at` stay unused | the previous release still writes them | dropped by the next release (ADR 0054, ADR 0041) |
 | A lost delivery message is sent about 3 minutes late | broker down at the commit, Redis emptied, a worker killed mid-attempt: the sweep queues it 2 minutes after it was due, or once its lease ran out, within a minute, plus its wait in the queue | accepted: ADR 0062 |
 | No sweep runs while the `deliveries` queue is more than a minute deep | its message expires unread, so a lost message waits until the backlog drains | a column saying when a row was last swept, if the queue stays deep (ADR 0062) |
+| A receiver that misses a planned rotation's 24 hours refuses alerts | they are retried for the window, then `failed`, until it has the new secret; the old one cannot be brought back | an overlap of another length, if clients miss it (ADR 0068) |
 | An attempt is bounded per network step, not in total | a receiver trickling bytes holds a `deliveries` process up to the hard limit (2T + 5 s; a mail's 13 reads), which kills it | accepted: ADR 0054, as ADR 0045 for mail |
 | A delivery past its age limit with a future `next_attempt_at` expires when due | a `Retry-After`, an hourly slot, a mail's place or the wait after a worker's death, up to 60 minutes after the limit | accepted: the claim is the one decider (ADR 0062) |
 | An organization sends at most two deliveries at once, one per destination | a burst to many destinations goes out in turn, each refused claim tried again 2 s later | when a customer needs more: `concurrent_deliveries` per organization (ADR 0054) |

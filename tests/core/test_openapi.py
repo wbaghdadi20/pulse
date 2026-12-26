@@ -107,6 +107,7 @@ OPERATIONS = {
     ("get", "/t/{slug}/destinations/{id}/"): "destinations_retrieve",
     ("patch", "/t/{slug}/destinations/{id}/"): "destinations_partial_update",
     ("delete", "/t/{slug}/destinations/{id}/"): "destinations_destroy",
+    ("post", "/t/{slug}/destinations/{id}/rotate/"): "destinations_rotate",
     ("post", "/t/{slug}/destinations/{id}/restore/"): "destinations_restore",
     ("post", "/t/{slug}/destinations/{id}/ping/"): "destinations_ping",
     ("get", "/t/{slug}/deliveries/"): "deliveries_list",
@@ -185,6 +186,7 @@ ERRORS = {
     "destinations_retrieve": {"401", "403", "404", "429"},
     "destinations_partial_update": {"400", "401", "403", "404", "409", "429", "503"},
     "destinations_destroy": {"400", "401", "403", "404", "409", "429"},
+    "destinations_rotate": {"400", "401", "403", "404", "409", "429"},
     "destinations_restore": {"401", "403", "404", "409", "429"},
     "destinations_ping": {"401", "403", "404", "409", "429", "503"},
     "deliveries_list": {"400", "401", "403", "404", "429"},
@@ -213,6 +215,7 @@ REFUSED_TO_KEYS = {
     "destinations_retrieve",
     "destinations_partial_update",
     "destinations_destroy",
+    "destinations_rotate",
     "destinations_restore",
     "destinations_ping",
     "deliveries_list",
@@ -413,6 +416,11 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
                 assert set(body["properties"]) == {"detail", "code", "limit", "value"}
             elif status == "409" and operation["operationId"] == "destinations_destroy":
                 assert set(body["properties"]) == {"detail", "code", "count"}, where
+            elif (operation["operationId"], status) == ("destinations_rotate", "409"):
+                # A second planned rotation says until when; an unreadable secret has no code.
+                shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
+                until = {"detail", "code", "previous_valid_until"}
+                assert shapes == [{"detail"}, until], where
             elif (
                 status == "409"
                 and operation["operationId"] == "destinations_partial_update"

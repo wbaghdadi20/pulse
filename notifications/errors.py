@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from core.errors import ConflictError, InvalidInputError, NotFoundError
@@ -24,14 +25,38 @@ class TypeCannotChange(InvalidInputError):
 
 class CredentialsUnreadable(ConflictError):
     """No configured key opens a webhook's sealed credentials, so its secret cannot
-    be kept through a new URL."""
+    be kept through a new URL, nor its URL through a new secret."""
 
     def __init__(self, pk: int) -> None:
         super().__init__(
             f"Destination {pk} was sealed with a key Pulse no longer has, so its URL "
-            "cannot be changed. Delete it and create it again."
+            "and its secret cannot be changed. Delete it and create it again."
         )
         self.pk = pk
+
+
+class NoSecretToRotate(InvalidInputError):
+    def __init__(self) -> None:
+        super().__init__(
+            "A Slack or email destination has no secret to rotate; change its URL "
+            "instead.",
+            "type",
+        )
+
+
+class RotationInProgress(ConflictError):
+    """The secret the last planned rotation replaced still signs: another would
+    destroy it while the receiver may hold only that one (docs/adr/0068)."""
+
+    def __init__(self, until: datetime) -> None:
+        super().__init__(
+            "A planned rotation is under way until "
+            f"{until.astimezone(UTC):%Y-%m-%d %H:%M} UTC. Another can begin after it. "
+            "After a leak, rotate with mode immediate.",
+            code="rotation_in_progress",
+            previous_valid_until=until,
+        )
+        self.until = until
 
 
 class OpenIncidents(ConflictError):

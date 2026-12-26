@@ -738,6 +738,8 @@ body said which format it had.
 **What is signed**, and in which headers, is [ADR 0074](0074-standard-webhooks.md)'s: the
 delivery's id, the attempt's time and the body, as Standard Webhooks says.
 
+- **Two signatures during a planned rotation** of the secret, both over the same id, time
+  and body ([ADR 0068](0068-secret-rotation.md)).
 - **The receiver enforces the window.** Only it knows its clock and its tolerance. The
   README's guide and the catcher use 300 s ("Why 300 s and 7 days", below).
 - **Every attempt is signed again**, so a retry an hour later is not stale.
@@ -791,7 +793,7 @@ there, and only there, the catcher also takes a body-only signature
 
 - Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
   next release.
-- Two signatures while a secret rotates; routes; the fallback; purging deliveries.
+- Routes; the fallback; purging deliveries.
   Ping, the delivery log and manual retry are ADR 0063's.
 
 ## Consequences

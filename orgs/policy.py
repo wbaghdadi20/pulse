@@ -167,6 +167,7 @@ class Use(StrEnum):
     SWITCH_ON = "switch_on"
     DELETE = "delete"
     RESTORE = "restore"
+    ROTATE = "rotate"
 
 
 # The actions that need a password typed in the last 5 minutes, and for which uses
@@ -180,9 +181,16 @@ RECENT_PASSWORD: dict[Action, frozenset[Use]] = {
     Action.REMOVE_MEMBER: frozenset({Use.DELETE}),
     Action.REMOVE_ADMIN: frozenset({Use.DELETE}),
     Action.TRANSFER_OWNERSHIP: frozenset({Use.CHANGE}),
-    # Whatever adds a live receiver of alerts, and deleting one.
+    # Whatever adds a live receiver of alerts, deleting one, and a new secret for one.
     Action.MANAGE_DESTINATIONS: frozenset(
-        {Use.CREATE, Use.CHANGE_TARGET, Use.SWITCH_ON, Use.DELETE, Use.RESTORE}
+        {
+            Use.CREATE,
+            Use.CHANGE_TARGET,
+            Use.SWITCH_ON,
+            Use.DELETE,
+            Use.RESTORE,
+            Use.ROTATE,
+        }
     ),
     Action.DELETE_ORGANIZATION: frozenset({Use.DELETE, Use.RESTORE}),
 }

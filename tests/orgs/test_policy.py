@@ -138,6 +138,7 @@ RECENT_PASSWORD = {
         Use.SWITCH_ON,
         Use.DELETE,
         Use.RESTORE,
+        Use.ROTATE,
     },
     Action.DELETE_ORGANIZATION: {Use.DELETE, Use.RESTORE},
 }
@@ -543,6 +544,7 @@ def test_every_route_that_asks_for_a_recent_password_checks_an_action_no_key_doe
         "destination-detail delete": {Action.MANAGE_DESTINATIONS},
         "destination-list post": {Action.MANAGE_DESTINATIONS},
         "destination-restore post": {Action.MANAGE_DESTINATIONS},
+        "destination-rotate post": {Action.MANAGE_DESTINATIONS},
         "member-detail patch": {Action.SET_ADMIN},
         "organization delete": {Action.DELETE_ORGANIZATION},
         "ownership post": {Action.TRANSFER_OWNERSHIP},

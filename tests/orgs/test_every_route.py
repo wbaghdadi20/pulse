@@ -250,6 +250,8 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("destination-detail", "delete"): Case(204),
     ("destination-restore", "post"): Case(200),
     ("destination-restore", "options"): Case(200),
+    ("destination-rotate", "post"): Case(200, {"mode": "immediate"}),
+    ("destination-rotate", "options"): Case(200),
     ("destination-ping", "post"): Case(202),
     ("destination-ping", "options"): Case(200),
     ("delivery-list", "get"): Case(200),
@@ -391,6 +393,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "api-key-detail pk": lambda rows: rows.key.pk,
     "destination-detail pk": lambda rows: rows.destination.pk,
     "destination-restore pk": lambda rows: rows.deleted_destination.pk,
+    "destination-rotate pk": lambda rows: rows.destination.pk,
     "destination-ping pk": lambda rows: rows.destination.pk,
     "delivery-detail pk": lambda rows: rows.delivery.pk,
     "delivery-retry pk": lambda rows: rows.failed.pk,
@@ -1286,6 +1289,7 @@ NOT_IDEMPOTENT = {
     ("api-key-list", "post"),
     ("destination-list", "post"),
     ("destination-ping", "post"),
+    ("destination-rotate", "post"),
     ("delivery-retry", "post"),
 }
 

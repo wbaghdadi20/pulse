@@ -10,8 +10,9 @@ import logging
 import uuid
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 from django.conf import settings
@@ -33,7 +34,9 @@ from .errors import (
     CredentialsUnreadable,
     DestinationNameTaken,
     DestinationNotFound,
+    NoSecretToRotate,
     OpenIncidents,
+    RotationInProgress,
     TypeCannotChange,
 )
 from .models import (
@@ -61,6 +64,22 @@ class Created:
     destination: Destination
     # A webhook's signing secret: in this answer only. None for the other types.
     secret: str | None
+
+
+class RotationMode(StrEnum):
+    PLANNED = "planned"
+    IMMEDIATE = "immediate"
+
+
+# How long a planned rotation signs with the replaced secret too (docs/adr/0068).
+OVERLAP = timedelta(hours=24)
+
+
+@dataclass(frozen=True)
+class Rotated:
+    # The new signing secret: in this answer only.
+    secret: str
+    previous_valid_until: datetime | None
 
 
 def _alive() -> QuerySet[Destination]:
@@ -177,12 +196,7 @@ def _new_target(current: Destination, data: Mapping[str, Any]) -> Checked | None
     given = {field: data[field] for field in strategy.fields if field in data}
     if not given:
         return None
-    previous = None
-    if strategy.keeps_previous:
-        try:
-            previous = destination_secrets.credentials_of(current)
-        except CannotDecrypt as exc:
-            raise CredentialsUnreadable(current.pk) from exc
+    previous = _opened(current) if strategy.keeps_previous else None
     return strategy.validate(given, previous)
 
 
@@ -206,6 +220,8 @@ def _apply(row: Destination, data: Mapping[str, Any], target: Checked | None) ->
     for field in ("name", "status"):
         if field in data:
             setattr(row, field, data[field])
+    if target is not None:
+        target = _keeping_the_rows_secret(target, row)
     if target is None or (
         target.config == STRATEGIES[row.type].shown(row.config)
         and target.credentials == _opened_or_none(row)
@@ -217,6 +233,15 @@ def _apply(row: Destination, data: Mapping[str, Any], target: Checked | None) ->
     return True
 
 
+def _keeping_the_rows_secret(target: Checked, row: Destination) -> Checked:
+    """`target` was made before the lock, from the secret as it was then: a rotation
+    since has destroyed that one."""
+    if target.credentials is None or not STRATEGIES[row.type].keeps_previous:
+        return target
+    kept = {"secret": _opened(row)["secret"]}
+    return replace(target, credentials={**target.credentials, **kept})
+
+
 def _skip_if_switched_off(row: Destination, status_before: str) -> list[int]:
     if (status_before, row.status) != (
         DestinationStatus.ACTIVE,
@@ -224,6 +249,50 @@ def _skip_if_switched_off(row: Destination, status_before: str) -> list[int]:
     ):
         return []
     return deliveries.skip_pending(row.deliveries.all(), Reason.DESTINATION_INACTIVE)
+
+
+def rotate_secret(actor: Actor, pk: int, mode: RotationMode) -> Rotated:
+    """A new signing secret for a webhook. `planned`: requests carry a signature with
+    each secret for OVERLAP, so the receiver switches without refusing one.
+    `immediate`, for a leak: no attempt claimed after this commits is signed with the
+    old one, nor with one a planned rotation replaced. A planned one is refused while
+    the secret the last one replaced still signs: the receiver may hold only that."""
+    policy.require(actor, Action.MANAGE_DESTINATIONS)
+    with transaction.atomic():
+        row = _locked(_alive(), pk)
+        if row.type != DestinationType.WEBHOOK:
+            raise NoSecretToRotate()
+        credentials = _opened(row)
+        now = database_clock()
+        if mode == RotationMode.PLANNED:
+            _refuse_during_an_overlap(row, now)
+            destination_secrets.seal_previous(row, credentials["secret"], now + OVERLAP)
+        else:
+            destination_secrets.clear_previous(row)
+        secret = destination_secrets.generate()
+        destination_secrets.seal_credentials(row, credentials | {"secret": secret})
+        row.secret_created_at = now
+        row.save(
+            update_fields=[
+                "credentials_ciphertext",
+                "key_id",
+                "secret_created_at",
+                "previous_secret_ciphertext",
+                "previous_key_id",
+                "previous_secret_valid_until",
+            ]
+        )
+        audit.record(
+            actor,
+            Audited.DESTINATION_ROTATED,
+            Target.destination(row),
+            after={
+                "mode": mode,
+                "previous_valid_until": row.previous_secret_valid_until,
+            },
+        )
+        _log_after_commit("destination_rotated", row, mode=mode)
+    return Rotated(secret, row.previous_secret_valid_until)
 
 
 def delete_destination(actor: Actor, pk: int, *, confirm: bool = False) -> None:
@@ -284,6 +353,22 @@ def _refuse_while_open(row: Destination) -> None:
         raise OpenIncidents(count)
 
 
+def _refuse_during_an_overlap(row: Destination, now: datetime) -> None:
+    until = row.previous_secret_valid_until
+    if until is not None and now < until:
+        raise RotationInProgress(until)
+
+
+def _opened(row: Destination) -> dict[str, Any]:
+    """A webhook's credentials, to keep part of them."""
+    try:
+        credentials = destination_secrets.credentials_of(row)
+    except CannotDecrypt as exc:
+        raise CredentialsUnreadable(row.pk) from exc
+    assert credentials is not None
+    return credentials
+
+
 def _opened_or_none(row: Destination) -> dict[str, Any] | None:
     """The row's credentials as they are now, read under its lock: whether a new
     URL differs is decided on the URL itself, not on what is shown of it. None when
@@ -315,14 +400,18 @@ def _name_taken_as_conflict(name: str) -> Iterator[None]:
 
 
 def _log_after_commit(
-    action: str, destination: Destination, skipped: list[int] | None = None
+    action: str,
+    destination: Destination,
+    skipped: list[int] | None = None,
+    **more: str,
 ) -> None:
-    """Never a URL, an address, a secret or anything made from one: the id, the type
-    and the deliveries it skipped, by id."""
+    """Never a URL, an address, a secret or anything made from one: the id, the type,
+    a rotation's mode and the deliveries it skipped, by id."""
     fields: dict[str, Any] = {
         "action": action,
         "destination_id": destination.pk,
         "type": destination.type,
+        **more,
     }
     if skipped:
         fields["skipped_deliveries"] = skipped

@@ -1317,7 +1317,7 @@ alerted.
   the last destination was switched off or deleted before the opening was sent)
   ([DEBUGGING.md, _An alert did not reach a destination_](DEBUGGING.md#an-alert-did-not-reach-a-destination)).
 - **A recent password** is needed to make, restore or delete one, to give one a
-  new `url` or `to`, and to switch an inactive one back on: your password typed in the last 5 minutes, or `403`
+  new `url` or `to` or a webhook a new secret, and to switch an inactive one back on: your password typed in the last 5 minutes, or `403`
   `reauth_required`; then `POST /reauth` and send it again. A new or restored
   destination receives every alert, as a new URL does.
 - **A webhook.** `POST /t/<slug>/destinations/` with
@@ -1349,6 +1349,30 @@ alerted.
   `inactive` skips what it was still to be sent; `active` again sends none of it,
   except a delivery that was `sending` at the switch-off, if it is on again before
   the worker has finished with it.
+- **Replacing a webhook's secret.** `POST /t/<slug>/destinations/<id>/rotate/`
+  answers `200` with the new `secret`, this once, and `previous_valid_until`
+  ([ADR 0068](docs/adr/0068-secret-rotation.md)):
+  - `{"mode": "planned"}`: for 24 hours every request is signed with both secrets.
+    Install the new one in the receiver before `previous_valid_until`; no alert is
+    refused for its signature. From then on every request is signed with the new one
+    only, an alert that waited since before the rotation too.
+  - `{"mode": "immediate"}`, after a leak: Pulse stops signing with the old secret
+    at once (`previous_valid_until` is `null`). Remove it from the receiver too, or
+    whoever holds it can still forge alerts. What the receiver refuses until it has
+    the new one is retried as after any refusal: for `PULSE_DELIVERY_RETRY_MINUTES`
+    from that alert's first attempt, not from the rotation. An alert that was already
+    being tried before it has less left; one whose time is over (it waited for the
+    hourly limit, a `Retry-After` or a worker that died) ends `failed` at the first
+    refusal. Send those again by hand once the receiver has the new secret (_The
+    delivery log_), except an incident's opening whose ending was already sent there:
+    `409` `superseded`.
+
+  One planned rotation at a time: another one, while requests still have both
+  signatures, answers `409` with the time it can begin,
+  `{"detail": "A planned rotation is under way until 2026-12-30 09:00 UTC. Another can begin after it. After a leak, rotate with mode immediate.", "code": "rotation_in_progress", "previous_valid_until": "2026-12-30T09:00:00Z"}`.
+  An `immediate` one is always possible, and destroys both older secrets. A Slack or webhook
+  URL that leaked is replaced with a new `url`; revoke a Slack one in Slack too. To
+  send nothing until the receiver is fixed, set `status` to `inactive`.
 - **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
   `?confirm=true` while it has open incidents (the same `409`); what it was still
   to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
@@ -1390,9 +1414,12 @@ and when an alert arrives is _Sending to a destination_'s subject, not this tabl
 | Promise | Held by | Not shown |
 | --- | --- | --- |
 | Owner and admins only; members and API keys refused | `test_a_member_hears_about_the_role_before_an_unknown_id_or_a_bad_body`, `test_an_admin_api_key_is_refused_every_route`, and for every read there is, a new one too, `test_a_member_and_an_api_key_are_refused_every_read_there_is` (`test_destinations.py`), `test_a_member_and_a_key_are_refused` (`test_ping.py`); a new route that changes something needs a case in `tests/orgs/test_route_actions.py` | - |
-| A recent password for each change that names one above | the `..._needs_a_recent_password` tests of `test_destinations.py` | that a new route which should ask for one does |
-| The secret is shown once; the URL's credential part never, in answers, logs or the audit log | `test_a_webhook_secret_is_answered_once_and_the_url_never_again`, `test_a_slack_url_shows_its_team_and_channel_never_its_token` (`test_destinations.py`), `test_no_log_line_or_answer_holds_the_url_or_its_secret` (`test_ping.py`) | what a proxy or the receiver logs |
+| A recent password for each change that names one above | the `..._needs_a_recent_password` tests of `test_destinations.py`, `test_it_needs_a_recent_password_before_the_lookup` (`test_rotation.py`) | that a new route which should ask for one does |
+| The secret is shown once; the URL's credential part never, in answers, logs or the audit log | `test_a_webhook_secret_is_answered_once_and_the_url_never_again`, `test_a_slack_url_shows_its_team_and_channel_never_its_token` (`test_destinations.py`), `test_no_log_line_or_answer_holds_the_url_or_its_secret` (`test_ping.py`), `test_no_later_answer_log_line_or_entry_holds_a_secret` (`test_rotation.py`) | what a proxy or the receiver logs |
 | Only an address Pulse may call | `test_a_private_or_odd_address_is_refused_on_create_and_on_change`, `test_catcher_is_accepted_only_through_the_destination_allow_list`, `test_a_slack_url_off_the_base_is_refused` (`test_destinations.py`), `test_a_url_of_2048_characters_is_taken_and_one_more_is_not` (`test_strategies.py`) | the address is judged as it resolves then; it is judged again at each send (`test_a_name_that_now_resolves_privately_is_blocked_and_never_called`, `test_deliveries.py`; `test_a_ping_to_a_blocked_address_sends_nothing`, `test_ping.py`) |
+| No alert refused for its signature while a planned replacement signs with both secrets | `test_a_planned_rotation_never_has_an_alert_refused`, `test_during_the_overlap_a_receiver_with_either_secret_takes_the_alert` (`test_rotation.py`) | that a receiver switches within the 24 hours |
+| One planned replacement at a time, an immediate one always | `test_a_second_planned_rotation_waits_for_the_first_to_end`, `test_another_planned_rotation_begins_once_the_24_hours_are_over` (`test_rotation.py`), `test_rotation_races.py` | - |
+| After an immediate replacement nothing is claimed and signed with the old secret | `test_after_an_immediate_rotation_a_refused_alert_is_sent_once_the_receiver_switches` (`test_rotation.py`), `test_rotation_races.py` | an attempt already claimed can still go out with it |
 | `409` `open_incidents` before a new address or a deletion | `test_open_incidents.py` | - |
 | Switched off, what waits is skipped and does not come back | `test_switching_it_off_skips_what_is_pending_and_on_again_brings_nothing_back` (`test_open_incidents.py`) | one a worker has already taken up: the worker reads the destination again just before the request and sends nothing (`test_a_switch_off_between_the_claim_and_the_request_ends_the_delivery_unsent`, `test_delivery_races.py`); switched off after that, the request still goes out |
 | Restored as it was until `purge_after`, then purged | `test_a_deleted_destination_waits_its_grace_period_and_comes_back_as_it_was` (every column of its row), `test_past_purge_after_it_cannot_be_restored_though_no_purge_ran` (`test_destinations.py`), `test_purge_destinations.py` | that the purge runs each night: it needs `beat` and a worker |
@@ -1414,7 +1441,8 @@ holds back another.
   ([ADR 0074](docs/adr/0074-standard-webhooks.md)): `webhook-id: <the delivery's id>`,
   `webhook-timestamp: <unix seconds>`, the attempt's time, and `webhook-signature:
   v1,<base64>`, the HMAC-SHA256 of `<id>.<timestamp>.<raw body>` with the
-  destination's secret. Every attempt is signed again with its own time. How to check
+  destination's secret; for 24 hours after a planned rotation, a space and a second
+  `v1,<base64>` with the old one. Every attempt is signed again with its own time. How to check
   it: _Receiving alerts_. Its `User-Agent` is `Pulse-Webhook`, Slack's too: for
   filtering, not proof (_The name Pulse's requests carry_).
 - **What Slack receives.** `{"text": "<the line>"}` at the destination's URL,
@@ -2176,6 +2204,7 @@ An API key's requests, a `GET` too, move its `last_used_at`.
 | `PATCH /destinations/<id>/`, `?confirm=true` too | yes          | it sets fields; the same values again write nothing, and `?confirm=true` only lets a new address through while incidents are open |
 | `DELETE /destinations/<id>/`, `?confirm=true` too | yes         | after the first call it is deleted; a second answers 404 and changes nothing: `purge_after` keeps the first deletion's time |
 | `POST /destinations/<id>/restore/`            | yes            | after the first call it is live; a second answers 404 and changes nothing |
+| `POST /destinations/<id>/rotate/`             | no             | each call makes another secret and answers it once. After a lost answer, rotate with `immediate`: the old secret then stops signing at once. A second `planned` is a 409 and changes nothing until the 24 hours are over |
 | `POST /destinations/<id>/ping/`               | no             | each call sends a new test, with a new `delivery_id`; at most one a clock minute and ten a clock hour |
 | `POST /deliveries/<id>/retry/`                | no             | the first call starts a new cycle of attempts; a second answers 409 while that cycle runs (`in_progress`) or once it was sent (`already_sent`), but starts another after it failed again. The same `webhook-id` lets a receiver drop a repeat |
 | `DELETE /teams/<id>/members/<membership id>/` | yes            | after the first call they are out of the team; a second answers 404 and changes nothing                                                                                    |
@@ -2529,6 +2558,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | One role per person per team, `lead` or `member` | `uq_team_member` (unique on `(team_id, membership_id)`), `ck_team_member_role` (check) | 409 for the first; 500, a bug, for the second: the API checks the role first |
 | A monitor's team is one of its organization's, and a team with monitors is not deleted | the foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, checked at the statement (`SET CONSTRAINTS ... IMMEDIATE`) when a monitor is created or moved and when a team is deleted; Django's `PROTECT` for any other `Team.delete()` | 400 on `team_id`; 409 on deleting the team |
 | Destination names are unique among an organization's live destinations | `uq_destination_org_name` (partial unique index) | 409 |
+| A webhook's previous secret, its key id and its end are all set or none is | `ck_destination_previous_secret` | none: Pulse writes the three together |
 | One pending owner invitation per organization | `uq_invite_one_pending_owner` (partial unique index) | `make create-organization` and `make resend-owner-invite` refuse, naming the slug |
 | One alert per incident and kind (opened, resolved, closed), one notification per event, one delivery per notification and destination | `uq_alert_incident_kind`, `uq_notification_dedup_key`, `uq_delivery_notification_destination` (unique) | none: a second worker's insert finds the first one's row and sends nothing more |
 | An API key's prefix and hash are unique | `uq_api_key_prefix`, `uq_api_key_hash` (unique) | none: a new key that collides is tried with another, 3 attempts in all |
@@ -2787,7 +2817,7 @@ def received(headers, raw_body, secret, organization_id):
 ```
 
 The key is what the text after `whsec_` decodes to, not the text itself. The signature
-header is a list separated by spaces, one value today: accept if any matches, compare in
+header is a list separated by spaces, two values while a secret is being replaced: accept if any matches, compare in
 constant time, and ignore values that do not start with `v1,`. A genuine request
 is rarely more than 15 s old when it leaves Pulse but can be 135 s, so never use a window
 shorter than that plus your clock's error ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Signed time and version_).
@@ -2835,12 +2865,15 @@ timestamp with 401: Pulse retries it, signed again, for
 `PULSE_DELIVERY_RETRY_MINUTES`. Which answers stop the retries: _Sending to a
 destination_, _Answers_.
 
-**Changing the secret.** A webhook keeps its secret for as long as it exists. To
-replace it, make a second destination with the same URL, accept both secrets in the
-receiver, then delete the first once it has no open incident (its endings would not
-come). An event sent while both exist comes from each, with the same `event_id` and
-two `delivery_id`s. After a leak, stop accepting the old secret at once: what is
-still sent with it is refused and retried in vain.
+**Changing the secret.** An owner or admin of the organization makes the new one
+(_Alert destinations_, _Replacing a webhook's secret_). In a planned change each
+request has a signature with each secret for 24 hours: replace yours at any time in
+that day. The library accepts a request if one signature matches the secret it has, so
+the receiver never needs both. After a leak, stop accepting the old secret at once and
+install the new one: answer 401 meanwhile, never 400, which ends the delivery at once.
+How long Pulse retries is in _Replacing a webhook's secret_; what ended `failed` before you
+had the new one, an owner or admin sends again, except an incident's opening whose ending
+you already received.
 
 ### Maintenance windows
 
