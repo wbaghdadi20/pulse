@@ -175,6 +175,7 @@ tests/core/test_imports.py
 tests/monitors/test_locks.py
 tests/monitors/test_alerts.py
 tests/monitors/test_status_cors.py
+tests/orgs/test_status_by_id.py
 tests/teams/test_team_members.py
 tests/teams/test_team_admin.py
 tests/teams/test_team_member_races.py
