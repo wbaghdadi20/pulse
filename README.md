@@ -1166,8 +1166,11 @@ with the organization as `GET /me/organizations` lists it (`organization_id`,
   403 (`mfa_required`, `mfa_enrollment_required`, `reauth_required`), that it can
   be restored.
 
-Only the owner restores: if the owner can no longer log in, nobody can. Why, and
-the other choices: [ADR 0061](docs/adr/0061-deleted-organizations.md).
+No other member restores it. When its owner cannot (they left, or lost their
+account), acksession's operator does, on a request checked outside Pulse, with
+`make restore-organization`: the same restore, before the same `purge_after`
+([docs/OPERATIONS.md, _Restoring an organization its owner cannot_](docs/OPERATIONS.md#restoring-an-organization-its-owner-cannot)).
+Why, and the other choices: [ADR 0061](docs/adr/0061-deleted-organizations.md).
 
 **Holding a slug.** An operator can keep a slug from ever going to anyone else
 once its organization is purged (abuse, impersonation). Typed in the checkout on
