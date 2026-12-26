@@ -76,9 +76,9 @@ there is to decide, and where it is documented.
 | Item | Today | To decide | Documented in |
 | --- | --- | --- | --- |
 | Signing images, SBOM and provenance | SBOM and provenance are published with each image, unsigned | whether to sign, and how; `promote` in `release.yml` is where it goes | [ADR 0043](adr/0043-supply-chain-checks.md), [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit) |
-| Branch protection or rulesets on `main` | none: the merge rule (`ci` and `compat` green, reviews passed) is in AGENTS.md only | which checks GitHub enforces, on which plan | [docs/DEVELOPMENT.md, _Continuous integration_](DEVELOPMENT.md#continuous-integration), [ADR 0020](adr/0020-ci-and-releases.md), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
+| Branch protection or rulesets on `main` | one ruleset, _main: pull requests with green CI_: `main` changes only by a pull request, rebased, with `ci`, `compat`, `compose`, `backup` and `catcher` green; nobody can delete it, force-push it or bypass the rule. Reviews are not enforced: that rule is in AGENTS.md only | whether GitHub requires reviews too, once a second person can give one; keeping the rulesets (below the table) | [docs/DEVELOPMENT.md, _Continuous integration_](DEVELOPMENT.md#continuous-integration), [ADR 0020](adr/0020-ci-and-releases.md), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
 | Environment protection | no GitHub environments | for example reviewers before `release.yml` tags a release | this file |
-| Tag rules (`v*`) | none: anyone with write access can push a tag; `version` refuses a commit outside `main` only from the tagged commit's own workflow | who may create release tags | [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
+| Tag rules (`v*`) | two rulesets: _release tags are created by admins_ (only a repository admin can create one) and _release tags never move_ (nobody, admins included, can move or delete one); `version` refuses a commit outside `main` only from the tagged commit's own workflow | who is an admin; keeping the rulesets (below the table) | [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
 | Immutable releases | on (a repository setting) | keeping it on after the repository moves | this file |
 | Registry | GitHub's registry under the repository's current account: `release.yml` derives the name from the repository, and each release's `release-images.txt` records it; hosts and CI pull from that record, so no file names the account | namespace, retention and who may publish; after a move, releases go to new private packages under acksession's organization, and the old packages' owner deletes those last, once every host runs the new names | [docs/DEPLOY.md, _To do at handover_](DEPLOY.md#to-do-at-handover), [ADR 0053](adr/0053-deployment-artefact.md) |
 | Scan policy | Grype fails a build on a fixable High or Critical; `.grype.yaml` holds the exceptions; released and upstream images are scanned weekly, and a scan that is not clean opens or comments on one of two `image-scan` issues: fixable vulnerabilities, or a scan that could not complete | severities, exceptions, cadence, time to fix, remediation priorities and escalation | [ADR 0043](adr/0043-supply-chain-checks.md), [DEBUGGING.md, _When a supply-chain check fails_](../DEBUGGING.md#when-a-supply-chain-check-fails) |
@@ -92,6 +92,24 @@ there is to decide, and where it is documented.
 | MFA on their GitHub accounts | Pulse requires a second factor of its owners and admins; GitHub accounts are outside Pulse | requiring it for everyone who can write to the repository or the packages | this file |
 | Dependabot alerts and GitHub's refusal of unpinned actions | on (repository settings); tests and the weekly run hold the same rules | keeping them on after the repository moves | [ADR 0043](adr/0043-supply-chain-checks.md) |
 | Jira | the `jira` check fails a pull request with neither a `BGERP-<number>` link nor the label `no-jira` | which tracker and project; then the key in `.github/workflows/jira.yml` and `.github/pull_request_template.md` | [docs/DEVELOPMENT.md, _Continuous integration_](DEVELOPMENT.md#continuous-integration) |
+
+The three rulesets depend on GitHub's plan: public repositories have them on every
+plan, private ones only on Pro, Team or Enterprise Cloud
+([GitHub](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)).
+So making the repository private, or transferring it as a private one to an account
+on a free plan, can switch them off; GitHub's pages on
+[transfers](https://docs.github.com/en/repositories/creating-and-managing-repositories/transferring-a-repository)
+and on
+[visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility)
+do not say what happens to rulesets. After either, check: _Settings_, _Rules_,
+_Rulesets_ shows all three as active, or, in a checkout of the repository:
+
+```bash
+gh api 'repos/{owner}/{repo}/rulesets' --jq '.[] | "\(.enforcement)  \(.name)"'
+```
+
+It prints `active` and the name of each. It changes nothing.
+An admin can edit or delete a ruleset, so they hold as long as the admins keep them.
 
 ## Releases today
 
@@ -124,8 +142,8 @@ The ones with the widest effect:
   ([README](../README.md#what-pulse-can-and-cannot-detect-about-itself)).
 - **One host, no high availability.** The tested configuration is a single point of
   failure ([ADR 0053, _Known limits_](adr/0053-deployment-artefact.md#known-limits)).
-- **GitHub enforces no check, and nothing is signed.** A red pull request can be
-  merged; a host trusts GitHub's release files for the digests it runs, and anyone
+- **GitHub enforces no review, and nothing is signed.** A pull request nobody
+  reviewed can be merged once its checks are green; a host trusts GitHub's release files for the digests it runs, and anyone
   who may publish a release may publish others
   ([SECURITY.md](../SECURITY.md#what-is-still-open)).
 - **Backups on the server are not encrypted, and one key opens every

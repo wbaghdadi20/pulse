@@ -122,6 +122,9 @@ red.
 
 docs/DEVELOPMENT.md (_Continuous integration_) says what holds.
 
+The repository is now public, and since 2026-12-25 a ruleset holds the third option: `main` takes only pull requests
+with `ci`, `compat`, `compose`, `backup` and `catcher` green.
+
 When to revisit: a second person who can merge, the repository made public or moved
 to a paid plan (then require `ci`, and `jira`, on `main`), or a merge found on a red
 `ci`.

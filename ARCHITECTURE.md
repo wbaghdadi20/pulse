@@ -347,8 +347,8 @@ proxy or load balancer of its own leaves it off.
 ### Build and release
 
 `api`, `worker`, `deliveries`, `scheduler` and `beat` run one image, `pulse`; `backup` runs another,
-`pulse-backup`. A pull request is merged only once CI is green on its head: the
-project's rule (AGENTS.md), which GitHub does not enforce. A version
+`pulse-backup`. A pull request is merged only once CI is green on its head: a
+ruleset on `main` enforces it (docs/HANDOVER.md). A version
 tag on `main` builds both images once, pushes them by digest, runs CI on those
 exact bytes, only then tags them, and publishes the release page with their digests
 and the upgrade notes written on `main` (ADR 0053); a host runs only those digests.
@@ -2914,10 +2914,10 @@ request.
 | The release drill exercises what its smoke calls | a route or task it does not call could still break under the previous release | accepted: ADR 0041; the smoke grows when the floor release moves |
 | Postgres has no memory limit; the other containers are killed at theirs | a worker killed at its limit loses its running check and can leave an alert `pending`; Redis loses about a second of queue | accepted: ADR 0053; the defaults are twice a measured peak, `PULSE_*_MEMORY` raises them |
 | The shipped proxy serves IPv4 clients only | an IPv6 client would reach it as Docker's gateway, sharing one rate limit with every other; the proxy publishes on IPv4 and the host name gets no AAAA record | until IPv6 clients are needed: `enable_ipv6` on `pulse_edge` (ADR 0053) |
-| A release tag outside `main` is refused only by the tagged commit's own workflow | it catches a mistaken tag, not a writer or an older commit without the check | accepted: ADR 0053; the release procedure and write access hold |
+| A release tag outside `main` is refused only by the tagged commit's own workflow | it catches a mistaken tag, not an admin's on an older commit without the check | accepted: ADR 0053; the release procedure and the rulesets hold: only an admin can create a `v*` tag, and only an admin can edit or delete a ruleset |
 | Nobody has deployed Pulse from `docs/DEPLOY.md` alone on a fresh host | a gap in the document shows only then | at handover, on acksession's staging host (`docs/DEPLOY.md`, _To do at handover_) |
 | Upstream postgres, redis and caddy can carry fixable Highs Pulse cannot fix | the weekly `image-scan.yml` run is red and comments on the open `image-scan` issue until upstream ships a fix | accepted: ADR 0053; a digest pull request then |
-| A host trusts GitHub for the digests it runs | `deploy/release` reads them from the release's `release-images.txt` over HTTPS, locked by immutable releases; someone with write access can still publish a new release, and the first run of a version needs GitHub | accepted: ADR 0053 (amended 2026-12-18); signing is acksession's |
+| A host trusts GitHub for the digests it runs | `deploy/release` reads them from the release's `release-images.txt` over HTTPS, locked by immutable releases; only an admin can start a release (create its `v*` tag), but once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it; the first run of a version needs GitHub | accepted: ADR 0053 (amended 2026-12-18); signing is acksession's |
 | Untagged candidates of failed releases stay in the registry | they take space until deleted by hand, never one a tag needs ([docs/DEPLOY.md, _The two images_](docs/DEPLOY.md#the-two-images)) | past about 20: a pruning job (ADR 0053) |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): six or seven signups a second at most, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503. 25 at once: 17 created, 8 answered 503 | not scheduled: ADR 0026 |
