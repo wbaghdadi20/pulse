@@ -19,6 +19,18 @@ class BlockedAddress(Exception):
     """The host resolves to an address that Pulse may not call."""
 
 
+def parsed(url: str) -> httpx.URL:
+    """The URL as the request will read it: two parsers can disagree on the host.
+    Raises httpx.InvalidURL if it cannot be read."""
+    target = httpx.URL(url)
+    try:
+        # httpx decodes an "xn--" name only here, and lets idna's error through.
+        _ = target.host
+    except UnicodeError:
+        raise httpx.InvalidURL("the host is not a valid name") from None
+    return target
+
+
 def safe_address(url: str, *, allowed_private_hosts: Set[str]) -> str:
     """The one address a request to this URL may connect to.
 
@@ -29,8 +41,7 @@ def safe_address(url: str, *, allowed_private_hosts: Set[str]) -> str:
     The caller connects to the returned address instead of the name: a second
     lookup could get a different answer than the one judged here.
     """
-    # Parsed by httpx, as the request will be: two parsers can disagree on the host.
-    target = httpx.URL(url)
+    target = parsed(url)
     addresses = resolve(target.host, target.port or DEFAULT_PORTS[target.scheme])
     if not is_allowed_private_host(target.host, allowed_private_hosts) and any(
         is_forbidden(ipaddress.ip_address(address)) for address in addresses

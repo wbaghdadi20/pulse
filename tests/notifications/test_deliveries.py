@@ -452,6 +452,22 @@ def test_a_name_that_does_not_resolve_is_retried(general, receiver, clock, send,
     assert receiver.requests == []
 
 
+def test_a_saved_url_whose_host_no_longer_decodes_does_not_resolve(
+    receiver, clock, send, caplog
+):
+    """Accepted when it was saved: a later idna refuses more names."""
+    delivery = only(notify([webhook("general", "xn--99999999999.example")]))
+
+    send(delivery)
+
+    assert (delivery.status, delivery.last_error) == (
+        DeliveryStatus.PENDING,
+        "name_not_resolved",
+    )
+    assert receiver.requests == []
+    assert "delivery_send_failed" not in caplog.text
+
+
 def test_a_receiver_refusing_its_secret_for_the_whole_window_ends_as_such(
     general, receiver, clock, send
 ):

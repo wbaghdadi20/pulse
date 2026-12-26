@@ -681,8 +681,9 @@ def test_either_mode_is_the_operators_choice(settings, mode, debug):
         "ftp://hooks.slack.com/services/",
         "hooks.slack.com/services/",
         "",
+        "https://xn--99999999999.example/",
     ],
-    ids=["no final slash", "not http", "no scheme", "blank"],
+    ids=["no final slash", "not http", "no scheme", "blank", "malformed IDN"],
 )
 def test_a_slack_base_that_is_not_an_http_url_ending_with_a_slash_is_refused(
     settings, value
