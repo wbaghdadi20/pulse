@@ -187,6 +187,31 @@ def test_it_stops_when_its_time_is_spent_and_the_next_run_goes_on(
     assert figures() == before
 
 
+def test_periods_that_never_fold_keep_no_run_from_the_newest_changes(acme, monkeypatch):
+    """Twelve monitors created and deleted within an hour, whose first periods stay:
+    more than the two batches a run has time for. Each hour's changes are folded all the
+    same, by the first run after it."""
+    for n in range(12):
+        gone = alive_from(create_monitor(name=f"gone {n}"), at(TENTH + "10:05"))
+        deleted_at(gone, at(TENTH + "10:10"))
+    monitor = alive(60, at("2026-11-09"))
+    every(monitor, 60, TENTH + "10:00", TENTH + "14:20")
+    monkeypatch.setattr(folding, "BATCH", 4)
+
+    for hour in ("11", "12", "13"):
+        changed_at(monitor, (f"{hour}:10", 30), (f"{hour}:20", 300), (f"{hour}:30", 60))
+        retention.roll_up(at(f"{TENTH}{hour}:10") + HOUR)
+        ticks = iter(range(0, 1000, 9))
+        monkeypatch.setattr(folding, "clock", lambda ticks=ticks: next(ticks))
+        with logged_as(acme):
+            assert folding.fold() == 2
+
+        assert f"{hour}:00" in folded_hours(monitor)
+
+    left = MonitorIntervalPeriod.objects.exclude(monitor_id=monitor.pk)
+    assert left.count() == 12
+
+
 def test_a_job_that_dies_while_folding_keeps_its_hours_and_the_next_run_goes_on(
     monkeypatch,
 ):
@@ -201,7 +226,8 @@ def test_a_job_that_dies_while_folding_keeps_its_hours_and_the_next_run_goes_on(
         tasks._roll_up()
 
     assert CheckHour.objects.filter(hour=at(TENTH + "11:00")).exists()
-    assert begins(monitor)[1] == "11:17", "two batches are done"
+    assert begins(monitor)[-1] == "11:21"
+    assert len(begins(monitor)) == 13 - 7, "two batches are done"
     before = figures()
     monkeypatch.undo()
     tasks._roll_up()

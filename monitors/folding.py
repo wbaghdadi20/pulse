@@ -23,6 +23,7 @@ BATCH = 50_000
 # For one organization and run: the others wait for it. The next run goes on.
 TIME_BUDGET = timedelta(seconds=20)
 clock: Callable[[], float] = time.monotonic
+MAX_ID = 2**63 - 1
 
 # Two in-hour periods stay: a monitor's first, which starts at its creation
 # (timeline.ALIVE), and the one its newest check began in, whose slot can still reach
@@ -39,14 +40,14 @@ FOLD = f"""
                )) AS newest_check
         FROM (
             SELECT DISTINCT monitor_id FROM monitor_interval_periods
-            WHERE id > %(after)s AND id <= %(upto)s
+            WHERE id >= %(first)s AND id <= %(last)s
         ) AS found
     ),
     alive AS (
         DELETE FROM monitor_interval_periods AS periods
         USING each_monitor
         WHERE periods.monitor_id = each_monitor.monitor_id
-          AND periods.id > %(after)s AND periods.id <= %(upto)s
+          AND periods.id >= %(first)s AND periods.id <= %(last)s
           AND periods.until < %(until)s::timestamptz
           AND date_trunc('hour', periods.since, 'UTC')
               = date_trunc('hour', periods.until, 'UTC')
@@ -81,11 +82,13 @@ FOLD = f"""
 
 
 def fold() -> int:
-    """Fold every hour summed up, oldest periods first, in batches until TIME_BUDGET is
-    spent or a lock is not granted in time. Returns the periods folded. Run after
+    """Fold every hour summed up, in batches until TIME_BUDGET is spent or a lock is not
+    granted in time. Newest periods first: those that stay (FOLD) add up behind them, and
+    never keep a run from the hours since the last one. Returns the periods folded. Run after
     rollup.hourly(): hours still without their time are measured and estimated from
     exact periods."""
-    folded = after = 0
+    folded = 0
+    last = MAX_ID
     stop_at = clock() + TIME_BUDGET.total_seconds()
     try:
         with _bounded_lock_waits():
@@ -95,24 +98,24 @@ def fold() -> int:
         while clock() < stop_at:
             with _bounded_lock_waits(), connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT max(id) FROM (SELECT id FROM monitor_interval_periods"
-                    " WHERE id > %s ORDER BY id LIMIT %s) AS batch",
-                    [after, BATCH],
+                    "SELECT min(id) FROM (SELECT id FROM monitor_interval_periods"
+                    " WHERE id <= %s ORDER BY id DESC LIMIT %s) AS batch",
+                    [last, BATCH],
                 )
-                ((upto,),) = cursor.fetchall()
-                if upto is None:
+                ((first,),) = cursor.fetchall()
+                if first is None:
                     return folded
-                cursor.execute(FOLD, {"after": after, "upto": upto, "until": until})
+                cursor.execute(FOLD, {"first": first, "last": last, "until": until})
                 ((count,),) = cursor.fetchall()
             folded += count
-            after = upto
+            last = first - 1
     except OperationalError as exc:
         if not lock_not_granted(exc):
             raise
     org = current_organization()
     log.warning(
-        "roll_up_checks: %s (%s) has changes of interval left to fold after %d; the "
-        "next run goes on",
+        "roll_up_checks: %s (%s) has more interval periods than one run looks at (%d "
+        "folded, the newest first); the next run goes on",
         org.slug,
         org.public_id,
         folded,
