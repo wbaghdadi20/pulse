@@ -103,7 +103,7 @@ what to raise: DEBUGGING.md, _A container was killed for its memory_.
 - Pulling the images: the packages each release's `release-images.txt` names,
   `ghcr.io/<owner>/pulse` and `ghcr.io/<owner>/pulse-backup`. Both are public, so
   pulling needs no login.
-  If they are ever made private, log in once, as the deploy account, with a
+  Private ones (_To do at handover_) need one: log in once, as the deploy account, with a
   GitHub token that has the `read:packages` scope and no other (never the token
   that publishes):
   `docker login ghcr.io --username <GitHub account>`, then the token at the
@@ -713,11 +713,21 @@ move keep pulling from the old account's packages and later ones from the new.
    old name is free anyone can claim it, and a `pulse` repository under it would
    serve the release records of a host still on the old `origin`.
    Undo: `git remote set-url origin https://github.com/<old owner>/pulse.git`.
-3. Keep the old account's packages while any host runs a release published there
-   (`make deployed` shows each service's image name), and until a release exists
-   under the new account (CI's `compat` drill and the weekly scan pull the last
-   one). They are public, which GitHub cannot undo, so hosts and CI pull them
-   without a login, and they need no link to the new repository.
+3. Once `deploy/release` can send a token, make the repository private. It cannot
+   yet: it reads a release's files without a login, so a private repository stops
+   every upgrade. Until then the repository and the packages stay public.
+   Undo: make the repository public again.
+   The next release publishes new packages under the new account. Check on each
+   one's page on GitHub that it is private; each host then logs in before it
+   upgrades (_The host_). Undo: `docker logout ghcr.io` on the host.
+4. Last, the old account's owner deletes its packages, `pulse` and `pulse-backup`:
+   they are public, and GitHub cannot make them private (nor delete one with a
+   version over 5,000 downloads: its Support has to be asked). Only once every host runs
+   images of the new names (`make deployed` shows each service's), and so a release
+   exists there (CI's `compat` drill and the weekly scan pull the last one). Until
+   then hosts and CI pull the old ones without a login. Afterwards no host can pull a release
+   published there, to install it or to roll back to it. Undo: GitHub restores a
+   deleted package within 30 days, while its name is not taken again.
 
 ## Tried on
 
