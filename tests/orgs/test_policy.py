@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
 
+from accounts.errors import ReauthRequired
 from accounts.models import User
 from accounts.permissions import RecentPassword, sensitive
 from orgs import policy
@@ -22,7 +23,7 @@ from orgs.errors import KeyNotAllowed, RoleNotAllowed
 from orgs.limits import Limits
 from orgs.models import Membership
 from orgs.permissions import Allows, _Allows
-from orgs.policy import Action, Actor, KeyKind, Scope, SecondFactor
+from orgs.policy import Action, Actor, KeyKind, Scope, SecondFactor, Use
 from teams.models import TeamRole
 from tests.conftest import (
     create_api_key,
@@ -115,6 +116,50 @@ KEYS_MAY = {
     Action.DELETE_MONITOR,
     Action.SET_CONTACT,
     Action.LONG_MAINTENANCE,
+}
+
+# What needs a password typed in the last 5 minutes, and for which uses; a new action
+# is placed here or in NO_RECENT_PASSWORD.
+RECENT_PASSWORD = {
+    Action.INVITE_ADMIN: {Use.CREATE, Use.RESEND},
+    Action.SET_ADMIN: {Use.CHANGE},
+    Action.TRANSFER_OWNERSHIP: {Use.CHANGE},
+    Action.MANAGE_DESTINATIONS: {
+        Use.CREATE,
+        Use.CHANGE_TARGET,
+        Use.SWITCH_ON,
+        Use.DELETE,
+        Use.RESTORE,
+    },
+    Action.DELETE_ORGANIZATION: {Use.DELETE, Use.RESTORE},
+}
+NO_RECENT_PASSWORD = {
+    Action.CREATE_TEAM,
+    Action.DELETE_TEAM,
+    Action.SET_TEAM_LEAD,
+    Action.MOVE_MONITOR,
+    Action.CHANGE_TEAM,
+    Action.ADD_TEAM_MEMBER,
+    Action.REMOVE_TEAM_MEMBER,
+    Action.CREATE_MONITOR,
+    Action.CHANGE_MONITOR,
+    Action.CHECK_MONITOR,
+    Action.OPEN_INCIDENT,
+    Action.PUBLISH_MONITOR,
+    Action.DELETE_MONITOR,
+    Action.SET_CONTACT,
+    Action.NAME_CONTACT_BY_ID,
+    Action.LONG_MAINTENANCE,
+    Action.SEE_MEMBERS,
+    Action.INVITE_MEMBER,
+    Action.MANAGE_API_KEYS,
+}
+# Routes that change something under an action of RECENT_PASSWORD without asking for
+# it in their permissions.
+NOT_ASKED_BY_THE_ROUTE = {
+    "destination-detail patch": "the service asks, for a new target or switching on",
+    "destination-ping post": "sends a test to a destination that exists",
+    "delivery-retry post": "sends again to a destination that exists",
 }
 
 # The caller's roles in TEAM, the team acted on. Not in it: a lead of another team.
@@ -226,6 +271,24 @@ def test_keys_never_and_keys_may_hold_every_action_once():
     assert policy.KEY_NEVER == KEY_NEVER
     assert KEY_NEVER | KEYS_MAY == set(Action)
     assert not KEY_NEVER & KEYS_MAY
+
+
+def test_every_action_needs_a_recent_password_or_is_marked_as_needing_none():
+    assert policy.RECENT_PASSWORD == RECENT_PASSWORD
+    assert set(RECENT_PASSWORD) | NO_RECENT_PASSWORD == set(Action)
+    assert not set(RECENT_PASSWORD) & NO_RECENT_PASSWORD
+
+
+@pytest.mark.parametrize("use", Use)
+@pytest.mark.parametrize("action", Action)
+def test_a_recent_password_is_required_for_the_listed_uses_only(action, use):
+    policy.require_recent_password(action, use, recent=True)
+
+    if use in RECENT_PASSWORD.get(action, set()):
+        with pytest.raises(ReauthRequired):
+            policy.require_recent_password(action, use, recent=False)
+    else:
+        policy.require_recent_password(action, use, recent=False)
 
 
 def test_every_kind_of_key_has_its_rule():
@@ -418,10 +481,9 @@ def test_a_team_key_holds_its_role_in_its_team_only(acme):
     )
 
 
-def sensitive_routes() -> dict[str, set[Action]]:
-    """Every tenant route and method whose permissions ask for a recent password,
-    with the actions they check first."""
-    found: dict[str, set[Action]] = {}
+def permissions_by_route() -> dict[str, list[type]]:
+    """Every tenant route and method, with its permission classes in order."""
+    found: dict[str, list[type]] = {}
 
     def walk(patterns: list[Any]) -> None:
         for entry in patterns:
@@ -436,14 +498,26 @@ def sensitive_routes() -> dict[str, set[Action]]:
                     continue
                 instance = view()
                 instance.request = APIRequestFactory().generic(method.upper(), "/")
-                classes = [type(p) for p in instance.get_permissions()]
-                if RecentPassword in classes:
-                    found[f"{entry.name} {method}"] = {
-                        c.action for c in classes if issubclass(c, _Allows)
-                    }
+                found[f"{entry.name} {method}"] = [
+                    type(p) for p in instance.get_permissions()
+                ]
 
     walk(get_resolver(django_settings.ROOT_URLCONF).url_patterns)
     return found
+
+
+def actions_of(classes: list[type]) -> set[Action]:
+    return {c.action for c in classes if issubclass(c, _Allows)}
+
+
+def sensitive_routes() -> dict[str, set[Action]]:
+    """Every tenant route and method whose permissions ask for a recent password,
+    with the actions they check first."""
+    return {
+        route: actions_of(classes)
+        for route, classes in permissions_by_route().items()
+        if RecentPassword in classes
+    }
 
 
 def test_every_route_that_asks_for_a_recent_password_checks_an_action_no_key_does():
@@ -460,3 +534,17 @@ def test_every_route_that_asks_for_a_recent_password_checks_an_action_no_key_doe
         "ownership post": {Action.TRANSFER_OWNERSHIP},
     }
     assert all(actions and actions <= policy.KEY_NEVER for actions in routes.values())
+
+
+def test_a_route_whose_action_needs_a_recent_password_asks_for_it_last():
+    """Its view names the use (ActionsByMethod.uses); one that forgets fails here."""
+    unasked = set()
+    for route, classes in permissions_by_route().items():
+        if route.endswith(" get"):
+            assert RecentPassword not in classes, route
+        elif RecentPassword in classes:
+            assert classes[-1] is RecentPassword, route
+        elif actions_of(classes) & set(RECENT_PASSWORD):
+            unasked.add(route)
+
+    assert unasked == set(NOT_ASKED_BY_THE_ROUTE)

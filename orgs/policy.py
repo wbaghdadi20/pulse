@@ -8,6 +8,7 @@ from enum import Enum, StrEnum
 from functools import cached_property
 from typing import TYPE_CHECKING
 
+from accounts.errors import ReauthRequired
 from teams.models import TeamMember, TeamRole
 
 from .errors import (
@@ -148,6 +149,47 @@ MFA_ACTIONS = frozenset(
 )
 
 
+class Use(StrEnum):
+    """What an action is used for, where the action alone does not say whether it
+    needs a recent password."""
+
+    CREATE = "create"
+    RESEND = "resend"
+    CHANGE = "change"
+    CHANGE_TARGET = "change_target"
+    SWITCH_ON = "switch_on"
+    DELETE = "delete"
+    RESTORE = "restore"
+
+
+# The actions that need a password typed in the last 5 minutes, and for which uses
+# (docs/adr/0035, amended 2026-12-26). Any other use needs none: revoking an admin's
+# invite, or renaming, pinging or switching off a destination. An action left out
+# needs none either, and tests/orgs/test_policy.py fails until it is marked so.
+RECENT_PASSWORD: dict[Action, frozenset[Use]] = {
+    Action.INVITE_ADMIN: frozenset({Use.CREATE, Use.RESEND}),
+    Action.SET_ADMIN: frozenset({Use.CHANGE}),
+    Action.TRANSFER_OWNERSHIP: frozenset({Use.CHANGE}),
+    # Whatever adds a live receiver of alerts, and deleting one.
+    Action.MANAGE_DESTINATIONS: frozenset(
+        {Use.CREATE, Use.CHANGE_TARGET, Use.SWITCH_ON, Use.DELETE, Use.RESTORE}
+    ),
+    Action.DELETE_ORGANIZATION: frozenset({Use.DELETE, Use.RESTORE}),
+}
+
+
+def needs_recent_password(action: Action, use: Use) -> bool:
+    return use in RECENT_PASSWORD.get(action, frozenset())
+
+
+def require_recent_password(action: Action, use: Use, *, recent: bool) -> None:
+    """For a need known only after the body or a lookup; a view that knows it from
+    the method names the use in ActionsByMethod.uses. `recent`: from the caller's
+    request (accounts.services.password_is_recent)."""
+    if needs_recent_password(action, use) and not recent:
+        raise ReauthRequired
+
+
 class SecondFactor(StrEnum):
     """Where a person's session stands with their second factor."""
 
@@ -190,16 +232,13 @@ _KEYS_NEVER_ON_OWNERSHIP = frozenset(
 # leaked could copy every incident to its holder's URL (docs/adr/0046).
 _KEYS_NEVER_ON_DESTINATIONS = frozenset({Action.MANAGE_DESTINATIONS})
 # A key has no password to confirm.
-_KEYS_NEVER_NEED_A_RECENT_PASSWORD = frozenset({Action.INVITE_ADMIN, Action.SET_ADMIN})
-# Deleting the organization is its owner's, with a password confirmed.
-_KEYS_NEVER_DELETE_ORGANIZATIONS = frozenset({Action.DELETE_ORGANIZATION})
+_KEYS_NEVER_WITH_A_PASSWORD = frozenset(RECENT_PASSWORD)
 KEY_NEVER = (
     _KEYS_NEVER_ON_PEOPLE
     | _KEYS_NEVER_ON_KEYS
     | _KEYS_NEVER_ON_OWNERSHIP
     | _KEYS_NEVER_ON_DESTINATIONS
-    | _KEYS_NEVER_NEED_A_RECENT_PASSWORD
-    | _KEYS_NEVER_DELETE_ORGANIZATIONS
+    | _KEYS_NEVER_WITH_A_PASSWORD
 )
 
 

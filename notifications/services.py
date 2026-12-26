@@ -18,14 +18,13 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import QuerySet
 
-from accounts.errors import ReauthRequired
 from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
 from core.db import database_clock, violated_constraint
 from core.encryption import CannotDecrypt
 from orgs import policy
-from orgs.policy import Action, Actor
+from orgs.policy import Action, Actor, Use
 from orgs.tenancy import on_commit
 
 from . import deliveries, ping
@@ -148,16 +147,23 @@ def change_destination(
         data.get("status") == DestinationStatus.ACTIVE
         and current.status == DestinationStatus.INACTIVE
     )
-    if (target_changes or switched_on) and not recent_password:
-        raise ReauthRequired()
+    if target_changes:
+        policy.require_recent_password(
+            Action.MANAGE_DESTINATIONS, Use.CHANGE_TARGET, recent=recent_password
+        )
+    if switched_on:
+        policy.require_recent_password(
+            Action.MANAGE_DESTINATIONS, Use.SWITCH_ON, recent=recent_password
+        )
     with transaction.atomic():
         row = _locked(_alive(), pk)
         if (
             data.get("status") == DestinationStatus.ACTIVE
             and row.status == DestinationStatus.INACTIVE
-            and not recent_password
         ):
-            raise ReauthRequired()
+            policy.require_recent_password(
+                Action.MANAGE_DESTINATIONS, Use.SWITCH_ON, recent=recent_password
+            )
         before = _audited(row)
         for field in ("name", "status"):
             if field in data:
