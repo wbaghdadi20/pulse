@@ -778,9 +778,15 @@ SHARE_COVERED_HELP = (
     "Of the time monitored outside maintenance, the share a check stands for, floored "
     "to two decimals. null with none."
 )
+COVERAGE_REQUIRED_HELP = (
+    "The coverage the period requires: PULSE_LOW_COVERAGE_PERCENT (90 by default) as it "
+    "was when each day was stored, each day weighing its time monitored outside "
+    "maintenance. A day not stored yet takes the setting of now. Floored to two "
+    "decimals. null with no time to observe."
+)
 LOW_COVERAGE_HELP = (
-    "Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default), or there was no time "
-    "to judge: the availability rests on less than it should."
+    "Coverage, before rounding, is below what the period requires, or there was no "
+    "time to observe: the availability rests on less than it should."
 )
 
 
@@ -903,6 +909,9 @@ class ReliabilityAggregateSerializer(serializers.Serializer[Any]):
     coverage_percent = serializers.FloatField(
         allow_null=True, help_text=SHARE_COVERED_HELP
     )
+    coverage_required_percent = serializers.FloatField(
+        allow_null=True, help_text=COVERAGE_REQUIRED_HELP
+    )
     low_coverage = serializers.BooleanField(help_text=LOW_COVERAGE_HELP)
     incidents = IncidentFiguresSerializer()
 
@@ -955,6 +964,9 @@ class ReliabilityMonitorSerializer(serializers.Serializer[Any]):
     )
     coverage_percent = serializers.FloatField(
         allow_null=True, help_text=SHARE_COVERED_HELP
+    )
+    coverage_required_percent = serializers.FloatField(
+        allow_null=True, help_text=COVERAGE_REQUIRED_HELP
     )
     low_coverage = serializers.BooleanField(help_text=LOW_COVERAGE_HELP)
     observed_minutes = serializers.FloatField(

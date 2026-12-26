@@ -334,6 +334,10 @@ availability rests on fewer checks than its schedule. A setting, as acksession m
 want another line; 44a's budgets read the same one. Targets and budgets:
 [ADR 0060](0060-availability-targets-and-error-budgets.md).
 
+> Since 2026-12-26 each stored day keeps the line it was stored with, and a period
+> requires their mean ([ADR 0065](0065-reports-by-time.md), part 4): changing the
+> setting changes no past period.
+
 #### Incidents
 
 Per kind, for monitors and aggregates alike (`availability`, `latency`): those

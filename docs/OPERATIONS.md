@@ -328,7 +328,8 @@ per monitor and team: the same counts, jsonb counts and times as the hours, the
 `invalid_checks` that were no result, the time the monitor was monitored outside
 maintenance (`eligible_ms`: time no check stands for is in it, never left out) and
 the checks its interval asked for (`checks_due`). `time_estimated` is true when an
-hour of the day was. A monitor moved during a day has one row per team, each
+hour of the day was, and `coverage_line` is `PULSE_LOW_COVERAGE_PERCENT` as it was when the
+day was stored. A monitor moved during a day has one row per team, each
 hour going to the team it was in when the hour began (`monitor_team_periods`).
 Days and months are UTC for every organization (the owner's decision,
 2026-12-15): a team in UTC-8 sees a month that starts at 16:00 local time. A day
@@ -367,10 +368,10 @@ reuse the space.
 
 Beat queues the job at ten past every hour (`monitors.tasks.roll_up_checks`), and
 a worker runs it. To see what it did, search the worker's log for its one line
-per run:
+per run, and for the organizations it skipped:
 
 ```bash
-docker compose logs worker | grep "rolled up"
+docker compose logs worker | grep -E "rolled up|roll_up_checks skipped"
 ```
 
 It prints lines such as

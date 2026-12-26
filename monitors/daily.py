@@ -62,6 +62,7 @@ class DayFigures:
     down_ms: int
     checks_due: int
     time_estimated: bool
+    coverage_line: int
     latency_buckets: dict[str, int]
     passing_latency_buckets: dict[str, int]
     status_counts: dict[str, int]
@@ -223,6 +224,7 @@ DAILY = f"""
            coalesce(sums.invalid_checks, 0),
            times.eligible_ms, times.maintenance_ms, times.judged_ms, times.degraded_ms,
            times.down_ms, times.checks_due, times.time_estimated,
+           %(coverage_line)s::smallint,
            coalesce(maps.latency, jsonb_build_object()),
            coalesce(maps.passing, jsonb_build_object()),
            coalesce(maps.codes, jsonb_build_object()),
@@ -246,7 +248,8 @@ def statement(first: date, last: date, now: datetime) -> tuple[str, dict[str, An
         Q(deleted_at__isnull=True) | Q(deleted_at__gte=start), created_at__lt=end
     )
     by_hour, params = uptime.time_statement(alive, start, min(end, now), "hour")
-    return DAILY.format(time=by_hour), params
+    line = settings.PULSE_LOW_COVERAGE_PERCENT
+    return DAILY.format(time=by_hour), {**params, "coverage_line": line}
 
 
 def figures(first: date, last: date, now: datetime | None = None) -> list[DayFigures]:

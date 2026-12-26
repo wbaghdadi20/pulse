@@ -3,7 +3,7 @@
 - Status: accepted. Part 1, the interval history, built 2026-12-25; part 2, the time
   each check stands for, stored per hour, and part 3, dated targets, its recording,
   built 2026-12-26. Every figure reads the time since the same day; no verdict reads
-  the dated targets yet.
+  the dated targets yet. Part 4, the coverage each day requires, built 2026-12-26.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database
   holds), [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then
   contract), [ADR 0048](0048-soft-deleted-monitors.md) (soft deletion),
@@ -610,3 +610,69 @@ before it.** Nothing runs at midnight.
   writer does not hold the row's lock.
 - Reports in an organization's own time zone are wanted: a day is then no longer a
   UTC day, for the targets and for `check_days`.
+
+## Part 4: the coverage a period requires
+
+### Context
+
+A period observed less than `PULSE_LOW_COVERAGE_PERCENT` (ADR 0055) has
+`low_coverage`, a note, and no verdict on its target (ADR 0060). The report read the
+setting of now for every period, so raising it took last month's verdict away, and
+lowering it gave a verdict to a month that had none. Days are stored for good; what
+they required was not.
+
+### Options
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Each stored day keeps the line; a period requires their mean, each day weighing its eligible time** | a change moves no stored day; a month with two lines requires something between them | a smallint per stored day |
+| The line of the period's last day | one value to read | a month half at 90 and half at 80 would pass with 81% |
+| A dated history of the setting, as part 3's | the exact moment of each change | the setting is an environment variable: nothing sees it change |
+| The setting of now | nothing to store | the past moves; that is the fault |
+
+### Decision
+
+`check_days.coverage_line` (`monitors` 0045), written by the daily roll-up from the
+setting of that moment, never changed after. `ck_check_day_coverage_line` holds the
+setting's own bounds, 50 to 100.
+
+> **required = the sum over the days of (the day's line x its eligible time).** The
+> coverage is enough when judged time x 100 is at or above it, in whole numbers.
+
+November, one monitor, 43,200 eligible minutes, 86.65% observed; the line was 90 until
+the 15th and 80 after:
+
+| Rule | Requires | Verdict |
+| --- | --- | --- |
+| **Each day's own line** | 85% | yes, whatever the setting is today |
+| The last day's line | 80% | yes, and at 81% too |
+| The setting of now, raised to 95 | 95% | no longer |
+
+If the first 15 days are half in maintenance, they weigh half: 83.33%.
+
+- The report gives it as `coverage_required_percent`, for each monitor, each team and
+  the organization; for the last two over all their monitors' time, as
+  `coverage_percent` is. `low_coverage` compares the exact figures, not the two
+  percents, which are floored.
+- With no eligible time nothing is required: `coverage_required_percent` is null,
+  `low_coverage` stays true, and the note says there was no time to observe.
+- A day not stored yet takes the setting of now: today, and yesterday until the hourly
+  job stores it, soon after midnight UTC.
+- After an upgrade the days already past are stored 31 a run, oldest first: 13 hourly runs
+  for `PULSE_DAILY_ROLLUP_DAYS` (400) of them. Each run uses the setting it finds, so one
+  changed in between applies to the days still waiting, for good.
+
+### Known limits
+
+- Days stored late (Pulse was down, or the runs after an upgrade) take the line of the
+  moment they are stored, not of the day they were. Not the newest stored day's instead:
+  after an outage that would drop a change made before it, and a day read live with the
+  setting of now would change when it is stored.
+- A stored day's line cannot be corrected: a setting that was wrong for a day stays in
+  that day.
+- One line for the whole installation.
+
+### When to revisit
+
+- An organization or a team needs its own line: the column already holds one per day,
+  only its writer changes.

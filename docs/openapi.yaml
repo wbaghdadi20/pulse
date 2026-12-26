@@ -7293,7 +7293,7 @@ paths:
       description: |-
         Availability, slowness, maintenance, coverage and incidents for each monitor, each team and the organization, over the last 7, 30 or 90 UTC days (`days`, 30 unless given; today counts up to now) or a UTC calendar month (`month`, the current one or one of the 12 before it). Any member and any API key reads it. Availability is a share of time; a team's and the organization's is the mean of their monitors'. Unobserved time is never counted as up, maintenance is left out and shown, and a monitor's past stays with the team it was in then. `notes` says each rule in a sentence, and names each low coverage.
 
-        A team or a monitor with an availability target has `target`: whether it was met, and how much of its error budget, the share of observed time the target allows down, was used. No verdict below the coverage line or with no observed time (`reason`: `insufficient_coverage`). The target set now judges every period. A monitor is judged by its own target only, never its team's. Information, not a contractual SLA.
+        A team or a monitor with an availability target has `target`: whether it was met, and how much of its error budget, the share of observed time the target allows down, was used. No verdict below the coverage required or with no observed time (`reason`: `insufficient_coverage`). The target set now judges every period. A monitor is judged by its own target only, never its team's. Information, not a contractual SLA.
       summary: The reliability report
       parameters:
       - in: path
@@ -7382,13 +7382,16 @@ paths:
                       is given beside it.
                     - 'Time no check stands for is unobserved: never up, never down.
                       Coverage is the share of eligible time that was observed.'
+                    - The coverage required of a period is the mean of its days' own,
+                      each weighing its eligible time. A day keeps the setting it
+                      was stored with, soon after it ended.
                     - 'Incident time is in monitor-seconds: two monitors down for
                       an hour make two hours.'
                     - 'A monitor''s past stays with the team it was in then: time
                       and checks by the hour, incidents by the moment they opened.'
                     - Days and months are UTC.
                     - A target is met when availability is at or above it; below the
-                      coverage line, or with no observed time, there is no verdict.
+                      coverage required, or with no observed time, there is no verdict.
                     - 'Targets are the ones set now: changing one changes the verdict
                       of past periods.'
                     - A monitor's budget minutes are the down share of its observed
@@ -7407,6 +7410,7 @@ paths:
                       slow_percent: 0.35
                       maintenance_percent: 0.13
                       coverage_percent: 99.86
+                      coverage_required_percent: 90.0
                       low_coverage: false
                       incidents:
                         availability:
@@ -7439,6 +7443,7 @@ paths:
                       slow_percent: 0.35
                       maintenance_percent: 0.13
                       coverage_percent: 99.86
+                      coverage_required_percent: 90.0
                       low_coverage: false
                       incidents:
                         availability:
@@ -7477,6 +7482,7 @@ paths:
                       slow_percent: 0.71
                       maintenance_percent: 0.27
                       coverage_percent: 100.0
+                      coverage_required_percent: 90.0
                       low_coverage: false
                       observed_minutes: 43080.0
                       down_minutes: 1200.0
@@ -7528,6 +7534,7 @@ paths:
                       slow_percent: 0.0
                       maintenance_percent: 0.0
                       coverage_percent: 99.72
+                      coverage_required_percent: 90.0
                       low_coverage: false
                       observed_minutes: 43080.16
                       down_minutes: 0.0
@@ -15678,10 +15685,18 @@ components:
           nullable: true
           description: Of the time monitored outside maintenance, the share a check
             stands for, floored to two decimals. null with none.
+        coverage_required_percent:
+          type: number
+          format: double
+          nullable: true
+          description: 'The coverage the period requires: PULSE_LOW_COVERAGE_PERCENT
+            (90 by default) as it was when each day was stored, each day weighing
+            its time monitored outside maintenance. A day not stored yet takes the
+            setting of now. Floored to two decimals. null with no time to observe.'
         low_coverage:
           type: boolean
-          description: 'Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default),
-            or there was no time to judge: the availability rests on less than it
+          description: 'Coverage, before rounding, is below what the period requires,
+            or there was no time to observe: the availability rests on less than it
             should.'
         incidents:
           $ref: '#/components/schemas/IncidentFigures'
@@ -15689,6 +15704,7 @@ components:
       - availability_percent
       - availability_ratio
       - coverage_percent
+      - coverage_required_percent
       - incidents
       - low_coverage
       - maintenance_percent
@@ -15755,10 +15771,18 @@ components:
           nullable: true
           description: Of the time monitored outside maintenance, the share a check
             stands for, floored to two decimals. null with none.
+        coverage_required_percent:
+          type: number
+          format: double
+          nullable: true
+          description: 'The coverage the period requires: PULSE_LOW_COVERAGE_PERCENT
+            (90 by default) as it was when each day was stored, each day weighing
+            its time monitored outside maintenance. A day not stored yet takes the
+            setting of now. Floored to two decimals. null with no time to observe.'
         low_coverage:
           type: boolean
-          description: 'Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default),
-            or there was no time to judge: the availability rests on less than it
+          description: 'Coverage, before rounding, is below what the period requires,
+            or there was no time to observe: the availability rests on less than it
             should.'
         observed_minutes:
           type: number
@@ -15813,6 +15837,7 @@ components:
       - checks_due
       - completion_percent
       - coverage_percent
+      - coverage_required_percent
       - deleted_at
       - down_checks
       - down_minutes
@@ -15952,10 +15977,18 @@ components:
           nullable: true
           description: Of the time monitored outside maintenance, the share a check
             stands for, floored to two decimals. null with none.
+        coverage_required_percent:
+          type: number
+          format: double
+          nullable: true
+          description: 'The coverage the period requires: PULSE_LOW_COVERAGE_PERCENT
+            (90 by default) as it was when each day was stored, each day weighing
+            its time monitored outside maintenance. A day not stored yet takes the
+            setting of now. Floored to two decimals. null with no time to observe.'
         low_coverage:
           type: boolean
-          description: 'Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default),
-            or there was no time to judge: the availability rests on less than it
+          description: 'Coverage, before rounding, is below what the period requires,
+            or there was no time to observe: the availability rests on less than it
             should.'
         incidents:
           $ref: '#/components/schemas/IncidentFigures'
@@ -15975,6 +16008,7 @@ components:
       - availability_percent
       - availability_ratio
       - coverage_percent
+      - coverage_required_percent
       - id
       - incidents
       - low_coverage
