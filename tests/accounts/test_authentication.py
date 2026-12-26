@@ -22,6 +22,7 @@ PUBLIC = {
     "health",
     "ready",
     "ready_pipeline",
+    "ready_backups",
     "status-page",
     "status-live",
     "signup",

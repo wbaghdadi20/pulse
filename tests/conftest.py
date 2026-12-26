@@ -932,7 +932,7 @@ def real_backup_status() -> None:
 
 @pytest.fixture(autouse=True)
 def backups_are_fresh(request, monkeypatch) -> None:
-    """No backup service runs in the tests: /ready/pipeline and /metrics read a dump
+    """No backup service runs in the tests: /ready/backups and /metrics read a dump
     and an off-site copy made a minute ago."""
     if "real_backup_status" in request.fixturenames:
         return

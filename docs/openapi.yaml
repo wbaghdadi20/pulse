@@ -13,7 +13,7 @@ info:
     belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
     you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
     `/reauth`, `/logout`, `/me/sessions`, `/me/activity`, `/me/organizations`,
-    `/invites/accept`, `/health`, `/ready`, `/ready/pipeline`.
+    `/invites/accept`, `/health`, `/ready`, `/ready/pipeline`, `/ready/backups`.
 
     Every `/t/<slug>/` URL answers in this order:
 
@@ -153,8 +153,8 @@ info:
     once. These are the defaults; a server may set others. Over a limit the answer is
     `429`
     `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
-    `Retry-After` in seconds. `/health`, `/ready`, `/ready/pipeline` and the status API
-    are not limited.
+    `Retry-After` in seconds. `/health`, `/ready`, `/ready/pipeline`, `/ready/backups`
+    and the status API are not limited.
 
     An API key's requests are counted per key, 120 a minute, and all the keys of an
     organization together, 600 a minute, not per address, whatever the answer: a
@@ -310,6 +310,61 @@ paths:
                       delivering: ok
                   summary: worker stopped, with the metrics token
           description: A signal failed.
+  /ready/backups:
+    get:
+      operationId: ready_backups
+      description: For whatever alerts, apart from `/ready/pipeline`, so that a missing
+        backup never hides a stopped worker. 200 when the last dump and its off-site
+        copy were made in time and the latest of each did not fail; 503 otherwise,
+        and also with no dump yet, or no off-site copy set up unless the server is
+        set not to require one. It says that copies exist, not that they restore.
+        Without the metrics token the answer is the status alone; a wrong or malformed
+        token gets the same answer as none, never a 401. Asks neither Postgres nor
+        Redis. Not rate limited, never cached by a proxy.
+      summary: 'Backups: what was lost could be restored'
+      tags:
+      - health
+      security:
+      - metricsToken: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupsAnswer'
+              examples:
+                Copied:
+                  value:
+                    status: ok
+                  summary: copied
+                NoOff-siteCopy,OnAServerSetNotToRequireOne,WithTheMetricsToken:
+                  value:
+                    status: ok
+                    copies:
+                      dumps: ok
+                      offsite: 'off'
+                  summary: no off-site copy, on a server set not to require one, with
+                    the metrics token
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupsAnswer'
+              examples:
+                ACopyFailed:
+                  value:
+                    status: degraded
+                  summary: a copy failed
+                Off-siteCopiesFail,WithTheMetricsToken:
+                  value:
+                    status: degraded
+                    copies:
+                      dumps: ok
+                      offsite: failing
+                  summary: off-site copies fail, with the metrics token
+          description: A copy failed, is late or is missing.
   /signup:
     post:
       operationId: signup
@@ -13080,6 +13135,54 @@ components:
       - blocked
       - lease_lost
       type: string
+    BackupCopies:
+      type: object
+      description: Each kind of copy. Only with the metrics token.
+      properties:
+        dumps:
+          allOf:
+          - $ref: '#/components/schemas/DumpsEnum'
+          description: 'The dumps, on Pulse''s host. `failing`: the latest failed.
+            `late`: the last good one is over the interval plus 2 hours old. `missing`:
+            none yet. `unknown`: the backup service left no status.'
+        offsite:
+          allOf:
+          - $ref: '#/components/schemas/OffsiteEnum'
+          description: 'Their copies elsewhere, likewise. `off`: none is set up, which
+            fails unless the server is set not to require one.'
+      required:
+      - dumps
+      - offsite
+    Backups:
+      type: object
+      description: Whether what was lost could be restored.
+      properties:
+        status:
+          allOf:
+          - $ref: '#/components/schemas/PipelineStatusEnum'
+          description: '`ok` with 200 when a dump and its off-site copy were made
+            in time, otherwise `degraded` with 503.'
+      required:
+      - status
+    BackupsAnswer:
+      anyOf:
+      - $ref: '#/components/schemas/Backups'
+      - $ref: '#/components/schemas/BackupsCopiesAnswer'
+    BackupsCopiesAnswer:
+      type: object
+      description: 'The same, and each copy''s state: for the metrics token''s holder
+        only.'
+      properties:
+        status:
+          allOf:
+          - $ref: '#/components/schemas/PipelineStatusEnum'
+          description: '`ok` with 200 when a dump and its off-site copy were made
+            in time, otherwise `degraded` with 503.'
+        copies:
+          $ref: '#/components/schemas/BackupCopies'
+      required:
+      - copies
+      - status
     Breakdown:
       type: object
       description: The monitor's checks over the last `days` days, broken down.
@@ -14351,6 +14454,14 @@ components:
       - webhook
       - slack
       - email
+      type: string
+    DumpsEnum:
+      enum:
+      - ok
+      - failing
+      - late
+      - missing
+      - unknown
       type: string
     EndedStatusEnum:
       enum:
@@ -15626,6 +15737,15 @@ components:
       required:
       - email
       - role
+    OffsiteEnum:
+      enum:
+      - ok
+      - failing
+      - late
+      - missing
+      - 'off'
+      - unknown
+      type: string
     OpenIncidents:
       type: object
       description: The 409 of a destination with open incidents.
@@ -17441,8 +17561,8 @@ components:
     metricsToken:
       type: http
       scheme: bearer
-      description: '`PULSE_METRICS_TOKEN`: shows `/ready/pipeline`''s signals. Nothing
-        else accepts it.'
+      description: '`PULSE_METRICS_TOKEN`: shows what failed in `/ready/pipeline`
+        and `/ready/backups`. Nothing else accepts it.'
 tags:
 - name: accounts
   description: Signing up, logging in and out, tokens and your sessions.

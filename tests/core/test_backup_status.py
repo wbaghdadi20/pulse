@@ -67,6 +67,7 @@ def test_a_status_from_a_release_without_the_off_site_part_is_read(status_file):
         json.dumps(record(last_good_at="yesterday")).encode(),
         json.dumps(record(last_good_at=True)).encode(),
         json.dumps(record(failing_since=-1)).encode(),
+        json.dumps(record(last_good_at=10**12)).encode(),
         json.dumps(record(offsite=[])).encode(),
         json.dumps(record(offsite={"last_good_at": "x"})).encode(),
     ],

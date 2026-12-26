@@ -37,6 +37,7 @@ OPERATIONS = {
     ("get", "/health"): "health",
     ("get", "/ready"): "ready",
     ("get", "/ready/pipeline"): "ready_pipeline",
+    ("get", "/ready/backups"): "ready_backups",
     ("post", "/signup"): "signup",
     ("post", "/login"): "login",
     ("post", "/login/mfa"): "login_mfa",
@@ -116,6 +117,7 @@ ERRORS = {
     "health": set(),
     "ready": {"503"},
     "ready_pipeline": {"503"},
+    "ready_backups": {"503"},
     "signup": {"400", "403", "409", "429", "503"},
     "login": {"400", "401", "429", "503"},
     "login_mfa": {"400", "401", "429", "503"},
@@ -217,7 +219,7 @@ REFUSED_TO_KEYS = {
 # Refused to keys only for one way of calling them: naming a contact by id.
 PARTLY_REFUSED_TO_KEYS = {"monitors_create", "monitors_contact_update"}
 PUBLIC = {"health", "ready", "signup", "login", "token_refresh", "status_retrieve"}
-PUBLIC |= {"ready_pipeline"}
+PUBLIC |= {"ready_pipeline", "ready_backups"}
 PUBLIC |= {"password_reset", "password_reset_confirm", "login_mfa"}
 TAGS = {
     "accounts",
@@ -383,6 +385,10 @@ CODED_CONFLICTS = {"me_mfa_destroy", "destinations_ping", "deliveries_retry"}
 CODED_401 = {"login_mfa"}
 
 
+# Their 503 is their answer, not an error's shape.
+HEALTH_ANSWERS = {"ready", "ready_pipeline", "ready_backups"}
+
+
 def test_every_error_has_pulses_shape_and_an_example(schema):
     for method, path, operation in operations(schema):
         for status, answer in operation["responses"].items():
@@ -416,7 +422,7 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
             elif status == "429" and path.startswith("/t/{slug}/"):
                 shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
                 assert shapes == [{"detail"}, {"detail", "limit"}], where
-            elif operation["operationId"] not in ("ready", "ready_pipeline"):
+            elif operation["operationId"] not in HEALTH_ANSWERS:
                 assert set(body["properties"]) == {"detail"}, where
             assert content["examples"], where
             assert answer["description"], where
@@ -427,7 +433,7 @@ def test_token_operations_have_bearer_auth_and_a_401_and_public_ones_no_security
 ):
     for method, path, operation in operations(schema):
         where = f"{method.upper()} {path}"
-        if operation["operationId"] == "ready_pipeline":
+        if operation["operationId"] in {"ready_pipeline", "ready_backups"}:
             assert operation["security"] == [{"metricsToken": []}, {}], where
             continue
         if operation["operationId"] in PUBLIC:

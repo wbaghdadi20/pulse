@@ -12,7 +12,7 @@ services:
     # X-Forwarded-Proto and X-Forwarded-For headers (README, Behind a TLS proxy).
     ports:
       - "127.0.0.1:8100:8000"
-    # When the last good dump was made, for /metrics and /ready/pipeline: never the
+    # When the last good dump was made, for /metrics and /ready/backups: never the
     # dumps themselves (docs/adr/0066).
     volumes:
       - backup-status:/backup-status:ro

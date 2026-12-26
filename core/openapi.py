@@ -21,6 +21,8 @@ from rest_framework import serializers
 
 from .pagination import DefaultPagination
 from .serializers import (
+    BackupsCopiesAnswerSerializer,
+    BackupsSerializer,
     HealthSerializer,
     PipelineSerializer,
     PipelineSignalsAnswerSerializer,
@@ -536,6 +538,62 @@ ready_pipeline = extend_schema(
                     "redis": "ok",
                     "delivering": "ok",
                 },
+            },
+        ),
+    ],
+)
+
+BACKUPS_ANSWER = PolymorphicProxySerializer(
+    component_name="BackupsAnswer",
+    serializers=[BackupsSerializer, BackupsCopiesAnswerSerializer],
+    resource_type_field_name=None,
+)
+
+ready_backups = extend_schema(
+    operation_id="ready_backups",
+    summary="Backups: what was lost could be restored",
+    description=(
+        "For whatever alerts, apart from `/ready/pipeline`, so that a missing backup "
+        "never hides a stopped worker. 200 when the last dump and its off-site copy "
+        "were made in time and the latest of each did not fail; 503 otherwise, and "
+        "also with no dump yet, or no off-site copy set up unless the server is set "
+        "not to require one. It says that copies exist, not that they restore. "
+        "Without the metrics token the answer is the status alone; a wrong or "
+        "malformed token gets the same answer as none, never a 401. Asks neither "
+        "Postgres nor Redis. Not rate limited, never cached by a proxy."
+    ),
+    tags=["health"],
+    auth=[{"metricsToken": []}, {}],  # type: ignore[list-item]  # as ready_pipeline
+    responses={
+        200: BACKUPS_ANSWER,
+        503: OpenApiResponse(BACKUPS_ANSWER, "A copy failed, is late or is missing."),
+    },
+    examples=[
+        OpenApiExample(
+            "copied",
+            response_only=True,
+            status_codes=[200],
+            value={"status": "ok"},
+        ),
+        OpenApiExample(
+            "no off-site copy, on a server set not to require one, with the metrics token",
+            response_only=True,
+            status_codes=[200],
+            value={"status": "ok", "copies": {"dumps": "ok", "offsite": "off"}},
+        ),
+        OpenApiExample(
+            "a copy failed",
+            response_only=True,
+            status_codes=[503],
+            value={"status": "degraded"},
+        ),
+        OpenApiExample(
+            "off-site copies fail, with the metrics token",
+            response_only=True,
+            status_codes=[503],
+            value={
+                "status": "degraded",
+                "copies": {"dumps": "ok", "offsite": "failing"},
             },
         ),
     ],

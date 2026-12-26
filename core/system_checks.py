@@ -50,6 +50,8 @@ MIN_METRICS_TOKEN_LENGTH = 32
 # Each API process holds a Postgres connection while it answers: half of Postgres'
 # default of 100, the rest for the workers and a second api container.
 MAX_WEB_CONCURRENCY = 50
+# backup/backup.py's own bounds: it refuses to start outside them too.
+MAX_BACKUP_INTERVAL_HOURS = 168
 # 100 requests a second from one client is no longer a limit.
 MAX_RATE_LIMIT_PER_MINUTE = 6000
 # One password guess a second: above that the limit has stopped slowing guessing down.
@@ -177,6 +179,13 @@ def check_bounded_settings(
                 id="pulse.E041",
             )
         )
+    errors += _in_range(
+        "PULSE_BACKUP_INTERVAL_HOURS",
+        1,
+        MAX_BACKUP_INTERVAL_HOURS,
+        id="pulse.E045",
+        hint="Set it in .env. Hours between dumps, counted from 02:00 UTC.",
+    )
     errors += _in_range(
         "PULSE_RATE_LIMIT_PER_MINUTE",
         1,

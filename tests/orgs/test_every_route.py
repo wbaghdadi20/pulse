@@ -256,6 +256,9 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("ready_pipeline", "get"): Case(200, public=True),
     ("ready_pipeline", "head"): Case(200, public=True),
     ("ready_pipeline", "options"): Case(200, public=True),
+    ("ready_backups", "get"): Case(200, public=True),
+    ("ready_backups", "head"): Case(200, public=True),
+    ("ready_backups", "options"): Case(200, public=True),
     ("signup", "post"): Case(201, SIGNUP, public=True),
     ("signup", "options"): Case(200, public=True),
     # An account without a second factor: the others' answer is the code step's.
