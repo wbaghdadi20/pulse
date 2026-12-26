@@ -530,6 +530,25 @@ organization just before the restore committed (up to
 `PULSE_STATUS_CACHE_SECONDS`, 15 s by default). It clears itself within those
 times; nothing else is wrong.
 
+## make restore-organization refuses
+
+A refusal is one line and changes nothing; an error nobody expected is a traceback, and
+changes nothing either. After `CONFIRM=yes` it is also in
+`make operator-log`, as `organization.restore_refused` with the outcome below
+([ADR 0061](docs/adr/0061-deleted-organizations.md), amended 2026-12-26).
+
+| It says | Outcome | What to do |
+| --- | --- | --- |
+| `No organization <id>.` | `unknown` | the id is not one of this installation's: list the deleted ones with the SQL of _An organization's checks and alerts stopped_, above |
+| `... is not deleted: nothing changed.` | `not_deleted` | nothing: someone restored it already (`make operator-log ORG=<slug>` says who). The command succeeds |
+| `... was deleted at another time, <time>` | `other_deletion` | it was restored and deleted again since the plan: run the plan again, and ask whether that later deletion was meant |
+| `... is past its purge_after, <time>` | `grace_over` | nothing in Pulse brings it back, and the next purge removes it. A dump made before that keeps its data (`make backup` makes one now) |
+| `... was purged at <time>` | `purged` | its data is gone from this database, and one purged organization cannot be brought back from a dump yet ([docs/RESTORE.md](docs/RESTORE.md), B3); a dump made before then still holds it |
+| `... its schema <name> is missing` | `schema_missing` | something other than the purge dropped it: bring its schema back from a dump ([docs/RESTORE.md](docs/RESTORE.md), B), then run this again |
+| `... has no owner with an account` | `no_owner` | restored, nobody could run it: not built (ADR 0061, _Known limits_ of the amendment). It is purged at its `purge_after` |
+| `Organizations are busy: run it again.` | `busy` | the purge, `make migrate` or the owner's own restore held a lock longer than `PULSE_SIGNUP_LOCK_TIMEOUT_MS`: run it again |
+| a traceback | `failed`, with the error's class in `error` | run the plan again: it says whether the organization is still deleted. `DeadlockDetected`: another change held the same rows, run it again. `UndefinedTable`: its schema lacks a table: `make releases` says whether `make migrate` stopped on it. Lost connection: Postgres's log; if the event could not be written either, the container's log has `operator restore not recorded` |
+
 ## A deleted monitor is not purged
 
 A monitor past its `purge_after` (stored at its deletion, whatever

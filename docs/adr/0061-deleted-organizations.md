@@ -379,7 +379,8 @@ from either request.
   previous release's processes do not know the columns: they serve, check and
   alert for deleted organizations until this release serves alone (README,
   _Releases_). Do not delete organizations during a roll.
-- Only the owner restores; if the owner cannot log in any more, nobody can.
+- Through the API only the owner restores. The operator restores one whose owner
+  cannot (amended 2026-12-26, below).
 - A delivery attempt in flight at the deletion finishes and is recorded; one
   still in flight at the restore (both within one attempt's time limit) is left,
   and a retry it schedules may be sent after the restore. An alert the previous
@@ -412,9 +413,6 @@ from either request.
 
 ## When to revisit
 
-- A client asks acksession to restore an organization whose owner cannot log in:
-  an operator command built on `restore_organization` without its owner
-  check, recorded in the operator log.
 - Organizations deleted and restored often enough that a restored incident's
   failure window matters: reset it at the restore, as ADR 0048 does for a monitor.
 
@@ -461,3 +459,133 @@ What a longer grace period changes here:
 
 When to revisit: the raw checks of deleted organizations take a noticeable share of
 the database (compare the schemas' sizes): run the roll-up in them too.
+
+## Amended 2026-12-26: the operator's restore
+
+Part 3 left the restore to the owner alone and an operator's as an open question. An
+owner who left the customer, or lost their account, then loses the organization at
+`purge_after`. acksession runs the installation and needs a recorded way to restore it
+before that, without giving any role of Pulse power over other organizations.
+
+### Options
+
+**How it reaches the restore**
+
+- **(a) One private core, two entry points.** `orgs.services._bring_back` holds
+  everything a restore does once someone decided who may: the columns cleared, the
+  interval history resumed, the waiting deliveries skipped, the audit entry, the status
+  page dropped. The owner's route and the operator's command each authorize in their
+  own way and call it. Chosen: the same effects by construction, and the owner's tests
+  guard both.
+- (b) The command calls the owner's restore as the owner: forges the owner's
+  authorization and the audit entry's actor.
+- (c) A second implementation: the same steps twice, and they drift.
+
+**Which deletion it undoes**
+
+- (a) Whichever stands when it runs. A command found in a shell's history, run again
+  after the owner restored the organization and deleted it on purpose, undoes the
+  second deletion.
+- **(b) The one named by its `deleted_at`**, which the plan prints in full
+  (microseconds, UTC) and a confirmed run must give back; compared under the row lock.
+  Chosen. No new column: `deleted_at` is read from the database's clock once per
+  deletion. Costs: a second value to copy.
+- (c) An id per deletion: as (b), with a migration, for a difference no clock shows.
+
+**Who may run it**
+
+- **(a) Whoever can run commands in the `api` container.** Chosen, as for every
+  operator command (ADRs 0044, 0049, 0056). An operator is not a member, so no role,
+  second factor or recent password applies, and `orgs.policy` is unchanged. The command
+  prompts for nothing, checks its arguments before it reads anything, and exits 1 on
+  every refusal except `not_deleted`, so a wrapper can restrict and log it.
+- (b) A role or a route for operators: power over every organization inside the
+  application, one stolen session away.
+
+**What a refusal leaves**
+
+- **(a) An operator event for each confirmed run, `organization.restore_refused` with
+  its outcome when nothing changed.** Chosen: "why was it not restored in time" is asked
+  after the container's log is gone. Written in a transaction of its own, after the
+  refused one rolled back. An error nobody expected (a deadlock, a missing table) is
+  recorded too, as `failed` with its class, and still raised: the operator sees all of
+  it. Not recorded there: a run killed, or a database that cannot be reached; the
+  container's log has the second. A plan writes nothing.
+- (b) The container's log only, as the other commands' refusals.
+
+**Matching a run to who ran it.** Pulse cannot verify the name or the login it is given.
+A run id, the caller's own (`OPERATION_ID=`) or a new one, is kept as the request id of
+the operator event, the audit entry and the log lines, so acksession's record of who
+logged in to the host can be matched to Pulse's. The alternative, matching by time, is
+ambiguous when two people work at once.
+
+**An organization with no owner with an account** is refused: restored, nobody could run
+it. Giving it an owner decides who controls a customer's data, which needs its own way
+of checking who asks. **No mail** goes to the owner: whoever took the request answers
+it, and the organization's audit log shows the restore.
+
+### Decision
+
+- `make restore-organization ORG_ID= REASON= [OPERATOR=] [OPERATION_ID=]` prints a plan;
+  with `DELETED_AT= CONFIRM=yes` it restores (`orgs.services.plan_operator_restore`,
+  `restore_by_operator`).
+- Under the organization's row lock and on the database's clock it refuses, in this
+  order: `unknown`, `not_deleted` (exit 0: run twice, it is safe), `purged`,
+  `other_deletion`, `grace_over`, `schema_missing`, `no_owner`. A lock not granted within
+  `PULSE_SIGNUP_LOCK_TIMEOUT_MS` is `busy`; the purge or a migration holds it.
+- The audit entry is by `system` with `restored_by` `operator`: members read it, so the
+  operator's name stays in the operator log.
+- Every limit of Part 3 on what a restore brings back applies.
+
+### How much one restore does, and its numbers
+
+One transaction, 20 to 23 SQL statements: more when deliveries wait or a sending one's
+lease ran out, never more for more rows. The rows they write
+grow with its live monitors (each interval history resumed) and the deliveries still
+waiting (each marked skipped). It cannot be split: between two parts the organization
+would run with deliveries from before its deletion still waiting to be sent.
+
+| Live monitors | Waiting deliveries | Time |
+| --- | --- | --- |
+| 0 | 1 | 35 ms |
+| 100 | 101 | 29 ms |
+| 1,000 | 1,001 | 129 ms |
+| 10,000 | 10,001 | 997 ms |
+
+Measured 2026-12-26, one run each, Postgres 16 in Docker on a 16-core development host
+that other work shared: the shape is the evidence, not the milliseconds. Only this
+organization's row and rows are locked, so no other organization waits.
+
+- **A lock wait of `PULSE_SIGNUP_LOCK_TIMEOUT_MS`, 2 s by default**: the setting signup
+  and the other operator commands use, not a new one. What holds the row in normal use is
+  a change to the organization's people, its deletion or another restore. The longest
+  measured, the restore above, is half of it. An assumption for larger ones: check it by
+  counting `organization.restore_refused` events with the outcome `busy`; a second run is
+  safe.
+- **A run id of 1 to 64 characters**: the width of `request_id` in `operator_events` and
+  `audit_events`. A UUID, what the command makes when none is given, is 36.
+
+### Known limits
+
+- The command is a tool, not a security boundary: whoever has the host's shell, Docker
+  or the database holds every organization already.
+- The name, the login and the run id are recorded as given.
+- A restore does not move ownership. An owner who can no longer log in still owns the
+  organization: its admins and members work, and nobody can delete or transfer it.
+- **An owner who left the customer but can still log in gets every owner right back**:
+  they can delete it again, or hand it to someone else. No command takes ownership from
+  them. The runbook has the operator ask before restoring, and have them transfer it
+  right after when they agree.
+- An operator cannot undo a restore: only its owner deletes it again.
+- An organization with no owner with an account is purged at its `purge_after`.
+
+### When to revisit
+
+- Customers whose owner is gone need ownership moved, a restored organization is deleted
+  again by an owner who left, or an organization without an owner
+  is asked for: an operator's transfer of ownership, with how the request is verified.
+- acksession runs the command through a wrapper that knows who logged in: record that
+  identity beside the name given, saying where it came from.
+- An organization comes near 10,000 live monitors, or a restore is refused as `busy` with
+  no purge or migration running: measure it again on the production host.
+- Customers expect a mail about a restore: send it from a task, through `core.mail.send`.

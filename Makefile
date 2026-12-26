@@ -114,7 +114,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down verify-release deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset send-test-email logs psql explain status rollup purge purge-dry-run hold-slug slug-holds \
+.PHONY: help up down verify-release deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset send-test-email logs psql explain status rollup purge purge-dry-run restore-organization hold-slug slug-holds \
 	backup backups backup-export backup-import \
 	backup-offsite-init backups-offsite backup-offsite-fetch backup-offsite-check backup-offsite-unlock \
 	restore-check restore restore-undo restore-done \
@@ -252,6 +252,13 @@ purge: ## Purge now what was deleted and is past its purge_after, and release th
 
 purge-dry-run: ## What the purge would do now, one line per object and per slug due for release; reads only, takes no lock
 	$(STACK) exec worker python manage.py purge_dry_run
+
+restore-organization: ## A deleted organization back, once acksession has checked the request: make restore-organization ORG_ID=<public id> REASON="<why>" prints the plan and its deleted_at; add DELETED_AT=<that time> CONFIRM=yes to restore it, OPERATOR=<your name> names you. No undo by an operator: only its owner can delete it again
+	$(require_org_id)
+	$(call typed_here,REASON)
+	$(confirmed)
+	$(if $(filter yes,$(CONFIRM)),$(call typed_here,DELETED_AT))
+	$(STACK) exec $(OPERATOR_ENV) api python manage.py restore_organization $(call quote,$(ORG_ID)) --reason $(call quote,$(REASON)) $(if $(OPERATION_ID),--operation-id $(call quote,$(OPERATION_ID))) $(if $(filter yes,$(CONFIRM)),--confirm --deleted-at $(call quote,$(DELETED_AT)))
 
 hold-slug: ## Hold an organization's slug for ever, whatever its state, so that no one else gets it after its purge: make hold-slug SLUG=<slug> REASON="<why>" OPERATOR=<your name>. No undo: lifting a hold is not built
 	$(call typed_here,SLUG)

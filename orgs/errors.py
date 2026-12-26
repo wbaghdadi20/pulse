@@ -1,3 +1,5 @@
+from enum import StrEnum
+
 from core.errors import (
     ConflictError,
     ForbiddenError,
@@ -180,6 +182,29 @@ class OrganizationGone(NotFoundError):
 
     def __init__(self) -> None:
         super().__init__("Not found.")
+
+
+class RestoreRefusal(StrEnum):
+    """Why an operator's restore changed nothing, as the operator log keeps it."""
+
+    UNKNOWN = "unknown"
+    NOT_DELETED = "not_deleted"
+    PURGED = "purged"
+    OTHER_DELETION = "other_deletion"
+    GRACE_OVER = "grace_over"
+    SCHEMA_MISSING = "schema_missing"
+    NO_OWNER = "no_owner"
+    BUSY = "busy"
+    FAILED = "failed"
+
+
+class RestoreRefused(ConflictError):
+    """An operator's restore of an organization that cannot be restored, or not by
+    this command any more (docs/adr/0061)."""
+
+    def __init__(self, outcome: RestoreRefusal, message: str) -> None:
+        super().__init__(message)
+        self.outcome = outcome
 
 
 class OrganizationClaimed(ConflictError):

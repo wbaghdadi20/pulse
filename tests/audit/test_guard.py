@@ -67,6 +67,11 @@ AUDITED: dict[str, set[Action | OperatorAction]] = {
         Action.ORGANIZATION_RESTORED,
         OperatorAction.ORGANIZATION_RESTORED,
     },
+    "orgs.services.restore_by_operator": {
+        Action.ORGANIZATION_RESTORED,
+        OperatorAction.ORGANIZATION_RESTORED,
+        OperatorAction.ORGANIZATION_RESTORE_REFUSED,
+    },
     "orgs.members.change_role": {
         Action.MEMBER_PROMOTED,
         Action.MEMBER_DEMOTED,
@@ -153,6 +158,7 @@ EXEMPT: dict[str, str] = {
     "teams.services.team_member": READS,
     "teams.services.teams_of": READS,
     "orgs.services.active_tenants": READS,
+    "orgs.services.plan_operator_restore": READS,
     "orgs.slug_holds.holds": READS,
     "orgs.services.bounded_lock_waits": LOCKS,
     "orgs.services.check_slug": CHECKS,

@@ -1685,14 +1685,22 @@ def given_back(db: str, kept: str) -> str:
     """The memberships the restored database has and the one before did not: access
     removed since the dump, back again."""
     try:
-        back = set(psql(ACCESS, db).splitlines()) - set(psql(ACCESS, kept).splitlines())
+        back = set(psql(ACCESS, db).split("\n")) - set(psql(ACCESS, kept).split("\n"))
     except Refused:  # the database before had no tables yet: a lost disk
         return f"No memberships in {kept} to compare with"
     if not back:
         return f"Access given back by the dump: none; every membership is in {kept} too"
-    lines = "".join(f"\n  {line}" for line in sorted(back))
+    lines = "".join(f"\n  {shown(line)}" for line in sorted(back))
     return (
         f"Access given back by the dump, removed from {kept} since it was made:{lines}"
+    )
+
+
+def shown(stored: str) -> str:
+    """An email may hold a terminal's escapes (in a quoted local part): printed as
+    their codes, they can hide or forge nothing."""
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode() for c in stored
     )
 
 
@@ -1857,7 +1865,7 @@ class Plan:
             else f"is in {database()}"
         )
         return (
-            f"membership {member.id}, {member.role}: {member.email}, whose account "
+            f"membership {member.id}, {member.role}: {shown(member.email or '')}, whose account "
             f"{member.user_id} {account}"
         )
 

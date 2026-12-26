@@ -332,7 +332,7 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
 
     # An organization the operator creates, its owner invitation resent and used
     # (through the services: the auth rate limit is spent), then deleted and
-    # restored by its owner; another created and dropped.
+    # restored by its owner, then by the operator; another created and dropped.
     umbrella = onboarding.create_with_owner_invite(
         "Umbrella", "umbrella", "ivy@example.com", **OPS
     )
@@ -349,6 +349,22 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     orgs.restore_organization(
         ivy.user, "umbrella", factor=SecondFactor.PROVEN, recent_password=True
     )
+    # Deleted again, restored by the operator, who then runs it once more.
+    again = orgs.delete_organization(ivy, factor=SecondFactor.PROVEN)
+    assert again.deleted_at is not None
+    for _ in range(2):
+        call_command(
+            "restore_organization",
+            str(again.public_id),
+            "--confirm",
+            "--deleted-at",
+            again.deleted_at.isoformat(),
+            "--reason",
+            "support request 4711",
+            "--ran-by",
+            "carol",
+            stdout=StringIO(),
+        )
     hooli = onboarding.create_with_owner_invite(
         "Hooli", "hooli", "jo@example.com", **OPS
     )

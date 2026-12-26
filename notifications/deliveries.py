@@ -822,6 +822,19 @@ def skip_left_by_deletion() -> list[int]:
     return end_unfinished(Delivery.objects.all(), Reason.ORGANIZATION_WAS_DELETED)
 
 
+def left_by_deletion() -> int:
+    """How many deliveries a restore now would skip, in the organization's schema."""
+    return _unfinished(Delivery.objects.all(), database_clock()).count()
+
+
+def _unfinished(deliveries: QuerySet[Delivery], now: datetime) -> QuerySet[Delivery]:
+    """Each pending one, and each sending one whose lease has passed."""
+    return deliveries.filter(
+        Q(status=DeliveryStatus.PENDING)
+        | Q(status=DeliveryStatus.SENDING, lease_expires_at__lte=now)
+    )
+
+
 def end_unfinished(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
     """Called with what the deliveries belong to locked: each pending one, and each
     sending one whose lease has passed (its worker died; its attempt ends
@@ -829,11 +842,8 @@ def end_unfinished(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
     is left: it finishes and is recorded. The ids ended."""
     now = database_clock()
     waiting = list(
-        deliveries.select_for_update(no_key=True)
-        .filter(
-            Q(status=DeliveryStatus.PENDING)
-            | Q(status=DeliveryStatus.SENDING, lease_expires_at__lte=now)
-        )
+        _unfinished(deliveries, now)
+        .select_for_update(no_key=True)
         .order_by("pk")
         .values_list("pk", "status")
     )

@@ -54,7 +54,7 @@ applied migration, and never add to that list to make a new migration pass.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live
    monitors in id order (`FOR NO KEY UPDATE`), their open interval periods (ADR 0065: a period is locked only after its
    monitor), then the waiting delivery rows in id order, with neither the claim lock nor a destination row
-   (ADR 0061). Purging one takes its row
+   (ADR 0061); the operator's restore takes the same, each wait bounded (`bounded_lock_waits`). Purging one takes its row
    `FOR UPDATE SKIP LOCKED`, then tries `pg_try_advisory_xact_lock(ORGANIZATION_LOCK, id)` (left to the next run if
    `migrate_all` holds it), then `DROP SCHEMA` waits for every lock on its tables; then invites, memberships, the row
    (ADR 0059 Part 4). Dropping an unclaimed organization: its row, then the same try (`orgs.purge.drop_schema`;
