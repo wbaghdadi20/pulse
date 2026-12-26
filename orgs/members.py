@@ -148,10 +148,15 @@ def read_again_by_id(membership_id: int) -> Membership:
 
 
 def lock_this_organization() -> Organization:
-    """lock_organization() for the organization whose schema the connection is in:
-    for an actor that may be an API key, which has no membership to name it."""
+    """The row of the organization whose schema the connection is in, for an actor that
+    may be an API key, which has no membership to name it. It takes turns with
+    lock_organization(). FOR NO KEY UPDATE: a caller may wait for a purge while it
+    holds it, and rows that name the organization must still be written, a mail's among
+    them, under a lock all organizations share."""
     assert connection.in_atomic_block, "a lock lasts one transaction"
-    return Organization.objects.select_for_update().get(schema_name=current_schema())
+    return Organization.objects.select_for_update(no_key=True).get(
+        schema_name=current_schema()
+    )
 
 
 def again(actor: policy.Actor) -> tuple[policy.Actor, int | None]:
