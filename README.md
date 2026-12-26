@@ -2427,7 +2427,7 @@ beat ──every 10 s──▶ redis ──▶ scheduler: enqueue_due_checks(), 
 ### Alerts
 
 When an incident opens or resolves, or is closed because its monitor was deleted,
-each of the organization's destinations is told: a signed JSON webhook, a Slack
+each of the organization's active destinations is told: a signed JSON webhook, a Slack
 line or a mail ([ADR 0054](docs/adr/0054-delivery-per-destination.md)). The design
 is built around one fact: **a task can run twice** (a worker stopped after sending,
 before recording it, or the same event queued twice). Three layers make that
@@ -2452,8 +2452,11 @@ changes the incident, and the deliveries are queued once it commits
 isn't visible yet. The message names the organization's schema, and the
 `deliveries` container sends from there.
 
-**Who is told.** An opening goes to every active destination of the organization.
-Its ending, `resolved` or `closed`, goes to each destination told the opening (at
+**Who is told.** An opening goes to each active destination that a route sends it to
+([ADR 0070](docs/adr/0070-alert-routes.md)). Until routes can be managed through the
+API, every destination of the organization has one that takes everything. An opening
+that reaches nobody is logged, `alert_not_routed`, with the monitor's and the alert's
+ids and the reason. Its ending, `resolved` or `closed`, goes to each destination told the opening (at
 least one attempt, or still being tried), even one whose URL changed since, and
 never to one added after: nobody there knew it had opened. A destination deleted
 or switched off since gets nothing (`skipped`).
@@ -2477,13 +2480,15 @@ Webhook body, for example:
 {"organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "acme",
  "alert_id": 52, "event": "incident.resolved", "monitor": "flaky",
  "monitor_id": 15, "incident_id": 37, "incident_kind": "availability",
- "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
+ "severity": "critical", "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
  "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39,
  "closed_reason": "recovered", "incident_state": "resolved"}
 ```
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
-is what Pulse wrote when it opened the incident. `downtime_seconds`, `null` in
+is what Pulse wrote when it opened the incident. `severity` is `info`, `warning` or
+`critical`: its monitor's when the incident opened, kept until it ends. Every monitor is
+`critical` until the API can change it. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
 latency incident, how long the monitor was slow; for an intermittent fault, how
 long until it was steady again, not how long it was down. Its name stays until the
@@ -3796,6 +3801,15 @@ Rolling back the release that brought the time per hour (`monitors.0041`,
 [ADR 0065](docs/adr/0065-reports-by-time.md), part 2): the previous version sums hours
 up without it, and the next upgrade measures them from their raw checks, or estimates
 those whose raw checks are gone.
+
+Rolling back the release that brought alert routes (`notifications` 0011, `monitors`
+0043, [ADR 0070](docs/adr/0070-alert-routes.md)): the previous version reads no route,
+so every alert goes to every active destination of the organization again, whatever its
+routes say, and its webhook body has no `severity`. Its purge works: database triggers
+disable or delete the routes of what it removes, and record it in the audit log. A
+destination made there gets a route that takes everything. Deleting a team that a route
+names answers 500 there and deletes nothing. Unapplying these migrations is not part of
+a rollback: their way back drops every route, tag and severity.
 
 One case fails under v0.2.0: `GET .../uptime` answers 500 for a monitor of any interval
 whose last check is as old as the window asked for. The hourly row after that check

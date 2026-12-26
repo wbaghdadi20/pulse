@@ -829,7 +829,7 @@ Every other table is in each organization's schema, and in the template
 schema new organizations are cloned from. A tenant table may point at a shared
 one, by id and without a foreign key (`monitors.contact_id`,
 `team_members.membership_id`, `api_keys.created_by_id`,
-`destinations.membership_id`); a shared one never points into a tenant.
+`destinations.membership_id`, `alert_routes.contact_id`); a shared one never points into a tenant.
 A column that holds a sealed secret is declared on its model (`ENCRYPTED`,
 ADR 0046): `destinations.credentials_ciphertext` and
 `mfa_factors.secret_ciphertext`, each with its `key_id`.
@@ -856,6 +856,12 @@ erDiagram
     MEMBERSHIP |o--o{ DESTINATION : "owns a personal one, across schemas"
     NOTIFICATION ||--o{ DELIVERY : "is sent as"
     DESTINATION ||--o{ DELIVERY : "receives"
+    DESTINATION ||--o{ ALERT_ROUTE : "is sent alerts by"
+    MONITOR |o--o{ ALERT_ROUTE : "filters, or owns"
+    TEAM |o--o{ ALERT_ROUTE : "filters"
+    TAG }o--o{ ALERT_ROUTE : "filters, by route_tags"
+    TAG }o--o{ MONITOR : "labels, by monitor_tags"
+    MONITOR |o--o{ DESTINATION : "has its own, by monitor_destinations"
     DELIVERY ||--o{ DELIVERY_ATTEMPT : "is tried as"
     MONITOR ||--o{ CHECK : "is checked by"
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
@@ -1015,6 +1021,7 @@ erDiagram
         timestamptz last_outcome_at "null exactly when last_outcome is blank"
         varchar last_outcome_reason "a code; blank unless failed"
         timestamptz health_since "when last_outcome last changed"
+        boolean needs_route "true gets one from a trigger; dropped a release later (ADR 0070)"
     }
     NOTIFICATION {
         bigint id PK
@@ -1087,6 +1094,27 @@ erDiagram
         timestamptz deleted_at "null while live"
         timestamptz purge_after "set with deleted_at: restorable until then"
         timestamptz restored_at "last restore: incident rules count checks since"
+        smallint severity "10 info, 20 warning, 30 critical (the default)"
+        varchar alert_mode "additive or override (ADR 0070)"
+    }
+    ALERT_ROUTE {
+        bigint id PK
+        varchar layer "organization, personal or monitor"
+        bigint destination_id FK "protect"
+        boolean is_fallback "organization layer only"
+        bigint monitor_id FK "protect; nullable: any"
+        bigint team_id FK "protect; nullable: any"
+        bigint contact_id "nullable: any; a memberships id, no constraint"
+        varchar incident_kind "blank: any"
+        smallint min_severity "10 by default: any"
+        boolean enabled
+        varchar disabled_reason "target_purged or contact_removed; blank while enabled"
+        timestamptz created_at
+    }
+    TAG {
+        bigint id PK
+        varchar name UK
+        timestamptz created_at
     }
     CHECK {
         bigint id PK
@@ -1175,6 +1203,7 @@ erDiagram
         bigint id PK
         bigint monitor_id FK
         varchar kind "availability or latency"
+        smallint severity "10 info, 20 warning, 30 critical: the monitor's when it opened"
         timestamptz opened_at
         timestamptz resolved_at "null while open; when it ended, either way"
         varchar closed_reason "recovered or monitor_deleted; null while open"
@@ -1242,6 +1271,10 @@ erDiagram
 | `incidents` | `ck_incident_kind` check `availability` or `latency`                         | no writer stores a kind no rule judges          |
 | `incidents` | `ck_incident_pattern` check null, `outage`, `repeat` or `intermittent`; `ck_incident_recovery_passes` check null or at least 1 | how it opened, and the passes that end it: an incident no pass could end would stay open for ever. Null on rows the previous release wrote (ADR 0004) |
 | `incidents` | `ck_incident_closed_reason` check null, or `recovered` or `monitor_deleted` once `resolved_at` is set | how an incident ended is known only once it has; until the next release's contract step, an ended row may have none and reads `recovered` (ADR 0048) |
+| `alert_routes` | `ck_route_filters` (a personal or a monitor's route has no team, contact or fallback; a monitor's has its monitor); `ck_route_disabled` (a reason only on a disabled one); `ck_route_layer`, `ck_route_incident_kind`, `ck_route_severity`; foreign keys that refuse the deletion of a destination, monitor or team it names; `ix_route_contact` on `(contact_id)` where not null | a route no reader could understand is never stored, and none loses what it names unnoticed (ADR 0070) |
+| `tags`, `monitor_tags`, `route_tags`, `monitor_destinations` | `uq_tag_name`, `ck_tag_name` (lowercase letters, digits, `-`, `_`); `uq_monitor_tag`, `uq_route_tag`; one monitor per destination | a tag once on each monitor and route; a destination belongs to at most one monitor |
+| `destinations`, `monitors` | triggers `destination_without_route`, `destination_leaves_routes`, `destination_emptied`, `monitor_leaves_routes` | the previous release, which knows no route: its new destinations get one, its purge is not refused by one; dropped one release later (ADR 0070) |
+| `monitors`, `incidents` | `ck_monitor_severity`, `ck_incident_severity`, `ck_monitor_alert_mode` | only severities and modes the routes know |
 | `alerts`    | `uq_alert_incident_kind` unique `(incident_id, kind)`                        | one alert per incident event, however often it is queued |
 | `notifications` | `uq_notification_dedup_key` unique `(dedup_key)`; `uq_notification_public_id` | a producer's repeat creates no second notification; the event id is never shared |
 | `notifications` | `ck_notification_content_purged` check `content_purged_at` null or `payload` `{}` | a stripped notification holds no content (ADR 0059) |
@@ -1783,7 +1816,8 @@ sequenceDiagram
     S->>A: queue_alert(incident, kind)
     A->>DB: INSERT alert
     Note over A,DB: a duplicate hits uq_alert_incident_kind: nothing more is made
-    A->>N: notify (opened: routing's destinations) or notify_ending (those told the opening)
+    A->>DB: opened: read the routes and the monitor's tags, match (monitors.routing)
+    A->>N: notify (opened: the matched destinations, none is logged) or notify_ending (those told the opening)
     N->>DB: INSERT notification, a pending delivery per destination
     A->>DB: UPDATE alert SET notification_id
     S->>DB: COMMIT
@@ -2373,21 +2407,23 @@ sequenceDiagram
     W->>DB: deleted monitors past purge_after (clock_timestamp())
     loop each monitor
         W->>DB: BEGIN; the monitor FOR UPDATE SKIP LOCKED, still past purge_after
-        W->>DB: its notifications' deliveries FOR NO KEY UPDATE, in id order
+        W->>DB: the routes naming it, then its notifications' deliveries, FOR NO KEY UPDATE, in id order
         Note over W: waits (nothing changed) if its last day is not in check_days or a delivery is sending under a lease that holds
         W->>DB: pending and abandoned deliveries end skipped (monitor_deleted), open attempts lease_lost
         W->>DB: INSERT incident_summaries from its incidents, INSERT purged_monitors, close its team period
-        W->>DB: DELETE alerts, incidents, checks, check_hours, the monitor
+        W->>DB: DELETE alerts, incidents, checks, check_hours, its own routes
+        W->>DB: other routes naming it: monitor_id NULL, disabled (target_purged); DELETE the monitor
         W->>DB: UPDATE notifications (payload {}, content_purged_at), deliveries (last_error), attempts (error, target_shown)
         W->>DB: INSERT audit_events monitor.purged (system); COMMIT
     end
-    W->>DB: deleted destinations past purge_after, but emptied ones a delivery names
+    W->>DB: deleted destinations past purge_after, but emptied ones a delivery or a route names
     loop each destination
-        W->>DB: BEGIN; the destination FOR UPDATE SKIP LOCKED, its deliveries FOR NO KEY UPDATE, in id order
+        W->>DB: BEGIN; the destination FOR UPDATE SKIP LOCKED, the routes to it, its deliveries, FOR NO KEY UPDATE, in id order
         Note over W: waits if one is sending under a lease that holds
         W->>DB: pending and abandoned deliveries end skipped (destination_deleted)
         W->>DB: UPDATE its deliveries (last_error), their attempts (error, target_shown); notifications untouched
-        W->>DB: DELETE the destination when no delivery names it, else empty it (purged_at)
+        W->>DB: the organization's routes to it disabled (target_purged), others deleted
+        W->>DB: DELETE the destination when no delivery and no route names it, else empty it (purged_at)
         W->>DB: INSERT audit_events destination.purged (system); COMMIT
     end
     Note over W: one line per monitor purged or waiting, one summary; the task fails naming each monitor that failed
@@ -2831,6 +2867,7 @@ table after them lists every record.
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in three parts (the delivery log and a monitor's alerts; ping and health; manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently; a failed or expired delivery sent again by an owner or admin (`POST .../retry/`, 60 a clock hour per organization) as a new cycle on the same row, under the destination `FOR SHARE` and its order's rows, an incident's ending re-armed or made after its opening; 404 for a deleted destination, then 409 `in_progress`, `already_sent`, `not_retryable`, `content_purged`, `destination_inactive`, `superseded`; `cycles` read from `delivery.retried` audit entries, a stripped delivery's without error or person |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Accepted, built in steps: the README is a front page of at most 15 KB with a map of the docs by reader; every other section has one home by its reader (`docs/guide/`, `docs/API.md`, `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`, `docs/BACKUPS.md`, `docs/HEALTH.md`, `docs/DEPLOY.md`, `docs/DEVELOPMENT.md`, `docs/RELEASES.md`), moved unchanged once its facts are right; the README keeps a _Moved sections_ table for good, for the names released code prints |
 | [0065](docs/adr/0065-reports-by-time.md) | Accepted, parts 1 and 2 and the recording of part 3 built. Part 1: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones. Part 2: the time each check stands for (until the next one, at most its interval and a grace), in milliseconds per hour on `check_hours`, written by the roll-up; v0.2.0's hours measured again from their raw checks after a rollback, the others estimated from their counts and marked (`time_estimated`), 31 days a run. No figure reads either yet. Part 3: the UTC day each availability target applies from, in `monitor_target_versions` and `team_target_versions`, written by the services in the transaction that changes the target: the next day, or a monitor's creation day; the last change of a day wins, and the target in force set again cancels it; the report still judges by the target set now |
+| [0070](docs/adr/0070-alert-routes.md) | Accepted; the tables and the matching built, no endpoint yet: a route sends the alerts all its filters match (monitor, team, contact, tags, kind, lowest severity) to one destination, in three layers, each destination told once; an incident keeps the severity its monitor had when it opened; a purge disables or deletes a route and never widens it; triggers stand in for the previous release, dropped one release later |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2974,7 +3011,8 @@ request.
 | Anyone can spend an email's reset requests | the account gets unwanted links, at most 3 an hour by default; its owner's own request that hour mails nothing | accepted: their newest link still arrives (ADR 0050) |
 | Reset mail shares the installation's mail minute with alerts | requests for 20 accounts fill one default minute; alerts wait for the next, and the other way round | accepted: one minute for everything (ADR 0054, "Slack and email") |
 | Reset mails wait on the default queue | behind a backlog of checks; the `deliveries` queue takes notifications only | not scheduled: account mail on a queue of its own |
-| An organization with no destination is not alerted | every usable destination of the organization gets every `opened`; one with none gets nothing | routes and the fallback (ADR 0054) |
+| Routes cannot be managed yet | each destination has one that takes everything, so every usable destination of the organization gets every `opened`; an organization with none is not alerted, which only the line `alert_not_routed` says | routes in the API (ADR 0070) |
+| After a rollback the previous release ignores routes | every alert goes to every active organization destination; a team a route names cannot be deleted there (500, nothing changed) | accepted for one release (ADR 0070) |
 | Incidents open across the upgrade to destinations get no ending | their opening went to `PULSE_WEBHOOK_URL`, so no destination is owed it; after a rollback alerts go there again and pending deliveries wait | accepted for one upgrade (ADR 0054) |
 | A `closed` alert names who deleted the monitor | the email, or the API key's prefix, in Slack and mail, which leave Pulse | accepted: the text approved for ticket 47 (ADR 0054) |
 | `alerts.status`, `attempts` and `sent_at` stay unused | the previous release still writes them | dropped by the next release (ADR 0054, ADR 0041) |
@@ -2983,7 +3021,7 @@ request.
 | An attempt is bounded per network step, not in total | a receiver trickling bytes holds a `deliveries` process up to the hard limit (2T + 5 s; a mail's 13 reads), which kills it | accepted: ADR 0054, as ADR 0045 for mail |
 | A delivery past its age limit with a future `next_attempt_at` expires when due | a `Retry-After` or an hourly slot, up to 60 minutes after the limit | accepted: the claim is the one decider (ADR 0062) |
 | An organization sends at most two deliveries at once, one per destination | a burst to many destinations goes out in turn, each refused claim tried again 2 s later | when a customer needs more: `concurrent_deliveries` per organization (ADR 0054) |
-| An emptied destination stays while a delivery names it | the purge removes its secret, its configuration and its deliveries' text but keeps its name, type and scope for the delivery log; no delivery is deleted before the deliveries' retention, so until then it stays, and its name can say who it reaches | the deliveries' retention (ADR 0063); accepted: ADR 0059 |
+| An emptied destination stays while a delivery or a route names it | the purge removes its secret, its configuration and its deliveries' text but keeps its name, type and scope for the delivery log; no delivery is deleted before the deliveries' retention, so until then it stays, and its name can say who it reaches | the deliveries' retention (ADR 0063); accepted: ADR 0059 |
 | A destination's private host is trusted whatever it resolves to, for every organization | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` is one list; empty in production | per-organization grants (ticket 54) |
 | A manual retry refused only under its lock has spent a count | its delivery changed between the check before counting and the one under the lock (a claim, a switch-off, another retry) | accepted (ADR 0063) |
 | A delivery's `cycles` are as old as the audit log keeps | they are read from the `delivery.retried` entries; with an audit retention shorter than the deliveries', the oldest cycles are no longer told apart | a cycle stored on the delivery, if audit retention is set shorter (ADR 0063) |

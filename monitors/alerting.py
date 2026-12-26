@@ -26,7 +26,14 @@ from orgs.models import Membership, Organization
 from orgs.policy import Actor
 
 from . import routing
-from .models import Alert, Incident, IncidentClosedReason, IncidentKind, Monitor
+from .models import (
+    Alert,
+    Incident,
+    IncidentClosedReason,
+    IncidentKind,
+    Monitor,
+    Severity,
+)
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +79,7 @@ def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
     if alert.kind == Alert.Kind.OPENED:
         notification = notifications.notify(
             **common,
-            destination_ids=routing.destinations_for(incident),
+            destination_ids=_routed(alert),
             sequence=1,
             closes=False,
             occurred_at=incident.opened_at,
@@ -84,6 +91,27 @@ def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
     Alert.objects.filter(pk=alert.pk).update(notification=notification)
     alert.notification = notification
     return notification
+
+
+def _routed(opening: Alert) -> list[int]:
+    """The destinations its incident is routed to; none is not a fault, but is said."""
+    incident = opening.incident
+    event = routing.event_of(incident)
+    routes = routing.Routes.for_events([event])
+    if reason := routes.why_none(event):
+        tenancy.on_commit(
+            lambda: log.info(
+                "alert_not_routed: alert %d, %s",
+                opening.pk,
+                reason,
+                extra={
+                    "alert_id": opening.pk,
+                    "monitor_id": incident.monitor_id,
+                    "reason": reason.value,
+                },
+            )
+        )
+    return [match.destination_id for match in routes.matched(event)]
 
 
 def close_alerts_of_deleted(
@@ -154,6 +182,7 @@ def payload_for(alert: Alert) -> dict[str, Any]:
         "monitor_id": incident.monitor_id,
         "incident_id": incident.pk,
         "incident_kind": incident.kind,
+        "severity": Severity(incident.severity).name.lower(),
         "cause": incident.cause,
         "opened_at": incident.opened_at.isoformat(),
         "resolved_at": None if resolved_at is None else resolved_at.isoformat(),

@@ -365,9 +365,8 @@ and the alert points at it (`alerts.notification_id`):
   `monitor:<id>`; the opening is sequence 1, the ending sequence 2 and `closes`.
   The group key comes from `monitors.alerting.group_key_for_monitor`, the one place
   every reader of a monitor's notifications (its deletion, its purge) builds it.
-- The opening goes to the destinations `monitors.routing.destinations_for` names:
-  every usable destination of the organization's scope, until routes choose among
-  them. The ending goes to those the opening was owed to (section "Producing").
+- The opening goes to the destinations `monitors.routing` finds a route to
+  ([ADR 0070](0070-alert-routes.md)). The ending goes to those the opening was owed to (section "Producing").
 - The payload is the webhook body alerts had (organization, alert, event,
   monitor, incident, times, `closed_reason`), stored once. Each attempt words the
   message again from the incident as it is then (`monitors.alerting.render`,
@@ -457,8 +456,9 @@ release drops the three columns and the stub (the contract half).
   answered with an error still counts as told).
 - A destination's 409 counts open incidents at the request: one opening right
   after a confirmed change uses the new address.
-- Until routes: every usable destination of the organization gets every
-  "opened", and an organization with none is not alerted at all.
+- Until routes can be managed ([ADR 0070](0070-alert-routes.md)): every usable
+  destination of the organization gets every "opened", and an organization with none is
+  not alerted at all.
 - Incidents open across the upgrade: their ending goes to no destination (their
   opening has no delivery to be owed by). After a rollback alerts go to
   `PULSE_WEBHOOK_URL` again, and deliveries still pending wait for the next upgrade.
