@@ -1,5 +1,6 @@
 """The breaker, against a real Redis taken away (tests/redis_valve.py)."""
 
+import runpy
 import select
 import socket
 import threading
@@ -7,13 +8,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+import django.core.wsgi
 import kombu.exceptions
 import pytest
 import redis
 from django.core.cache import cache
 
 from config.celery import PulseApp
-from core import redis_guard
+from core import redis_guard, startup
 from core.redis_guard import PAUSE_S, TIMEOUT_S, Fallback, RedisSkipped
 from monitors import clients
 
@@ -254,8 +256,18 @@ def test_publishing_works_again_after_the_outage(
     assert redis_db.llen("a-queue") == 2
 
 
-def test_the_apis_processes_bound_their_publishes_and_a_workers_do_not():
+def test_the_apis_processes_bound_their_publishes_and_a_workers_do_not(monkeypatch):
     from config.celery import app
 
+    bounded: list[PulseApp] = []
+    monkeypatch.setattr(PulseApp, "bound_publishing", bounded.append)
+    monkeypatch.setattr(django.core.wsgi, "get_wsgi_application", lambda: None)
+    monkeypatch.setattr(startup, "check_settings_at_start", lambda: None)
+    monkeypatch.setattr(startup, "check_database_at_start", lambda: None)
+
+    runpy.run_module("config.wsgi")
+
+    assert bounded == [app]
+    # This process imported config.celery alone, as a worker does.
     assert not app._bounded
     assert "socket_timeout" not in app.conf.broker_transport_options
