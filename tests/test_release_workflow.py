@@ -1,8 +1,12 @@
 """The release builds each image once, tests those bytes, then only tags them (docs/adr/0053)."""
 
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+import pytest
 import yaml
 
 from tests.test_supply_chain import IMAGE_TAG_DIGEST
@@ -268,6 +272,41 @@ def test_the_compat_drill_pulls_the_last_release_from_where_it_published_it():
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert step["env"]["GH_REPO"] == "${{ github.repository }}"
     assert ci()["jobs"]["compat"]["permissions"]["contents"] == "read"
+
+
+def test_the_compat_drill_runs_on_the_services_network_and_checks_nothing_on_loopback():
+    job = ci()["jobs"]["compat"]
+    step = step_named(
+        "compat", "Release drill (the last release on this schema, then a rollback)"
+    )
+
+    assert step["env"]["NETWORK"] == "${{ job.services.postgres.network }}"
+    assert '"$NETWORK"' in step["run"]
+    assert job["env"]["POSTGRES_HOST"] in job["services"]
+    for name in ("CELERY_BROKER_URL", "PULSE_REDIS_URL"):
+        assert urlsplit(job["env"][name]).hostname in job["services"], name
+    assert job["env"]["PULSE_ALLOWED_PRIVATE_HOSTS"] == "api,catcher"
+    assert job["env"]["PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS"] == "catcher"
+    assert "api" in job["env"]["DJANGO_ALLOWED_HOSTS"].split(",")
+
+
+@pytest.mark.parametrize("network", [[], ["host"]], ids=["none given", "the host's"])
+def test_the_compat_drill_refuses_to_run_without_a_docker_network(tmp_path, network):
+    marker = tmp_path / "docker-was-called"
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    docker.chmod(0o755)
+
+    refused = subprocess.run(
+        [ROOT / ".github/compat_drill.sh", "base", "head", "env", *network],
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert refused.returncode == 2
+    assert "NETWORK" in refused.stderr
+    assert not marker.exists()
 
 
 def test_the_compose_job_runs_the_release_overlay_by_digest_through_deploy_release():

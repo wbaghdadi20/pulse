@@ -3914,18 +3914,34 @@ rest:
 | The last release (baseline) | `python .github/compat_baseline.py`: the tag, and whether a breaking change is allowed: a commit since the tag is marked breaking (`type!: ` or a `BREAKING CHANGE:` footer) while the version is still the tag's, or the version is on a new line (a new minor below 1.0, a new major from 1.0). The run's summary names the commit or the version that allowed it |
 | API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field, unless the step before allows it. Then `.github/compat_removals.py`, whatever the version: fails an operation removed without a `deprecated` notice and an `x-sunset` that has passed (a path parameter renamed is the same operation) |
 | New migrations keep the previous release working (script) | `check-migrations.py --since <tag>`: in each migration the tag lacks, a drop, a rename, a removed `uq_` constraint or a `NOT NULL` column without a database default fails unless marked `# contract:` |
-| Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, with a second factor where the release has them, teams, monitors, check now, uptime, status page, a scheduled check, and, where the release has destinations, the alert of an incident that scheduled checks open, received by the drill's catcher, signed with its destination's secret). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
+| Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, with a second factor where the release has them, teams, monitors, check now, uptime, status page, a scheduled check of Pulse and one of the drill's catcher that are up, and, where the release has destinations, the alert of an incident that scheduled checks open, received by the drill's catcher, signed with its destination's secret). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
 
-To run the drill on a machine, build both images, write an env file whose database
-is empty, and run
-`.github/compat_drill.sh <previous image> <new image> <env file>`, with ports 8000
-(Pulse) and 8001 (the drill's catcher) free, and in the env file
-`PULSE_ALLOWED_PRIVATE_HOSTS=localhost` and
-`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS=127.0.0.1`. Where the host's network does
-not reach the host's own ports (Docker Desktop), set `COMPAT_NETWORK` to a Docker
-network that has the Postgres and Redis, with `PULSE_ALLOWED_PRIVATE_HOSTS=api` and
-`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS=catcher` in the env file (the script's
-header says more).
+To run the drill on a machine, from the checkout's top, with ports 8000 and 8001 of
+`127.0.0.1` free: put the `env:` block of `ci.yml`'s `compat` job (without the two
+`OASDIFF_` lines) in a file outside the repository, here `/tmp/drill.env`, as
+`NAME=value` lines, and add a `PULSE_SECRETS_KEY` of its own, made as the job's
+_Secrets key_ step does. Then:
+
+```bash
+docker network create pulse-drill
+docker run --detach --name drill-postgres --network pulse-drill --network-alias postgres --env POSTGRES_DB=pulse --env POSTGRES_PASSWORD=postgres postgres:16
+docker run --detach --name drill-redis --network pulse-drill --network-alias redis redis:7
+docker build --tag pulse:head .
+.github/compat_drill.sh ghcr.io/<owner>/pulse:v0.2.0 pulse:head /tmp/drill.env pulse-drill
+```
+
+The first image is the release to compare with. The drill's containers join the
+network `pulse-drill`, where Pulse is `api` and the receiver of its alerts
+`catcher`; the host's own network does not do, since a monitor there would check
+Pulse on loopback. The drill removes its own containers; the rest goes with:
+
+```bash
+docker rm --force --volumes drill-postgres drill-redis
+docker network rm pulse-drill
+```
+
+A second run needs an empty database again: remove both containers and start them
+as above.
 
 To run the job against another baseline, a tag or any commit, start the workflow
 by hand on a branch: on GitHub, _Actions_, _CI_, _Run workflow_, the branch, and

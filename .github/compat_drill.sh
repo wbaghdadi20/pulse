@@ -2,20 +2,16 @@
 # The release drill (docs/adr/0041): a release in the order operators run it, with
 # the previous release's image and this commit's, against one Postgres and Redis.
 #
-#   .github/compat_drill.sh BASE_IMAGE HEAD_IMAGE ENV_FILE
+#   .github/compat_drill.sh BASE_IMAGE HEAD_IMAGE ENV_FILE NETWORK
 #
 # BASE_IMAGE is the previous release (ghcr.io/<repository>:<tag>), HEAD_IMAGE this
-# commit's build. ENV_FILE holds the settings of both, pointing at an empty
-# database, with PULSE_ALLOWED_PRIVATE_HOSTS naming the host a monitor checks this
-# Pulse's own /health on, and PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS the host the
-# drill's catcher (catcher/) receives alerts on (CI: 127.0.0.1). Ports 8000 and 8001
-# of the host must be free.
-#
-# The containers use the host's network (CI: PULSE_ALLOWED_PRIVATE_HOSTS=localhost).
-# Where that does not reach the host's own ports (Docker Desktop), set
-# COMPAT_NETWORK to a Docker network that has the Postgres and Redis: api joins it
-# as `api` and publishes 127.0.0.1:8000 (PULSE_ALLOWED_PRIVATE_HOSTS=api), the
-# catcher as `catcher` on 127.0.0.1:8001 (PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS=catcher).
+# commit's build. NETWORK is a Docker network, not the host's: Pulse and the drill's
+# catcher (catcher/) join it as `api` and `catcher`, the names the drill's monitors
+# and alerts use. ENV_FILE holds the settings of both images: an empty database and a
+# Redis by their names on NETWORK, DJANGO_ALLOWED_HOSTS=localhost,api,
+# PULSE_ALLOWED_PRIVATE_HOSTS=api,catcher and
+# PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS=catcher.
+# Ports 8000 and 8001 of 127.0.0.1 must be free: this script calls both there.
 #
 # Phases, each ended by .github/compat_smoke.py:
 #   1. seed on <base>: the previous release migrates the empty database and runs
@@ -31,32 +27,19 @@
 # old-code phases after the seed: the release then stops everything first.
 set -euo pipefail
 
-if [ "$#" -ne 3 ]; then
+if [ "$#" -ne 4 ] || [ "$4" = host ]; then
   sed -n '2,15p' "$0" >&2
   exit 2
 fi
 base=$1
 head=$2
 env_file=$3
+network=$4
 url=http://localhost:8000
 catcher_url=http://localhost:8001
 here=$(cd "$(dirname "$0")" && pwd)
 state=$(mktemp)
-network=${COMPAT_NETWORK:-host}
 run="docker run --network $network --env-file $env_file"
-if [ "$network" = host ]; then
-  checked=$url
-  # IPv4 by address: `localhost` may resolve to ::1 first, where the catcher does
-  # not listen, and Pulse connects to the first address it resolves.
-  catcher_checked=http://127.0.0.1:8001
-  serve=()
-  catch=()
-else
-  checked=http://api:8000
-  catcher_checked=http://catcher:8001
-  serve=(--network-alias api --publish 127.0.0.1:8000:8000)
-  catch=(--network-alias catcher --publish 127.0.0.1:8001:8001)
-fi
 
 stop() {
   # The workers' grace periods are compose.yaml's (ADR 0032): docker stop waits for
@@ -80,7 +63,7 @@ finish() {
 trap finish EXIT
 
 start() {
-  $run --detach --name compat-api "${serve[@]}" "$1" >/dev/null
+  $run --detach --name compat-api --network-alias api --publish 127.0.0.1:8000:8000 "$1" >/dev/null
   $run --detach --name compat-worker "$1" celery -A config --quiet worker --concurrency 2 >/dev/null
   $run --detach --name compat-scheduler "$1" celery -A config --quiet worker -Q scheduler --concurrency 1 >/dev/null
   $run --detach --name compat-deliveries "$1" celery -A config --quiet worker -Q deliveries --concurrency 2 >/dev/null
@@ -89,14 +72,14 @@ start() {
 }
 
 smoke() {
-  python3 "$here/compat_smoke.py" "$@" --url "$url" --checked "$checked" --state "$state" --container compat-api \
-    --catcher "$catcher_url" --catcher-checked "$catcher_checked"
+  python3 "$here/compat_smoke.py" "$@" --url "$url" --checked http://api:8000 --state "$state" --container compat-api \
+    --catcher "$catcher_url" --catcher-checked http://catcher:8001
 }
 
 # One catcher for the whole drill: alerts of every phase land in its inboxes.
 docker build --quiet --tag compat-catcher "$here/../catcher" >/dev/null
-docker run --detach --name compat-catcher --network "$network" "${catch[@]}" --env CATCHER_DATA=/tmp/catcher.json \
-  compat-catcher uvicorn main:app --host 0.0.0.0 --port 8001 >/dev/null
+docker run --detach --name compat-catcher --network "$network" --network-alias catcher --publish 127.0.0.1:8001:8001 \
+  --env CATCHER_DATA=/tmp/catcher.json compat-catcher uvicorn main:app --host 0.0.0.0 --port 8001 >/dev/null
 curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 "$catcher_url/" >/dev/null
 
 echo "== seed on $base (${SECONDS} s)"
