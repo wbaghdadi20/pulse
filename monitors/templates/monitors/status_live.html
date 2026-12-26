@@ -88,7 +88,9 @@
       if (unchecked) item.append(element("div", "unchecked", unchecked));
       // Null when nothing was observed outside maintenance.
       const share = monitor.maintenance_percent ? ` (${monitor.maintenance_percent}% in maintenance)` : "";
-      const up = monitor.uptime_percent === null ? (share ? "all in maintenance" : "no uptime yet") : `${monitor.uptime_percent}% up${share}`;
+      // No coverage either: there was no time outside maintenance to observe.
+      const none = share && monitor.coverage_percent == null ? "all in maintenance" : `no uptime yet${share}`;
+      const up = monitor.uptime_percent === null ? none : `${monitor.uptime_percent}% up${share}`;
       const numbers = monitor.p95_latency_ms === null
         ? "No checks yet"
         : `${up} over ${page.window_days} days · p95 ${monitor.p95_latency_ms} ms`;
