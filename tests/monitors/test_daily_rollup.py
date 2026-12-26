@@ -11,7 +11,14 @@ import pytest
 from django.utils import timezone
 
 from monitors import daily, retention, rollup, tasks
-from monitors.models import Check, CheckDay, CheckHour, Monitor, MonitorTeamPeriod
+from monitors.models import (
+    Check,
+    CheckDay,
+    CheckHour,
+    Monitor,
+    MonitorIntervalPeriod,
+    MonitorTeamPeriod,
+)
 from tests.conftest import create_monitor
 from tests.monitors.test_daily_figures import alive_from, checks_every_minute
 
@@ -223,6 +230,37 @@ def test_closed_team_periods_older_than_the_horizon_are_deleted_open_ones_kept(
         (1, 6),
         (2, None),
     ]
+
+
+def test_ended_interval_periods_older_than_the_horizon_are_deleted_open_ones_kept(
+    settings,
+):
+    settings.PULSE_DAILY_ROLLUP_DAYS = 100
+    start = datetime.combine(NOW.date() - timedelta(days=100), datetime.min.time(), UTC)
+    long_ago = start - timedelta(days=900)
+    just_before = start - timedelta(microseconds=1)
+    MonitorIntervalPeriod.objects.bulk_create(
+        [
+            MonitorIntervalPeriod(
+                monitor_id=1, interval_s=60, since=long_ago, until=just_before
+            ),
+            MonitorIntervalPeriod(
+                monitor_id=1, interval_s=300, since=just_before, until=start
+            ),
+            MonitorIntervalPeriod(monitor_id=1, interval_s=600, since=start),
+            MonitorIntervalPeriod(monitor_id=2, interval_s=3600, since=long_ago),
+        ]
+    )
+
+    daily.forget_days(NOW)
+
+    assert set(
+        MonitorIntervalPeriod.objects.values_list("monitor_id", "interval_s")
+    ) == {
+        (1, 300),
+        (1, 600),
+        (2, 3600),
+    }
 
 
 # --- in the hourly job ----------------------------------------------------------------

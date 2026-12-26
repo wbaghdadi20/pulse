@@ -22,6 +22,7 @@ from .models import (
     CheckOutcome,
     IncidentSummary,
     Monitor,
+    MonitorIntervalPeriod,
     MonitorTeamPeriod,
     PurgedMonitor,
 )
@@ -288,12 +289,14 @@ def roll_up_days(now: datetime | None = None) -> int:
 
 
 def forget_days(now: datetime | None = None) -> int:
-    """Delete the days older than the horizon, and the team periods, purged
-    monitors and incident summaries that ended before it: no day kept reads them.
+    """Delete the days older than the horizon, and the team and interval periods,
+    purged monitors and incident summaries that ended before it: no day kept needs
+    them.
     Returns the days deleted."""
     oldest_kept = horizon(now or timezone.now())
     start = start_of(oldest_kept)
     delete_at_once(MonitorTeamPeriod.objects.filter(until__lt=start))
+    delete_at_once(MonitorIntervalPeriod.objects.filter(until__lt=start))
     delete_at_once(IncidentSummary.objects.filter(resolved_at__lt=start))
     delete_at_once(PurgedMonitor.objects.filter(deleted_at__lt=start))
     return delete_at_once(CheckDay.objects.filter(day__lt=oldest_kept))

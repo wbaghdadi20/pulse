@@ -41,6 +41,7 @@ WHERE nspname = %(schema)s AND proname = 'monitor_team_history'
 UNION ALL
 SELECT 'trigger', tgname FROM pg_trigger
 WHERE tgrelid = to_regclass(%(schema)s || '.monitors') AND NOT tgisinternal
+  AND tgname LIKE 'monitor\\_team\\_%%'
 ORDER BY 1, 2
 """
 
