@@ -12984,7 +12984,8 @@ components:
           example:
             status: ok
           nullable: true
-          description: 'JSON keys and the string each must equal. When set, a check
+          description: 'JSON keys and the string each must equal: at most 20, and
+            at most 2,048 bytes in all, as this API writes them. When set, a check
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
@@ -14485,7 +14486,8 @@ components:
           example:
             status: ok
           nullable: true
-          description: 'JSON keys and the string each must equal. When set, a check
+          description: 'JSON keys and the string each must equal: at most 20, and
+            at most 2,048 bytes in all, as this API writes them. When set, a check
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
@@ -14719,7 +14721,8 @@ components:
           example:
             status: ok
           nullable: true
-          description: 'JSON keys and the string each must equal. When set, a check
+          description: 'JSON keys and the string each must equal: at most 20, and
+            at most 2,048 bytes in all, as this API writes them. When set, a check
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
@@ -15254,7 +15257,8 @@ components:
           example:
             status: ok
           nullable: true
-          description: 'JSON keys and the string each must equal. When set, a check
+          description: 'JSON keys and the string each must equal: at most 20, and
+            at most 2,048 bytes in all, as this API writes them. When set, a check
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
