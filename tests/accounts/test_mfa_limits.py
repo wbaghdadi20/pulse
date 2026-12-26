@@ -144,7 +144,7 @@ def test_wrong_codes_at_login_count_with_those_at_reauth(carol, clock, settings)
     assert "Retry-After" in over
 
 
-def test_the_login_code_route_is_limited_per_address(carol, settings):
+def test_the_login_code_route_is_limited_per_address(carol, settings, one_clock_minute):
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 2
     anyone = TenantClient(REMOTE_ADDR="203.0.113.10")
     body = {"challenge": "not-a-challenge", "code": "123456"}
@@ -154,7 +154,7 @@ def test_the_login_code_route_is_limited_per_address(carol, settings):
     assert [a.status_code for a in answers] == [401, 401, 429]
 
 
-def test_the_confirm_route_is_limited_per_address(settings):
+def test_the_confirm_route_is_limited_per_address(settings, one_clock_minute):
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 2
     clients = [
         client_with(

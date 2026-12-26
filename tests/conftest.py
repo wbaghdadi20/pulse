@@ -22,8 +22,8 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -55,8 +55,7 @@ from accounts import services as accounts
 from accounts.models import MfaFactor, User
 from apikeys import keys
 from apikeys.models import ApiKey
-from core import encryption, ssrf, throttling
-from core.ratelimit import fixed_window
+from core import encryption, ratelimit, ssrf
 from monitors import clients, progress
 from monitors.models import Check, Monitor
 from monitors.verdict import Observation
@@ -1094,12 +1093,11 @@ def _observation(
 
 @pytest.fixture
 def one_clock_minute(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every request of a test lands in the same rate-limit window. On the real
-    clock, a run that crosses a minute boundary starts the count again mid-test."""
+    """Every request of a test lands in the same rate-limit window, the wrong keys'
+    included. On the real clock, a run that crosses a minute boundary starts the
+    count again mid-test."""
     monkeypatch.setattr(
-        throttling.RateLimitThrottle,
-        "limiter",
-        staticmethod(partial(fixed_window, now=1_800_000_030)),
+        ratelimit, "time", SimpleNamespace(time=lambda: 1_800_000_030.0)
     )
 
 
