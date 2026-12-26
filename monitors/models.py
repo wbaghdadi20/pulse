@@ -23,6 +23,7 @@ from .validators import validate_http_url
 MAX_TIMEOUT_S = 30
 MAX_INTERVAL_S = 86_400  # a day
 HOUR_MS = 3_600_000
+DAY_MS = 24 * HOUR_MS
 # A slow-response threshold is below the longest timeout: a slower answer is a timeout.
 MAX_DEGRADED_LATENCY_MS = MAX_TIMEOUT_S * 1000 - 1
 # A target of 100 would leave no error budget (docs/adr/0060).
@@ -398,9 +399,9 @@ class CheckDay(models.Model):
     roll-up (monitors/daily.py) and never changed after: the reliability report
     reads periods older than the hourly rows from these (docs/adr/0055).
 
-    The counts are those of CheckHour. The hours are the day's clock hours the
-    monitor was alive in, judged as uptime.Coverage judges them: `hours_counted`,
-    `hours_maintenance` (left out of the counted ones), `hours_covered`."""
+    The counts are those of CheckHour. The times are uptime.Time's, in milliseconds,
+    with the checks due: a stored day depends on nothing read later. `time_estimated`:
+    some of its hours have an estimated time (CheckHour)."""
 
     # No foreign keys: the purge (docs/adr/0048) keeps a monitor's days, and a
     # deleted team's history still counts in the organization's figures.
@@ -415,9 +416,13 @@ class CheckDay(models.Model):
     maintenance_degraded = models.PositiveIntegerField()
     # Checks with no outcome to judge: counted apart, and they cover no hour.
     invalid_checks = models.PositiveIntegerField(default=0, db_default=0)
-    hours_counted = models.PositiveSmallIntegerField()
-    hours_maintenance = models.PositiveSmallIntegerField()
-    hours_covered = models.PositiveSmallIntegerField()
+    eligible_ms = models.IntegerField()
+    maintenance_ms = models.IntegerField()
+    judged_ms = models.IntegerField()
+    degraded_ms = models.IntegerField()
+    down_ms = models.IntegerField()
+    checks_due = models.IntegerField()
+    time_estimated = models.BooleanField(default=False, db_default=False)
     latency_buckets = models.JSONField(default=dict, db_default={})
     passing_latency_buckets = models.JSONField(default=dict, db_default={})
     status_counts = models.JSONField(default=dict, db_default={})
@@ -431,6 +436,18 @@ class CheckDay(models.Model):
                 fields=["monitor_id", "day", "team_id"],
                 nulls_distinct=False,
                 name="uq_check_day",
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    maintenance_ms__gte=0,
+                    degraded_ms__gte=0,
+                    down_ms__gte=0,
+                    checks_due__gte=0,
+                    judged_ms__gte=F("down_ms") + F("degraded_ms"),
+                    eligible_ms__gte=F("judged_ms"),
+                    eligible_ms__lte=DAY_MS - F("maintenance_ms"),
+                ),
+                name="ck_check_day_time",
             ),
         ]
         indexes = [

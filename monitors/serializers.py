@@ -700,29 +700,39 @@ class CheckResultSerializer(serializers.Serializer[Any]):
 
 
 UPTIME_HELP = (
-    "The share of checks that passed, `up` or `degraded`, of those run outside "
-    "maintenance. Two decimals. null when there was none. Hours without checks are "
-    "left out, not counted as up: see `coverage_percent`."
+    "Of the time observed outside maintenance, the share up: each check counts for the "
+    "time until the next one, at most its interval plus 10 seconds, as up unless it "
+    "was `down`. Two decimals. null when no time was observed. Unobserved time is left "
+    "out, not counted as up: see `coverage_percent`."
 )
 COVERAGE_HELP = (
-    "The share of the window's hours with a recent result, hours wholly in "
-    "maintenance left out, from the monitor's creation on. A result covers its hour "
-    "and the following ones up to the freshness limit. Two decimals. null when no "
-    "hour counts yet."
+    "Of the time the monitor was monitored, outside maintenance, the share a check "
+    "stands for. Floored to two decimals: 100 only when it is all of it. null when "
+    "there is no such time."
 )
-HOURS_WITHOUT_CHECKS_HELP = (
-    "Hours of the window, outside maintenance, without a recent result. They are "
-    "never counted as up: uptime is over the checks Pulse made."
+UNOBSERVED_HELP = (
+    "Minutes monitored, outside maintenance, that no check stands for: neither up nor "
+    "down. Rounded up to two decimals."
 )
 MAINTENANCE_HELP = (
-    "The share of checks run during maintenance, left out of `uptime_percent`. Two "
-    "decimals. null when there was no check."
+    "Of the time the monitor was monitored, the share in maintenance, left out of "
+    "`uptime_percent`. Two decimals. null when there is no such time."
+)
+CHECKS_DUE_HELP = (
+    "The checks the monitor's interval asked for, whatever became of them; each past "
+    "interval counts for the time it was set."
+)
+COMPLETION_HELP = (
+    "Of `checks_due`, the share made, `invalid` ones included. Floored to two "
+    "decimals, at most 100. null when none was due. Information only: `coverage_percent` "
+    "says how much of the time was observed."
 )
 
 
 # services.get_uptime().
 class UptimeSerializer(serializers.Serializer[Any]):
-    """The monitor's checks over the last `days` days."""
+    """The monitor's time and checks over the last `days` days, from the top of the
+    hour they begin in."""
 
     days = serializers.ChoiceField(choices=UPTIME_WINDOWS_DAYS)
     uptime_percent = serializers.FloatField(allow_null=True, help_text=UPTIME_HELP)
@@ -739,34 +749,38 @@ class UptimeSerializer(serializers.Serializer[Any]):
         help_text="Every judged check, maintenance included; `invalid` ones are not."
     )
     coverage_percent = serializers.FloatField(allow_null=True, help_text=COVERAGE_HELP)
-    hours_without_checks = serializers.IntegerField(help_text=HOURS_WITHOUT_CHECKS_HELP)
+    unobserved_minutes = serializers.FloatField(help_text=UNOBSERVED_HELP)
+    checks_due = serializers.IntegerField(help_text=CHECKS_DUE_HELP)
+    completion_percent = serializers.FloatField(
+        allow_null=True, help_text=COMPLETION_HELP
+    )
 
 
 # reliability.report().
 RATIO_HELP = (
-    "Of the judged checks (outside maintenance), the share not `down`, from 0 to 1, "
-    "never rounded. null with no judged check."
+    "Of the observed time (outside maintenance), the share not `down`, from 0 to 1, "
+    "never rounded. null with no observed time."
 )
 AVAILABILITY_TEXT_HELP = (
     "The ratio as a percent, floored to two decimals: `99.99+` above 99.99% and "
-    "below 100%, `100.00` only when no judged check was `down`. null with no "
-    "judged check."
+    "below 100%, `100.00` only when none of the observed time was `down`. null with no "
+    "observed time."
 )
 SLOW_HELP = (
-    "Of the judged checks that were not `down`, the share `degraded`, floored to "
-    "two decimals. null with none."
-)
-SHARE_MAINTENANCE_HELP = (
-    "Of the monitor-hours alive, the share in maintenance, floored to two "
+    "Of the observed time that was not `down`, the share `degraded`, floored to two "
     "decimals. null with none."
 )
+SHARE_MAINTENANCE_HELP = (
+    "Of the time monitored, the share in maintenance, floored to two decimals. null "
+    "with none."
+)
 SHARE_COVERED_HELP = (
-    "Of the monitor-hours alive outside maintenance, the share with a recent "
-    "result, floored to two decimals. null with none."
+    "Of the time monitored outside maintenance, the share a check stands for, floored "
+    "to two decimals. null with none."
 )
 LOW_COVERAGE_HELP = (
-    "Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default), or there was no "
-    "monitor-hour to judge: the availability rests on fewer checks than expected."
+    "Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default), or there was no time "
+    "to judge: the availability rests on less than it should."
 )
 
 
@@ -832,50 +846,49 @@ class ReliabilityTeamTargetSerializer(serializers.Serializer[Any]):
         choices=[targets.INSUFFICIENT_COVERAGE],
         allow_null=True,
         help_text="Why there is no verdict: `low_coverage` is true, or there was no "
-        "judged check. null when `met` is given.",
+        "observed time. null when `met` is given.",
     )
     budget_used_percent = serializers.FloatField(
         allow_null=True,
-        help_text="The share of judged checks down, as a percent of the share the "
+        help_text="The share of observed time down, as a percent of the share the "
         "target allows (100 − target): above 100 when overspent. Rounded up to two "
-        "decimals. null with no judged check.",
+        "decimals. null with no observed time.",
     )
     budget_percent_left = serializers.FloatField(
         allow_null=True,
         help_text="100 − `budget_used_percent`: negative when overspent. null with "
-        "no judged check.",
+        "no observed time.",
     )
 
 
 class ReliabilityMonitorTargetSerializer(ReliabilityTeamTargetSerializer):
-    """As a team's, with the budget in minutes of the hours it was observed."""
+    """As a team's, with the budget in minutes of the time it was observed."""
 
     budget_minutes = serializers.FloatField(
         allow_null=True,
         help_text="The minutes the target allows down: (100 − target)% of the "
-        "observed minutes (hours with a recent result, outside maintenance, × 60). "
-        "Rounded down to two decimals. null with no judged check.",
+        "monitor's `observed_minutes`. Rounded down to two decimals. null with no "
+        "observed time.",
     )
     down_minutes = serializers.FloatField(
         allow_null=True,
-        help_text="The share of judged checks down, times the observed minutes; not "
-        "incident time. Rounded up to two decimals. null with no judged check.",
+        help_text="The observed minutes that were down; not incident time. Rounded up "
+        "to two decimals. null with no observed time.",
     )
-    unobserved_minutes = serializers.IntegerField(
-        help_text="`hours_without_checks` × 60: time with no recent result, outside "
-        "the budget and never counted as up."
+    unobserved_minutes = serializers.FloatField(
+        help_text=f"Outside the budget. {UNOBSERVED_HELP}"
     )
 
 
 class ReliabilityAggregateSerializer(serializers.Serializer[Any]):
     """The organization's or a team's figures: availability and the slow share are
-    means of their monitors'; maintenance and coverage are pooled over
-    monitor-hours; incidents are summed."""
+    means of their monitors'; maintenance and coverage are shares of all their
+    monitors' time together; incidents are summed."""
 
     monitors = serializers.IntegerField(help_text="Monitors with time in the period.")
     availability_ratio = serializers.FloatField(
         allow_null=True,
-        help_text="The mean of its monitors' ratios, those with judged checks.",
+        help_text="The mean of its monitors' ratios, those with observed time.",
     )
     availability_percent = serializers.CharField(
         allow_null=True, help_text=AVAILABILITY_TEXT_HELP
@@ -934,7 +947,7 @@ class ReliabilityMonitorSerializer(serializers.Serializer[Any]):
     )
     down_checks = serializers.IntegerField()
     invalid_checks = serializers.IntegerField(
-        help_text="Checks that gave no result to judge; in coverage only."
+        help_text="Checks that gave no result to judge: their time is unobserved."
     )
     slow_percent = serializers.FloatField(allow_null=True, help_text=SLOW_HELP)
     maintenance_percent = serializers.FloatField(
@@ -944,8 +957,22 @@ class ReliabilityMonitorSerializer(serializers.Serializer[Any]):
         allow_null=True, help_text=SHARE_COVERED_HELP
     )
     low_coverage = serializers.BooleanField(help_text=LOW_COVERAGE_HELP)
-    hours_without_checks = serializers.IntegerField(help_text=HOURS_WITHOUT_CHECKS_HELP)
-    checks = serializers.IntegerField(help_text="Every check, maintenance included.")
+    observed_minutes = serializers.FloatField(
+        help_text="Minutes a check stands for, outside maintenance. Rounded down to two "
+        "decimals."
+    )
+    down_minutes = serializers.FloatField(
+        help_text="Of those, the ones down; not incident time. Rounded up to two "
+        "decimals."
+    )
+    unobserved_minutes = serializers.FloatField(help_text=UNOBSERVED_HELP)
+    checks = serializers.IntegerField(
+        help_text="Every check with a result, maintenance included."
+    )
+    checks_due = serializers.IntegerField(help_text=CHECKS_DUE_HELP)
+    completion_percent = serializers.FloatField(
+        allow_null=True, help_text=COMPLETION_HELP
+    )
     p95_latency_ms = serializers.IntegerField(
         allow_null=True,
         help_text="From latency buckets, within 5%. null with no check.",
@@ -1067,10 +1094,10 @@ class BreakdownDaySerializer(serializers.Serializer[Any]):
     status_classes = StatusClassCountsSerializer()
     p95_latency_ms = BreakdownDayLatencySerializer()
     coverage_percent = serializers.FloatField(
-        allow_null=True, help_text=f"Of this day's hours. {COVERAGE_HELP}"
+        allow_null=True, help_text=f"Of this day. {COVERAGE_HELP}"
     )
-    hours_without_checks = serializers.IntegerField(
-        help_text=f"Of this day. {HOURS_WITHOUT_CHECKS_HELP}"
+    unobserved_minutes = serializers.FloatField(
+        help_text=f"Of this day. {UNOBSERVED_HELP}"
     )
 
 
@@ -1082,9 +1109,8 @@ class BreakdownSerializer(serializers.Serializer[Any]):
         return {
             "days": serializers.ChoiceField(choices=UPTIME_WINDOWS_DAYS),
             "from": serializers.DateTimeField(
-                help_text="Where the window starts: `days` days before `to`. When "
-                "it is read from the hourly sums (over 30 and 90 days, once they "
-                "reach into the window), the top of that hour."
+                help_text="Where the window starts: the top of the hour that was "
+                "`days` days before `to`."
             ),
             "to": serializers.DateTimeField(help_text="When the answer was built."),
             "checks": serializers.IntegerField(
@@ -1101,15 +1127,16 @@ class BreakdownSerializer(serializers.Serializer[Any]):
             "coverage_percent": serializers.FloatField(
                 allow_null=True, help_text=COVERAGE_HELP
             ),
-            "hours_without_checks": serializers.IntegerField(
-                help_text=HOURS_WITHOUT_CHECKS_HELP
+            "unobserved_minutes": serializers.FloatField(help_text=UNOBSERVED_HELP),
+            "checks_due": serializers.IntegerField(help_text=CHECKS_DUE_HELP),
+            "completion_percent": serializers.FloatField(
+                allow_null=True, help_text=COMPLETION_HELP
             ),
             "slow_percent": serializers.FloatField(
                 allow_null=True,
-                help_text="The share of correct answers, `up` or `degraded`, that "
-                "were `degraded`: slower than the monitor's threshold. Maintenance "
-                "included. Two decimals. null when there was no correct answer; 0 "
-                "also when no threshold is set.",
+                help_text="Of the time up, the share `degraded`: slower than the "
+                "monitor's threshold. Maintenance left out. Two decimals. null when no "
+                "time was up; 0 also when no threshold is set.",
             ),
             "status_classes": StatusClassCountsSerializer(),
             "status_codes": StatusCodeCountSerializer(
@@ -1167,8 +1194,8 @@ class StatusMonitorSerializer(serializers.Serializer[Any]):
     coverage_percent = serializers.FloatField(
         allow_null=True, help_text=f"Over `window_days`. {COVERAGE_HELP}"
     )
-    hours_without_checks = serializers.IntegerField(
-        help_text=f"Over `window_days`. {HOURS_WITHOUT_CHECKS_HELP}"
+    unobserved_minutes = serializers.FloatField(
+        help_text=f"Over `window_days`. {UNOBSERVED_HELP}"
     )
     incidents = StatusIncidentSerializer(
         many=True,

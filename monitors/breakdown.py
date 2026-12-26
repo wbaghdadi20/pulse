@@ -61,8 +61,6 @@ class Counts:
     checks: int = 0
     degraded: int = 0
     down: int = 0
-    maintenance: int = 0
-    maintenance_down: int = 0
     no_response: int = 0
     codes: Counter[int] = field(default_factory=Counter)
     causes: Counter[str] = field(default_factory=Counter)
@@ -116,20 +114,14 @@ def read(monitor: Monitor, days: int, per_day: bool, now: datetime) -> dict[str,
             else {}
         )
 
-    covered = uptime.coverage(Q(pk=monitor.pk), window.start, now).get(monitor.pk, {})
+    times = uptime.time_per_day(Q(pk=monitor.pk), days, now).get(monitor.pk, {})
+    time = uptime.in_all(times)
     shares = uptime.summarise(
-        None
-        if p95_all is None
-        else uptime.Totals(
-            checks=whole.checks,
-            failures=whole.down,
-            maintenance_checks=whole.maintenance,
-            maintenance_failures=whole.maintenance_down,
-            p95_latency_ms=p95_all,
+        uptime.Totals(
+            checks=whole.checks, invalid_checks=whole.invalid, p95_latency_ms=p95_all
         ),
-        uptime.in_all(covered),
+        time,
     )
-    correct = whole.up + whole.degraded
     return {
         "days": days,
         "from": window.start,
@@ -139,8 +131,10 @@ def read(monitor: Monitor, days: int, per_day: bool, now: datetime) -> dict[str,
         "uptime_percent": shares["uptime_percent"],
         "maintenance_percent": shares["maintenance_percent"],
         "coverage_percent": shares["coverage_percent"],
-        "hours_without_checks": shares["hours_without_checks"],
-        "slow_percent": round(whole.degraded / correct * 100, 2) if correct else None,
+        "unobserved_minutes": shares["unobserved_minutes"],
+        "checks_due": shares["checks_due"],
+        "completion_percent": shares["completion_percent"],
+        "slow_percent": uptime.rounded(time.slow),
         "status_classes": whole.status_classes(),
         "status_codes": [
             {"code": code, "name": name_of(code), "checks": whole.codes[code]}
@@ -159,7 +153,7 @@ def read(monitor: Monitor, days: int, per_day: bool, now: datetime) -> dict[str,
                 "outcomes": by_day[day].outcomes(),
                 "status_classes": by_day[day].status_classes(),
                 "p95_latency_ms": {"passing": _ms(p95_per_day.get(day))},
-                **_covered(covered.get(day, uptime.NO_COVERAGE)),
+                **_covered(times.get(day, uptime.NO_TIME)),
             }
             for day in _days(window.start, now, by_day)
         ]
@@ -181,10 +175,10 @@ def _days(start: datetime, now: datetime, by_day: dict[date, Counts]) -> list[da
     return sorted(calendar | set(by_day))
 
 
-def _covered(coverage: uptime.Coverage) -> dict[str, Any]:
+def _covered(time: uptime.Time) -> dict[str, Any]:
     return {
-        "coverage_percent": uptime.percent_covered(coverage),
-        "hours_without_checks": coverage.counted - coverage.covered,
+        "coverage_percent": uptime.percent(time.coverage),
+        "unobserved_minutes": uptime.minutes_up_to(time.unobserved_ms),
     }
 
 
@@ -199,7 +193,7 @@ def _percentile(buckets: Counter[int]) -> float | None:
 def _counted(
     checks: QuerySet[Check], *, buckets: bool = False
 ) -> defaultdict[date, Counts]:
-    columns = ["day", "outcome", "during_maintenance", "status_code", "error_type"]
+    columns = ["day", "outcome", "status_code", "error_type"]
     rows = checks.annotate(day=TruncDate("checked_at", tzinfo=UTC))
     if buckets:
         rows = rows.annotate(bucket=RawSQL(latency.BUCKET_SQL, []))
@@ -214,9 +208,6 @@ def _counted(
         counts.checks += n
         counts.down += n if down else 0
         counts.degraded += n if row["outcome"] == CheckOutcome.DEGRADED else 0
-        if row["during_maintenance"]:
-            counts.maintenance += n
-            counts.maintenance_down += n if down else 0
         if row["status_code"] is None:
             counts.no_response += n
         else:
@@ -238,8 +229,6 @@ def _summed_up(hours: QuerySet[CheckHour]) -> defaultdict[date, Counts]:
         total=Sum("checks"),
         failed=Sum("failures"),
         slow=Sum("degraded"),
-        in_maintenance=Sum("maintenance_checks"),
-        failed_in_maintenance=Sum("maintenance_failures"),
         coded=Sum("checks", filter=KEEPS_CODES),
         not_judged=Sum("invalid_checks"),
     ):
@@ -247,8 +236,6 @@ def _summed_up(hours: QuerySet[CheckHour]) -> defaultdict[date, Counts]:
         counts.checks = row["total"]
         counts.down = row["failed"]
         counts.degraded = row["slow"]
-        counts.maintenance = row["in_maintenance"]
-        counts.maintenance_down = row["failed_in_maintenance"]
         counts.invalid = row["not_judged"]
         coded[row["day"]] = row["coded"] or 0
 

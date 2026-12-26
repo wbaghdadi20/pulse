@@ -9,11 +9,14 @@ the parameter `until` (now, or the top of an hour), then uses:
 - `alive`: the periods each monitor was monitored in, at which interval, right from
   periods_from on;
 - `measured`: per monitor and clock hour, the milliseconds of its slots, by what the
-  check found. No row: no check stands for any part of that hour.
+  check found. No row: no check stands for any part of that hour;
+- `monitored`: per monitor and clock hour or UTC day from the parameter `start`, the
+  milliseconds it was monitored for and the checks that were due.
 
 Times are cut to the millisecond first, so every sum is exact."""
 
 from datetime import timedelta
+from typing import Literal
 
 from .models import MAX_INTERVAL_S, CheckOutcome
 
@@ -45,24 +48,29 @@ def milliseconds(interval: str) -> str:
 # changed); a gap starts another. A run counts from one grace after its start, since
 # no check can come sooner.
 # Only the periods from the last one begun by periods_from are read: a client can add
-# hundreds of thousands to a monitor (OFFSET 0: by the index, monitor by monitor). That
-# one is taken for the monitor's first, so its start can be too early, always before
+# hundreds of thousands to a monitor (OFFSET 0: by the index, monitor by monitor). The
+# run that one is in may have begun earlier: its start is then wrong, always before
 # periods_from.
 ALIVE = f"""
     earliest AS MATERIALIZED (
-        SELECT picked.id AS monitor_id, picked.created_at, coalesce(
+        SELECT monitor_id, created_at, first_since, coalesce(
                    (SELECT max(since) FROM monitor_interval_periods
-                    WHERE monitor_id = picked.id
+                    WHERE monitor_id = firsts.monitor_id
                       AND since <= (SELECT periods_from FROM cut)),
-                   (SELECT min(since) FROM monitor_interval_periods
-                    WHERE monitor_id = picked.id)
+                   first_since
                ) AS since
-        FROM picked
+        FROM (
+            SELECT picked.id AS monitor_id, picked.created_at,
+                   (SELECT min(since) FROM monitor_interval_periods
+                    WHERE monitor_id = picked.id) AS first_since
+            FROM picked
+            OFFSET 0
+        ) AS firsts
     ),
     periods AS (
         SELECT periods.monitor_id, periods.interval_s,
                date_trunc('milliseconds', CASE
-                   WHEN lag(periods.since) OVER by_since IS NULL
+                   WHEN periods.since = earliest.first_since
                    THEN least(periods.since, earliest.created_at)
                    ELSE periods.since
                END) AS starts,
@@ -209,5 +217,43 @@ MEASURED = f"""
                    WHERE NOT during_maintenance AND outcome = '{DOWN}'
                ), 0)::int AS down_ms
         FROM pieces
+        GROUP BY 1, 2
+    )"""
+
+
+# Every period has its own grid of due checks, one interval apart from its start: those
+# of a stretch are the grid's points before its end less those before its start, so
+# they add up however time is cut.
+def _due_before(moment: str) -> str:
+    interval_ms = "(alive.interval_s * 1000::bigint)"
+    since = milliseconds(f"{moment} - alive.starts")
+    return f"({since} + {interval_ms} - 1) / {interval_ms}"
+
+
+def monitored(unit: Literal["hour", "day"]) -> str:
+    """One row per monitor and hour (its `starts`) or day it was alive in."""
+    return f"""
+    monitored AS (
+        SELECT alive.monitor_id, units.starts,
+               sum(greatest(0, {
+        milliseconds("part.ends - greatest(part.starts, alive.counts_from)")
+    }))::bigint AS monitored_ms,
+               sum({_due_before("part.ends")}
+                   - {_due_before("part.starts")})::int AS checks_due
+        FROM alive
+        CROSS JOIN LATERAL generate_series(
+            date_trunc(
+                '{unit}', greatest(alive.starts, %(start)s::timestamptz), 'UTC'
+            ),
+            alive.ends,
+            interval '1 {unit}'
+        ) AS units (starts)
+        CROSS JOIN LATERAL (
+            SELECT greatest(
+                       alive.starts, units.starts, %(start)s::timestamptz
+                   ) AS starts,
+                   least(alive.ends, units.starts + interval '1 {unit}') AS ends
+        ) AS part
+        WHERE part.starts < part.ends
         GROUP BY 1, 2
     )"""

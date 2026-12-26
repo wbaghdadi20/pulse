@@ -9,7 +9,6 @@ import pytest
 from accounts.models import User
 from monitors import reliability
 from monitors.errors import DaysNotStoredYet
-from monitors.models import CheckDay
 from monitors.serializers import DAYS_OR_MONTH, NOT_A_TEAM_FILTER
 from orgs.models import Membership
 from tests.conftest import (
@@ -19,6 +18,7 @@ from tests.conftest import (
     create_team,
     membership_of,
 )
+from tests.monitors.test_reliability import stored_day
 
 pytestmark = pytest.mark.django_db
 
@@ -117,19 +117,7 @@ def test_another_organizations_team_is_unknown_and_its_monitors_never_appear(
             team=theirs,
             availability_target=Decimal("99.123"),
         )
-        CheckDay.objects.create(
-            monitor_id=1_000_000,
-            day=datetime.now(UTC).date().replace(day=1),
-            checks=0,
-            failures=0,
-            degraded=0,
-            maintenance_checks=0,
-            maintenance_failures=0,
-            maintenance_degraded=0,
-            hours_counted=24,
-            hours_maintenance=0,
-            hours_covered=0,
-        )
+        stored_day(1_000_000, datetime.now(UTC).date().replace(day=1), eligible_h=24)
 
     refused = api.get("/reliability/", {"team": theirs.pk})
     answer = api.get("/reliability/").json()

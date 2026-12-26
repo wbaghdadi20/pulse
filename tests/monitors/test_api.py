@@ -16,6 +16,7 @@ from rest_framework.renderers import JSONRenderer
 
 from monitors.models import NEVER_DUE, Alert, Check, CheckHour, Incident, Monitor
 from tests.conftest import MONITOR_PAYLOAD, create_monitor
+from tests.monitors.test_daily_figures import alive_from
 
 pytestmark = pytest.mark.django_db  # every test in this file may use the database
 
@@ -340,6 +341,7 @@ def test_check_now_checks_that_monitor_and_no_other(api, monitor, fake_check):
 
 def test_uptime_counts_only_the_requested_window(api, monitor, settings):
     now = timezone.now()
+    alive_from(monitor, now - timedelta(days=40))
     for days_ago, outcome, latency in [
         (1, "up", 100),
         (2, "degraded", 200),
@@ -362,10 +364,13 @@ def test_uptime_counts_only_the_requested_window(api, monitor, settings):
         "maintenance_percent": 0.0,
         "p95_latency_ms": 300,  # the 3rd of 3
         "checks": 3,
-        # created just now, its checks dated before: no hour of it counts yet
-        "coverage_percent": None,
-        "hours_without_checks": 0,
+        "coverage_percent": 0.01,  # 3 checks of 40 s
+        "unobserved_minutes": week["unobserved_minutes"],
+        "checks_due": week["checks_due"],
+        "completion_percent": 0.01,
     }
+    assert 7 * 1440 - 2 <= week["unobserved_minutes"] < 7 * 1440 + 60 - 2
+    assert 7 * 2880 <= week["checks_due"] <= 7 * 2880 + 120
 
     month = api.get(reverse("monitor-uptime", args=[monitor.pk]), {"days": 30}).json()
     assert month["checks"] == 4
@@ -375,10 +380,11 @@ def test_uptime_counts_only_the_requested_window(api, monitor, settings):
 def test_uptime_counts_only_this_monitors_checks(api, monitor):
     other = create_monitor(name="other")
     now = timezone.now()
+    alive_from(monitor, now - timedelta(days=1))
     for owner, outcome in [(monitor, "up"), (other, "down"), (other, "down")]:
         Check.objects.create(
             monitor=owner,
-            checked_at=now,
+            checked_at=now - timedelta(seconds=5),
             outcome=outcome,
             status_code=200,
             latency_ms=1,
@@ -398,7 +404,9 @@ def test_uptime_with_no_checks_returns_nulls(api, monitor):
         "p95_latency_ms": None,
         "checks": 0,
         "coverage_percent": None,
-        "hours_without_checks": 0,
+        "unobserved_minutes": 0.0,
+        "checks_due": 1,  # at its creation, just now
+        "completion_percent": 0.0,
     }
 
 

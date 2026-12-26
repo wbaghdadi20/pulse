@@ -3822,7 +3822,7 @@ paths:
                       maintenance_percent: 0.0
                       p95_latency_ms: 1180
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                       incidents:
                       - id: 31
                         kind: latency
@@ -3839,7 +3839,7 @@ paths:
                       maintenance_percent: 0.42
                       p95_latency_ms: 212
                       coverage_percent: 99.86
-                      hours_without_checks: 3
+                      unobserved_minutes: 180.0
                       incidents:
                       - id: 12
                         kind: availability
@@ -3861,7 +3861,7 @@ paths:
                       maintenance_percent: 0.0
                       p95_latency_ms: 1180
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                       incidents:
                       - id: 31
                         kind: latency
@@ -3878,7 +3878,7 @@ paths:
                       maintenance_percent: 0.42
                       p95_latency_ms: 212
                       coverage_percent: 99.86
-                      hours_without_checks: 3
+                      unobserved_minutes: 180.0
                       incidents: []
                   summary: Acme, while Pulse is not checking
           description: ''
@@ -6349,10 +6349,12 @@ paths:
   /t/{slug}/monitors/{id}/uptime/:
     get:
       operationId: monitors_uptime
-      description: The share of checks that passed and the 95th percentile of their
-        latency, over the last 7, 30 or 90 days. Checks run during maintenance are
-        left out of the share, and their own share is given next to it. With no check
-        in that time, all three are null; with every check in maintenance, the uptime
+      description: The share of time the monitor was up and the 95th percentile of
+        its checks' latency, over the last 7, 30 or 90 days, from the top of the hour
+        they begin in. Each check counts for the time until the next one, at most
+        its interval plus 10 seconds. Time in maintenance is left out of the share,
+        and its own share is given next to it; time no check stands for is unobserved,
+        neither up nor down. With nothing observed outside maintenance, the uptime
         is null. These are Pulse's own probes, one every `interval_s`, not the traffic
         of the service's users.
       summary: A monitor's uptime
@@ -6410,9 +6412,11 @@ paths:
                     uptime_percent: 99.95
                     maintenance_percent: 0.42
                     p95_latency_ms: 212
-                    checks: 43200
+                    checks: 43160
                     coverage_percent: 99.86
-                    hours_without_checks: 1
+                    unobserved_minutes: 59.84
+                    checks_due: 43220
+                    completion_percent: 99.86
                   summary: 30 days
           description: ''
         '400':
@@ -6500,11 +6504,11 @@ paths:
     get:
       operationId: monitors_breakdown
       description: |-
-        The monitor's checks over the last 7, 30 or 90 days, counted by outcome, by status class and code, and by cause of failure, with its uptime, the share run during maintenance, the share of correct answers that were slow, and two p95 latencies; with `per=day`, the same per UTC day. Every member reads it.
+        The monitor's checks over the last 7, 30 or 90 days, counted by outcome, by status class and code, and by cause of failure, with two p95 latencies, and the shares of its time up, in maintenance, slow and observed; with `per=day`, the counts per UTC day. Every member reads it.
 
-        Over 7 days the checks themselves are counted, exactly. Over 30 and 90, once the hourly sums reach into the window, they are read with the checks not summed up yet: the window starts at the top of an hour (`from`), the counts are still exact, and the p95s are within 5%. Hours summed up before codes and causes were kept (only in development and load-test databases) have no codes, causes or `passing` latencies: they count in `checks`, `outcomes`, the percentages and `p95_latency_ms.all` only.
+        The window starts at the top of an hour (`from`). Counts are of checks and exact; shares are of time: each check counts for the time until the next one, at most its interval plus 10 seconds. Over 30 and 90 days, once the hourly sums reach into the window, the p95s are within 5%. Hours summed up before codes and causes were kept (only in development and load-test databases) have no codes, causes or `passing` latencies: they count in `checks`, `outcomes`, the percentages and `p95_latency_ms.all` only.
 
-        `invalid` checks judged nothing: Pulse's own network failed at the same time. They are counted in `outcomes.invalid` and nowhere else, not in `checks`, the percentages, codes, causes or latencies.
+        `invalid` checks judged nothing: Pulse's own network failed at the same time. They are counted in `outcomes.invalid` and `completion_percent`, not in `checks`, codes, causes or latencies, and their time is unobserved.
 
         A code from 600 to 999 is counted under `other`. A code's name is Python's, never the text the server sent with it.
 
@@ -6579,8 +6583,10 @@ paths:
                       invalid: 6
                     uptime_percent: 99.07
                     maintenance_percent: 0.0
-                    coverage_percent: 99.86
-                    hours_without_checks: 1
+                    coverage_percent: 99.98
+                    unobserved_minutes: 8.5
+                    checks_due: 43221
+                    completion_percent: 99.99
                     slow_percent: 1.92
                     status_classes:
                       1xx: 0
@@ -6623,22 +6629,24 @@ paths:
                 PerDay,Over7Days:
                   value:
                     days: 7
-                    from: '2026-11-24T10:20:31Z'
+                    from: '2026-11-24T10:00:00Z'
                     to: '2026-12-01T10:20:31Z'
-                    checks: 10080
+                    checks: 10101
                     outcomes:
-                      up: 9901
+                      up: 9922
                       degraded: 96
                       down: 83
                       invalid: 0
                     uptime_percent: 99.18
                     maintenance_percent: 0.0
                     coverage_percent: 100.0
-                    hours_without_checks: 0
+                    unobserved_minutes: 0.0
+                    checks_due: 10101
+                    completion_percent: 100.0
                     slow_percent: 0.96
                     status_classes:
                       1xx: 0
-                      2xx: 9997
+                      2xx: 10018
                       3xx: 0
                       4xx: 0
                       5xx: 83
@@ -6646,7 +6654,7 @@ paths:
                     status_codes:
                     - code: 200
                       name: OK
-                      checks: 9997
+                      checks: 10018
                     - code: 503
                       name: Service Unavailable
                       checks: 83
@@ -6665,15 +6673,15 @@ paths:
                       passing: 560
                     per_day:
                     - date: '2026-11-24'
-                      checks: 820
+                      checks: 840
                       outcomes:
-                        up: 820
+                        up: 840
                         degraded: 0
                         down: 0
                         invalid: 0
                       status_classes:
                         1xx: 0
-                        2xx: 820
+                        2xx: 840
                         3xx: 0
                         4xx: 0
                         5xx: 0
@@ -6681,7 +6689,7 @@ paths:
                       p95_latency_ms:
                         passing: 300
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                     - date: '2026-11-25'
                       checks: 1440
                       outcomes:
@@ -6699,7 +6707,7 @@ paths:
                       p95_latency_ms:
                         passing: 310
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                     - date: '2026-11-26'
                       checks: 1440
                       outcomes:
@@ -6717,7 +6725,7 @@ paths:
                       p95_latency_ms:
                         passing: 340
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                     - date: '2026-11-27'
                       checks: 1440
                       outcomes:
@@ -6735,7 +6743,7 @@ paths:
                       p95_latency_ms:
                         passing: 420
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                     - date: '2026-11-28'
                       checks: 1440
                       outcomes:
@@ -6753,7 +6761,7 @@ paths:
                       p95_latency_ms:
                         passing: 510
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                     - date: '2026-11-29'
                       checks: 1440
                       outcomes:
@@ -6771,7 +6779,7 @@ paths:
                       p95_latency_ms:
                         passing: 580
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                     - date: '2026-11-30'
                       checks: 1440
                       outcomes:
@@ -6789,17 +6797,17 @@ paths:
                       p95_latency_ms:
                         passing: 700
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                     - date: '2026-12-01'
-                      checks: 620
+                      checks: 621
                       outcomes:
-                        up: 594
+                        up: 595
                         degraded: 14
                         down: 12
                         invalid: 0
                       status_classes:
                         1xx: 0
-                        2xx: 608
+                        2xx: 609
                         3xx: 0
                         4xx: 0
                         5xx: 12
@@ -6807,7 +6815,7 @@ paths:
                       p95_latency_ms:
                         passing: 690
                       coverage_percent: 100.0
-                      hours_without_checks: 0
+                      unobserved_minutes: 0.0
                   summary: per day, over 7 days
           description: ''
         '400':
@@ -7283,9 +7291,9 @@ paths:
     get:
       operationId: reliability_report
       description: |-
-        Availability, slowness, maintenance, coverage and incidents for each monitor, each team and the organization, over the last 7, 30 or 90 UTC days (`days`, 30 unless given; today counts up to now) or a UTC calendar month (`month`, the current one or one of the 12 before it). Any member and any API key reads it. Availability counts checks; a team's and the organization's is the mean of their monitors'. Time without checks is never counted as up, maintenance is left out and shown, and a monitor's past stays with the team it was in then. `notes` says each rule in a sentence, and names each low coverage.
+        Availability, slowness, maintenance, coverage and incidents for each monitor, each team and the organization, over the last 7, 30 or 90 UTC days (`days`, 30 unless given; today counts up to now) or a UTC calendar month (`month`, the current one or one of the 12 before it). Any member and any API key reads it. Availability is a share of time; a team's and the organization's is the mean of their monitors'. Unobserved time is never counted as up, maintenance is left out and shown, and a monitor's past stays with the team it was in then. `notes` says each rule in a sentence, and names each low coverage.
 
-        A team or a monitor with an availability target has `target`: whether it was met, and how much of its error budget, the share of judged checks the target allows down, was used. No verdict below the coverage line or with no judged check (`reason`: `insufficient_coverage`). The target set now judges every period. A monitor is judged by its own target only, never its team's. Information, not a contractual SLA.
+        A team or a monitor with an availability target has `target`: whether it was met, and how much of its error budget, the share of observed time the target allows down, was used. No verdict below the coverage line or with no observed time (`reason`: `insufficient_coverage`). The target set now judges every period. A monitor is judged by its own target only, never its team's. Information, not a contractual SLA.
       summary: The reliability report
       parameters:
       - in: path
@@ -7360,25 +7368,27 @@ paths:
                       days: null
                       month: 2026-11
                     notes:
-                    - 'Availability counts checks: the share of each monitor''s judged
-                      checks that were not down.'
+                    - Each check counts for the time until the next one, at most its
+                      interval plus 10 seconds. Availability is the share of that
+                      time that was not down.
                     - A team's and the organization's availability and slow share
                       are the mean of their monitors', each monitor counting once
                       whatever its interval.
                     - 'Each monitor is measured over its own lifetime: from its creation,
                       to its deletion if it was deleted.'
-                    - Degraded checks count as up; they make the slow share.
-                    - Checks during maintenance are left out of availability; the
-                      share of monitor-hours in maintenance is given beside it.
-                    - 'Time without checks is never counted as up: coverage says how
-                      many monitor-hours had a recent result.'
+                    - Degraded time counts as up; its share of the time up is the
+                      slow share.
+                    - Time during maintenance is left out of availability; its share
+                      is given beside it.
+                    - 'Time no check stands for is unobserved: never up, never down.
+                      Coverage is the share of eligible time that was observed.'
                     - 'Incident time is in monitor-seconds: two monitors down for
                       an hour make two hours.'
-                    - 'A monitor''s past stays with the team it was in then: checks
-                      by the hour, incidents by the moment they opened.'
+                    - 'A monitor''s past stays with the team it was in then: time
+                      and checks by the hour, incidents by the moment they opened.'
                     - Days and months are UTC.
                     - A target is met when availability is at or above it; below the
-                      coverage line, or with no judged check, there is no verdict.
+                      coverage line, or with no observed time, there is no verdict.
                     - 'Targets are the ones set now: changing one changes the verdict
                       of past periods.'
                     - A monitor's budget minutes are the down share of its observed
@@ -7387,13 +7397,13 @@ paths:
                     - A missed target is information, not a contractual SLA.
                     organization:
                       monitors: 2
-                      availability_ratio: 0.9861111111111112
-                      availability_percent: '98.61'
+                      availability_ratio: 0.9860724233983287
+                      availability_percent: '98.60'
                       worst_monitor:
                         id: 5
                         name: erp-api
-                        availability_ratio: 0.9722222222222222
-                        availability_percent: '97.22'
+                        availability_ratio: 0.9721448467966574
+                        availability_percent: '97.21'
                       slow_percent: 0.35
                       maintenance_percent: 0.13
                       coverage_percent: 99.86
@@ -7419,13 +7429,13 @@ paths:
                     - id: 3
                       name: ERP
                       monitors: 2
-                      availability_ratio: 0.9861111111111112
-                      availability_percent: '98.61'
+                      availability_ratio: 0.9860724233983287
+                      availability_percent: '98.60'
                       worst_monitor:
                         id: 5
                         name: erp-api
-                        availability_ratio: 0.9722222222222222
-                        availability_percent: '97.22'
+                        availability_ratio: 0.9721448467966574
+                        availability_percent: '97.21'
                       slow_percent: 0.35
                       maintenance_percent: 0.13
                       coverage_percent: 99.86
@@ -7451,25 +7461,29 @@ paths:
                         availability_target: '98.500'
                         met: true
                         reason: null
-                        budget_used_percent: 92.6
-                        budget_percent_left: 7.4
+                        budget_used_percent: 92.86
+                        budget_percent_left: 7.14
                     monitors_without_team: 0
                     monitors:
                     - id: 5
                       name: erp-api
                       team: 3
                       deleted_at: null
-                      availability_ratio: 0.9722222222222222
-                      availability_percent: '97.22'
-                      judged_checks: 8640
+                      availability_ratio: 0.9721448467966574
+                      availability_percent: '97.21'
+                      judged_checks: 8616
                       down_checks: 240
                       invalid_checks: 0
                       slow_percent: 0.71
                       maintenance_percent: 0.27
                       coverage_percent: 100.0
                       low_coverage: false
-                      hours_without_checks: 0
-                      checks: 8664
+                      observed_minutes: 43080.0
+                      down_minutes: 1200.0
+                      unobserved_minutes: 0.0
+                      checks: 8640
+                      checks_due: 8640
+                      completion_percent: 100.0
                       p95_latency_ms: 212
                       top_errors:
                       - error_type: timeout
@@ -7497,26 +7511,30 @@ paths:
                         availability_target: '99.500'
                         met: false
                         reason: null
-                        budget_used_percent: 555.56
-                        budget_percent_left: -455.56
-                        budget_minutes: 216.0
+                        budget_used_percent: 557.11
+                        budget_percent_left: -457.11
+                        budget_minutes: 215.4
                         down_minutes: 1200.0
-                        unobserved_minutes: 0
+                        unobserved_minutes: 0.0
                     - id: 6
                       name: erp-batch
                       team: 3
                       deleted_at: null
                       availability_ratio: 1.0
                       availability_percent: '100.00'
-                      judged_checks: 8640
+                      judged_checks: 8616
                       down_checks: 0
                       invalid_checks: 0
                       slow_percent: 0.0
                       maintenance_percent: 0.0
                       coverage_percent: 99.72
                       low_coverage: false
-                      hours_without_checks: 2
-                      checks: 8640
+                      observed_minutes: 43080.16
+                      down_minutes: 0.0
+                      unobserved_minutes: 119.84
+                      checks: 8616
+                      checks_due: 8640
+                      completion_percent: 99.72
                       p95_latency_ms: 95
                       top_errors: []
                       incidents:
@@ -12567,9 +12585,8 @@ components:
         from:
           type: string
           format: date-time
-          description: 'Where the window starts: `days` days before `to`. When it
-            is read from the hourly sums (over 30 and 90 days, once they reach into
-            the window), the top of that hour.'
+          description: 'Where the window starts: the top of the hour that was `days`
+            days before `to`.'
         to:
           type: string
           format: date-time
@@ -12584,36 +12601,47 @@ components:
           type: number
           format: double
           nullable: true
-          description: 'The share of checks that passed, `up` or `degraded`, of those
-            run outside maintenance. Two decimals. null when there was none. Hours
-            without checks are left out, not counted as up: see `coverage_percent`.'
+          description: 'Of the time observed outside maintenance, the share up: each
+            check counts for the time until the next one, at most its interval plus
+            10 seconds, as up unless it was `down`. Two decimals. null when no time
+            was observed. Unobserved time is left out, not counted as up: see `coverage_percent`.'
         maintenance_percent:
           type: number
           format: double
           nullable: true
-          description: The share of checks run during maintenance, left out of `uptime_percent`.
-            Two decimals. null when there was no check.
+          description: Of the time the monitor was monitored, the share in maintenance,
+            left out of `uptime_percent`. Two decimals. null when there is no such
+            time.
         coverage_percent:
           type: number
           format: double
           nullable: true
-          description: The share of the window's hours with a recent result, hours
-            wholly in maintenance left out, from the monitor's creation on. A result
-            covers its hour and the following ones up to the freshness limit. Two
-            decimals. null when no hour counts yet.
-        hours_without_checks:
+          description: 'Of the time the monitor was monitored, outside maintenance,
+            the share a check stands for. Floored to two decimals: 100 only when it
+            is all of it. null when there is no such time.'
+        unobserved_minutes:
+          type: number
+          format: double
+          description: 'Minutes monitored, outside maintenance, that no check stands
+            for: neither up nor down. Rounded up to two decimals.'
+        checks_due:
           type: integer
-          description: 'Hours of the window, outside maintenance, without a recent
-            result. They are never counted as up: uptime is over the checks Pulse
-            made.'
+          description: The checks the monitor's interval asked for, whatever became
+            of them; each past interval counts for the time it was set.
+        completion_percent:
+          type: number
+          format: double
+          nullable: true
+          description: 'Of `checks_due`, the share made, `invalid` ones included.
+            Floored to two decimals, at most 100. null when none was due. Information
+            only: `coverage_percent` says how much of the time was observed.'
         slow_percent:
           type: number
           format: double
           nullable: true
-          description: 'The share of correct answers, `up` or `degraded`, that were
-            `degraded`: slower than the monitor''s threshold. Maintenance included.
-            Two decimals. null when there was no correct answer; 0 also when no threshold
-            is set.'
+          description: 'Of the time up, the share `degraded`: slower than the monitor''s
+            threshold. Maintenance left out. Two decimals. null when no time was up;
+            0 also when no threshold is set.'
         status_classes:
           $ref: '#/components/schemas/StatusClassCounts'
         status_codes:
@@ -12638,11 +12666,12 @@ components:
             included. null unless `per=day` is asked for.
       required:
       - checks
+      - checks_due
+      - completion_percent
       - coverage_percent
       - days
       - errors
       - from
-      - hours_without_checks
       - maintenance_percent
       - no_response
       - outcomes
@@ -12652,6 +12681,7 @@ components:
       - status_classes
       - status_codes
       - to
+      - unobserved_minutes
       - uptime_percent
     BreakdownDay:
       type: object
@@ -12672,23 +12702,22 @@ components:
           type: number
           format: double
           nullable: true
-          description: Of this day's hours. The share of the window's hours with a
-            recent result, hours wholly in maintenance left out, from the monitor's
-            creation on. A result covers its hour and the following ones up to the
-            freshness limit. Two decimals. null when no hour counts yet.
-        hours_without_checks:
-          type: integer
-          description: 'Of this day. Hours of the window, outside maintenance, without
-            a recent result. They are never counted as up: uptime is over the checks
-            Pulse made.'
+          description: 'Of this day. Of the time the monitor was monitored, outside
+            maintenance, the share a check stands for. Floored to two decimals: 100
+            only when it is all of it. null when there is no such time.'
+        unobserved_minutes:
+          type: number
+          format: double
+          description: 'Of this day. Minutes monitored, outside maintenance, that
+            no check stands for: neither up nor down. Rounded up to two decimals.'
       required:
       - checks
       - coverage_percent
       - date
-      - hours_without_checks
       - outcomes
       - p95_latency_ms
       - status_classes
+      - unobserved_minutes
     BreakdownDayLatency:
       type: object
       description: The day's 95th percentile of the latency, in ms.
@@ -15611,8 +15640,8 @@ components:
       type: object
       description: |-
         The organization's or a team's figures: availability and the slow share are
-        means of their monitors'; maintenance and coverage are pooled over
-        monitor-hours; incidents are summed.
+        means of their monitors'; maintenance and coverage are shares of all their
+        monitors' time together; incidents are summed.
       properties:
         monitors:
           type: integer
@@ -15621,13 +15650,13 @@ components:
           type: number
           format: double
           nullable: true
-          description: The mean of its monitors' ratios, those with judged checks.
+          description: The mean of its monitors' ratios, those with observed time.
         availability_percent:
           type: string
           nullable: true
           description: 'The ratio as a percent, floored to two decimals: `99.99+`
-            above 99.99% and below 100%, `100.00` only when no judged check was `down`.
-            null with no judged check.'
+            above 99.99% and below 100%, `100.00` only when none of the observed time
+            was `down`. null with no observed time.'
         worst_monitor:
           allOf:
           - $ref: '#/components/schemas/WorstMonitor'
@@ -15641,19 +15670,19 @@ components:
           type: number
           format: double
           nullable: true
-          description: Of the monitor-hours alive, the share in maintenance, floored
-            to two decimals. null with none.
+          description: Of the time monitored, the share in maintenance, floored to
+            two decimals. null with none.
         coverage_percent:
           type: number
           format: double
           nullable: true
-          description: Of the monitor-hours alive outside maintenance, the share with
-            a recent result, floored to two decimals. null with none.
+          description: Of the time monitored outside maintenance, the share a check
+            stands for, floored to two decimals. null with none.
         low_coverage:
           type: boolean
           description: 'Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default),
-            or there was no monitor-hour to judge: the availability rests on fewer
-            checks than expected.'
+            or there was no time to judge: the availability rests on less than it
+            should.'
         incidents:
           $ref: '#/components/schemas/IncidentFigures'
       required:
@@ -15692,14 +15721,14 @@ components:
           type: number
           format: double
           nullable: true
-          description: Of the judged checks (outside maintenance), the share not `down`,
-            from 0 to 1, never rounded. null with no judged check.
+          description: Of the observed time (outside maintenance), the share not `down`,
+            from 0 to 1, never rounded. null with no observed time.
         availability_percent:
           type: string
           nullable: true
           description: 'The ratio as a percent, floored to two decimals: `99.99+`
-            above 99.99% and below 100%, `100.00` only when no judged check was `down`.
-            null with no judged check.'
+            above 99.99% and below 100%, `100.00` only when none of the observed time
+            was `down`. null with no observed time.'
         judged_checks:
           type: integer
           description: Its checks with a result, outside maintenance.
@@ -15707,38 +15736,59 @@ components:
           type: integer
         invalid_checks:
           type: integer
-          description: Checks that gave no result to judge; in coverage only.
+          description: 'Checks that gave no result to judge: their time is unobserved.'
         slow_percent:
           type: number
           format: double
           nullable: true
-          description: Of the judged checks that were not `down`, the share `degraded`,
+          description: Of the observed time that was not `down`, the share `degraded`,
             floored to two decimals. null with none.
         maintenance_percent:
           type: number
           format: double
           nullable: true
-          description: Of the monitor-hours alive, the share in maintenance, floored
-            to two decimals. null with none.
+          description: Of the time monitored, the share in maintenance, floored to
+            two decimals. null with none.
         coverage_percent:
           type: number
           format: double
           nullable: true
-          description: Of the monitor-hours alive outside maintenance, the share with
-            a recent result, floored to two decimals. null with none.
+          description: Of the time monitored outside maintenance, the share a check
+            stands for, floored to two decimals. null with none.
         low_coverage:
           type: boolean
           description: 'Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default),
-            or there was no monitor-hour to judge: the availability rests on fewer
-            checks than expected.'
-        hours_without_checks:
-          type: integer
-          description: 'Hours of the window, outside maintenance, without a recent
-            result. They are never counted as up: uptime is over the checks Pulse
-            made.'
+            or there was no time to judge: the availability rests on less than it
+            should.'
+        observed_minutes:
+          type: number
+          format: double
+          description: Minutes a check stands for, outside maintenance. Rounded down
+            to two decimals.
+        down_minutes:
+          type: number
+          format: double
+          description: Of those, the ones down; not incident time. Rounded up to two
+            decimals.
+        unobserved_minutes:
+          type: number
+          format: double
+          description: 'Minutes monitored, outside maintenance, that no check stands
+            for: neither up nor down. Rounded up to two decimals.'
         checks:
           type: integer
-          description: Every check, maintenance included.
+          description: Every check with a result, maintenance included.
+        checks_due:
+          type: integer
+          description: The checks the monitor's interval asked for, whatever became
+            of them; each past interval counts for the time it was set.
+        completion_percent:
+          type: number
+          format: double
+          nullable: true
+          description: 'Of `checks_due`, the share made, `invalid` ones included.
+            Floored to two decimals, at most 100. null when none was due. Information
+            only: `coverage_percent` says how much of the time was observed.'
         p95_latency_ms:
           type: integer
           nullable: true
@@ -15760,10 +15810,12 @@ components:
       - availability_percent
       - availability_ratio
       - checks
+      - checks_due
+      - completion_percent
       - coverage_percent
       - deleted_at
       - down_checks
-      - hours_without_checks
+      - down_minutes
       - id
       - incidents
       - invalid_checks
@@ -15771,14 +15823,16 @@ components:
       - low_coverage
       - maintenance_percent
       - name
+      - observed_minutes
       - p95_latency_ms
       - slow_percent
       - target
       - team
       - top_errors
+      - unobserved_minutes
     ReliabilityMonitorTarget:
       type: object
-      description: As a team's, with the budget in minutes of the hours it was observed.
+      description: As a team's, with the budget in minutes of the time it was observed.
       properties:
         availability_target:
           type: string
@@ -15795,37 +15849,38 @@ components:
           - $ref: '#/components/schemas/ReasonEnum'
           nullable: true
           description: 'Why there is no verdict: `low_coverage` is true, or there
-            was no judged check. null when `met` is given.'
+            was no observed time. null when `met` is given.'
         budget_used_percent:
           type: number
           format: double
           nullable: true
-          description: 'The share of judged checks down, as a percent of the share
+          description: 'The share of observed time down, as a percent of the share
             the target allows (100 − target): above 100 when overspent. Rounded up
-            to two decimals. null with no judged check.'
+            to two decimals. null with no observed time.'
         budget_percent_left:
           type: number
           format: double
           nullable: true
           description: '100 − `budget_used_percent`: negative when overspent. null
-            with no judged check.'
+            with no observed time.'
         budget_minutes:
           type: number
           format: double
           nullable: true
           description: 'The minutes the target allows down: (100 − target)% of the
-            observed minutes (hours with a recent result, outside maintenance, × 60).
-            Rounded down to two decimals. null with no judged check.'
+            monitor''s `observed_minutes`. Rounded down to two decimals. null with
+            no observed time.'
         down_minutes:
           type: number
           format: double
           nullable: true
-          description: The share of judged checks down, times the observed minutes;
-            not incident time. Rounded up to two decimals. null with no judged check.
+          description: The observed minutes that were down; not incident time. Rounded
+            up to two decimals. null with no observed time.
         unobserved_minutes:
-          type: integer
-          description: '`hours_without_checks` × 60: time with no recent result, outside
-            the budget and never counted as up.'
+          type: number
+          format: double
+          description: 'Outside the budget. Minutes monitored, outside maintenance,
+            that no check stands for: neither up nor down. Rounded up to two decimals.'
       required:
       - availability_target
       - budget_minutes
@@ -15869,13 +15924,13 @@ components:
           type: number
           format: double
           nullable: true
-          description: The mean of its monitors' ratios, those with judged checks.
+          description: The mean of its monitors' ratios, those with observed time.
         availability_percent:
           type: string
           nullable: true
           description: 'The ratio as a percent, floored to two decimals: `99.99+`
-            above 99.99% and below 100%, `100.00` only when no judged check was `down`.
-            null with no judged check.'
+            above 99.99% and below 100%, `100.00` only when none of the observed time
+            was `down`. null with no observed time.'
         worst_monitor:
           allOf:
           - $ref: '#/components/schemas/WorstMonitor'
@@ -15889,19 +15944,19 @@ components:
           type: number
           format: double
           nullable: true
-          description: Of the monitor-hours alive, the share in maintenance, floored
-            to two decimals. null with none.
+          description: Of the time monitored, the share in maintenance, floored to
+            two decimals. null with none.
         coverage_percent:
           type: number
           format: double
           nullable: true
-          description: Of the monitor-hours alive outside maintenance, the share with
-            a recent result, floored to two decimals. null with none.
+          description: Of the time monitored outside maintenance, the share a check
+            stands for, floored to two decimals. null with none.
         low_coverage:
           type: boolean
           description: 'Coverage is below PULSE_LOW_COVERAGE_PERCENT (90 by default),
-            or there was no monitor-hour to judge: the availability rests on fewer
-            checks than expected.'
+            or there was no time to judge: the availability rests on less than it
+            should.'
         incidents:
           $ref: '#/components/schemas/IncidentFigures'
         id:
@@ -15950,20 +16005,20 @@ components:
           - $ref: '#/components/schemas/ReasonEnum'
           nullable: true
           description: 'Why there is no verdict: `low_coverage` is true, or there
-            was no judged check. null when `met` is given.'
+            was no observed time. null when `met` is given.'
         budget_used_percent:
           type: number
           format: double
           nullable: true
-          description: 'The share of judged checks down, as a percent of the share
+          description: 'The share of observed time down, as a percent of the share
             the target allows (100 − target): above 100 when overspent. Rounded up
-            to two decimals. null with no judged check.'
+            to two decimals. null with no observed time.'
         budget_percent_left:
           type: number
           format: double
           nullable: true
           description: '100 − `budget_used_percent`: negative when overspent. null
-            with no judged check.'
+            with no observed time.'
       required:
       - availability_target
       - budget_percent_left
@@ -16240,16 +16295,18 @@ components:
           type: number
           format: double
           nullable: true
-          description: 'Over `window_days`. The share of checks that passed, `up`
-            or `degraded`, of those run outside maintenance. Two decimals. null when
-            there was none. Hours without checks are left out, not counted as up:
-            see `coverage_percent`.'
+          description: 'Over `window_days`. Of the time observed outside maintenance,
+            the share up: each check counts for the time until the next one, at most
+            its interval plus 10 seconds, as up unless it was `down`. Two decimals.
+            null when no time was observed. Unobserved time is left out, not counted
+            as up: see `coverage_percent`.'
         maintenance_percent:
           type: number
           format: double
           nullable: true
-          description: Over `window_days`. The share of checks run during maintenance,
-            left out of `uptime_percent`. Two decimals. null when there was no check.
+          description: Over `window_days`. Of the time the monitor was monitored,
+            the share in maintenance, left out of `uptime_percent`. Two decimals.
+            null when there is no such time.
         p95_latency_ms:
           type: integer
           nullable: true
@@ -16257,15 +16314,14 @@ components:
           type: number
           format: double
           nullable: true
-          description: Over `window_days`. The share of the window's hours with a
-            recent result, hours wholly in maintenance left out, from the monitor's
-            creation on. A result covers its hour and the following ones up to the
-            freshness limit. Two decimals. null when no hour counts yet.
-        hours_without_checks:
-          type: integer
-          description: 'Over `window_days`. Hours of the window, outside maintenance,
-            without a recent result. They are never counted as up: uptime is over
-            the checks Pulse made.'
+          description: 'Over `window_days`. Of the time the monitor was monitored,
+            outside maintenance, the share a check stands for. Floored to two decimals:
+            100 only when it is all of it. null when there is no such time.'
+        unobserved_minutes:
+          type: number
+          format: double
+          description: 'Over `window_days`. Minutes monitored, outside maintenance,
+            that no check stands for: neither up nor down. Rounded up to two decimals.'
         incidents:
           type: array
           items:
@@ -16274,7 +16330,6 @@ components:
             first. One opened before still sets `state` while it is open.
       required:
       - coverage_percent
-      - hours_without_checks
       - id
       - incidents
       - maintenance_percent
@@ -16283,6 +16338,7 @@ components:
       - p95_latency_ms
       - stale
       - state
+      - unobserved_minutes
       - uptime_percent
     StatusPage:
       type: object
@@ -16581,7 +16637,9 @@ components:
       - error_type
     Uptime:
       type: object
-      description: The monitor's checks over the last `days` days.
+      description: |-
+        The monitor's time and checks over the last `days` days, from the top of the
+        hour they begin in.
       properties:
         days:
           $ref: '#/components/schemas/DaysEnum'
@@ -16589,15 +16647,17 @@ components:
           type: number
           format: double
           nullable: true
-          description: 'The share of checks that passed, `up` or `degraded`, of those
-            run outside maintenance. Two decimals. null when there was none. Hours
-            without checks are left out, not counted as up: see `coverage_percent`.'
+          description: 'Of the time observed outside maintenance, the share up: each
+            check counts for the time until the next one, at most its interval plus
+            10 seconds, as up unless it was `down`. Two decimals. null when no time
+            was observed. Unobserved time is left out, not counted as up: see `coverage_percent`.'
         maintenance_percent:
           type: number
           format: double
           nullable: true
-          description: The share of checks run during maintenance, left out of `uptime_percent`.
-            Two decimals. null when there was no check.
+          description: Of the time the monitor was monitored, the share in maintenance,
+            left out of `uptime_percent`. Two decimals. null when there is no such
+            time.
         p95_latency_ms:
           type: integer
           nullable: true
@@ -16612,22 +16672,34 @@ components:
           type: number
           format: double
           nullable: true
-          description: The share of the window's hours with a recent result, hours
-            wholly in maintenance left out, from the monitor's creation on. A result
-            covers its hour and the following ones up to the freshness limit. Two
-            decimals. null when no hour counts yet.
-        hours_without_checks:
+          description: 'Of the time the monitor was monitored, outside maintenance,
+            the share a check stands for. Floored to two decimals: 100 only when it
+            is all of it. null when there is no such time.'
+        unobserved_minutes:
+          type: number
+          format: double
+          description: 'Minutes monitored, outside maintenance, that no check stands
+            for: neither up nor down. Rounded up to two decimals.'
+        checks_due:
           type: integer
-          description: 'Hours of the window, outside maintenance, without a recent
-            result. They are never counted as up: uptime is over the checks Pulse
-            made.'
+          description: The checks the monitor's interval asked for, whatever became
+            of them; each past interval counts for the time it was set.
+        completion_percent:
+          type: number
+          format: double
+          nullable: true
+          description: 'Of `checks_due`, the share made, `invalid` ones included.
+            Floored to two decimals, at most 100. null when none was due. Information
+            only: `coverage_percent` says how much of the time was observed.'
       required:
       - checks
+      - checks_due
+      - completion_percent
       - coverage_percent
       - days
-      - hours_without_checks
       - maintenance_percent
       - p95_latency_ms
+      - unobserved_minutes
       - uptime_percent
     WorstMonitor:
       type: object
@@ -16644,13 +16716,13 @@ components:
         availability_ratio:
           type: number
           format: double
-          description: Of the judged checks (outside maintenance), the share not `down`,
-            from 0 to 1, never rounded. null with no judged check.
+          description: Of the observed time (outside maintenance), the share not `down`,
+            from 0 to 1, never rounded. null with no observed time.
         availability_percent:
           type: string
           description: 'The ratio as a percent, floored to two decimals: `99.99+`
-            above 99.99% and below 100%, `100.00` only when no judged check was `down`.
-            null with no judged check.'
+            above 99.99% and below 100%, `100.00` only when none of the observed time
+            was `down`. null with no observed time.'
       required:
       - availability_percent
       - availability_ratio

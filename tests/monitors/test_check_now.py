@@ -14,6 +14,7 @@ from monitors import daily, reliability, retention, services, status_page
 from monitors.models import Alert, Check, CheckDay, CheckHour, Incident, Monitor
 from orgs.models import Membership
 from tests.conftest import FakeCheck, client_for, create_monitor, membership_of
+from tests.monitors.test_daily_figures import alive_from
 
 pytestmark = pytest.mark.django_db
 
@@ -50,8 +51,9 @@ def checked(fake_check: FakeCheck) -> Monitor:
     monitor = create_monitor(
         name="shop", is_public=True, interval_s=3600, availability_target="95.000"
     )
+    alive_from(monitor, now - timedelta(days=2))
     Monitor.objects.filter(pk=monitor.pk).update(
-        created_at=now - timedelta(days=2), next_check_at=now + timedelta(minutes=30)
+        next_check_at=now + timedelta(minutes=30)
     )
     for hours in range(7 + SCHEDULED_CHECKS, 7, -1):
         scheduled(

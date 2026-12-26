@@ -86,9 +86,9 @@
       item.append(element("span", "state", monitor.state), element("span", "name", monitor.name));
       const unchecked = unchecking(monitor);
       if (unchecked) item.append(element("div", "unchecked", unchecked));
-      // Uptime leaves maintenance out: null with checks when all ran in it.
+      // Null when nothing was observed outside maintenance.
       const share = monitor.maintenance_percent ? ` (${monitor.maintenance_percent}% in maintenance)` : "";
-      const up = monitor.uptime_percent === null ? "every check in maintenance" : `${monitor.uptime_percent}% up${share}`;
+      const up = monitor.uptime_percent === null ? (share ? "all in maintenance" : "no uptime yet") : `${monitor.uptime_percent}% up${share}`;
       const numbers = monitor.p95_latency_ms === null
         ? "No checks yet"
         : `${up} over ${page.window_days} days · p95 ${monitor.p95_latency_ms} ms`;
@@ -106,8 +106,7 @@
   function observed(monitor) {
     // == null: an api of the release before, answering /status during a deploy, sends no coverage.
     if (monitor.coverage_percent == null || monitor.coverage_percent >= 100) return "";
-    const hours = monitor.hours_without_checks === 1 ? "hour" : "hours";
-    return ` · observed ${monitor.coverage_percent}% of the period, ${monitor.hours_without_checks} ${hours} without checks`;
+    return ` · observed ${monitor.coverage_percent}% of the period`;
   }
 
   function unchecking(monitor) {

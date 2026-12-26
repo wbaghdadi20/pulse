@@ -18,6 +18,7 @@ from core.errors import InvalidInputError
 from monitors import daily, incident_rules, latency, reliability, retention, services
 from monitors.errors import DaysNotStoredYet
 from monitors.models import (
+    HOUR_MS,
     Check,
     CheckDay,
     CheckHour,
@@ -29,6 +30,7 @@ from monitors.models import (
 )
 from monitors.reliability import NOTES, PURGED_NOTE, percent_text
 from monitors.targets import judge_monitor, judge_team
+from monitors.uptime import Time
 from teams.errors import UnknownTeam
 from teams.models import Team
 from tests.conftest import create_monitor, create_team
@@ -47,21 +49,62 @@ def at(day: int, hour: int, minute: int = 0, second: int = 0) -> datetime:
     return datetime(2026, 11, day, hour, minute, second, tzinfo=UTC)
 
 
-def day_row(monitor: Monitor, day: date, team: Any = None, **counts: Any) -> None:
-    CheckDay.objects.create(
-        monitor_id=monitor.pk,
-        day=day,
+def day_row(
+    monitor: Monitor,
+    day: date,
+    team: Any = None,
+    *,
+    eligible_h: float = 24,
+    maintenance_h: float = 0,
+    judged_h: float = 24,
+    **counts: Any,
+) -> None:
+    """Its judged hours are shared evenly by its judged checks."""
+    stored_day(
+        monitor.pk,
+        day,
         team_id=team.pk if team else None,
+        eligible_h=eligible_h,
+        maintenance_h=maintenance_h,
+        judged_h=judged_h,
+        **counts,
+    )
+
+
+def stored_day(
+    monitor_id: int,
+    day: date,
+    *,
+    team_id: int | None = None,
+    eligible_h: float = 0,
+    maintenance_h: float = 0,
+    judged_h: float = 0,
+    **given: Any,
+) -> None:
+    counts = {
+        "checks": 0,
+        "failures": 0,
+        "degraded": 0,
+        "maintenance_checks": 0,
+        "maintenance_failures": 0,
+        "maintenance_degraded": 0,
+        **given,
+    }
+    judged_ms = round(judged_h * HOUR_MS)
+    judged = counts["checks"] - counts["maintenance_checks"]
+    down = counts["failures"] - counts["maintenance_failures"]
+    slow = counts["degraded"] - counts["maintenance_degraded"]
+    CheckDay.objects.create(
+        monitor_id=monitor_id,
+        day=day,
+        team_id=team_id,
         **{
-            "checks": 0,
-            "failures": 0,
-            "degraded": 0,
-            "maintenance_checks": 0,
-            "maintenance_failures": 0,
-            "maintenance_degraded": 0,
-            "hours_counted": 24,
-            "hours_maintenance": 0,
-            "hours_covered": 24,
+            "eligible_ms": round(eligible_h * HOUR_MS),
+            "maintenance_ms": round(maintenance_h * HOUR_MS),
+            "judged_ms": judged_ms,
+            "down_ms": judged_ms * down // judged if judged else 0,
+            "degraded_ms": judged_ms * slow // judged if judged else 0,
+            "checks_due": counts["checks"],
             **counts,
         },
     )
@@ -69,19 +112,7 @@ def day_row(monitor: Monitor, day: date, team: Any = None, **counts: Any) -> Non
 
 def all_rolled_until(day: date) -> None:
     """A row of another monitor: every day up to `day` counts as stored."""
-    CheckDay.objects.create(
-        monitor_id=999_999,
-        day=day,
-        checks=0,
-        failures=0,
-        degraded=0,
-        maintenance_checks=0,
-        maintenance_failures=0,
-        maintenance_degraded=0,
-        hours_counted=0,
-        hours_maintenance=0,
-        hours_covered=0,
-    )
+    stored_day(999_999, day)
 
 
 def incident(
@@ -154,20 +185,20 @@ def november() -> dict[str, Any]:
             error_counts={"timeout": 200, "connection": 40})  # fmt: skip
     day_row(api, NOV_2, erp, checks=2880, degraded=20, latency_buckets={"48": 2880})
     day_row(m["erp-batch"], NOV_1, erp, checks=288, failures=2,
-            maintenance_checks=12, maintenance_failures=2, hours_counted=23,
-            hours_maintenance=1, hours_covered=20, latency_buckets={"40": 288})  # fmt: skip
+            maintenance_checks=12, maintenance_failures=2, eligible_h=23,
+            maintenance_h=1, judged_h=20, latency_buckets={"40": 288})  # fmt: skip
     day_row(m["shop"], NOV_1, web, checks=288, failures=24,
             latency_buckets={"50": 288}, error_counts={"wrong_status": 24})  # fmt: skip
-    day_row(m["shop"], NOV_2, web, checks=120, hours_counted=10, hours_covered=10,
+    day_row(m["shop"], NOV_2, web, checks=120, eligible_h=10, judged_h=10,
             latency_buckets={"50": 120})  # fmt: skip
     day_row(m["payroll"], NOV_1, erp, checks=288, failures=12,
             latency_buckets={"45": 288}, error_counts={"timeout": 12})  # fmt: skip
-    day_row(m["payroll"], NOV_2, erp, checks=168, hours_counted=14,
-            hours_covered=14, latency_buckets={"45": 168})  # fmt: skip
-    day_row(m["payroll"], NOV_2, web, checks=120, hours_counted=10,
-            hours_covered=10, latency_buckets={"45": 120})  # fmt: skip
+    day_row(m["payroll"], NOV_2, erp, checks=168, eligible_h=14,
+            judged_h=14, latency_buckets={"45": 168})  # fmt: skip
+    day_row(m["payroll"], NOV_2, web, checks=120, eligible_h=10,
+            judged_h=10, latency_buckets={"45": 120})  # fmt: skip
     day_row(m["intranet"], NOV_1, None, checks=288, maintenance_checks=288,
-            hours_counted=0, hours_maintenance=24, hours_covered=0,
+            eligible_h=0, maintenance_h=24, judged_h=0,
             latency_buckets={"40": 288})  # fmt: skip
     all_rolled_until(date(2026, 12, 9))
 
@@ -224,8 +255,12 @@ def test_each_monitor_over_its_whole_period(november):
             "maintenance_percent": 0.0,
             "coverage_percent": 100.0,
             "low_coverage": False,
-            "hours_without_checks": 0,
+            "observed_minutes": 2880.0,
+            "down_minutes": 120.0,
+            "unobserved_minutes": 0.0,
             "checks": 5760,
+            "checks_due": 5760,
+            "completion_percent": 100.0,
             "p95_latency_ms": p95(48),  # 5,520 of 5,760 in it: 95.8%
             "top_errors": [
                 {"error_type": "timeout", "checks": 200},
@@ -264,8 +299,12 @@ def test_each_monitor_over_its_whole_period(november):
             "maintenance_percent": 4.16,  # 1 of 24 hours
             "coverage_percent": 86.95,  # 20 of 23
             "low_coverage": True,
-            "hours_without_checks": 3,
+            "observed_minutes": 1200.0,
+            "down_minutes": 0.0,
+            "unobserved_minutes": 180.0,
             "checks": 288,
+            "checks_due": 288,
+            "completion_percent": 100.0,
             "p95_latency_ms": p95(40),
             "top_errors": [],
             "incidents": {
@@ -291,8 +330,12 @@ def test_each_monitor_over_its_whole_period(november):
             "maintenance_percent": 100.0,
             "coverage_percent": None,
             "low_coverage": True,
-            "hours_without_checks": 0,
+            "observed_minutes": 0.0,
+            "down_minutes": 0.0,
+            "unobserved_minutes": 0.0,
             "checks": 288,
+            "checks_due": 288,
+            "completion_percent": 100.0,
             "p95_latency_ms": p95(40),
             "top_errors": [],
             "incidents": {"availability": NONE, "latency": NONE},
@@ -312,8 +355,12 @@ def test_each_monitor_over_its_whole_period(november):
             "maintenance_percent": 0.0,
             "coverage_percent": 100.0,
             "low_coverage": False,
-            "hours_without_checks": 0,
+            "observed_minutes": 2880.0,
+            "down_minutes": 60.0,
+            "unobserved_minutes": 0.0,
             "checks": 576,
+            "checks_due": 576,
+            "completion_percent": 100.0,
             "p95_latency_ms": p95(45),
             "top_errors": [{"error_type": "timeout", "checks": 12}],
             "incidents": {
@@ -348,8 +395,12 @@ def test_each_monitor_over_its_whole_period(november):
             "maintenance_percent": 0.0,
             "coverage_percent": 100.0,
             "low_coverage": False,
-            "hours_without_checks": 0,
+            "observed_minutes": 2040.0,
+            "down_minutes": 120.0,
+            "unobserved_minutes": 0.0,
             "checks": 408,
+            "checks_due": 408,
+            "completion_percent": 100.0,
             "p95_latency_ms": p95(50),
             "top_errors": [{"error_type": "wrong_status", "checks": 24}],
             "incidents": {
@@ -504,10 +555,8 @@ def test_the_notes_state_the_rules_then_each_low_coverage(november):
 
     assert notes[: len(NOTES)] == NOTES
     assert notes[len(NOTES) :] == [
-        "Monitor erp-batch: coverage is below 90%, or it had no hour outside "
-        "maintenance.",
-        "Monitor intranet: coverage is below 90%, or it had no hour outside "
-        "maintenance.",
+        "Monitor erp-batch: coverage is below 90%, or it had no time to observe.",
+        "Monitor intranet: coverage is below 90%, or it had no time to observe.",
         "1 of the monitors were in no team for some or all of the period: they "
         "count in the organization's figures only.",
     ]
@@ -707,8 +756,8 @@ def test_a_month_read_from_stored_days_only_equals_it_computed_from_its_hours(
     assert services.get_reliability(month="2026-08", now=NOW) == computed
     (figures,) = computed["monitors"]
     assert (figures["judged_checks"], figures["down_checks"]) == (1440, 60)
-    # The creation hour, uncovered, is not counted (ADR 0047).
-    assert figures["hours_without_checks"] == 31 * 24 - 1 - 24
+    # 30 days, less the creation's grace and the last check's.
+    assert figures["unobserved_minutes"] == 30 * 1440 - 0.33
 
 
 # --- display -----------------------------------------------------------------------
@@ -742,7 +791,7 @@ def test_coverage_below_the_setting_flags_the_monitor_its_team_and_the_organizat
     settings.PULSE_LOW_COVERAGE_PERCENT = 90
     erp = create_team("ERP")
     monitor = create_monitor(name="erp-api", team=erp)
-    day_row(monitor, NOV_1, erp, checks=1000, hours_counted=20, hours_covered=17)
+    day_row(monitor, NOV_1, erp, checks=1000, eligible_h=20, judged_h=17)
     all_rolled_until(date(2026, 12, 9))
 
     answer = november_report()
@@ -752,12 +801,12 @@ def test_coverage_below_the_setting_flags_the_monitor_its_team_and_the_organizat
     assert answer["teams"][0]["low_coverage"] is True
     assert answer["organization"]["low_coverage"] is True
     assert (
-        "Team ERP: coverage is below 90%, or it had no monitor-hour to judge."
+        "Team ERP: coverage is below 90%, or it had no time to observe."
         in answer["notes"]
     )
     assert (
-        "Monitor erp-api: coverage is below 90%, or it had no hour outside "
-        "maintenance." in answer["notes"]
+        "Monitor erp-api: coverage is below 90%, or it had no "
+        "time to observe." in answer["notes"]
     )
 
 
@@ -979,7 +1028,7 @@ def a_month_at_99_95(hours_covered_per_day: list[int]) -> Monitor:
     )
     for n, covered in enumerate(hours_covered_per_day):
         day_row(monitor, NOV_1 + timedelta(days=n), checks=2400,
-                failures=36 if n == 0 else 0, hours_covered=covered)  # fmt: skip
+                failures=36 if n == 0 else 0, judged_h=covered)  # fmt: skip
     all_rolled_until(date(2026, 12, 9))
     return monitor
 
@@ -1013,10 +1062,11 @@ def test_the_same_month_at_85_percent_coverage_has_no_verdict(settings):
         "availability_target": "99.900",
         "met": None,
         "reason": "insufficient_coverage",
-        "budget_used_percent": 50.0,
-        "budget_percent_left": 50.0,
+        # The same 21.6 minutes down, of fewer observed ones.
+        "budget_used_percent": 58.83,
+        "budget_percent_left": 41.17,
         "budget_minutes": 36.72,
-        "down_minutes": 18.36,
+        "down_minutes": 21.6,
         "unobserved_minutes": 6480,
     }
 
@@ -1075,11 +1125,13 @@ def test_a_monitor_moved_between_teams_is_judged_on_its_part_in_the_team_asked(
 
     # 564 of 576 up in all; 120 of 120 in Web.
     assert whole["target"] == judge_monitor(
-        Fraction(564, 576),
+        Time(
+            eligible_ms=48 * HOUR_MS,
+            judged_ms=48 * HOUR_MS,
+            down_ms=48 * HOUR_MS * 12 // 576,
+        ),
         Decimal("99.9"),
         low=False,
-        hours_covered=48,
-        hours_counted=48,
     )
     assert whole["target"]["met"] is False
     assert in_web["target"]["met"] is True

@@ -765,16 +765,15 @@ def _checked(monitor_id: int, checked_at: datetime) -> None:
 def get_uptime(
     monitor: Monitor, days: int, now: datetime | None = None
 ) -> dict[str, Any]:
-    """Uptime and p95 latency over the last `days` days, computed by Postgres.
+    """Uptime, coverage and p95 latency over the last `days` days, by Postgres.
 
     No check rows are loaded into Python.
     `now` is injectable so tests can pin the clock; production leaves it None.
     """
     now = now or timezone.now()
     totals = uptime.totals(Q(monitor=monitor), days, now).get(monitor.pk)
-    since = now - timedelta(days=days)
-    covered = uptime.coverage(Q(pk=monitor.pk), since, now).get(monitor.pk, {})
-    return {"days": days, **uptime.summarise(totals, uptime.in_all(covered))}
+    times = uptime.time_per_day(Q(pk=monitor.pk), days, now).get(monitor.pk)
+    return {"days": days, **uptime.summarise(totals, uptime.in_all(times))}
 
 
 def get_breakdown(
