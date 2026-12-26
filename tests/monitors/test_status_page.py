@@ -432,12 +432,14 @@ def test_changing_a_private_monitor_leaves_the_cached_page_alone(
 ):
     private = create_monitor(name="internal")
     anon.get("/status")
+    cached = cache.get(status_page.cache_key())
+    assert cached is not None
 
-    with django_capture_on_commit_callbacks(execute=True) as callbacks:
+    with django_capture_on_commit_callbacks(execute=True):
         api.patch(f"/monitors/{private.pk}/", {"name": "internal-2"}, format="json")
         api.delete(f"/monitors/{private.pk}/")
 
-    assert callbacks == []
+    assert cache.get(status_page.cache_key()) == cached
 
 
 # --- unknown and stale --------------------------------------------------------------

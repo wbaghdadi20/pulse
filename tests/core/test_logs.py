@@ -140,6 +140,25 @@ def test_an_unknown_level_fails_with_the_variable_name(level):
         logging_config(level)
 
 
+@pytest.mark.parametrize("level", LEVELS)
+def test_the_audit_logs_copy_is_written_at_every_level(level):
+    """Its line is INFO: under WARNING it would go missing unnoticed."""
+    program = (
+        "import logging.config, sys; from core.logs import logging_config;"
+        "logging.config.dictConfig(logging_config(sys.argv[1]));"
+        "logging.getLogger('audit.log_copy').info('audit_event')"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", program, level],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert json.loads(result.stdout)["message"] == "audit_event"
+
+
 def test_django_is_configured_with_the_shared_config():
     assert settings.LOGGING == logging_config(settings.PULSE_LOG_LEVEL)
 

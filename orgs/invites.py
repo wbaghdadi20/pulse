@@ -345,7 +345,7 @@ def join(invite: Invite, user: User, now: datetime) -> Membership:
             Audited.MEMBER_JOINED,
             Target.member(membership),
             after={"role": membership.role, "invite_id": invite.pk},
-            subject=user.email,
+            subject=membership,
         )
     return membership
 

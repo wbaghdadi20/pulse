@@ -15,6 +15,7 @@ from orgs.policy import Actor
 from orgs.tenancy import in_organization
 
 from .actions import ONLY_WHEN_CHANGED, Action
+from .log_copy import log_after_commit
 from .models import AuditEvent
 
 if TYPE_CHECKING:
@@ -89,7 +90,8 @@ def record(
 ) -> AuditEvent | None:
     """The entry for a change just made. `before` and `after` hold model field names
     (docs/adr/0044); only the fields whose values differ are kept. A change of value that changed
-    nothing writes nothing and returns None."""
+    nothing writes nothing and returns None. An address is a `subject` only where no
+    account is known: the log line names people by their account's id."""
     if not connection.in_atomic_block:
         raise RuntimeError("an audit entry is written in its change's transaction")
     if not in_organization():
@@ -98,7 +100,7 @@ def record(
     if not changes and action in ONLY_WHEN_CHANGED:
         return None
     actor_id, actor_email, actor_role, team_role = _identity(actor, target)
-    return AuditEvent.objects.create(
+    entry = AuditEvent.objects.create(
         actor_id=actor_id,
         actor_email=actor_email,
         actor_role=actor_role,
@@ -110,6 +112,8 @@ def record(
         changes=changes,
         request_id=logs.request_or_task_id(),
     )
+    log_after_commit(entry, _user_id(subject))
+    return entry
 
 
 def _changes(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
@@ -154,3 +158,7 @@ def _email(subject: Membership | str | None) -> str:
     if isinstance(subject, str):
         return subject
     return "" if subject.user is None else subject.user.email
+
+
+def _user_id(subject: Membership | str | None) -> int | None:
+    return subject.user_id if isinstance(subject, Membership) else None

@@ -148,6 +148,8 @@ def logging_config(level: str) -> dict[str, Any]:
             # them here removes it; "django" then reaches the root handler, and
             # gunicorn's, which does not propagate, is given the handler directly.
             "django": {"handlers": [], "propagate": True},
+            # The audit log's copy (docs/adr/0044), whatever PULSE_LOG_LEVEL is.
+            "audit.log_copy": {"level": "INFO"},
             "gunicorn.error": {"handlers": ["stdout"], "propagate": False},
             # runserver's line per request. The middleware writes one with the id.
             "django.server": {"handlers": ["null"], "propagate": False},

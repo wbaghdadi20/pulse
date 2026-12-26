@@ -93,7 +93,7 @@ def signup(email: str, password: str, organization_name: str, slug: str) -> Memb
                     Audited.ORGANIZATION_CREATED,
                     Target.organization(),
                     after={"name": org.name, "slug": org.slug},
-                    subject=user.email,
+                    subject=membership,
                 )
             return membership
     except IntegrityError as exc:
