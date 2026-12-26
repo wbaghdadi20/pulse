@@ -14,7 +14,7 @@ from rest_framework.views import APIView
 
 from orgs import lookup
 
-from . import openapi, pipeline, readiness
+from . import metrics, openapi, pipeline, readiness
 
 
 class PublicAPIView(APIView):
@@ -77,6 +77,23 @@ class PipelineView(PublicAPIView):
             status=status.HTTP_200_OK
             if healthy
             else status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+class MetricsView(PublicAPIView):
+    """Pulse in numbers, for whatever draws and alerts on them (docs/adr/0066). The
+    metrics token's holder only."""
+
+    def get_authenticate_header(self, request: Request) -> str:
+        return "Bearer"
+
+    @openapi.metrics
+    def get(self, request: Request) -> HttpResponse:
+        metrics.require_token(request.headers.get("Authorization", ""))
+        return HttpResponse(
+            metrics.exposition(),
+            content_type=metrics.CONTENT_TYPE,
             headers={"Cache-Control": "no-store"},
         )
 

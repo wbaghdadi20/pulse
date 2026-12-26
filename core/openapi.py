@@ -10,6 +10,7 @@ from drf_spectacular.extensions import OpenApiSerializerExtension
 from drf_spectacular.generators import SchemaGenerator
 from drf_spectacular.openapi import AutoSchema
 from drf_spectacular.settings import spectacular_settings
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiExample,
     OpenApiParameter,
@@ -516,4 +517,45 @@ ready_pipeline = extend_schema(
             },
         ),
     ],
+)
+
+METRICS_EXAMPLE = """\
+# HELP pulse_ready 1 while this signal of /ready/pipeline holds, else 0.
+# TYPE pulse_ready gauge
+pulse_ready{signal="scheduler"} 1
+pulse_ready{signal="checking"} 1
+# HELP pulse_check_lag_seconds The longest a monitor is past the time its next result was due.
+# TYPE pulse_check_lag_seconds gauge
+pulse_check_lag_seconds 3.412
+# HELP pulse_deliveries Deliveries in this state, made in the last PULSE_DELIVERY_MAX_AGE_HOURS + 24 h.
+# TYPE pulse_deliveries gauge
+pulse_deliveries{state="pending"} 2
+pulse_deliveries{state="failed"} 0
+"""
+
+metrics = extend_schema(
+    operation_id="metrics",
+    summary="Pulse in numbers, for Prometheus",
+    description=(
+        "For the operator: how late checks are, how long the queues are, which alerts "
+        "and mail were not sent, whether Redis answers, the signals of "
+        "`/ready/pipeline`, the last good backup and the database's size, in "
+        "Prometheus text format 0.0.4. Totals over every organization: no label names "
+        "one. A figure that cannot be read is left out and the rest answers. Computed "
+        "at most every 15 s per server process, sizes every 15 minutes. Not rate "
+        "limited, never cached by a proxy. Every metric: docs/HEALTH.md."
+    ),
+    tags=["health"],
+    auth=[{"metricsToken": []}],  # type: ignore[list-item]  # as ready_pipeline
+    responses={
+        (200, "text/plain"): OpenApiResponse(
+            OpenApiTypes.STR,
+            "The metrics.",
+            [OpenApiExample("some of the lines", value=METRICS_EXAMPLE)],
+        ),
+        401: error(
+            "Not the metrics token.", no_token="Missing or wrong metrics token."
+        ),
+        404: error("No metrics token is set on the server.", not_set="Not found."),
+    },
 )

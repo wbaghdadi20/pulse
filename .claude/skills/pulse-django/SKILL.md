@@ -47,7 +47,7 @@ purpose.
    `teams/urls.py`, `apikeys/urls.py`, `notifications/urls.py` or `orgs/tenant_urls.py`, which `config/urls.py` includes. Outside it: `accounts/urls.py` or
    `orgs/urls.py`, which `config/urls_public.py` includes. `orgs` is a shared app with tenant routes (members,
    invites): those go in `orgs/tenant_urls.py`. `core` has no `urls.py`: its public routes (`health`, `ready`, `ready/pipeline`,
-   `schema`, `docs`) are declared in `config/urls_public.py` itself. A new app's file joins one of those two lists.
+   `metrics`, `schema`, `docs`) are declared in `config/urls_public.py` itself. A new app's file joins one of those two lists.
 5. **Schema.** An `extend_schema` object in the app's `openapi.py` decorates the method; regenerate
    `docs/openapi.yaml` in this checkout and commit it (`references/openapi.md`).
 6. **Tests**, the one list of what a route needs (how to write each: `pulse-testing` recipes):

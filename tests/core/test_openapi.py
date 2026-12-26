@@ -37,6 +37,7 @@ OPERATIONS = {
     ("get", "/health"): "health",
     ("get", "/ready"): "ready",
     ("get", "/ready/pipeline"): "ready_pipeline",
+    ("get", "/metrics"): "metrics",
     ("post", "/signup"): "signup",
     ("post", "/login"): "login",
     ("post", "/login/mfa"): "login_mfa",
@@ -114,6 +115,7 @@ ERRORS = {
     "health": set(),
     "ready": {"503"},
     "ready_pipeline": {"503"},
+    "metrics": {"401", "404"},
     "signup": {"400", "403", "409", "429", "503"},
     "login": {"400", "401", "429", "503"},
     "login_mfa": {"400", "401", "429", "503"},
@@ -213,7 +215,7 @@ REFUSED_TO_KEYS = {
 # Refused to keys only for one way of calling them: naming a contact by id.
 PARTLY_REFUSED_TO_KEYS = {"monitors_create", "monitors_contact_update"}
 PUBLIC = {"health", "ready", "signup", "login", "token_refresh", "status_retrieve"}
-PUBLIC |= {"ready_pipeline"}
+PUBLIC |= {"ready_pipeline", "metrics"}
 PUBLIC |= {"password_reset", "password_reset_confirm", "login_mfa"}
 TAGS = {
     "accounts",
@@ -369,7 +371,8 @@ def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
         if ok == "204" or operation["operationId"] in QUEUED_WITHOUT_BODY:
             assert content is None, where
         else:
-            assert content["application/json"]["schema"], where
+            kind = "text/plain" if path == "/metrics" else "application/json"
+            assert content[kind]["schema"], where
         assert statuses - success - {"304"} == ERRORS[operation["operationId"]], where
 
 
@@ -425,6 +428,9 @@ def test_token_operations_have_bearer_auth_and_a_401_and_public_ones_no_security
         where = f"{method.upper()} {path}"
         if operation["operationId"] == "ready_pipeline":
             assert operation["security"] == [{"metricsToken": []}, {}], where
+            continue
+        if operation["operationId"] == "metrics":
+            assert operation["security"] == [{"metricsToken": []}], where
             continue
         if operation["operationId"] in PUBLIC:
             assert not operation.get("security"), where
