@@ -257,8 +257,8 @@ class MfaFactor(models.Model):
     The TOTP secret is stored sealed (core.encryption); `last_step` is the newest
     time step a code was accepted for, so none is accepted twice (docs/adr/0056)."""
 
-    ENCRYPTED: ClassVar[EncryptedColumns] = EncryptedColumns(
-        ciphertext="secret_ciphertext", key_id="key_id"
+    ENCRYPTED: ClassVar[tuple[EncryptedColumns, ...]] = (
+        EncryptedColumns(ciphertext="secret_ciphertext", key_id="key_id"),
     )
 
     user = models.ForeignKey(

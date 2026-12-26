@@ -6,11 +6,11 @@ state. A model takes part by declaring ENCRYPTED (core.encryption).
 """
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
 from django.db import OperationalError, connection, transaction
-from django.db.models import Model, QuerySet
+from django.db.models import Model, Q, QuerySet
 
 from core import encryption
 from core.db import lock_not_granted, time_out_lock_waits
@@ -81,15 +81,18 @@ def check(place: Place) -> Checked:
     result = Checked()
     with in_schema(place.schema):
         for model in place.models:
-            columns = _columns(model)
-            for pk, token in _sealed(model).values_list("pk", columns.ciphertext):
-                try:
-                    encryption.unseal(bytes(token))
-                except encryption.CannotDecrypt:
-                    result.failing += 1
-                    result.failures.append(f"{model._meta.label} {pk}")
-                else:
-                    result.ok += 1
+            for columns in encryption.encrypted_columns(model):
+                kept = model._base_manager.filter(_kept(columns))
+                for pk, token in kept.values_list("pk", columns.ciphertext):
+                    try:
+                        encryption.unseal(bytes(token))
+                    except encryption.CannotDecrypt:
+                        result.failing += 1
+                        result.failures.append(
+                            f"{model._meta.label} {pk} ({columns.ciphertext})"
+                        )
+                    else:
+                        result.ok += 1
     return result
 
 
@@ -99,8 +102,9 @@ def remaining_under_another_key() -> int:
     for place in places():
         with in_schema(place.schema):
             for model in place.models:
-                columns = _columns(model)
-                remaining += _sealed(model).exclude(**{columns.key_id: current}).count()
+                for columns in encryption.encrypted_columns(model):
+                    left = _under_another_key(model, [columns], current)
+                    remaining += left.count()
     return remaining
 
 
@@ -112,7 +116,8 @@ def _reencrypt_model(
     operator: str,
     ran_by: str,
 ) -> None:
-    columns = _columns(model)
+    declared = encryption.encrypted_columns(model)
+    names = [name for c in declared for name in (c.ciphertext, c.key_id)]
     current = encryption.current_key_id()
     last = 0
     while True:
@@ -121,32 +126,37 @@ def _reencrypt_model(
             with transaction.atomic():
                 time_out_lock_waits(connection, LOCK_WAIT_MS, transaction_only=True)
                 batch = list(
-                    _sealed(model)
+                    _under_another_key(model, declared, current)
                     .select_for_update(no_key=True)
-                    .exclude(**{columns.key_id: current})
                     .filter(pk__gt=last)
                     .order_by("pk")
-                    .only("pk", columns.ciphertext, columns.key_id)[:BATCH_SIZE]
+                    .only("pk", *names)[:BATCH_SIZE]
                 )
                 for row in batch:
                     last = row.pk
-                    try:
-                        sealed = encryption.reseal(
-                            bytes(getattr(row, columns.ciphertext))
-                        )
-                    except encryption.CannotDecrypt:
-                        log.error(
-                            "no configured key opens %s %s in organization %s",
-                            model._meta.label,
-                            row.pk,
-                            place.label,
-                        )
-                        result.failing += 1
-                        continue
-                    setattr(row, columns.ciphertext, sealed.token)
-                    setattr(row, columns.key_id, sealed.key_id)
-                    row.save(update_fields=[columns.ciphertext, columns.key_id])
-                    moved += 1
+                    changed: list[str] = []
+                    for columns in declared:
+                        token = getattr(row, columns.ciphertext)
+                        if token is None or getattr(row, columns.key_id) == current:
+                            continue
+                        try:
+                            sealed = encryption.reseal(bytes(token))
+                        except encryption.CannotDecrypt:
+                            log.error(
+                                "no configured key opens %s %s (%s) in organization %s",
+                                model._meta.label,
+                                row.pk,
+                                columns.ciphertext,
+                                place.label,
+                            )
+                            result.failing += 1
+                            continue
+                        setattr(row, columns.ciphertext, sealed.token)
+                        setattr(row, columns.key_id, sealed.key_id)
+                        changed += [columns.ciphertext, columns.key_id]
+                        moved += 1
+                    if changed:
+                        row.save(update_fields=changed)
                 if moved:
                     operator_log.record(
                         operator,
@@ -171,13 +181,16 @@ def _reencrypt_model(
             return
 
 
-def _columns(model: type[Model]) -> encryption.EncryptedColumns:
-    columns = getattr(model, "ENCRYPTED", None)
-    if not isinstance(columns, encryption.EncryptedColumns):
-        raise TypeError(f"{model._meta.label} declares no ENCRYPTED columns")
-    return columns
+def _kept(columns: encryption.EncryptedColumns) -> Q:
+    return Q(**{f"{columns.ciphertext}__isnull": False})
 
 
-def _sealed(model: type[Model]) -> QuerySet[Model]:
-    columns = _columns(model)
-    return model._base_manager.filter(**{f"{columns.ciphertext}__isnull": False})
+def _under_another_key(
+    model: type[Model], declared: Iterable[encryption.EncryptedColumns], current: str
+) -> QuerySet[Model]:
+    """The rows with a token in any of these columns sealed with a key other than the
+    current one."""
+    wanted = Q()
+    for columns in declared:
+        wanted |= _kept(columns) & ~Q(**{columns.key_id: current})
+    return model._base_manager.filter(wanted)
