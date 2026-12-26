@@ -197,6 +197,7 @@ def login_with_code(
             user = User.objects.filter(pk=pending.user_id).first()
             if (
                 user is None
+                or not user.is_active
                 or challenge.password_mark(user) != pending.password_mark
                 or mfa.confirmed_factor_id(user.pk) != pending.factor_id
             ):
@@ -292,8 +293,11 @@ def start_session(
     now = now or timezone.now()
     with transaction.atomic():
         lock_person(user.pk)
-        # A password reset may have committed since this password was checked.
-        if not User.objects.filter(pk=user.pk, password=user.password).exists():
+        # A password reset or a deactivation may have committed since this password
+        # was checked.
+        if not User.objects.filter(
+            pk=user.pk, password=user.password, is_active=True
+        ).exists():
             raise InvalidCredentials
         if proof is not None:
             recovery.spend(proof, user.pk, now)

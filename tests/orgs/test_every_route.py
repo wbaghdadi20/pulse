@@ -65,7 +65,11 @@ UNSAFE = {"post", "put", "patch", "delete"}
 # builds it, with its route. Stepping down as a monitor's contact: the reader is the
 # contact of the monitor in the paths. Leaving a team needs being in one: the reader
 # in no team gets 403 for someone else's place (tests/teams/test_team_members.py).
-READER_MAY_CHANGE: set[tuple[str, str]] = {("monitor-contact", "delete")}
+# Leaving the organization: anyone in it but its owner.
+READER_MAY_CHANGE: set[tuple[str, str]] = {
+    ("monitor-contact", "delete"),
+    ("organization-leave", "post"),
+}
 # Safe tenant routes a member in no team may not call: the organization's people,
 # keys and destinations, the owner's and admins' to see.
 READER_MAY_NOT_READ = {
@@ -106,13 +110,15 @@ class Case:
     `docs`: the API's documentation, whose examples are in acme's names; it holds
     no data, so instead of no other organization's secrets every caller gets the
     same bytes. `unenrolled`: on a public route, what a caller without a second
-    factor gets when it differs (the member and other, owners, have one)."""
+    factor gets when it differs (the member and other, owners, have one). `reader`:
+    what a member in no team gets when it differs from the member, the owner."""
 
     member: int
     body: dict[str, Any] | None = None
     public: bool = False
     docs: bool = False
     unenrolled: int | None = None
+    reader: int | None = None
 
 
 TENANT_CASES: dict[tuple[str, str], Case] = {
@@ -133,7 +139,11 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("member-list", "head"): Case(200),
     ("member-list", "options"): Case(200),
     ("member-detail", "patch"): Case(200, {"role": "admin"}),
+    ("member-detail", "delete"): Case(204),
     ("member-detail", "options"): Case(200),
+    # The owner leaves last.
+    ("organization-leave", "post"): Case(409, reader=204),
+    ("organization-leave", "options"): Case(200),
     ("ownership", "post"): Case(200, {"membership_id": "{admin}"}),
     ("ownership", "options"): Case(200),
     ("monitor-list", "get"): Case(200),
@@ -696,7 +706,7 @@ def expected_by(
         return 403
     if (name, method) in READER_MAY_NOT_READ:
         return 403
-    return case.member
+    return case.reader or case.member
 
 
 def problems_with(

@@ -803,7 +803,7 @@ flowchart TB
 | Only `orgs/policy.py` decides by role (built)                | one mapping per scope; `tests/orgs/test_policy.py` writes the table out again, one test per cell; a test fails for an action without a scope |
 | A change reaches a monitor only after its own action is checked (built) | every write service (`update_monitor`, `delete_monitor`, `check_monitor_now`, `open_incident_by_hand`, `create_monitor`, `move_monitor`; and the team services, `create_team`, `change_team`, `delete_team`, `add_team_member`, `change_team_member`, `remove_team_member`) takes the actor and calls `policy.require` for its action before writing; the tenancy test's member in no team gets 403 on every unsafe method of every route under `/t/<slug>/` but a written list; `tests/orgs/test_route_actions.py`, built from the map of routes to actions, catches a wrong action |
 | A team action checked without its team fails closed (built)  | `require` then falls back to the organization table: for a member, a 403 |
-| A team membership's membership id is an active member here   | `teams.services.add_team_member` finds the person among the active members under the organization's row lock (built); removal from the organization will delete the person's team rows in the same transaction; `team_member_problems()` after every test of `tests/teams/test_team_members.py` and `test_team_member_races.py` (built), and of every lifecycle test |
+| A team membership's membership id is an active member here   | `teams.services.add_team_member` finds the person among the active members under the organization's row lock (built); the end of a membership deletes the person's team rows in the same transaction (built, `orgs.departures`); `team_member_problems()` after every test of `tests/teams/test_team_members.py` and `test_team_member_races.py` (built), and of every lifecycle test |
 | A monitor in no team is changed by the owner and admins only (built) | every action on it is checked with no team, so the organization table decides; the per-role test includes such a monitor |
 
 ### Planned: limits per organization and per person (ADR 0039)
@@ -949,6 +949,8 @@ erDiagram
         varchar role "owner, admin or member; one owner"
         timestamptz created_at
         bigint invited_by_id FK "nullable, SET NULL: whose invite it joined by"
+        timestamptz removed_at "nullable: when it ended"
+        bigint removed_by_id FK "nullable, SET NULL: who ended it, null for an operator"
     }
     INVITE {
         bigint id PK
@@ -1203,7 +1205,7 @@ erDiagram
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
 | `organizations` | `ck_organization_deleted` check `deleted_at` and `purge_after` both null or both set; `ck_organization_delete_reason` check null, or `deleted`/`last_member_left` on a deleted row; `fk_organization_deleted_by` `ON DELETE SET NULL`, added in SQL (ADR 0061) | a deleted organization always has the end of its grace period; who deleted it empties when that account goes |
 | `organizations` | `ck_organization_purged` check a purged row is deleted, past `purge_after` at `purged_at`, has a `slug_held_until`, and no name, `created_at`, `deleted_by_id` or `delete_reason`; `ck_organization_created_at` check `created_at` null only when purged; `ck_organization_slug_released` check `slug` null exactly when `slug_released_at` is set, and only on a purged row (ADR 0059, Part 3) | a purged organization keeps only its ids, schema name, dates and its slug until the release; a slug ends only by its release, and released ones never collide |
-| `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
+| `memberships` | `uq_membership_active` unique `(user_id, organization_id)` where `removed_at IS NULL`; `ck_membership_removed_by` check `removed_by_id` only on an ended one | one membership not ended per person per organization, beside any number of ended ones; also the index behind "this user's membership here" |
 | `memberships` | `ck_membership_role` check `owner`, `admin` or `member`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner (sign-up makes the first; at least one is the services' to keep) |
 | `invites`   | `uq_invite_token_hash` unique `(token_hash)`, NULLs apart; `ck_invite_email_lowercase`; `ck_invite_role` check `owner`, `admin` or `member`; `ck_invite_mail_status` check `queued`, `sent`, `refused` or `not_sent`; `ck_invite_mail_round` check `>= 0`; `uq_invite_one_pending_owner` unique `(organization_id)` where role is `owner` and neither used nor revoked; indexes on `(organization_id)` and `(created_by_id)` | a token finds its invite by hash, and two invites never share one; an organization's pending invites; a demoted admin's pending invites, revoked; at most one pending invitation of a new organization's first owner, the operator's (ADR 0049) |
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
@@ -2183,9 +2185,10 @@ KEY UPDATE` and read its team and contact again under the lock, so the role is
 checked on the team the monitor is in now and the previous contact logged is the
 one replaced. Only `contact_id` is written. The new contact is looked up after the
 role's 403 (`require_active_member`, or `active_member_with_email` by email); the
-contact themselves may clear it without `SET_CONTACT`. No organization lock is
-taken: removing that person from the organization ("Remove, leave, rejoin,
-deactivate") will take its locks before the monitor's row.
+contact themselves may clear it without `SET_CONTACT`. That lookup
+locks the person's membership `FOR SHARE`, before the monitor's row; no organization
+lock is taken. The end of a membership takes it `FOR UPDATE`, then the monitors: a
+contact set first is cleared by it, one set after answers 400.
 
 ### A team's people (ADRs 0034 and 0035)
 
@@ -2222,9 +2225,40 @@ sequenceDiagram
 
 A second add of Dan waits for the organization's row, then hits `uq_team_member`:
 409. Erin made a member by an admin while her add waits is refused once the
-locks are held: 403. Removal from the organization ("Remove, leave, rejoin,
-deactivate") will take the organization's row first too, so it never interleaves
-with an add. Leaving needs no action: the caller's own place.
+locks are held: 403. The end of a membership takes the organization's row first too,
+so it never interleaves with an add. Leaving needs no action: the caller's own place.
+
+### The end of a membership (ADR 0014)
+
+A membership is active when `removed_at` is null, its account exists and the account is
+active (`Membership.objects.active()`, the one definition). Alice, owner of Acme,
+removes Carol. Leaving is the same transaction by Carol herself, and a deactivation the
+same by `system`, once per organization.
+
+```mermaid
+sequenceDiagram
+    actor Alice as Alice, owner of Acme
+    participant V as MemberDetailView.delete
+    participant D as orgs.departures
+    participant DB as Postgres
+
+    Alice->>V: DELETE /t/acme/members/7/
+    Note over V: Allows(REMOVE_MEMBER): 403 key_not_allowed or role_not_allowed
+    V->>D: remove_member(caller, 7)
+    D->>DB: SELECT organization FOR UPDATE: deleted meanwhile, 404
+    D->>DB: Alice's membership read again, then Carol's
+    Note over D: 404 not active here, 400 oneself, 403 an admin's by an admin, the factor's 403, 403 reauth_required, 409 the owner
+    D->>DB: UPDATE invites SET revoked_at: Carol's pending ones
+    D->>DB: SELECT Carol's membership FOR UPDATE, UPDATE removed_at, removed_by_id
+    D->>DB: in org_<id>: SELECT her monitors FOR NO KEY UPDATE by id, UPDATE contact_id to null
+    D->>DB: DELETE team_members of the membership
+    D->>DB: INSERT audit_events: member.removed, then one per monitor, team and invite
+    V-->>Alice: 204
+```
+
+Two removals of Carol at once: the second waits for the organization's row and answers
+404. The owner alone who leaves takes the path of a deletion instead, with the reason
+`last_member_left`, and their membership does not end.
 
 ### A change and its audit entry (ADR 0044)
 
@@ -2928,8 +2962,10 @@ request.
 | A non-member's 404 and a request without a valid token are answered before the rate limit | DRF checks permissions before throttles, so these answers are never counted: a 401 costs no statement, a non-member's 404 three (the `SET search_path`, the membership, the user). Counting them before permissions would answer a non-member 429 where an unknown slug gets 404 | "Rate limits per person and limits on new organizations" (the Limits task) |
 | A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request: unknown slugs are not remembered, so made-up ones cannot fill memory | later: a rate limit on unknown slugs |
 | Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
-| A monitor's contact and a team's people have no database constraint on their membership | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, `contact_problems()` and `team_member_problems()`, ADR 0026; the Roles and members task adds the lifecycle check |
-| No API call deletes or deactivates an account | one deleted from the shell leaves it the contact of its monitors, which are still checked, and in its teams, with a membership with no account | the Roles and members task: removal from an organization clears the leaver as contact and takes them out of their teams, and an operator command deactivates an account. Deleting an account: later |
+| A monitor's contact and a team's people have no database constraint on their membership | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, `contact_problems()` and `team_member_problems()`, ADR 0026; the end of a membership clears both in its transaction |
+| No API call deletes or deactivates an account | an operator deactivates one (`make deactivate-user`), with no undo; its email stays taken. One deleted from the shell leaves it the contact of its monitors, which are still checked, and in its teams, with a membership with no account | accepted: ADR 0014 (amended 2026-12-26). Deleting an account: later |
+| The previous release does not know ended memberships or deactivated accounts | while a release rolls, and after a rollback to a release before ADR 0014's amendment of 2026-12-26, a removed person is a member again and a deactivated account can log in | the next release's roll no longer has it; after a rollback, [docs/upgrade/from-v0.3.0.md](docs/upgrade/from-v0.3.0.md) says what to do |
+| A removal's work grows with what the person holds | 16 statements at any size, about 0.7 s for the contact of 10,000 monitors in 1,000 teams, with the organization's row held | accepted: ADR 0014, with the query that shows the largest and the signal to batch it |
 | Every member reads everything (ADR 0036) | every member, one in no team included, reads every monitor's URL and assertions and every team roster's emails: a token in a URL's query string is seen by the whole organization; a user name or password in the URL is refused | accepted: the `url` help text warns; later, the per-team "members only" switch, and credentials in write-only fields (ADR 0036) |
 | A monitor in no team is changed by the owner and admins only | a team member on call cannot adjust the website's monitor at night | accepted: an admin moves it into a team (`PUT /t/<slug>/monitors/<id>/team/`); `?team=none` shows them (ADR 0034) |
 | A team member's maintenance is limited to 24 hours from the window's start, and anyone's to 92 days ahead | a longer window needs a lead, an admin or the owner, and renewing one does not get around it; a client move longer than 92 days needs its window renewed | accepted: ADR 0035, with the signal to raise it; pausing is later |

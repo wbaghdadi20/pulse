@@ -191,8 +191,9 @@ class Organization(TenantMixin):  # type: ignore[misc]
 
 class MembershipQuerySet(models.QuerySet["Membership"]):
     def active(self) -> MembershipQuerySet:
-        """Memberships that still give access: their account exists."""
-        return self.filter(user__isnull=False)
+        """Memberships that give access: not ended, of an account that exists and is
+        not deactivated."""
+        return self.filter(removed_at__isnull=True, user__is_active=True)
 
 
 class MembershipRole(models.TextChoices):
@@ -226,16 +227,35 @@ class Membership(models.Model):
     invited_by = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
+    # An ended membership is kept: who was here, until when. Joining again makes a
+    # new one. removed_by is the person themselves when they left, and null when an
+    # operator's deactivation ended it.
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removed_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        db_index=False,
+    )
 
     objects = MembershipQuerySet.as_manager()
 
     class Meta:
         db_table = "memberships"
         constraints = [
-            # One role per person per organization. No index of its own on user:
-            # this one starts with user_id.
+            # One membership that has not ended per person per organization. No index
+            # of its own on user: this one starts with user_id.
             models.UniqueConstraint(
-                fields=["user", "organization"], name="uq_membership_user_organization"
+                fields=["user", "organization"],
+                condition=models.Q(removed_at__isnull=True),
+                name="uq_membership_active",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(removed_by__isnull=True)
+                | models.Q(removed_at__isnull=False),
+                name="ck_membership_removed_by",
             ),
             models.CheckConstraint(
                 condition=models.Q(role__in=MembershipRole.values),

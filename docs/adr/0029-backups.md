@@ -439,11 +439,8 @@ sequences (counted in `pg_class`, against the 21 measured above), so a dump need
 - **Owners ask for their pending invites after a restore of their organization**:
   restore the invites not used or revoked since, which needs the running
   database's view of them.
-- **Members can be removed** ("Remove, leave, rejoin, deactivate"): a membership's
-  `invited_by_id` may then name an account that is no member of the organization,
-  which `make restore-tenant` does not bring back, and the restore would fail on
-  the foreign key at commit. Bring back those accounts too, or empty the column
-  for accounts the database lacks.
+- **Members can be removed**: they can since 2026-12-26 (the amendment of that day,
+  below).
 
 ## Amended 2026-12-10: supply-chain checks
 
@@ -556,3 +553,26 @@ default.
 of the lock table is about 750 organizations today; raise the setting, or dump in
 parts, before then, and measure again whenever a migration adds a table or a
 sequence to the tenant schema.
+
+## Amended 2026-12-26: people who left
+
+People can now leave an organization ([ADR 0014](0014-ownership.md), amended the same
+day), so a dump can disagree with the database about who is a member, and a membership
+can name an account that is no member. `make restore-tenant` does this, in its one
+transaction:
+
+- **`invited_by_id` and `removed_by_id` of the memberships it brings back are emptied
+  when the database lacks the account they name.** Otherwise the foreign key fails at
+  the commit. The alternative, bringing those accounts back too, gives a login to
+  someone who is no member of the organization being restored.
+- **A membership that ended since the dump stays ended**, when the organization's row
+  is still there. The restored schema may name it as a monitor's contact or in a team:
+  those contacts are cleared and those places deleted, as its end left them.
+- When the organization's row is gone and comes back, its memberships come back as the
+  dump has them, ended ones ended; the plan marks them `ended`.
+
+`make restore` (the whole database) names, among the access the dump gives back, the
+memberships that ended since.
+
+When to revisit: someone needs the contacts and teams a removed person had: the audit
+entry of their removal lists the ids; a tool that reads it is not built.

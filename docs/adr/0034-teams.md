@@ -592,9 +592,9 @@ a role.
 **Left for later, with where it starts.**
 
 - Ending a person's places in teams when they leave or are removed from the
-  organization: "Remove, leave, rejoin, deactivate", which takes the
-  organization's row first, as these services do, and deletes the person's
-  `team_members` rows in each organization's schema in the same transaction.
+  organization: built 2026-12-26 (`orgs.departures`, ADR 0014, amended that day). It
+  takes the organization's row first, as these services do, and deletes the person's
+  `team_members` rows in the same transaction.
 - An entry per change in the audit log ("Audit recording"): the log lines until
   then.
 - Inviting someone straight into a team, and a warning for a team with no lead:

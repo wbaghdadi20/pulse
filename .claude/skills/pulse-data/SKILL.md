@@ -51,6 +51,9 @@ applied migration, and never add to that list to make a new migration pass.
    (`FOR SHARE` to claim and to retry by hand; `FOR NO KEY UPDATE` to record, which writes its health, to test it, and
    to change or delete it; ADR 0063), then delivery rows (a manual retry: every row of its order, in id order), then
    attempt rows.
+   Ending a membership (`orgs.departures`): the organization row, invites, the membership `FOR UPDATE`, then in the schema
+   its monitors by id. Storing a contact: the membership `FOR SHARE`, then the monitor. Making or bringing back an owner:
+   the organization, then the account `FOR SHARE` (`members.hold_active_account`), which a deactivation holds alone.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live
    monitors in id order (`FOR NO KEY UPDATE`), their open interval periods (ADR 0065: a period is locked only after its
    monitor), then the waiting delivery rows in id order, with neither the claim lock nor a destination row

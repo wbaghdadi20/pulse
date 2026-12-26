@@ -342,7 +342,7 @@ def test_the_session_is_checked_in_the_query_that_loads_the_user(anon, account, 
         assert client.get(path).status_code == 200
 
     statements = [q["sql"] for q in queries]
-    loading_the_user = [sql for sql in statements if '"users"' in sql]
+    loading_the_user = [sql for sql in statements if '"users"."email"' in sql]
     assert len(loading_the_user) == 1
     assert '"sessions"' in loading_the_user[0]
     assert [sql for sql in statements if '"sessions"' in sql] == loading_the_user

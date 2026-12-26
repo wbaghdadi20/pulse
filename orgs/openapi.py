@@ -216,6 +216,14 @@ ROLE_OR_REAUTH = openapi.key_refused(
     role_not_allowed=openapi.ROLE_NOT_ALLOWED,
     reauth_required=openapi.REAUTH_REQUIRED,
 )
+LEAVE_REFUSED = openapi.key_refused(
+    "`mfa_required`, `mfa_enrollment_required`: an owner or admin, from a session "
+    "that has not proven their second factor. `reauth_required`: you are the only "
+    "person here, and " + openapi.REAUTH_REQUIRED_TEXT,
+    mfa_required=openapi.MFA_REQUIRED,
+    mfa_enrollment_required=openapi.MFA_ENROLLMENT_REQUIRED,
+    reauth_required=openapi.REAUTH_REQUIRED,
+)
 ALREADY_A_MEMBER = "Already an active member of this organization."
 PEOPLE_NO_STORE = openapi.response_header(
     "Cache-Control", "`no-store`: no cache keeps these people's emails.", 200
@@ -561,6 +569,71 @@ members_partial_update = extend_schema(
             value={**NEW_DEV, "role": "admin"},
         ),
     ],
+)
+
+
+members_destroy = extend_schema(
+    operation_id="members_destroy",
+    summary="Remove a member",
+    description=(
+        "Their access ends at once: their next request here answers `404`, as an "
+        "unknown slug does. With it, their places in teams end, the invites they made "
+        "that are still pending are revoked, and the monitors they are the contact of "
+        "have none; those monitors stay in their teams and are still checked. Their "
+        "other organizations and the API keys they created do not change. Invited "
+        "again, they come back with a new membership `id`, in no team.\n\n"
+        "A member: the owner and admins. An admin: the owner only. With the password "
+        "typed in the last 5 minutes. No body. "
+        f"{openapi.KEY_REFUSED_TEXT}"
+    ),
+    tags=["organizations"],
+    parameters=[*TENANT_PARAMETERS, MEMBER_ID],
+    request=None,
+    responses={
+        204: OpenApiResponse(description="Removed. No body."),
+        400: openapi.field_errors(
+            "This is your own membership.",
+            oneself={"non_field_errors": ["Leave with POST /t/<slug>/leave."]},
+        ),
+        403: ROLE_OR_REAUTH,
+        **openapi.TENANT_TOKEN_ERRORS,
+        404: openapi.error(
+            f"{SAME_404} Or no active member of this organization has this id.",
+            no_organization="Not found.",
+            no_member="Member 4 not found.",
+        ),
+        409: openapi.error(
+            "This is the owner's membership.", owner="Transfer ownership first."
+        ),
+    },
+)
+
+organization_leave = extend_schema(
+    operation_id="organization_leave",
+    summary="Leave the organization",
+    description=(
+        "Your access here ends at once, with your places in teams, your pending "
+        "invites and your name as the contact of monitors, as when you are removed "
+        "(`DELETE /t/<slug>/members/<id>/`). Your other organizations do not change.\n\n"
+        "The owner transfers ownership first (`POST /t/<slug>/ownership/`). An owner "
+        "who is the only active member deletes the organization by leaving, as "
+        "`DELETE /t/<slug>/` does: that needs the password typed in the last 5 "
+        "minutes, and they can restore it until its `purge_after`. Nobody else is "
+        "asked for a recent password. No body. "
+        f"{openapi.KEY_REFUSED_TEXT}"
+    ),
+    tags=["organizations"],
+    parameters=TENANT_PARAMETERS,
+    request=None,
+    responses={
+        204: OpenApiResponse(description="Left. No body."),
+        403: LEAVE_REFUSED,
+        **TENANT_ERRORS,
+        409: openapi.error(
+            "You are the owner, and someone else is an active member.",
+            owner="Transfer ownership first.",
+        ),
+    },
 )
 
 

@@ -65,7 +65,7 @@ foreign key Django creates: `restore-tenant` inserts organizations before users,
 so a restored deleted organization can name an account the same restore adds.
 Its `SET NULL` still happens at the delete (Postgres never defers an action).
 A dump holds only the accounts of the organization's members, and the account
-that deleted it may no longer be one (it left, or ticket 46's last member did):
+that deleted it may no longer be one (it left since):
 when neither the dump nor the database holds it, `restore-tenant` empties the
 column, as deleting that account would have, instead of failing at the commit.
 The deletion itself checks the constraint at its own statement
@@ -577,7 +577,10 @@ organization's row and rows are locked, so no other organization waits.
   them. The runbook has the operator ask before restoring, and have them transfer it
   right after when they agree.
 - An operator cannot undo a restore: only its owner deletes it again.
-- An organization with no owner with an account is purged at its `purge_after`.
+- An organization with no owner with an account is purged at its `purge_after`. A
+  deactivated account counts as none: `make deactivate-user` closes the account of a
+  deleted organization's owner, and that organization is then past restoring
+  (ADR 0014, amended 2026-12-26).
 
 ### When to revisit
 

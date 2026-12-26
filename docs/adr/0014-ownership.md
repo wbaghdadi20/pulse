@@ -1,6 +1,6 @@
 # 14. A monitor is looked up together with its owner
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-11-24 (Tenancy, "Requests and the tenancy test"), 2026-12-02 (Teams, "Teams and the monitors they own") and 2026-12-02 (Roles, "Roles and who may do what": every member reads every monitor, ADR 0036; built)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-11-24 (Tenancy, "Requests and the tenancy test"), 2026-12-02 (Teams, "Teams and the monitors they own") and 2026-12-02 (Roles, "Roles and who may do what": every member reads every monitor, ADR 0036; built), 2026-12-26 (Roles, "Remove, leave, rejoin, deactivate": how a membership ends; built)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -176,3 +176,88 @@ ADR 0036.
 When to revisit: when the per-team switch is built (a monitor of a team closed to
 the caller answers 404 again), the filter returns to `_monitors(caller)`, and this
 ADR's rule with it, for those teams.
+
+## Amended 2026-12-26 (Roles, "Remove, leave, rejoin, deactivate")
+
+Built: how a person leaves an organization, by a removal, by leaving, or by an
+operator's deactivation of their account. It replaces, in the amendment of
+2026-11-20, "The Roles and members task brings removal": an account deleted from the
+shell is still the only case that leaves monitors with a contact who has no account.
+
+### The rule
+
+A membership is **active** when `removed_at` is null, its account exists and
+`users.is_active` is true. `MembershipQuerySet.active()` is the one definition; the
+request's own lookup, the member list, contacts, teams and `GET /me/organizations`
+use it. One transaction (`orgs.departures`) ends a membership with everything that
+rests on it: its pending invites are revoked, its monitors lose it as contact and
+are still checked in their teams, its places in teams are deleted. The row stays,
+with who ended it. Coming back is a new membership, in no team.
+
+The owner is never removed and never leaves others behind: ownership is transferred
+first. The owner alone who leaves deletes the organization, restorable; their
+membership does not end, so a restore finds its owner.
+
+### Options
+
+| Choice | Options | Taken, and its cost |
+| --- | --- | --- |
+| What a removal leaves | delete the row; keep it, with `removed_at` | kept: "who was Bob, and which monitors were his" stays answerable. Costs: every read of memberships must say `active()`, and one person can have several rows, so `uq_membership_active` replaces `uq_membership_user_organization` |
+| The leaver's monitors | turn them off; give them to the owner; leave them without a contact | without a contact, still checked: the owner would collect monitors nobody chose for them |
+| The race with setting a contact | the contact services take the organization's row; they lock the contact's membership `FOR SHARE` | the membership: two contact changes never wait for each other, only for the end of that membership. Costs: Django has no `FOR SHARE`, so it is raw SQL (`orgs.members`). It is taken before the monitor's row, as a removal does |
+| The API keys a leaver made | revoke them; keep them | kept (ADR 0039): a key belongs to its organization or team. Costs: a leaver who copied one still holds it; whoever removes them checks the key list |
+| Who deactivates an account | an admin; an operator | an operator: an account is global, and one organization's admin must not close it for the others |
+| A deactivation's transactions | one over all; the account first, then one per organization | the second: no lock over several organizations. Stopped partway, nobody can use the account, and run again it finishes |
+| Deactivating the owner of a deleted organization | refuse; allow | allowed: the owner deleted it. Costs: nobody can restore it, the operator included (`no_owner`, ADR 0061) |
+
+### How much one removal does
+
+It grows with what the person holds, which nothing limits today, but not in
+statements: 14 to 16 of them, whatever the number of monitors, teams and invites
+(`test_a_removal_makes_as_many_statements_whatever_they_hold`).
+
+| Monitors they are the contact of | Teams | Statements | Time |
+| --- | --- | --- | --- |
+| 0 | 0 | 14 | 15 to 18 ms |
+| 10 | 1 | 16 | 23 to 24 ms |
+| 100 | 10 | 16 | 30 to 37 ms |
+| 1,000 | 100 | 16 | 105 to 148 ms |
+| 10,000 | 1,000 | 16 | 639 to 752 ms |
+
+Measured 2026-12-26, two runs each, Postgres 16 in Docker on a 16-core development
+host that other work shared: the growth is the evidence, not the milliseconds.
+
+It is one transaction and not batches, because the rule must hold at the commit: no
+monitor and no team may name an ended membership, and a part that failed would leave
+exactly that. What it holds meanwhile: the organization's row, so other changes to
+its people wait; the person's monitors, which a due check skips until the next tick.
+No other organization waits.
+
+It writes one audit entry per monitor and per team, and one log line with their ids.
+From about 2,500 ids that line passes 16 KB, where Docker's log driver splits it: the
+audit entry holds the same ids and is the record.
+
+**Assumed**: one person is rarely the contact of more than 1,000 monitors. Check it in
+an organization's schema: `SELECT contact_id, count(*) FROM monitors GROUP BY 1 ORDER
+BY 2 DESC LIMIT 5`.
+
+### Known limits
+
+- The previous release knows neither column. While a release rolls, and after a
+  rollback to it, a removed person is a member again and a deactivated account can log
+  in, until this release runs again: docs/upgrade/from-v0.3.0.md says what to do.
+- A deactivation has no undo, and an account is never deleted.
+- A removed person keeps what they copied: monitors' URLs, API keys.
+- Nobody is told by mail that they were removed.
+
+### When to revisit
+
+- **That query answers more than 5,000, or a removal takes over a second** (the
+  request's duration in the log): clear the contacts in batches first, under a mark on
+  the membership that already refuses new ones, then end it.
+- **People ask for a deactivation undone**: an operator's command that sets
+  `is_active` again; memberships come back by invitation.
+- **Leavers' keys are used after they left** (`last_used_at` of a key whose
+  `created_by_id` is an ended membership): list a leaver's keys in the answer to the removal.
+- **Someone asks for their personal data to be erased**: deleting an account, with
+  what the kept memberships and audit entries then show.

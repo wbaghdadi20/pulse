@@ -2,6 +2,7 @@
 transaction and the organization's schema (docs/adr/0044). Services call record()
 after their checks and their change, before the commit."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
@@ -90,10 +91,7 @@ def record(
     """The entry for a change just made. `before` and `after` hold model field names
     (docs/adr/0044); only the fields whose values differ are kept. A change of value that changed
     nothing writes nothing and returns None."""
-    if not connection.in_atomic_block:
-        raise RuntimeError("an audit entry is written in its change's transaction")
-    if not in_organization():
-        raise RuntimeError("an audit entry is written in its organization's schema")
+    _require_the_changes_transaction()
     changes = _changes(before or {}, after or {})
     if not changes and action in ONLY_WHEN_CHANGED:
         return None
@@ -110,6 +108,43 @@ def record(
         changes=changes,
         request_id=logs.request_or_task_id(),
     )
+
+
+@dataclass(frozen=True)
+class Consequence:
+    """One row a change changed with it."""
+
+    target: Target
+    before: dict[str, Any]
+    after: dict[str, Any]
+    subject: Membership | str | None = None
+
+
+def record_consequences(action: Action, rows: Sequence[Consequence]) -> None:
+    """Pulse's own entry for each row, in their order: one INSERT, however many."""
+    _require_the_changes_transaction()
+    request_id = logs.request_or_task_id()
+    AuditEvent.objects.bulk_create(
+        AuditEvent(
+            actor_email="system",
+            actor_role="system",
+            actor_team_role="",
+            action=action,
+            target_type=row.target.type,
+            target_id=row.target.id,
+            subject_email=_email(row.subject),
+            changes=_changes(row.before, row.after),
+            request_id=request_id,
+        )
+        for row in rows
+    )
+
+
+def _require_the_changes_transaction() -> None:
+    if not connection.in_atomic_block:
+        raise RuntimeError("an audit entry is written in its change's transaction")
+    if not in_organization():
+        raise RuntimeError("an audit entry is written in its organization's schema")
 
 
 def _changes(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:

@@ -195,7 +195,8 @@ in between wins and the login answers 401
 - A web interface exists: the link opens a page that posts to
   `/password-reset/confirm`.
 - MFA exists (57a): a reset must not clear a second factor, and its test moves here.
-- Account deactivation exists (ticket 46): a deactivated account gets no link.
+- Account deactivation exists: since 2026-12-26 a deactivated account gets no link, and
+  its pending one is deleted (ADR 0014).
 - Reset links regularly arrive after 3.5 minutes (`password reset not mailed`
   WARNING lines): lengthen the schedule or queue resets ahead of checks.
 - Reset mail must not wait behind checks: a queue of its own for account mail

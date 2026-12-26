@@ -552,13 +552,15 @@ def assert_in_acme(what: str) -> None:
 def membership_of(
     user: User, org: Organization | None = None, role: Membership.Role | None = None
 ) -> Membership:
-    """The user's membership in `org`, by default the one the connection is in,
+    """The user's membership in `org` that has not ended, by default the one the connection is in,
     created if there is none: with `role`, or else as the owner while the
     organization has none, and as a member after (one owner each)."""
     if org is None:
         assert in_organization(), "not inside an organization"
         org = Organization.objects.get(schema_name=current_schema())
-    membership = Membership.objects.filter(user=user, organization=org).first()
+    membership = Membership.objects.filter(
+        user=user, organization=org, removed_at=None
+    ).first()
     if membership is None:
         if role is None:
             has_owner = org.memberships.filter(role=Membership.Role.OWNER).exists()
@@ -786,16 +788,21 @@ def mark_restored(org: Organization) -> Organization:
 
 
 def owner_problems() -> list[str]:
-    """Every organization with a membership has exactly one owner, whose account
-    exists. One line per organization that breaks it. One with no membership at all
-    is unclaimed: its owner has not accepted the operator's invitation yet
-    (docs/adr/0049), as the test database's acme and globex until a test adds one."""
+    """Every organization with a membership has exactly one owner, an active member.
+    One line per organization that breaks it. One with no membership at all is
+    unclaimed: its owner has not accepted the operator's invitation yet
+    (docs/adr/0049), as the test database's acme and globex until a test adds one.
+    A deleted one may have an ended owner instead: their account was deactivated."""
     problems = []
     for org in every_organization():
         memberships = Membership.objects.filter(organization=org)
         if not memberships.exists():
             continue
-        owners = memberships.filter(role=Membership.Role.OWNER)
+        owners = memberships.filter(role=Membership.Role.OWNER, removed_at=None)
+        if org.deleted_at is not None and not owners.exists():
+            owners = memberships.filter(role=Membership.Role.OWNER)
+            if owners.count() == 1:
+                continue
         if owners.count() != 1 or not owners.active().exists():
             emails = sorted(str(o.user.email if o.user else None) for o in owners)
             problems.append(f"{org.slug}: owners {emails}")

@@ -34,8 +34,9 @@ team. What you may change depends on your role in the organization (`owner`,
 monitor or a team answers `403` `{"detail": "Your role does not allow this.",
 "code": "role_not_allowed"}`, after the `404` of a monitor or a team that is not
 there and the `400` of an invalid body. The organization's people are the owner's
-and admins': its member list, its invites, promoting and demoting. There the same
-`403` comes first, before the body or the id is read. Putting someone in a team
+and admins': its member list, its invites, promoting, demoting and removing. There the
+same `403` comes first, before the body or the id is read; that only the owner
+removes an admin is known once the id is. Putting someone in a team
 names them by email, and whether an email is a member's is theirs and the team's
 lead's to learn: the `400` of an email no active member has comes after the
 `403`. The organization's API keys and its alert destinations are the owner's and

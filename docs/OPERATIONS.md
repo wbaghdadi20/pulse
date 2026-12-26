@@ -16,7 +16,7 @@ checked first and recorded (`make verify-release`; [DEPLOY.md, _Running one_](DE
 step 3). It leaves `shop` alone: `make up`, `down`, `migrate`, `deploy-check`,
 `deployed`, `preflight`, `releases`, `logs`, `end-sessions`, `reencrypt-secrets`,
 `check-secrets`, `operator-log`, `recovery-proof`, `recovery-proof-end`,
-`mfa-reset`, `create-organization`, `resend-owner-invite`,
+`mfa-reset`, `deactivate-user`, `create-organization`, `resend-owner-invite`,
 `drop-unclaimed-organization`, `send-test-email`, `purge`, `purge-dry-run`,
 `restore-organization`, `hold-slug`, `slug-holds`, and the backup, off-site copy and restore targets. The
 development targets (`seed`, `test`, `openapi`, `release-check`, `psql`,
@@ -48,6 +48,7 @@ _Shortcuts_](DEVELOPMENT.md#shortcuts).
 | `make recovery-proof EMAIL=<email> OPERATOR=<your name>` | `manage.py issue_recovery_proof` in the running `api` container: for someone kept out by wrong passwords on their email, once you have checked it is them, prints a proof that lets one login with their password past the email's count, within 15 minutes, for at most 3 passwords (_Letting someone in during a password flood_). It ends their earlier proof, and writes `recovery.issued` to the operator log (`recovery-proof-end`: `recovery.ended`, when it ended one). `EMAIL` and `OPERATOR` count only when typed on the command line. **Undo: `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>`** |
 | `make recovery-proof-end EMAIL=<email> OPERATOR=<your name>` | Ends the live recovery proof of that account and prints how many it ended (0 or 1). Run twice, the second ends nothing. **No undo: an ended proof stays ended; issue a new one with `make recovery-proof EMAIL=<email> OPERATOR=<your name>`** |
 | `make mfa-reset EMAIL=<email> OPERATOR=<your name>` | `manage.py reset_mfa` in the running `api` container: for someone who lost their second factor and its recovery codes, once acksession has checked it is them, deletes the factor and the codes, ends every session of the account, writes `mfa.reset` to the operator log and `mfa_reset_by_operator` to their activity, and mails them; prints `Second factor reset for <email>; sessions ended: <n>` (_Resetting someone's second factor_). Refused, changing nothing, for an unknown email and for an account with no factor. `EMAIL` and `OPERATOR` count only when typed on the command line. **No undo: the person sets up a new factor** |
+| `make deactivate-user EMAIL=<email> OPERATOR=<your name>` | `manage.py deactivate_user` in the running `api` container: for someone whose access must end everywhere, once acksession has checked the request. Closes the account (nobody logs in to it), ends its sessions, deletes its pending password reset and writes `user.deactivated` to the operator log, in one transaction; then ends its membership in each organization as a removal does, each in its own. Prints `Deactivated <email>; sessions ended: <n>`, then `Left: <slug> (<public id>), ...` or `Left: no organization`. Stopped partway, run it again: it prints `<email> was already deactivated` and ends what is left. Refused, changing nothing, for an unknown email, and while the account owns an organization that is not deleted, naming each: ownership is transferred first (`POST /t/<slug>/ownership/`). It also ends the membership of the owner of a deleted organization, which can then not be restored. `EMAIL` and `OPERATOR` count only when typed on the command line. **No undo: the person needs a new account, with another email** |
 | `make send-test-email TO=<address>` | `manage.py send_test_email --to <address>` in the running `api` container: sends one message, `[Pulse] test`, through the relay `PULSE_EMAIL_*` name, now, and prints `relay answered <code> <text>` and its `Message-ID`; on a refusal, or a relay it cannot reach or secure, it ends naming it (_Sending mail_). `TO` counts only when typed on the command line. Records nothing and is outside the mail limits. No undo: the message is sent |
 | `make logs SERVICE={api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make purge-dry-run` | `manage.py purge_dry_run` in the running `worker` container: one line per organization, monitor or destination past its `purge_after` and per slug past its hold, what the purge would do and the rows it would remove or strip. Reads only, takes no lock (_The purge_) |
@@ -245,7 +246,9 @@ does not check who asks: acksession does, before step 1. Not during a release ro
 **Ask first whether the owner meant the deletion, and whether they can still log in.**
 The restore gives the organization back to that owner, whoever asked for it. One who
 can log in may do all an owner may: read everything, delete it again, transfer it. No
-command takes ownership from them. So, when they left the customer but can log in:
+command takes ownership from them: `make deactivate-user` is refused while they own it,
+and run before the restore it leaves an organization nobody can restore. So, when they
+left the customer but can log in:
 
 - they agree: right after the restore they log in and hand it to an admin the customer
   names (`POST /t/<slug>/ownership/`; [README, _People_](../README.md#people-invites-the-member-list-roles-and-ownership));

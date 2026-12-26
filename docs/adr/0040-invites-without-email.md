@@ -155,9 +155,9 @@ says; sending either with the token is a 400 on that field.
   the organization's row lock, so other changes to that organization's people
   wait that long. Only a working token gets there, once per invite.
 - A demotion revokes the person's pending invites; a deleted account's invites
-  stay pending with no maker. Removing a member ("Remove, leave, rejoin,
-  deactivate", whose ticket says so) and transferring ownership (the former
-  owner's admin invites) must revoke them in the same transaction.
+  stay pending with no maker. A removal, leaving and a deactivation revoke them in the
+  same transaction (built 2026-12-26, ADR 0014), as a transfer of ownership does the
+  former owner's admin invites.
 
 ## When to revisit
 
@@ -178,11 +178,6 @@ says; sending either with the token is a 400 on that field.
   invites that name a team (design, 10.3).
 - **Leads need to invite**: a team action, with the member list opened to them
   or invites by email only, as adding a team member is.
-- **Members are removed** ("Remove, leave, rejoin, deactivate"): its service
-  revokes the person's pending invites, and a restore of one organization must
-  then bring back the accounts that `memberships.invited_by_id` names or empty
-  the column, since the inviter may no longer be a member (ADR 0029, amended
-  2026-12-03).
 - **Joins to one organization queue behind each other** (a lock wait on the
   organization's row longer than 100 ms in the logs): hash the password before
   the transaction.

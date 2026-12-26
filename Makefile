@@ -114,7 +114,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down verify-release deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset send-test-email logs psql explain status rollup purge purge-dry-run restore-organization hold-slug slug-holds \
+.PHONY: help up down verify-release deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset deactivate-user send-test-email logs psql explain status rollup purge purge-dry-run restore-organization hold-slug slug-holds \
 	backup backups backup-export backup-import \
 	backup-offsite-init backups-offsite backup-offsite-fetch backup-offsite-check backup-offsite-unlock \
 	restore-check restore restore-undo restore-done \
@@ -212,6 +212,11 @@ mfa-reset: ## For someone who lost their second factor, once acksession has chec
 	$(call typed_here,EMAIL)
 	$(call typed_here,OPERATOR)
 	$(STACK) exec api python manage.py reset_mfa $(call quote,$(EMAIL)) --operator $(call quote,$(OPERATOR)) --ran-by "$$(id -un)"
+
+deactivate-user: ## Close a person's account and end their memberships, once acksession has checked the request: make deactivate-user EMAIL=<email> OPERATOR=<your name>. Refused while they own an organization that is not deleted. No undo
+	$(call typed_here,EMAIL)
+	$(call typed_here,OPERATOR)
+	$(STACK) exec api python manage.py deactivate_user $(call quote,$(EMAIL)) --operator $(call quote,$(OPERATOR)) --ran-by "$$(id -un)"
 
 create-organization: ## A customer organization with no member, and its owner's invitation token, shown once: make create-organization SLUG=<slug> NAME=<name> OWNER=<email> OPERATOR=<your name>. Undo: make drop-unclaimed-organization SLUG=<slug> CONFIRM=yes
 	$(call typed_here,SLUG)
