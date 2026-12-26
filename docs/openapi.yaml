@@ -163,6 +163,12 @@ info:
     `api_key_requests_per_minute` or `organization_requests_per_minute`. After 10 well-formed keys that are no usable key
     in a minute from one address, every key from there waits for the next minute.
 
+    When Pulse cannot count, because its Redis is down, what a guess could gain from is
+    refused: `/login`, `/signup`, `/reauth`, second-factor codes and password resets answer
+    `503` `{"detail": "Rate limits cannot be counted right now; try again shortly."}` with
+    `Retry-After`. The other limits are counted by each of the server's processes alone, so
+    up to the limit can pass once per process.
+
     ## Request ids
 
     Every answer carries `X-Request-ID`, the id Pulse writes on each log line of that
@@ -454,6 +460,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
               examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
                 Busy:
                   value:
                     detail: Organizations cannot be created right now. Try again shortly.
@@ -462,8 +472,8 @@ paths:
                   value:
                     detail: Signup is unavailable for a moment. Try again shortly.
                   summary: deploying
-          description: Organizations cannot be created right now. Try again after
-            `Retry-After` seconds.
+          description: Sign-ups cannot be counted, or organizations cannot be created,
+            right now. Try again after `Retry-After` seconds.
   /login:
     post:
       operationId: login
@@ -579,11 +589,16 @@ paths:
               examples:
                 Unavailable:
                   value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+                ChallengeUnstored:
+                  value:
                     detail: Logins with a second factor cannot be completed right
                       now; try again shortly.
-                  summary: unavailable
-          description: The right password of an account with a second factor, while
-            the challenge cannot be stored. Try again after `Retry-After` seconds.
+                  summary: challenge unstored
+          description: Logins cannot be counted right now, whatever the password;
+            or the right password of an account with a second factor, while the challenge
+            cannot be stored. Try again after `Retry-After` seconds.
   /login/mfa:
     post:
       operationId: login_mfa
@@ -1007,8 +1022,12 @@ paths:
                   value:
                     detail: Rate limits cannot be counted right now; try again shortly.
                   summary: unavailable
-          description: The limits cannot be counted right now. Try again after `Retry-After`
-            seconds.
+                NotQueued:
+                  value:
+                    detail: The mail cannot be queued right now; try again shortly.
+                  summary: not queued
+          description: The limits cannot be counted, or the mail cannot be queued,
+            right now. Try again after `Retry-After` seconds.
   /password-reset/confirm:
     post:
       operationId: password_reset_confirm

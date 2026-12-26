@@ -11,12 +11,15 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from django.conf import settings
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.db.models import F, Q, QuerySet, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
+from django.utils.connection import ConnectionProxy
 from packaging.version import Version
+from redis.exceptions import RedisError
 
+from core.redis_guard import Fallback
 from core.system_checks import MAX_STATUS_CACHE_SECONDS
 from orgs import lookup, releases, tenancy
 from orgs.errors import OrganizationGone
@@ -32,6 +35,11 @@ LAST_RELEASE_WITHOUT_KEY = "0.2.0"
 GONE = "organization_deleted"
 GONE_SECONDS = MAX_STATUS_CACHE_SECONDS
 CachedPage = tuple[dict[str, Any], str]
+# This process's own copies, kept and read only while Redis fails: no other process
+# can drop one, so they are short-lived (docs/adr/0067).
+local_copies = ConnectionProxy(caches, "status-local")
+LOCAL_SECONDS = 5
+built_here = Fallback("status pages are built from Postgres")
 # Pages the previous release cached hold members of State pickled under this path
 # (docs/adr/0041): reading one must not fail while both releases share the cache.
 State = state.State
@@ -41,7 +49,7 @@ def served_page() -> CachedPage | None:
     """The cached page and its ETag, or None on a miss. OrganizationGone when the
     organization is deleted: told by the marker on a hit, and on a miss by its row,
     read before any table of its schema (docs/adr/0061)."""
-    cached: CachedPage | str | None = cache.get(cache_key())
+    cached = _kept()
     if _gone(cached):
         raise OrganizationGone
     assert not isinstance(cached, str)
@@ -50,7 +58,28 @@ def served_page() -> CachedPage | None:
 
 def is_served() -> bool:
     """As served_page, for a view outside DRF."""
-    return not _gone(cache.get(cache_key()))
+    return not _gone(_kept())
+
+
+def _kept() -> CachedPage | str | None:
+    """What the cache holds; while Redis fails, what this process does."""
+    kept: CachedPage | str | None
+    try:
+        kept = cache.get(cache_key())
+    except RedisError as exc:
+        built_here.used(exc)
+        kept = local_copies.get(cache_key())
+    else:
+        built_here.over()
+    return kept
+
+
+def _keep(value: CachedPage | str) -> None:
+    seconds = settings.PULSE_STATUS_CACHE_SECONDS
+    try:
+        cache.add(cache_key(), value, seconds)
+    except RedisError:
+        local_copies.add(cache_key(), value, min(seconds, LOCAL_SECONDS))
 
 
 def _gone(cached: CachedPage | str | None) -> bool:
@@ -58,7 +87,7 @@ def _gone(cached: CachedPage | str | None) -> bool:
         return True
     if cached is None and lookup.serving(tenancy.current_schema()) is None:
         # A page's lifetime: a restore that commits after the read shows within it.
-        cache.add(cache_key(), GONE, settings.PULSE_STATUS_CACHE_SECONDS)
+        _keep(GONE)
         return True
     return False
 
@@ -72,7 +101,7 @@ def get_status_page(cached: CachedPage | None = None) -> CachedPage:
     if cached is None:
         page = build_status_page()
         cached = (page, etag_of(page))
-        cache.add(cache_key(), cached, settings.PULSE_STATUS_CACHE_SECONDS)
+        _keep(cached)
     return cached
 
 
@@ -108,7 +137,13 @@ def invalidate() -> None:
     monitor made private or deleted must leave both.
     """
     keys = [cache_key(), cache_key(releases.PREVIOUS_RELEASE)]
-    tenancy.on_commit(lambda: cache.delete_many(keys))
+
+    def drop() -> None:
+        # First: Redis may fail.
+        local_copies.delete_many(keys)
+        cache.delete_many(keys)
+
+    tenancy.on_commit(drop)
 
 
 def forget_for_deletion() -> None:
@@ -118,6 +153,7 @@ def forget_for_deletion() -> None:
     current, previous = cache_key(), cache_key(releases.PREVIOUS_RELEASE)
 
     def leave_marker() -> None:
+        local_copies.set(current, GONE, LOCAL_SECONDS)
         cache.set(current, GONE, GONE_SECONDS)
         cache.delete(previous)
 

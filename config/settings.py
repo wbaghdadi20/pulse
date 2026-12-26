@@ -511,6 +511,20 @@ CACHES: dict[str, dict[str, Any]] = {
         "BACKEND": "core.redis_guard.GuardedRedisCache",
         "LOCATION": PULSE_REDIS_URL,
     },
+    # Each process's own, used only while Redis fails (docs/adr/0067). Past
+    # MAX_ENTRIES the least recently used go: far more counters than one process
+    # answers requests in a minute.
+    "ratelimit-local": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "ratelimit-local",
+        "OPTIONS": {"MAX_ENTRIES": 50_000},
+    },
+    "status-local": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "status-local",
+        "KEY_FUNCTION": "django_tenants.cache.make_key",
+        "OPTIONS": {"MAX_ENTRIES": 100},
+    },
 }
 # How long /status is served from the cache. 0 turns the cache off.
 PULSE_STATUS_CACHE_SECONDS = env_int("PULSE_STATUS_CACHE_SECONDS", default=15)

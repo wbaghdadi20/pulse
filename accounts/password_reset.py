@@ -13,9 +13,11 @@ from datetime import datetime, timedelta
 from django.conf import settings
 from django.db import connection, transaction
 from django.utils.crypto import salted_hmac
+from kombu.exceptions import OperationalError
 
 from core import ratelimit
 from core.db import database_clock, delete_at_once
+from core.errors import UnavailableError
 from core.mail import link, mail_on
 from core.models import MailKind
 from orgs import tenancy
@@ -74,7 +76,12 @@ def ask(email: str, address: str) -> None:
     # Not at the top: accounts.tasks imports this module.
     from .tasks import send_password_reset
 
-    send_password_reset.delay(user_id)
+    try:
+        send_password_reset.delay(user_id)
+    except OperationalError as exc:
+        raise UnavailableError(
+            "The mail cannot be queued right now; try again shortly.", 5
+        ) from exc
 
 
 def _email_key(email: str) -> str:

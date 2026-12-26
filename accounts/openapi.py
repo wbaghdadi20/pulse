@@ -149,8 +149,9 @@ signup = extend_schema(
         ),
         429: AUTH_THROTTLED,
         503: openapi.error(
-            "Organizations cannot be created right now. Try again after "
-            "`Retry-After` seconds.",
+            "Sign-ups cannot be counted, or organizations cannot be created, right "
+            "now. Try again after `Retry-After` seconds.",
+            unavailable="Rate limits cannot be counted right now; try again shortly.",
             busy="Organizations cannot be created right now. Try again shortly.",
             deploying="Signup is unavailable for a moment. Try again shortly.",
         ),
@@ -272,9 +273,11 @@ login = extend_schema(
         ),
         429: LOGIN_THROTTLED,
         503: openapi.error(
-            "The right password of an account with a second factor, while the "
-            "challenge cannot be stored. Try again after `Retry-After` seconds.",
-            unavailable="Logins with a second factor cannot be completed right now; "
+            "Logins cannot be counted right now, whatever the password; or the right "
+            "password of an account with a second factor, while the challenge cannot "
+            "be stored. Try again after `Retry-After` seconds.",
+            unavailable="Rate limits cannot be counted right now; try again shortly.",
+            challenge_unstored="Logins with a second factor cannot be completed right now; "
             "try again shortly.",
         ),
     },
@@ -450,7 +453,12 @@ password_reset = extend_schema(
             not_an_email={"email": ["Enter a valid email address."]},
         ),
         404: MAIL_OFF,
-        503: COUNTS_UNAVAILABLE,
+        503: openapi.error(
+            "The limits cannot be counted, or the mail cannot be queued, right now. "
+            "Try again after `Retry-After` seconds.",
+            unavailable="Rate limits cannot be counted right now; try again shortly.",
+            not_queued="The mail cannot be queued right now; try again shortly.",
+        ),
     },
     examples=[
         OpenApiExample("Bob", request_only=True, value={"email": "bob@acme.example"}),

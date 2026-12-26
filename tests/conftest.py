@@ -56,9 +56,9 @@ from accounts import services as accounts
 from accounts.models import MfaFactor, User
 from apikeys import keys
 from apikeys.models import ApiKey
-from core import encryption, redis_guard, ssrf, throttling
-from core.ratelimit import fixed_window
-from monitors import clients, progress
+from core import encryption, ratelimit, redis_guard, ssrf, throttling
+from core.ratelimit import fixed_window, or_in_process
+from monitors import clients, progress, status_page
 from monitors.models import Check, Monitor
 from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
@@ -1046,7 +1046,7 @@ def redis_db(monkeypatch: pytest.MonkeyPatch, settings) -> Iterator[redis.Redis]
 
 
 @pytest.fixture
-def guard_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+def guard_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[float], None]]:
     """No breaker remembers another test's outage; guard_clock(s) lets s seconds of a
     pause pass."""
     passed = [0.0]
@@ -1056,7 +1056,9 @@ def guard_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
     def wait(seconds: float) -> None:
         passed[0] += seconds
 
-    return wait
+    yield wait
+    for fallback in (ratelimit.counted_here, ratelimit.refused, status_page.built_here):
+        fallback.over()
 
 
 @pytest.fixture
@@ -1138,11 +1140,14 @@ def _observation(
 def one_clock_minute(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every request of a test lands in the same rate-limit window. On the real
     clock, a run that crosses a minute boundary starts the count again mid-test."""
-    monkeypatch.setattr(
-        throttling.RateLimitThrottle,
-        "limiter",
-        staticmethod(partial(fixed_window, now=1_800_000_030)),
-    )
+    now = 1_800_000_030
+    for throttle, limiter in (
+        (throttling.RateLimitThrottle, or_in_process),
+        (throttling.AuthRateThrottle, fixed_window),
+    ):
+        monkeypatch.setattr(
+            throttle, "limiter", staticmethod(partial(limiter, now=now))
+        )
 
 
 def handed(new: invites.NewInvite) -> str:
