@@ -3,8 +3,9 @@
 - Status: accepted, built 2026-12-15 in two parts: setting a target, then the
   verdicts and budgets in the reliability report. Since 2026-12-26 each target is
   recorded with the day it applies from
-  ([ADR 0065](0065-reports-by-time.md), part 3); the report still judges every
-  period by the target set now.
+  ([ADR 0065](0065-reports-by-time.md), part 3), and the report judges each stretch
+  of days by its own target: that part replaces part 2's `target` by `targets`, "the
+  target set now", and a team's verdict on its pooled coverage.
   The ticket's product rules (a target per monitor and per team, from 90 to
   99.999, no default, a verdict of met, missed or not enough data, the budget used
   and left, information and not a contractual SLA) were accepted with the phase 2
@@ -191,6 +192,8 @@ rounded figure: a 99.9 target met at exactly 999 of 1,000 is met.
   and each period judged by the target of its time. About one more day of work
   and a trigger. Chosen: (a), until contractual reports are wanted (below).
 
+> Since 2026-12-26 it is (b): [ADR 0065](0065-reports-by-time.md), part 3.
+
 #### Where the arithmetic lives
 
 `monitors/targets.py`: pure functions on fractions (`judge_team`,
@@ -214,11 +217,6 @@ SLA. Every existing field and its rounding is unchanged.
 
 ### Known limits
 
-- The target set now judges past periods: the report does not read the target
-  history yet.
-- A purged monitor keeps its figures and incidents in the report (ADR 0059) but
-  not its verdict, since the report reads the target on the monitor's row: its
-  `target` turns null while its figures stay. A deleted team likewise has no target.
 - A monitor alive for part of the period is judged on that part, and its budget
   minutes are proportionally fewer (ADR 0055 measures each monitor over its own
   lifetime).

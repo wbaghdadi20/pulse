@@ -125,7 +125,7 @@ def test_another_organizations_team_is_unknown_and_its_monitors_never_appear(
     assert refused.status_code == 400
     assert refused.json() == {"team": [UNKNOWN_TEAM]}
     assert [each["name"] for each in answer["monitors"]] == ["acme-shop"]
-    assert answer["monitors"][0]["target"] is None
+    assert answer["monitors"][0]["targets"] == []
     assert answer["teams"] == []
     assert "99.123" not in str(answer) and "99.456" not in str(answer)
 

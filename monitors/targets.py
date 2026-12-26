@@ -10,52 +10,48 @@ from typing import Any
 from .uptime import Time, minutes_down_to, minutes_up_to
 
 INSUFFICIENT_COVERAGE = "insufficient_coverage"
+ESTIMATED_TIME = "estimated_time"
 
 
 def judge_team(
-    availability: Fraction | None, target: Decimal | None, low: bool
-) -> dict[str, Any] | None:
-    """The verdict and budget of a team's mean availability; null without a target."""
-    if target is None:
-        return None
-    return _judged(availability, target, low)
+    availability: Fraction | None, target: Decimal, *, low: bool, estimated: bool
+) -> dict[str, Any]:
+    """The verdict and budget of a team's mean availability. `low`: one of its
+    monitors was observed too little; `estimated`: some of the time was not measured."""
+    met = None
+    used = left = None
+    if availability is not None:
+        if not low and not estimated:
+            met = availability >= Fraction(target) / 100
+        used_hundredths = math.ceil((1 - availability) / _allowed(target) * 10000)
+        used = used_hundredths / 100
+        left = (10000 - used_hundredths) / 100
+    reason = None
+    if met is None:
+        only_estimated = estimated and not low and availability is not None
+        reason = ESTIMATED_TIME if only_estimated else INSUFFICIENT_COVERAGE
+    return {
+        "availability_target": f"{target:.3f}",
+        "met": met,
+        "reason": reason,
+        "budget_used_percent": used,
+        "budget_percent_left": left,
+    }
 
 
 def judge_monitor(
-    time: Time, target: Decimal | None, low: bool
-) -> dict[str, Any] | None:
+    time: Time, target: Decimal, *, low: bool, estimated: bool
+) -> dict[str, Any]:
     """As judge_team, with the budget in minutes of the time it was observed."""
-    if target is None:
-        return None
     budget = down = None
     if time.judged_ms:
         budget = minutes_down_to(_allowed(target) * time.judged_ms)
         down = minutes_up_to(time.down_ms)
     return {
-        **_judged(time.availability, target, low),
+        **judge_team(time.availability, target, low=low, estimated=estimated),
         "budget_minutes": budget,
         "down_minutes": down,
         "unobserved_minutes": minutes_up_to(time.unobserved_ms),
-    }
-
-
-def _judged(
-    availability: Fraction | None, target: Decimal, low: bool
-) -> dict[str, Any]:
-    met = None
-    used = left = None
-    if availability is not None:
-        if not low:
-            met = availability >= Fraction(target) / 100
-        used_hundredths = math.ceil((1 - availability) / _allowed(target) * 10000)
-        used = used_hundredths / 100
-        left = (10000 - used_hundredths) / 100
-    return {
-        "availability_target": f"{target:.3f}",
-        "met": met,
-        "reason": INSUFFICIENT_COVERAGE if met is None else None,
-        "budget_used_percent": used,
-        "budget_percent_left": left,
     }
 
 

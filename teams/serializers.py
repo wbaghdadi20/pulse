@@ -33,8 +33,7 @@ AVAILABILITY_TARGET_FROM_HELP = (
     "then another change replaces "
     "it, and the target in force sent again cancels it. When `availability_target` is "
     "null, the first day without one; null when there never was one. The reliability "
-    "report does not use these days yet: it judges every period by "
-    "`availability_target`."
+    "report judges each day by the target in force on it."
 )
 AVAILABILITY_TARGET_IN_FORCE_HELP = (
     "The target that applies today (UTC), in percent: `availability_target` once its "
