@@ -168,11 +168,11 @@ lookup.
 ## 8. Redis and Celery (ADRs 0005, 0006, 0008, 0021)
 
 Redis reachable only inside the stack; tasks carry their schema and a message naming an unknown one fails; locks
-released only by their owner; alerts are deliveries to each destination, a webhook's signed (`X-Pulse-Signature`, HMAC-SHA256
-with the destination's own secret), claimed under a lease, delivered at least once (ADR 0054).
+released only by their owner; alerts are deliveries to each destination, a webhook's signed (`X-Pulse-Signature: v1=`,
+HMAC-SHA256 of `X-Pulse-Timestamp`, a dot and the body with the destination's own secret), claimed under a lease, delivered at least once (ADR 0054).
 
 - **Held by**: `tests/orgs/test_task_schemas.py`, `tests/monitors/test_locks.py`, `test_alerts.py`,
-  `tests/notifications/test_deliveries.py` (the claim, the lease, the retries), `tests/config/test_celery_call.py`.
+  `tests/notifications/test_deliveries.py` (the claim, the lease, the retries), `test_webhook.py`, `tests/config/test_celery_call.py`.
 - **Look for**: a task argument that is a whole object or a secret (messages sit in Redis in clear); a task that
   trusts a schema or id from its message without the worker's check; a lock released without its token; a result
   backend turned on; an unsigned webhook payload; a Redis port published outside the compose network.

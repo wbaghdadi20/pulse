@@ -101,9 +101,11 @@ def secret_of(destination: Destination) -> str:
 
 
 def verifies(request: httpx.Request, secret: str) -> bool:
-    """As a receiver checks it."""
-    expected = hmac.new(secret.encode(), request.content, hashlib.sha256).hexdigest()
-    return bool(request.headers["X-Pulse-Signature"] == expected)
+    """As a receiver checks it, written apart from notifications.signing: any `v1`
+    value matches over the timestamp, a dot and the raw body."""
+    signed = request.headers["X-Pulse-Timestamp"].encode() + b"." + request.content
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    return f"v1={expected}" in request.headers["X-Pulse-Signature"].split(",")
 
 
 def notify(destinations: list[Destination], **fields: Any):

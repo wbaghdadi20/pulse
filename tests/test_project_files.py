@@ -525,7 +525,8 @@ PRODUCTION_ONLY = {
 
 def test_the_production_template_names_every_variable_development_has():
     """A variable added to .env.example and forgotten here takes its default in production."""
-    development = set(env_file(".env.example")) - {"COMPOSE_PROFILES"}
+    demo_only = {"COMPOSE_PROFILES", "CATCHER_REPLAY_WINDOW_S"}
+    development = set(env_file(".env.example")) - demo_only
     production = set(env_file(".env.production.example")) - PRODUCTION_ONLY
 
     assert production == development
