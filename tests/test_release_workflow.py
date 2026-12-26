@@ -229,7 +229,6 @@ def test_ci_can_be_handed_the_images_to_test():
 
 # Each job's step that makes the image the later steps use, and the input it pulls instead.
 IMAGE_STEPS = [
-    ("ci", "Image builds (docker build), or the release's (docker pull)", "image"),
     ("backup", "Build, or the release's image (docker pull)", "backup_image"),
     (
         "compat",
@@ -290,7 +289,7 @@ def test_the_compose_job_runs_the_release_overlay_by_digest_through_deploy_relea
         in step_named("compose", "A production .env from the template")["run"]
     )
     # A pull request's images: from the job's own registry, never from Docker Hub.
-    (registry,) = job["services"].values()
+    registry = job["services"]["registry"]
     assert IMAGE_TAG_DIGEST.fullmatch(registry["image"])
     assert registry["ports"] == ["127.0.0.1:5000:5000"]
     assert "registry=localhost:5000" in step["run"]
@@ -319,8 +318,31 @@ def test_the_compose_job_runs_the_release_overlay_by_digest_through_deploy_relea
     assert "--build" not in step_named("compose", "Starts healthy")["run"]
 
 
+def test_the_image_checked_on_its_own_is_the_one_compose_ran():
+    """Its steps name `pulse:ci`: a tag of the recorded digest, never a build of its own."""
+    steps = ci()["jobs"]["compose"]["steps"]
+    names = [step.get("name") for step in steps]
+    settings = step_named("compose", "The image's settings")
+
+    assert (
+        """docker tag "$(awk '$2 == "pulse" { print $3 "@" $4 }' .release-images)" pulse:ci"""
+        in settings["run"]
+    )
+    assert [
+        step["name"] for step in steps if "docker build " in step.get("run", "")
+    ] == ["Images by digest, recorded as a host records them"]
+    checks = [
+        "Image works (migrate, API, docs, worker)",
+        "A task sent from the command line runs (celery call)",
+        "Image refuses a bad setting (API, worker, beat)",
+        "Image has no fixable high or critical vulnerability (grype)",
+    ]
+    start = names.index("The image's settings") + 1
+    assert names[start : start + len(checks)] == checks
+
+
 def test_the_jobs_that_pull_a_release_candidate_log_in_only_when_given_one():
-    for job in ("ci", "backup", "compose"):
+    for job in ("backup", "compose"):
         definition = ci()["jobs"][job]
         (login,) = steps_using(definition, "docker/login-action")
 

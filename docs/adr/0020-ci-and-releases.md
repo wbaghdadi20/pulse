@@ -236,3 +236,19 @@ consequence "A release is rebuilt from the tagged commit" no longer holds.
 "A new package on ghcr.io is private until its visibility is changed by hand" did not hold here: `pulse-backup`,
 created by `release.yml` in this public repository on 2026-12-15, was public from the start, and `pulse` was public
 by then too. Both are public; whether they stay so is the owner's decision ([ADR 0053](0053-deployment-artefact.md)).
+
+## Amended 2026-12-26 (the image is checked in `compose`)
+
+`ci` was the longest job (667 s, median of 32 runs), so a pull request waited for it. 122 s of it checked the pulse
+image after the tests, on an image `compose` builds too.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The image's checks in `compose`, on the image its stack just ran (chosen)** | one build less per run; `ci` ends sooner; still five jobs | `compose` is longer; a red `compose` may be the image, not the stack: the step's name says which |
+| A job of its own | the shortest `ci` and `compose` | a sixth job per run, of the 20 GitHub runs at once for this account; a new required check, or one that blocks nothing |
+| Leave them after the tests | no change | every run waits for them last |
+
+The same steps run, on the same Postgres and Redis images. GitHub requires `ci` and `compose` alike, and a release
+needs both.
+
+When to revisit: `compose` becomes the longest job.

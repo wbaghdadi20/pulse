@@ -352,8 +352,8 @@ pip freeze            # copy the new lines into the file they belong to
 
 `requirements.txt` if the app imports it, `requirements-dev.txt` (which starts
 with `-r requirements.txt`) if only tests or tools do. The tests cannot notice a
-package on the wrong side, because they run with both installed; CI's last steps
-run the built image for that reason. CI also audits both files for known
+package on the wrong side, because they run with both installed; CI's `compose` job
+runs the built image for that reason. CI also audits both files for known
 vulnerabilities (pip-audit), so a new pin with an advisory fails its own PR.
 
 ## Continuous integration
@@ -381,16 +381,10 @@ The job `ci`, in this order, stopping at the first failure:
 | Migrations match the models  | `manage.py makemigrations --check --dry-run`                         |
 | API schema is current        | `manage.py spectacular --validate --fail-on-warn` into a temporary file, then `diff -u` with `docs/openapi.yaml`. Fails on a warning, an invalid schema or any difference: run `make openapi` and commit the file |
 | Tests (pytest)               | `pytest -n auto --cov`, with `HYPOTHESIS_PROFILE=ci`                 |
-| Image builds (docker build), or the release's (docker pull) | `docker build .`, or, in a release, `docker pull` of the candidate by digest |
-| Image works (migrate, API, docs, worker) | `migrate_all`, start the API and a worker from that image, `/ready`, create an organization with `create_organization` and sign up with its owner invitation, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
-| A task sent from the command line runs (celery call) | `celery -A config call monitors.tasks.roll_up_checks` from a new container of the image, then wait up to 30 s for the worker's `rolled up` line with the printed task id |
-| Image refuses a bad setting (API, worker, beat) | the image's `CMD`, `celery -A config --quiet worker` and `celery -A config --quiet beat --schedule /tmp/celerybeat-schedule`, each with `PULSE_FAIL_THRESHOLD=8` and no network: each must exit non-zero with the `(pulse.E014)` line |
-| Image has no fixable high or critical vulnerability (grype) | `anchore/scan-action` runs Grype on `pulse:ci` with `.grype.yaml`: fails on a High or Critical that has a fix, printing the table. Last, so a new advisory does not hide whether the image works |
-| Container logs               | always, even after a failure: the logs of the API and worker containers above |
 
 Called by the release workflow, `ci.yml` is given the two candidate images as
 inputs (`image` and `backup_image`, each `name@sha256:<digest>`). Then the jobs
-`ci`, `compose`, `compat` and `backup` log in to ghcr.io and pull those instead of
+`compose`, `compat` and `backup` log in to ghcr.io and pull those instead of
 building, under the same local names, so every later step, the Grype scans
 included, runs on the bytes `promote` will tag. A reference that is not by digest
 fails the step. Without inputs (pull requests, `main`, the schedule) each job
@@ -436,7 +430,11 @@ references.
 | The tick runs in the scheduler | the `queued N checks` line of a tick is in `scheduler`'s log, never in `worker`'s |
 | A stopped process comes back | `kill -TERM 1` in `worker`, `deliveries`, `scheduler`, `beat`, then `api`: each is started again and healthy |
 | Redis keeps its data | a key survives `kill redis`, then `down` and `up` |
-| Container logs | always, even after a failure: every service's log |
+| Image works (migrate, API, docs, worker) | on the pulse image Compose just ran, by its digest, with a Postgres and Redis of its own: `migrate_all`, start the API and a worker from that image, `/ready`, create an organization with `create_organization` and sign up with its owner invitation, log in, list its monitors, fetch `/schema`, `/docs` and a Swagger UI file under `/static/`, check that ReDoc's bundle is not served, ping the worker |
+| A task sent from the command line runs (celery call) | `celery -A config call monitors.tasks.roll_up_checks` from a new container of the image, then wait up to 30 s for the worker's `rolled up` line with the printed task id |
+| Image refuses a bad setting (API, worker, beat) | the image's `CMD`, `celery -A config --quiet worker` and `celery -A config --quiet beat --schedule /tmp/celerybeat-schedule`, each with `PULSE_FAIL_THRESHOLD=8` and no network: each must exit non-zero with the `(pulse.E014)` line |
+| Image has no fixable high or critical vulnerability (grype) | `anchore/scan-action` runs Grype on `pulse:ci` with `.grype.yaml`: fails on a High or Critical that has a fix, printing the table. Last, so a new advisory does not hide whether the image works |
+| Container logs | always, even after a failure: every service's log, and those of the image's API and worker |
 
 The job `compat`, which compares the commit with the last release, is described in
 [README, _Continuous integration_](../README.md#continuous-integration).

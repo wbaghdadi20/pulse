@@ -210,7 +210,7 @@ def test_every_grype_exception_has_a_reason_and_a_date():
 
 
 def test_ci_scans_the_runtime_and_backup_images_for_fixable_high_vulnerabilities():
-    for job, image in [("ci", "pulse:ci"), ("backup", "backup:ci")]:
+    for job, image in [("compose", "pulse:ci"), ("backup", "backup:ci")]:
         step = ci_step(
             job, "Image has no fixable high or critical vulnerability (grype)"
         )

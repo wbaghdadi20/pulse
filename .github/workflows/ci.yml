@@ -46,8 +46,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Pulls a release's candidates from ghcr.io (release.yml).
-      packages: read
 
     services:
       postgres:
@@ -160,112 +158,6 @@ jobs:
       - name: Tests (pytest)
         run: pytest -n auto --cov
 
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: inputs.image || inputs.backup_image
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # Only by digest: a tag could be moved between this pull and the promotion.
-      - name: Image builds (docker build), or the release's (docker pull)
-        env:
-          IMAGE: ${{ inputs.image }}
-        run: |
-          case "$IMAGE" in
-            "") docker build --tag pulse:ci . ;;
-            *@sha256:*) docker pull "$IMAGE" && docker tag "$IMAGE" pulse:ci ;;
-            *) echo "not a reference by digest: $IMAGE"; exit 1 ;;
-          esac
-
-      # The tests ran with the dev packages installed. This runs the image itself,
-      # which has only the runtime ones: a package filed under the wrong
-      # requirements file fails here.
-      - name: Image works (migrate, API, docs, worker)
-        run: |
-          env | grep -E '^(DJANGO|POSTGRES|CELERY|PULSE)_' > image.env
-          image="docker run --network host --env-file image.env"
-          request="curl --fail --silent --show-error"
-          account='{"email": "ci@example.com", "password": "a long passphrase for ci"}'
-
-          $image --rm pulse:ci python manage.py migrate_all --no-input
-          $image --detach --name api pulse:ci
-          $image --detach --name worker pulse:ci celery -A config --quiet worker --concurrency 1
-
-          $request --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8000/ready
-          # Sign-up is closed by default: the operator's command creates the
-          # organization and prints the owner's invitation token on its last line.
-          invite=$($image --rm pulse:ci python manage.py create_organization ci-smoke --name CI --owner ci@example.com --operator ci --ran-by ci | tail -n 1)
-          signup=$(INVITE="$invite" python3 -c 'import json, os; print(json.dumps({"email": "ci@example.com", "password": "a long passphrase for ci", "invite_token": os.environ["INVITE"]}))')
-          $request --json "$signup" http://localhost:8000/signup
-          token=$($request --json "$account" http://localhost:8000/login | python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])')
-          $request -H "Authorization: Bearer $token" http://localhost:8000/t/ci-smoke/monitors/ > /dev/null
-          # The docs, and a file they load, from the image's /static.
-          $request http://localhost:8000/schema > /dev/null
-          $request http://localhost:8000/docs > /dev/null
-          $request http://localhost:8000/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui-bundle.js > /dev/null
-          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8000/static/drf_spectacular_sidecar/swagger-ui-dist/oauth2-redirect.html)" = 404
-          # ReDoc is not served, nor are its files (ADR 0028).
-          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8000/static/drf_spectacular_sidecar/redoc/bundles/redoc.standalone.js)" = 404
-
-          for attempt in 1 2 3 4 5; do
-            if $image --rm pulse:ci celery -A config inspect ping --timeout 5; then
-              exit 0
-            fi
-          done
-          exit 1
-
-      # make rollup and the README queue a task this way, from a process that is not
-      # a worker; the worker started above must then run it, in public.
-      - name: A task sent from the command line runs (celery call)
-        run: |
-          id=$(docker run --network host --env-file image.env --rm pulse:ci celery -A config call monitors.tasks.roll_up_checks)
-          for attempt in $(seq 1 30); do
-            if docker logs worker 2>&1 | grep 'rolled up' | grep "$id"; then
-              exit 0
-            fi
-            sleep 1
-          done
-          exit 1
-
-      # The image's three start commands, each with a threshold out of its bound and
-      # no network at all: each must exit, naming the setting, before it needs
-      # Postgres or Redis (docs/adr/0032).
-      # A process that does start never exits: `timeout` stops it (exit 124), and
-      # Docker passes the signal on to the container.
-      - name: Image refuses a bad setting (API, worker, beat)
-        timeout-minutes: 5
-        run: |
-          image="docker run --rm --network none --env-file image.env --env PULSE_FAIL_THRESHOLD=8 pulse:ci"
-          for command in "" "celery -A config --quiet worker" "celery -A config --quiet beat --schedule /tmp/celerybeat-schedule"; do
-            status=0
-            output=$(timeout 60 $image $command 2>&1) || status=$?
-            if [ "$status" = 0 ] || [ "$status" = 124 ]; then
-              echo "$output"
-              echo "started with PULSE_FAIL_THRESHOLD=8 (exit $status): ${command:-the CMD of the image}"
-              exit 1
-            fi
-            echo "$output" | grep -F "(pulse.E014) PULSE_FAIL_THRESHOLD=8 is more checks"
-          done
-
-      # Last, so that a new advisory against the base image does not hide whether
-      # the image works. The way back to green: DEBUGGING.md, When a supply-chain
-      # check fails.
-      - name: Image has no fixable high or critical vulnerability (grype)
-        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
-        with:
-          image: pulse:ci
-          config: .grype.yaml
-          only-fixed: true
-          severity-cutoff: high
-          output-format: table
-
-      - name: Container logs
-        if: always()
-        run: |
-          docker logs api || true
-          docker logs worker || true
-
   # The production stack as a host runs it: compose.yaml and compose.release.yaml
   # through deploy/release, by digest, with an .env made from .env.production.example
   # (docs/adr/0042, 0053). The images are built here and pushed to the job's own
@@ -290,6 +182,27 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 15
+      # For the image on its own, after the stack: the runner's localhost, which the
+      # stack's Postgres and Redis are not on.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: pulse
+          POSTGRES_PASSWORD: postgres
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["127.0.0.1:6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -463,9 +376,105 @@ jobs:
           $COMPOSE up -d --wait redis
           test "$($COMPOSE exec -T redis redis-cli -n 2 GET ops-check)" = kept
 
+      # The image Compose just ran, by its digest, on its own.
+      - name: The image's settings
+        run: |
+          docker tag "$(awk '$2 == "pulse" { print $3 "@" $4 }' .release-images)" pulse:ci
+          key=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')
+          # None is a secret: this Postgres and Redis exist for this run only.
+          printf '%s\n' DJANGO_SECRET_KEY=ci-only-not-a-secret DJANGO_ALLOWED_HOSTS=localhost \
+            POSTGRES_DB=pulse POSTGRES_USER=postgres POSTGRES_PASSWORD=postgres POSTGRES_HOST=localhost \
+            CELERY_BROKER_URL=redis://localhost:6379/0 PULSE_REDIS_URL=redis://localhost:6379/1 \
+            PULSE_JWT_SECRET=ci-only-not-a-secret-0123456789abcdef0123456789abcdef0123456789abcdef \
+            "PULSE_SECRETS_KEY=$key" > image.env
+
+      # The ci job's tests run with the dev packages installed. This runs the image
+      # itself, which has only the runtime ones: a package filed under the wrong
+      # requirements file fails here.
+      - name: Image works (migrate, API, docs, worker)
+        run: |
+          image="docker run --network host --env-file image.env"
+          request="curl --fail --silent --show-error"
+          account='{"email": "ci@example.com", "password": "a long passphrase for ci"}'
+
+          $image --rm pulse:ci python manage.py migrate_all --no-input
+          $image --detach --name api pulse:ci
+          $image --detach --name worker pulse:ci celery -A config --quiet worker --concurrency 1
+
+          $request --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8000/ready
+          # Sign-up is closed by default: the operator's command creates the
+          # organization and prints the owner's invitation token on its last line.
+          invite=$($image --rm pulse:ci python manage.py create_organization ci-smoke --name CI --owner ci@example.com --operator ci --ran-by ci | tail -n 1)
+          signup=$(INVITE="$invite" python3 -c 'import json, os; print(json.dumps({"email": "ci@example.com", "password": "a long passphrase for ci", "invite_token": os.environ["INVITE"]}))')
+          $request --json "$signup" http://localhost:8000/signup
+          token=$($request --json "$account" http://localhost:8000/login | python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])')
+          $request -H "Authorization: Bearer $token" http://localhost:8000/t/ci-smoke/monitors/ > /dev/null
+          # The docs, and a file they load, from the image's /static.
+          $request http://localhost:8000/schema > /dev/null
+          $request http://localhost:8000/docs > /dev/null
+          $request http://localhost:8000/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui-bundle.js > /dev/null
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8000/static/drf_spectacular_sidecar/swagger-ui-dist/oauth2-redirect.html)" = 404
+          # ReDoc is not served, nor are its files (ADR 0028).
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8000/static/drf_spectacular_sidecar/redoc/bundles/redoc.standalone.js)" = 404
+
+          for attempt in 1 2 3 4 5; do
+            if $image --rm pulse:ci celery -A config inspect ping --timeout 5; then
+              exit 0
+            fi
+          done
+          exit 1
+
+      # make rollup and the README queue a task this way, from a process that is not
+      # a worker; the worker started above must then run it, in public.
+      - name: A task sent from the command line runs (celery call)
+        run: |
+          id=$(docker run --network host --env-file image.env --rm pulse:ci celery -A config call monitors.tasks.roll_up_checks)
+          for attempt in $(seq 1 30); do
+            if docker logs worker 2>&1 | grep 'rolled up' | grep "$id"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
+      # The image's three start commands, each with a threshold out of its bound and
+      # no network at all: each must exit, naming the setting, before it needs
+      # Postgres or Redis (docs/adr/0032).
+      # A process that does start never exits: `timeout` stops it (exit 124), and
+      # Docker passes the signal on to the container.
+      - name: Image refuses a bad setting (API, worker, beat)
+        timeout-minutes: 5
+        run: |
+          image="docker run --rm --network none --env-file image.env --env PULSE_FAIL_THRESHOLD=8 pulse:ci"
+          for command in "" "celery -A config --quiet worker" "celery -A config --quiet beat --schedule /tmp/celerybeat-schedule"; do
+            status=0
+            output=$(timeout 60 $image $command 2>&1) || status=$?
+            if [ "$status" = 0 ] || [ "$status" = 124 ]; then
+              echo "$output"
+              echo "started with PULSE_FAIL_THRESHOLD=8 (exit $status): ${command:-the CMD of the image}"
+              exit 1
+            fi
+            echo "$output" | grep -F "(pulse.E014) PULSE_FAIL_THRESHOLD=8 is more checks"
+          done
+
+      # Last, so that a new advisory against the base image does not hide whether
+      # the image works. The way back to green: DEBUGGING.md, When a supply-chain
+      # check fails.
+      - name: Image has no fixable high or critical vulnerability (grype)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: pulse:ci
+          config: .grype.yaml
+          only-fixed: true
+          severity-cutoff: high
+          output-format: table
+
       - name: Container logs
         if: always()
-        run: $COMPOSE logs --no-color
+        run: |
+          $COMPOSE logs --no-color
+          docker logs api || true
+          docker logs worker || true
 
   # The last release against this commit (docs/adr/0041): its API, its migrations,
   # and its images running on this commit's schema, before and after a rollback.
