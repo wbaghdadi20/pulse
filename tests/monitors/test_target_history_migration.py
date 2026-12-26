@@ -93,6 +93,26 @@ def utc_tomorrow() -> date:
     return database_clock().astimezone(UTC).date() + timedelta(days=1)
 
 
+def set_session_zone(zone: str) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT set_config('TimeZone', %s, true)", [zone])
+
+
+def migrate_and_days(zone: str = "UTC") -> list[date]:
+    """Migrate with the session in `zone`. The UTC tomorrows a backfill may have
+    written: two if midnight passed meanwhile."""
+    before = utc_tomorrow()
+    set_session_zone(zone)
+    migrate()
+    # Django labels a time as UTC whatever the session's zone.
+    set_session_zone("UTC")
+    return [before, utc_tomorrow()]
+
+
+def dated(day: date, *targets: tuple[int, str]) -> list[tuple[int, date, Decimal]]:
+    return [(pk, day, Decimal(target)) for pk, target in targets]
+
+
 Filled = dict[str, tuple[Organization, dict[str, int]]]
 
 
@@ -108,21 +128,20 @@ def organizations(acme, globex) -> Filled:
     return filled
 
 
-def test_a_target_set_before_the_migration_applies_from_the_next_day(organizations):
-    with connection.cursor() as cursor:
-        # Its day is UTC's, whatever the session's time zone.
-        cursor.execute("SET LOCAL TIME ZONE 'Pacific/Kiritimati'")
+# Behind UTC and ahead of it: at any hour, one of the two is on another day than UTC.
+@pytest.mark.parametrize("zone", ["Etc/GMT+12", "Pacific/Kiritimati"])
+def test_a_target_set_before_the_migration_applies_from_the_next_utc_day(
+    organizations, zone
+):
+    days = migrate_and_days(zone)
 
-    migrate()
-
-    tomorrow = utc_tomorrow()
+    # Each table is filled by one statement, so all its rows have one day.
     for org, ids in organizations.values():
-        assert versions(org.schema_name, "monitor") == [
-            (ids["with"], tomorrow, Decimal("99.9")),
-            (ids["deleted"], tomorrow, Decimal("99.5")),
+        assert versions(org.schema_name, "monitor") in [
+            dated(day, (ids["with"], "99.9"), (ids["deleted"], "99.5")) for day in days
         ]
-        assert versions(org.schema_name, "team") == [
-            (ids["team"], tomorrow, Decimal("98"))
+        assert versions(org.schema_name, "team") in [
+            dated(day, (ids["team"], "98")) for day in days
         ]
     assert versions(TEMPLATE_SCHEMA, "monitor") == []
     assert versions(TEMPLATE_SCHEMA, "team") == []
@@ -163,9 +182,9 @@ def test_they_undo_and_apply_again(organizations):
             ids["with"],
         )
 
-    migrate()
+    days = migrate_and_days()
 
     for org, ids in organizations.values():
-        assert versions(org.schema_name, "monitor") == [
-            (ids["deleted"], utc_tomorrow(), Decimal("99.5"))
+        assert versions(org.schema_name, "monitor") in [
+            dated(day, (ids["deleted"], "99.5")) for day in days
         ]
