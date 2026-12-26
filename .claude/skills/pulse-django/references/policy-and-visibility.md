@@ -13,8 +13,8 @@ short, and it is the only place a role is compared.
   service requires the narrower action in full (`members.role_again`, then `policy.require`): a refusal on role never
   asks for a second factor first.
 - **Sensitive actions**: `sensitive(Allows(Action.X))` adds `RecentPassword` (403 `reauth_required`). A need known
-  only from the body or after a lookup goes to the service (`recent_password=` on `orgs.invites.create_invite` and
-  `orgs.services.restore_organization`, whose public route answers the role's refusal as a 404).
+  only from the body or after a lookup goes to the service (`recent_password=` on `orgs.invites.create_invite` and `resend_invite`,
+  `notifications.services.change_destination`, and `orgs.services.restore_organization`, whose public route answers the role's refusal as a 404).
 - **Team actions**: in the service, after the object is loaded and the body validated:
   `policy.require(actor, Action.X, team_id)`. A team action asked without its team is decided by the organization
   role alone, so the mistake refuses.
@@ -51,14 +51,15 @@ short, and it is the only place a role is compared.
    written-out "keys may" set (`tests/orgs/test_policy.py`); a new action in neither fails that test.
 4. A `Use` in `tests/orgs/test_route_actions.py` (`USES` or `ORGANIZATION_USES`) for each route that needs it; its
    key callers get `key_not_allowed` when the action is in `KEY_NEVER`.
-5. The 403 in each operation's `extend_schema` (`ROLE_NOT_ALLOWED`, or `ROLE_OR_REAUTH` with `sensitive`); for an
-   action in `KEY_NEVER`, `openapi.key_refused(...)` and the sentence `openapi.KEY_REFUSED_TEXT` in the description
+5. The 403 in each operation's `extend_schema` (`openapi.role_refused(...)`); for an action in `KEY_NEVER`, `openapi.key_refused(...)` (or `orgs/openapi.py`'s
+   `ROLE_NOT_ALLOWED`, `ROLE_OR_REAUTH` with `sensitive`, built with it) and the sentence `openapi.KEY_REFUSED_TEXT` in the description
    (`tests/core/test_openapi.py` holds both).
 
 ## Visibility ("V1", ADR 0036)
 
-- Every member reads everything in the organization; teams decide who changes, not who reads. The member list and
-  pending invites are the owner's and admins' (`SEE_MEMBERS`).
+- Every member reads every monitor and team; teams decide who changes, not who reads. The owner's and admins'
+  only: the member list and pending invites (`SEE_MEMBERS`), API keys (`MANAGE_API_KEYS`), destinations and the
+  delivery log (`MANAGE_DESTINATIONS`).
 - No credentials in monitor URLs (`validate_http_url`; `migrate_all` preflight `CREDENTIALS_IN_URLS`). A credential
   field added later is write-only: a `"set": true` marker, kept when an update sends `null`, never logged or sent
   in an alert, encrypted at rest.

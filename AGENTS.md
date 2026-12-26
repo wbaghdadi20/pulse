@@ -6,11 +6,11 @@ end; load the ones your task touches.
 
 ## Where the truth is
 
-Open the named section, not the whole file (README is ~190 KB):
-- README: "Everyday commands", "Configuration", "Development" > "Tests".
+Open the named section, not the whole file (README is over 240 KB):
+- docs/DEVELOPMENT.md: "Everyday commands", "Tests", "Continuous integration". docs/CONFIGURATION.md: every setting.
 - ARCHITECTURE.md: C4 levels 1–3, "Data model", "Flows", "State machines", "Decisions" (the ADR index).
 - SECURITY.md: threat sections 1–8, "Secrets", "What is still open".
-- `docs/adr/`: one file per decision. 0031 does not exist (replaced by 0035).
+- `docs/adr/`: one file per decision. 0031 (replaced by 0035) and 0051 do not exist.
 
 ## Invariants: changing one needs a new ADR first
 
@@ -44,7 +44,7 @@ Open the named section, not the whole file (README is ~190 KB):
 
 ## Definition of done
 
-All of these pass (CI runs them in `.github/workflows/ci.yml`):
+All of these pass (CI runs them in `.github/workflows/ci.yml`, except the serial run and pre-commit):
 - `pytest -n auto` (as CI), and once serially (`--create-db` after migration changes);
 - `ruff check .` and `ruff format --check .`;
 - `python3 .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py` and
@@ -63,7 +63,7 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
 
 - Linear history: rebase, never merge commits. PRs merge with "Rebase and merge".
 - A PR is merged only when `ci` and `compat` are green at its head and its required reviews passed for that head.
-  GitHub does not enforce either (README, "Continuous integration"). From the third review round on, low-severity
+  GitHub does not enforce either (docs/DEVELOPMENT.md, "Continuous integration"). From the third review round on, low-severity
   findings only: `pulse-workflow` step 6 says how the reviews stand for the new head.
 - Small Conventional Commits, each one working on its own; stage files by name, never `git add -A` or `git add .`.
 - Mark a change that breaks a client or needs an operator's action with `!` (`feat!:`) and a `BREAKING CHANGE:` footer

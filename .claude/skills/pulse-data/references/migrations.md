@@ -44,12 +44,11 @@ rollback, the previous release's api, worker, deliveries, scheduler and beat use
 - **A planned stop** when it cannot be split (a volatile default, a type change, a repair under `LOCK TABLE` on a
   large table): `PlannedStop(("<app>", "<migration>"), "<why>")` in `PLANNED_STOPS` in `migrate_all.py`, and the
   upgrade notes say so, in the same PR, under "Database and migration" (`docs/upgrade/from-v<last release>.md`,
-  from `.github/release-notes-template.md`). README, Releases,
-  "A planned stop" is the runbook.
+  from `.github/release-notes-template.md`). docs/DEPLOY.md, "A planned stop", is the runbook.
 - **Tasks too**: a Celery task's name and arguments stay accepted for one release (`pulse-celery`).
 
-- Tenant apps (`monitors`, `teams`, `apikeys`, `audit`) migrate the template and every `org_<id>`; shared apps (`core`,
-  `accounts`, `orgs`) public only. A `RunPython` in a tenant app runs once per schema;
+- Tenant apps (`monitors`, `teams`, `apikeys`, `audit`, `notifications`) migrate the template and every `org_<id>`;
+  shared apps (`core`, `accounts`, `orgs`) public only. A `RunPython` in a tenant app runs once per schema;
   `schema_editor.connection.schema_name` names it in messages. Data it writes must also be right in the template,
   which every new organization is cloned from.
 - ruff and mypy skip `*/migrations/*`: everything else in a migration is review-only. `check-migrations.py` covers
@@ -100,7 +99,7 @@ call_command("migrate_all", "--no-input", verbosity=0)
 
 ## Going back
 
-A rollback is the previous release's image (README, Releases, "Rolling back"): its `migrate_all` applies nothing,
+A rollback is the previous release's image (docs/DEPLOY.md, "Rolling back"): its `migrate_all` applies nothing,
 since the newer migrations work with its code. The window is one release (N-1): rolling back past one release, or
 skipping a release on the way up, is not supported. Unapplying migrations by hand is only for a planned stop: write its
 steps in the upgrade notes (`migrate_schemas <app> <name> --schema=tenant_template`, then `migrate_schemas <app>

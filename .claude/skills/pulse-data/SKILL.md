@@ -3,7 +3,7 @@ name: pulse-data
 description: How Pulse writes rows safely and changes its schema - insert-and-map with named constraints, savepoints, the lock order and lock strengths, deferred foreign keys, bounded lock waits, raw deletes, query shapes on the large tables, and writing, testing and undoing a migration across public, the template and every organization, with a script that checks migrations. Use when a change writes rows, takes a row lock, adds a constraint, index or migration, or queries checks or check hours ("add a migration", "race", "deadlock", "select_for_update", "row lock", "lock timeout", "IntegrityError", "slow query"). Not for Redis locks (pulse-celery), which schema a model lives in (pulse-tenancy), or race-test fixtures (pulse-testing).
 metadata:
   sources: [core/db.py, core/migration_operations.py, orgs/members.py, orgs/preflight.py, orgs/releases.py, orgs/management/commands/migrate_all.py, monitors/services.py, monitors/incident_rules.py, monitors/uptime.py, monitors/retention.py, teams/services.py, .claude/skills/pulse-data/scripts/check-migrations.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0011-keyset-pagination.md, docs/adr/0012-latest-check-without-n-plus-one.md, docs/adr/0022-uptime-covering-index.md, docs/adr/0024-check-retention.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0040-invites-without-email.md, docs/adr/0041-releases-that-stay-compatible.md, .github/release-notes-template.md]
-  verified-at: f5cd26535af94633da1f29b2d7b8abb033a26f76
+  verified-at: 75bea3a1ea62c836a21de99508e08a4f98b18a85
 ---
 
 # Data in Pulse
@@ -43,7 +43,9 @@ applied migration, and never add to that list to make a new migration pass.
    the first lock, re-read the caller (`members.read_again` / `require_again`, or `members.again(actor)` then
    `policy.require` for an `Actor`): a role changed since the request's own check is caught. A new service that locks more than
    one row follows this order, or its ADR says why it cannot deadlock. Deleting a monitor locks the monitor, then
-   its open incidents, then the monitor's `opened` alerts (the alert rows only, `of=("self",)`), each in id order, with no organization or team lock; deleting a
+   its open incidents, then the pending
+   deliveries of its opening notifications (`notifications.deliveries.skip_pending`, `FOR NO KEY UPDATE`), each in
+   id order, with no organization or team lock; deleting a
    team locks its deleted monitors after the team row; restoring one locks only its row (ADR 0048); purging one locks it (`SKIP LOCKED`), then its
    notifications' deliveries `FOR NO KEY UPDATE` in id order, then their attempts (ADR 0059). Deliveries
    (ADR 0054): the organization's claim lock (`pg_advisory_xact_lock(CLAIM_LOCK, id)`), then the destination row
@@ -61,7 +63,9 @@ applied migration, and never add to that list to make a new migration pass.
    (`orgs.slug_holds.hold`) locks only its organization's row (ADR 0059).
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
    blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the
-   organization row). Claims use `skip_locked=True`, so workers never wait on each other.
+   organization row). The monitor claim uses `skip_locked=True`, so workers never wait on each other; a purge skips a locked monitor,
+   destination or organization, but waits for its delivery rows; a delivery claim
+   waits up to `CLAIM_LOCK_WAIT_MS` for each lock, then is `BUSY` and tried again (`notifications/deliveries.py`).
 5. **Deferred foreign keys fail at COMMIT**, outside every `try`, as a 500. Where a write races a delete of the row
    it references, `core.db.check_at_each_statement(<constraint name>)` comes first in the transaction
    (`TEAM_FOREIGN_KEY` in `monitors/services.py`, `DELETED_BY_FOREIGN_KEY` in `orgs/services.py`), so the violation

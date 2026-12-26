@@ -3,13 +3,14 @@ name: pulse-tenancy
 description: Pulse's schema-per-organization model (ADRs 0026, 0033) - where a new model goes, entering a schema only through orgs.tenancy, membership ids stored across schemas without a foreign key, ids and keys outside the schema, identity and the template, and the tests each kind of change must add to prove one organization cannot see or change another's data, with a script that lists boundary problems. Use when a change adds a model or app, stores a membership or organization id, switches schema, runs raw SQL, or touches signup, routing or lookups ("shared or tenant app", "which schema", "isolation test", "another organization's data"). Not for writing a task, cache entry or Redis key (pulse-celery), nor a migration (pulse-data).
 metadata:
   sources: [config/settings.py, orgs/tenancy.py, orgs/lookup.py, orgs/members.py, orgs/template.py, backup/backup.py, tests/conftest.py, tests/orgs/test_every_route.py, tests/orgs/test_route_actions.py, docs/adr/0026-schema-per-tenant.md, docs/adr/0033-organization-identity-and-slug-lifecycle.md, apikeys/models.py]
-  verified-at: e6688dba1d18df7c679e26d1399b1f085819e949
+  verified-at: 75bea3a1ea62c836a21de99508e08a4f98b18a85
 ---
 
 # Tenancy in Pulse
 
 One database: `public` holds the shared apps (`core`, `accounts`, `orgs`: users, organizations, memberships,
-invites); each organization has a schema `org_<id>` with the tenant apps (`monitors`, `teams`, `apikeys`, `audit`); `tenant_template` is
+invites); each organization has a schema `org_<id>` with the tenant apps (`monitors`, `teams`, `apikeys`, `audit`,
+`notifications`); `tenant_template` is
 the schema every new organization is cloned from (ADR 0026).
 
 ## Before review
@@ -57,11 +58,12 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    (`Monitor.contact`, `TeamMember.membership`). Every write checks the row after the organization lock:
    `orgs.members.require_active_member(id)` or `active_member_with_email(email)`, both in the organization the
    connection is in. The exception: the contact services (`set_contact`, `create_monitor`) lock only the monitor
-   row (ADR 0035, amendment 2026-12-10), so code that ends a membership locks the organization before any monitor. Code that ends a membership
-   (none yet) must clear it as contact and delete its team rows in the same transaction (ADR 0026, amendment
+   row (ADR 0035, amendment 2026-12-10), so code that ends a membership locks the organization before any monitor. Code that ends a membership (none yet, except the purge of a whole organization, which drops its schema too) must clear it as contact and delete its team rows in the same transaction (ADR 0026, amendment
    2026-12-02). `ApiKey.created_by` is the third such column: nullable, written only by `apikeys.services.create_key`
    with the caller's membership read again after the organization lock, and it may name a membership that has ended
-   (a key outlives its creator). A new such column gets a checker next to `contact_problems()`,
+   (a key outlives its creator). A fourth, `Destination.membership_id` (for
+   personal destinations), has no writer and no checker yet: the change that first writes it adds both. A new such
+   column gets a checker next to `contact_problems()`,
    `team_member_problems()` and `api_key_creator_problems()` in `tests/conftest.py`, and a line in that amendment's
    SQL query.
 3. **Reverse accessors from a shared model** (`membership.monitors`, `membership.team_memberships`) query whatever
@@ -84,7 +86,8 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    checkers in `tests/conftest.py`, `migrate_all`) uses `any_state()`. A purged organization's row may have no slug
    once released (`slug` null, ADR 0059 Part 3): code over `any_state()` says what it shows then (a log `""`,
    `str(org)` the public id); `Organization.save` refuses to give it one again. `slug_is_held` leaves out a purged row
-   whose hold is over: the release (one `UPDATE`, `orgs.purge.release_slugs`) is the only way a slug ends.
+   whose hold is over: the release (one `UPDATE`, `orgs.purge.release_slugs`) is the only way a kept row loses its slug; dropping an unclaimed organization
+   (`orgs.onboarding.drop_unclaimed`) deletes the row and frees its slug at once.
 8. **The template must not be behind the code, nor hold migrations the code was not proven against, nor be half
    migrated** (`check_template`, reading `public.schema_releases` through `orgs.releases`: the code's release must be
    the template's `newest_release` or `base_release`); otherwise every signup is 503.
