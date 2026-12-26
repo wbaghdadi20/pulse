@@ -169,9 +169,9 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
   tenant (`tests/conftest.py::assignee_problems` checks every organization).
   Deleting a user in `public` never touches a tenant: no API call deletes an
   account, and one deleted from the shell leaves its monitors assigned and checked.
-  The Roles and members task brings removal from an organization (the leaver's monitors unassigned),
-  an operator command to deactivate an account, and `FOR SHARE` on the membership
-  while assigning; deleting an account is for later. ADR 0014 is amended.
+  Removal from an organization, an operator's deactivation of an account and `FOR
+  SHARE` on the membership while assigning are built (ADR 0014, amended 2026-12-26);
+  deleting an account is for later.
 - Signups take turns, six or seven a second at most: each clone rewrites shared
   objects in `public` (the clone function, 4,600 lines of PL/pgSQL, and its types),
   so they could not run side by side, even with the function installed once. Each

@@ -21,6 +21,7 @@ config/
 orgs/policy.py
 orgs/permissions.py
 orgs/members.py
+orgs/departures.py
 orgs/invites.py
 orgs/invite_mail.py
 orgs/tasks.py
@@ -258,6 +259,8 @@ tests/test_start_checks.py
 tests/orgs/test_public_tables_check.py
 tests/orgs/test_mfa_*.py
 tests/orgs/test_members.py
+tests/orgs/test_departures.py
+tests/orgs/test_departure_races.py
 tests/orgs/test_membership_roles.py
 tests/orgs/test_ownership.py
 tests/orgs/test_ownership_race.py

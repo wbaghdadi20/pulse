@@ -82,8 +82,8 @@ A change that changes other rows writes its own entry listing their ids, then on
 entry per other row, actor `system`, with the same request id. Built here for the
 invites a demotion or a transfer of ownership revokes: `member.demoted` and
 `organization.ownership_transferred` carry `invites_revoked`, and each invite gets
-`invite.revoked` by `system`. Removing a member (ticket 46) reuses it for the
-monitors it stops contacting and the teams it leaves.
+`invite.revoked` by `system`. Removing a member reuses it for the monitors it stops
+contacting and the teams it leaves (amended 2026-12-26, below).
 
 ### Database rules (D10)
 
@@ -160,9 +160,9 @@ and a person's own account (logins, sessions: `account_events`) are not audited.
 
 ### Where the ticket met the code
 
-- Removal, leaving and deactivation do not exist: ticket 46 builds them and records
-  them with the cascade pattern above; the criterion "a removal records which
-  monitors and teams were the person's" moved there.
+- Removal, leaving and deactivation did not exist: they came on 2026-12-26 (the
+  amendment of that day, below), with the criterion "a removal records which monitors
+  and teams were the person's".
 - Organization deletion, restoring and purging, soft-deleted monitors, limits,
   secret rotation and private targets do not exist: tickets 45, 47, 48, 58, 37 and 54
   add their actions to the enums, and the guard test makes them. Ticket 45 added
@@ -389,3 +389,22 @@ day) writes one operator event for each confirmed run:
 
 Both, and the organization's own `organization.restored` entry by `system`, carry the
 run's id as their request id. Never an email.
+
+## Amended 2026-12-26: people who leave
+
+`member.removed`, `member.left` and `member.deactivated` (by `system`) carry
+`removed_at`, `monitors_cleared`, `teams_ended` and `invites_revoked`, the last three
+lists of ids. Each of those rows then gets its own entry by `system` with the same
+request id: `monitor.contact_cleared`, `team.member_removed`, `invite.revoked`.
+
+These entries are one `INSERT` per kind (`audit.recording.record_consequences`), not one
+per row: a person can be the contact of thousands of monitors, and 1,000 round trips
+would hold the organization's row for as long. The bodies are those `record` writes.
+The alternative, only the one entry with the ids, would hide a cleared contact from
+whoever reads that monitor's history.
+
+The operator event `user.deactivated` names the account by id and how many sessions
+ended; each organization it belonged to has its own `member.deactivated`.
+
+When to revisit: with audit reading (ticket 60), a list of thousands of ids is unusable
+in one entry: count them there, and let the reader follow the request id.

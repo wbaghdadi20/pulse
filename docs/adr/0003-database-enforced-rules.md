@@ -53,7 +53,8 @@ Monitor names are unique per organization: `uq_monitor_name` on `name` in each
 organization's schema replaces `uq_monitor_owner_name`
 ([ADR 0026](0026-schema-per-tenant.md)). Two more named constraints decide races
 the same way: `uq_organization_slug` (a slug taken at signup is a 409) and
-`uq_membership_user_organization`. A new organization's schema is cloned. Up to
+`uq_membership_user_organization`, which is `uq_membership_active` since 2026-12-26,
+over memberships not ended (ADR 0014). A new organization's schema is cloned. Up to
 django-tenants 4.0.x the clone renamed UNIQUE constraints; from 4.1 it keeps the
 names this ADR relies on, and `orgs.template.restore_constraint_names` stays as a
 guard that gives back any it did not keep (ADR 0026, amended 2026-12-10).
