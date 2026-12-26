@@ -401,7 +401,8 @@ where those are on `localhost` and not under their Compose names; the workflow s
 `POSTGRES_HOST`, `CELERY_BROKER_URL` and `PULSE_REDIS_URL` accordingly. The job
 `catcher` runs the catcher's tests, and `backup` the backup service's, in its own
 image against a Postgres service container, restic's `rest-server` in append-only
-mode and an SFTP server started in the job (the off-site copy's tests), then scans
+mode and an SFTP server started in the job (the off-site copy's tests), a process
+per core (pytest-xdist is mounted beside the image, not installed in it), then scans
 that image as above. When the audit or a scan fails: DEBUGGING.md, _When a
 supply-chain check fails_.
 

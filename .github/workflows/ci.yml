@@ -682,8 +682,13 @@ jobs:
           done
           test -s "$RUNNER_TEMP/known_hosts"
 
+      # A process per core. pytest-xdist, at requirements-dev.txt's version, is mounted
+      # beside the image and not installed in it: the image under test stays the
+      # published one.
       - name: Tests (pytest)
         run: |
+          pip install --quiet --no-deps --target "$RUNNER_TEMP/xdist" \
+            $(grep -E '^(execnet|pytest-xdist)==' requirements-dev.txt)
           BACKUP_TEST_SFTP_KEY="$(cat "$RUNNER_TEMP/sftp")" \
           BACKUP_TEST_SFTP_KNOWN_HOSTS="$(cat "$RUNNER_TEMP/known_hosts")" \
           docker run --rm --network host \
@@ -693,7 +698,8 @@ jobs:
             --env BACKUP_TEST_SFTP_URL=sftp://pulse@localhost:2222//copies \
             --env BACKUP_TEST_SFTP_KEY --env BACKUP_TEST_SFTP_KNOWN_HOSTS \
             --env BACKUP_TEST_SFTP_REQUIRED=1 \
-            backup:ci python3 -m pytest -q
+            --volume "$RUNNER_TEMP/xdist:/xdist:ro" --env PYTHONPATH=/xdist \
+            backup:ci python3 -m pytest -q -n auto
 
       - name: Image has no fixable high or critical vulnerability (grype)
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
