@@ -855,7 +855,7 @@ def test_the_status_page_outlives_the_raw_checks(anon):
     assert entry["uptime_percent"] == 50.0
 
 
-def test_uptime_over_30_days_takes_eight_queries_however_many_hours(
+def test_uptime_over_30_days_takes_nine_queries_however_many_hours(
     api, monitor, django_assert_num_queries
 ):
     now = timezone.now()
@@ -865,13 +865,14 @@ def test_uptime_over_30_days_takes_eight_queries_however_many_hours(
 
     # SET search_path into the organization, the token's user with their
     # membership, the monitor, how far the roll-up got, the hours' counts, the
-    # hours' latency buckets, the checks since, coverage
-    with django_assert_num_queries(8):
+    # hours' latency buckets, the checks since, whether an hour waits for its
+    # estimate, coverage
+    with django_assert_num_queries(9):
         api.get(reverse("monitor-uptime", args=[monitor.pk]), {"days": 30})
 
 
 @pytest.mark.parametrize("monitors", [1, 8])
-def test_the_status_page_takes_eight_queries_once_hours_are_summed_up(
+def test_the_status_page_takes_nine_queries_once_hours_are_summed_up(
     django_assert_num_queries, monitors
 ):
     for n in range(monitors):
@@ -883,7 +884,7 @@ def test_the_status_page_takes_eight_queries_once_hours_are_summed_up(
 
     # Plus one: the roll-up visited every organization, so the SET search_path
     # that comes back to this one is sent with the page's first query.
-    with django_assert_num_queries(8 + 1):
+    with django_assert_num_queries(9 + 1):
         page = status_page.build_status_page()
 
     assert len(page["monitors"]) == monitors

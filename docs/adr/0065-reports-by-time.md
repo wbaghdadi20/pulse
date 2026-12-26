@@ -350,10 +350,22 @@ periods each:
   (`uptime.time_statement`), so no figure moves when the job runs. v0.2.0's hours
   without time are estimated in the read by the job's own SQL (`estimates.HOURS`), the
   hours a slow check covers after its own included, so the figures are the same from the
-  first request after the upgrade on. Until the three runs are done that costs a read
-  up to three times as long (500 monitors, 91 days: the status page's 20 public ones
-  0.17 to 0.32 s, one monitor's 90 days 18 to 27 ms, all 500 2.0 to 5.6 s); after them,
-  nothing.
+  first request after the upgrade on. A read first asks for the oldest hour without a
+  time, of any monitor: a slow check's hours can wait without a row of their own. The
+  partial index `ix_check_hour_waiting` (`monitors` 0044) holds those hours only, so the
+  question takes 0.3 ms (40 ms once after each of the three runs). When there is none, the
+  estimate is not in the statement at all. While there are some, it cuts the rows, the
+  periods and the runs of monitoring into hours and adds them up in one pass, never a
+  join: the cost is their sum.
+
+  | 90 days, 500 monitors stored | While hours wait | After the three runs |
+  | --- | --- | --- |
+  | One monitor | 14 ms | 4 ms |
+  | The status page, 20 public monitors | 0.33 s | 0.15 s |
+  | All 500 | 6.7 s | 1.3 s |
+
+  While hours wait, one monitor changed 36,000 times in three hours is read in 0.16 s, and
+  108,000 times in 0.46 s.
 - `check_days` holds the day's times and `checks_due` (`monitors` 0042).
   `time_estimated` is true for a day when it is for one of its hours, and the report's
   notes say until which day it is.
@@ -376,12 +388,11 @@ time at the top of an hour, and both sums add up over periods, so no figure move
   previous release's changes have it.
 - The job folds 50,000 periods a statement, each in a transaction of its own, and
   stops after 20 s for one organization, or when a lock is not free within 1 s. The next
-  run goes on, and a warning says so.
+  run goes on, and a warning says so. Figures are the same at every moment in between.
 - It starts with the newest periods. Those that stay add up: one for each monitor ever
   created, at the limits 7 million in 8 days, about what 20 s can look at. Oldest first,
   a run would then never reach the last hour's changes; newest first, it always does,
   and only a backlog waits.
-  Figures are the same at every moment in between.
 
 **Postgres's JIT is off** on Pulse's connections. Postgres guesses the cost of these
 statements far too high, and compiled them for seconds to run them in a fraction of one:

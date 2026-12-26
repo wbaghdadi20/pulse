@@ -910,8 +910,9 @@ def test_the_queries_do_not_grow_with_monitors(how_many):
         services.get_reliability(days=7, team=erp.pk, now=NOW)
 
     # the team, the newest stored day, stored sums, stored counts, the oldest
-    # monitor, computed days, incidents, monitors, purged monitors, teams
-    assert len(queries) == 10
+    # monitor, whether an hour waits for its estimate, computed days, incidents,
+    # monitors, purged monitors, teams
+    assert len(queries) == 11
 
 
 # --- a monitor's team, and incidents, at the edges of a move ---------------------------

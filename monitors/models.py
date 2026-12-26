@@ -388,6 +388,12 @@ class CheckHour(models.Model):
         indexes = [
             # "How far has the roll-up got" is the newest hour of any monitor.
             models.Index(fields=["hour"], name="check_hours_hour_idx"),
+            # Those v0.2.0 summed up, until they are estimated: every read asks for one.
+            models.Index(
+                fields=["hour"],
+                condition=Q(judged_ms__isnull=True),
+                name="ix_check_hour_waiting",
+            ),
         ]
 
     def __str__(self) -> str:

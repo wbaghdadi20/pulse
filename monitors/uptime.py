@@ -166,10 +166,8 @@ def minutes_up_to(ms: int | Fraction) -> float:
 # `start`, the top of an hour, to `until`: CTEs up to `time`, one row per monitor and
 # hour or day (`starts`). The hours before the roll-up's end come from check_hours, the
 # rest from raw checks, in one statement so that a roll-up's commit in between moves
-# nothing. Hours v0.2.0 summed up and the hourly job has not reached yet are estimated
-# here as it will (estimates.HOURS), read a day further each way for the checks that
-# cover them; without such an hour, nothing more is computed. Rows are added up, never
-# joined: a join on the monitor alone would compare each hour with each other one.
+# nothing. Rows are added up, never joined: a join on the monitor alone would compare
+# each hour with each other one.
 TIME = f"""
     picked AS ({{monitors}}),
     cut AS (
@@ -183,51 +181,26 @@ TIME = f"""
     {timeline.ALIVE},
     {timeline.MEASURED},
     {{monitored}},
-    rows AS MATERIALIZED (
+    {{estimates}}
+    observed AS (
         SELECT hours.*
         FROM picked
         CROSS JOIN LATERAL (
-            SELECT monitor_id, hour, checks, failures, degraded, maintenance_checks,
-                   maintenance_failures, maintenance_degraded, invalid_checks,
-                   judged_ms, down_ms, degraded_ms, maintenance_ms, time_estimated
+            SELECT monitor_id, hour, maintenance_ms, judged_ms, degraded_ms, down_ms,
+                   time_estimated
             FROM check_hours
             WHERE check_hours.monitor_id = picked.id
-              AND check_hours.hour >= (SELECT periods_from FROM cut)
+              AND check_hours.hour >= %(start)s::timestamptz
               AND check_hours.hour < least(
-                  (SELECT raw_from FROM cut), %(until)s::timestamptz + interval '1 day'
+                  (SELECT raw_from FROM cut), %(until)s::timestamptz
               )
+              AND check_hours.judged_ms IS NOT NULL
             OFFSET 0
         ) AS hours
-    ),
-    to_estimate AS (
-        SELECT coalesce(bool_or(judged_ms IS NULL), false) AS waiting FROM rows
-    ),
-    {estimates.HOURS},
-    observed AS (
-        SELECT monitor_id, hour, maintenance_ms, judged_ms, degraded_ms, down_ms,
-               time_estimated
-        FROM rows
-        WHERE judged_ms IS NOT NULL
-          AND hour >= %(start)s::timestamptz AND hour < %(until)s::timestamptz
-        UNION ALL
-        SELECT monitor_id, hour, maintenance_ms, judged_ms, degraded_ms, down_ms, true
-        FROM (
-            SELECT *, bool_or(has_time) OVER (PARTITION BY monitor_id, hour) AS taken
-            FROM (
-                SELECT monitor_id, hour, maintenance_ms, judged_ms, degraded_ms,
-                       down_ms, false AS has_time
-                FROM estimated
-                UNION ALL
-                SELECT monitor_id, hour, 0, 0, 0, 0, true
-                FROM rows
-                WHERE judged_ms IS NOT NULL AND (SELECT waiting FROM to_estimate)
-            ) AS each
-        ) AS each
-        WHERE NOT taken AND hour < (SELECT raw_from FROM cut)
-          AND hour >= %(start)s::timestamptz AND hour < %(until)s::timestamptz
         UNION ALL
         SELECT monitor_id, hour, maintenance_ms, judged_ms, degraded_ms, down_ms, false
         FROM measured
+        {{estimated}}
     ),
     time AS (
         SELECT monitor_id, starts,
@@ -252,6 +225,50 @@ TIME = f"""
     )"""
 
 
+# While an hour v0.2.0 summed up waits for the hourly job, a read estimates it as the job
+# will (estimates.HOURS), from rows a day further each way for the checks that cover the
+# window's hours. Any monitor's: a slow one's hours can wait without a row to say so.
+ESTIMATES = f"""
+    {estimates.FIRST_READ},
+    rows AS MATERIALIZED (
+        SELECT hours.*
+        FROM picked
+        CROSS JOIN LATERAL (
+            SELECT monitor_id, hour, checks, failures, degraded, maintenance_checks,
+                   maintenance_failures, maintenance_degraded, invalid_checks, judged_ms
+            FROM check_hours
+            WHERE check_hours.monitor_id = picked.id
+              AND check_hours.hour >= (SELECT hour FROM first_read)
+              AND check_hours.hour < least(
+                  (SELECT raw_from FROM cut), %(until)s::timestamptz + interval '1 day'
+              )
+            OFFSET 0
+        ) AS hours
+    ),
+    {estimates.HOURS},
+    still_waiting AS (
+        SELECT *
+        FROM (
+            SELECT *, bool_or(has_time) OVER (PARTITION BY monitor_id, hour) AS taken
+            FROM (
+                SELECT monitor_id, hour, maintenance_ms, judged_ms, degraded_ms,
+                       down_ms, false AS has_time
+                FROM estimated
+                UNION ALL
+                SELECT monitor_id, hour, 0, 0, 0, 0, true
+                FROM rows
+                WHERE judged_ms IS NOT NULL
+            ) AS each
+        ) AS each
+        WHERE NOT taken AND hour < (SELECT raw_from FROM cut)
+          AND hour >= %(start)s::timestamptz AND hour < %(until)s::timestamptz
+    ),"""
+ESTIMATED = """
+        UNION ALL
+        SELECT monitor_id, hour, maintenance_ms, judged_ms, degraded_ms, down_ms, true
+        FROM still_waiting"""
+
+
 def time_statement(
     monitors: QuerySet[Monitor],
     start: datetime,
@@ -262,6 +279,7 @@ def time_statement(
     picked, ids = monitors.values("id", "created_at").query.sql_with_params()
     newest_hour, none = retention.newest_hour().query.sql_with_params()
     assert not none
+    waiting = estimates.first_missing()
     named = {f"picked_{n}": value for n, value in enumerate(ids)}
     return (
         TIME.format(
@@ -269,8 +287,10 @@ def time_statement(
             newest_hour=newest_hour,
             monitored=timeline.monitored(unit),
             unit=unit,
+            estimates=ESTIMATES if waiting else "",
+            estimated=ESTIMATED if waiting else "",
         ),
-        {**named, "start": start, "until": until},
+        {**named, "start": start, "until": until, "waiting": waiting},
     )
 
 

@@ -790,11 +790,11 @@ def many_checks(monitor: Monitor, count: int) -> None:
 # p95 of each day); over 30 days, how far the roll-up got, the hours' sums, the
 # hours' codes, causes and buckets, and the checks since; last, coverage.
 QUERIES = {
-    (7, None): 6,
-    (7, "day"): 7,
-    (30, None): 8,
-    (30, "day"): 8,
-    (90, None): 8,
+    (7, None): 7,
+    (7, "day"): 8,
+    (30, None): 9,
+    (30, "day"): 9,
+    (90, None): 9,
 }
 
 
@@ -814,8 +814,8 @@ def test_the_queries_are_the_same_for_10_checks_and_100000(
 
 
 # Before the first roll-up a 30-day window is read from raw checks: how far the
-# roll-up got, then the counts, the p95s and coverage as over 7 days.
-@pytest.mark.parametrize(("per", "queries"), [(None, 7), ("day", 8)])
+# roll-up got, then the counts, the p95s and coverage (two) as over 7 days.
+@pytest.mark.parametrize(("per", "queries"), [(None, 8), ("day", 9)])
 @pytest.mark.parametrize("checks", [10, 100_000])
 def test_before_any_hour_is_summed_up_the_queries_are_fixed_too(
     api, monitor, django_assert_num_queries, per, queries, checks
