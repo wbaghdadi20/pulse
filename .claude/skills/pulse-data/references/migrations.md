@@ -67,6 +67,11 @@ rollback, the previous release's api, worker, deliveries, scheduler and beat use
 - **Indexes on `checks` and `check_hours`**: `atomic = False` and `core.migration_operations.AddIndexConcurrently` /
   `RemoveIndexConcurrently` (they rebuild an invalid index left by a stopped run and fall back to plain operations
   inside a test's transaction). New index first, then drop the old (`0019`).
+- **`atomic = False`: each statement is its own commit**, so a run can stop between any two and must finish when run
+  again. Never `AlterField`, `RenameField` or `RenameModel` there: Django drops the foreign key and adds it again, and a
+  rerun after a stop between the two leaves it out while `migrate_all` succeeds. `check-migrations.py` refuses it. To drop
+  only a foreign key's index: `core.migration_operations.RemoveForeignKeyIndexConcurrently`. Add the migration to
+  `tests/orgs/test_stopped_migrations.py`, which stops it after every statement.
 - **Customer data**: a change that refuses or rewrites it ships in two releases (ADR 0003 amendment 2026-11-24): the
   validator and an announcement first; then fix what is left, `AddConstraint` as `NOT VALID`, then `VALIDATE
   CONSTRAINT`.

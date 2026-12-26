@@ -8,10 +8,14 @@ from typing import Any
 import pytest
 from django.db import NotSupportedError, connection
 from django.db.migrations.loader import MigrationLoader
-from django.db.models import Index
+from django.db.models import CASCADE, ForeignKey, Index
 from django.db.utils import IntegrityError
 
-from core.migration_operations import AddIndexConcurrently, RemoveIndexConcurrently
+from core.migration_operations import (
+    AddIndexConcurrently,
+    RemoveForeignKeyIndexConcurrently,
+    RemoveIndexConcurrently,
+)
 from monitors.models import Check
 from tests.conftest import create_monitor
 
@@ -151,3 +155,90 @@ def test_inside_a_transaction_both_ways_still_run():
 
     run(adding(), backwards=True)
     assert index_state() == []
+
+
+# --- a foreign key's index ------------------------------------------------------------
+
+
+def without_its_index() -> RemoveForeignKeyIndexConcurrently:
+    return RemoveForeignKeyIndexConcurrently(
+        model_name="alert",
+        name="notification",
+        field=ForeignKey(
+            "notifications.Notification", null=True, on_delete=CASCADE, db_index=False
+        ),
+    )
+
+
+def on_alerts_notification() -> set[tuple[str, bool]]:
+    """(name, valid) of the foreign key and of each index on alerts.notification_id."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT conname, convalidated FROM pg_constraint"
+            " WHERE conrelid = 'alerts'::regclass AND contype = 'f'"
+            " AND confrelid = 'notifications'::regclass"
+            " UNION ALL SELECT indexrelid::regclass::text, indisvalid FROM pg_index"
+            " WHERE indrelid = 'alerts'::regclass"
+            " AND pg_get_indexdef(indexrelid) LIKE '%%(notification_id)%%'"
+        )
+        return set(cursor.fetchall())
+
+
+def test_only_the_index_of_a_foreign_key_goes_and_comes_back(committed):
+    before = on_alerts_notification()
+    assert len(before) == 2
+    seen: list[str] = []
+
+    def note(execute: Any, sql: Any, *args: Any) -> Any:
+        seen.append(str(sql))
+        return execute(sql, *args)
+
+    try:
+        with connection.execute_wrapper(note):
+            run(without_its_index())
+            run(without_its_index())  # as after a stop before it was recorded
+        (key,) = on_alerts_notification()
+        assert key in before
+    finally:
+        run(without_its_index(), backwards=True)
+        run(without_its_index(), backwards=True)
+
+    assert on_alerts_notification() == before
+    assert not [sql for sql in seen if "CONSTRAINT" in sql and "ALTER TABLE" in sql]
+    assert [sql for sql in seen if sql.startswith("DROP INDEX CONCURRENTLY")]
+
+
+def test_a_drop_stopped_part_way_is_finished(committed):
+    """DROP INDEX CONCURRENTLY marks the index invalid first, then waits for the
+    transactions that use the table: a lock timeout there leaves it."""
+    before = on_alerts_notification()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE pg_index SET indisvalid = false"
+                " WHERE indrelid = 'alerts'::regclass"
+                " AND pg_get_indexdef(indexrelid) LIKE '%%(notification_id)%%'"
+            )
+
+        run(without_its_index())
+
+        assert len(on_alerts_notification()) == 1
+    finally:
+        run(without_its_index(), backwards=True)
+    assert on_alerts_notification() == before
+
+
+def test_an_atomic_migration_that_drops_a_foreign_keys_index_is_refused(committed):
+    with pytest.raises(NotSupportedError, match="atomic = False"):
+        run(without_its_index(), atomic=True)
+
+
+@pytest.mark.django_db
+def test_inside_a_transaction_a_foreign_keys_index_goes_both_ways():
+    before = on_alerts_notification()
+
+    run(without_its_index())
+    assert len(on_alerts_notification()) == 1
+
+    run(without_its_index(), backwards=True)
+    assert on_alerts_notification() == before

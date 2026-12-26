@@ -155,6 +155,102 @@ def test_all_leaves_the_rule_out(tmp_path):
     assert check_migrations.check(path, set()) == ([], [])
 
 
+# --- a constraint dropped and added again, atomic = False --------------------------
+
+
+FOREIGN_KEY = (
+    'field=models.ForeignKey("monitors.monitor", models.CASCADE, db_index=False)'
+)
+SWAPPED = "ALTER TABLE checks DROP CONSTRAINT ck_x, ADD CONSTRAINT ck_x CHECK (a > 0)"
+
+
+def not_atomic(source: str) -> str:
+    return source.replace(
+        "    operations = [", "    atomic = False\n    operations = ["
+    )
+
+
+def stoppable(tmp_path: Path, source: str) -> list[str]:
+    """What --all finds, so without the rule on the previous release."""
+    path = tmp_path / "0099_new.py"
+    path.write_text(source)
+    found, _ = check_migrations.check(path, set())
+    return [text for _, text in found]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        f'migrations.AlterField("incident", "monitor", {FOREIGN_KEY})',
+        'migrations.RenameField("incident", "monitor", "probe")',
+        'migrations.RenameModel("Monitor", "Probe")',
+        "migrations.SeparateDatabaseAndState(database_operations=["
+        f'migrations.AlterField("incident", "monitor", {FOREIGN_KEY})])',
+    ],
+)
+def test_an_operation_that_makes_a_key_again_needs_a_transaction(tmp_path, operation):
+    (problem,) = stoppable(tmp_path, not_atomic(migration(operation)))
+
+    assert "drops foreign keys and adds them again, each its own commit" in problem
+    assert stoppable(tmp_path, migration(operation)) == []
+
+
+@pytest.mark.parametrize(
+    "operations",
+    [
+        (
+            'migrations.RemoveConstraint(model_name="check", name="ck_x")',
+            'migrations.AddConstraint(model_name="check", constraint='
+            'models.CheckConstraint(condition=models.Q(a=1), name="ck_x"))',
+        ),
+        (
+            'migrations.RunSQL("ALTER TABLE checks DROP CONSTRAINT IF EXISTS ck_x", "")',
+            'migrations.RunSQL("ALTER TABLE checks ADD CONSTRAINT ck_x CHECK (a > 0)", "")',
+        ),
+        (
+            'migrations.RunSQL("ALTER TABLE checks DROP CONSTRAINT ck_x; '
+            'ALTER TABLE checks ADD CONSTRAINT ck_x CHECK (a > 0)", "")',
+        ),
+    ],
+    ids=["operations", "two RunSQL", "one RunSQL, two statements"],
+)
+def test_a_constraint_dropped_and_added_in_two_commits_is_a_problem(
+    tmp_path, operations
+):
+    source = migration(*operations)
+
+    assert stoppable(tmp_path, not_atomic(source)) == [
+        "ck_x is dropped and added again in separate commits (atomic = False): "
+        "do both in one ALTER TABLE statement"
+    ]
+    assert stoppable(tmp_path, source) == []
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        f'migrations.RunSQL("{SWAPPED}", "")',
+        "migrations.SeparateDatabaseAndState(state_operations=["
+        f'migrations.AlterField("incident", "monitor", {FOREIGN_KEY})])',
+        f'RemoveForeignKeyIndexConcurrently("incident", "monitor", {FOREIGN_KEY})',
+    ],
+    ids=["one statement", "state only", "the index alone"],
+)
+def test_what_no_stop_can_leave_half_done_passes(tmp_path, operation):
+    assert stoppable(tmp_path, not_atomic(migration(operation))) == []
+
+
+def test_a_swap_whose_text_is_a_name_of_the_module_is_read(tmp_path):
+    source = "DROP = 'ALTER TABLE checks DROP CONSTRAINT ck_x'\n" + not_atomic(
+        migration(
+            'migrations.RunSQL(DROP, "")',
+            'migrations.RunSQL("ALTER TABLE checks ADD CONSTRAINT ck_x CHECK (a > 0)", "")',
+        )
+    )
+
+    assert len(stoppable(tmp_path, source)) == 1
+
+
 # --- --since <tag> ----------------------------------------------------------------
 
 

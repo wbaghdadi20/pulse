@@ -18,11 +18,13 @@ adds a NOT NULL column without a database default is a problem unless
 Exit status 1 when a problem is listed; reminders alone leave it 0, and --all does
 not print them. A problem in RELEASED_BEFORE_THE_RULE prints as known and never
 fails: those migrations were released before their rule existed and are never
-edited. Exit status 2 outside the repository root, when --all finds nothing, or
+edited. In a migration with atomic = False each statement commits by itself, so one
+that drops a constraint and adds it again in another is a problem. Exit status 2 outside the repository root, when --all finds nothing, or
 when --since names no tag.
 """
 
 import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -55,6 +57,10 @@ CONTRACTING = {
 # Pulse names its unique constraints uq_*: the previous release maps their
 # violations to errors, so it relies on them.
 UNIQUE_PREFIX = "uq_"
+# Around these Django drops a column's foreign keys and adds them again.
+REMAKES_CONSTRAINTS = {"AlterField", "RenameField", "RenameModel"}
+DROPPED = re.compile(r"\bDROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?\"?(\w+)", re.I)
+ADDED = re.compile(r"\bADD\s+CONSTRAINT\s+\"?(\w+)", re.I)
 ASK_PREVIOUS_RELEASE = ("AlterField", "AddConstraint", "RunSQL", "RunPython")
 MARKER = "# contract:"
 
@@ -99,6 +105,8 @@ def check(
     if contract:
         problems, reminders = contract_problems(tree, source)
     atomic_false = "atomic = False" in source
+    if atomic_false:
+        problems += stoppable_problems(tree)
     contrib_ops = any(
         isinstance(n, ast.ImportFrom)
         and (n.module or "").startswith("django.contrib.postgres")
@@ -164,10 +172,9 @@ def check(
     return problems, reminders
 
 
-def contract_problems(tree: ast.AST, source: str) -> tuple[list[Problem], list[str]]:
-    """Operations of a new migration that break the previous release, unmarked."""
-    lines = source.splitlines()
-    state_only = {
+def in_state_operations(tree: ast.AST) -> set[int]:
+    """The nodes that never reach the database, by id()."""
+    return {
         id(inner)
         for node in ast.walk(tree)
         if isinstance(node, ast.Call) and name_of(node) == "SeparateDatabaseAndState"
@@ -175,6 +182,84 @@ def contract_problems(tree: ast.AST, source: str) -> tuple[list[Problem], list[s
         if value is not None
         for inner in ast.walk(value)
     }
+
+
+def stoppable_problems(tree: ast.Module) -> list[Problem]:
+    """Where a run stopped between two commits leaves a constraint out: Django adds
+    back only what it dropped in the same run, so running it again never does."""
+    state_only = in_state_operations(tree)
+    texts = {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    problems: list[Problem] = []
+    dropped: list[tuple[int, str]] = []
+    added: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or id(node) in state_only:
+            continue
+        name, line = name_of(node), node.lineno
+        if name in REMAKES_CONSTRAINTS:
+            problems.append(
+                (
+                    line,
+                    f"{name} in a migration with atomic = False: Django drops foreign "
+                    "keys and adds them again, each its own commit. Put it in an "
+                    "atomic migration (only db_index=False on a foreign key: "
+                    "RemoveForeignKeyIndexConcurrently)",
+                )
+            )
+        elif name == "RemoveConstraint":
+            dropped += [(line, constraint) for constraint in strings(node, "name")]
+        elif name == "AddConstraint":
+            for constraint in ast.walk(node):
+                if isinstance(constraint, ast.Call):
+                    added.update(strings(constraint, "name"))
+        elif name == "RunSQL":
+            forward = kwarg(node, "sql") or (node.args[0] if node.args else None)
+            for statement in statements(forward, texts):
+                adds = set(ADDED.findall(statement))
+                drops = set(DROPPED.findall(statement))
+                added |= adds - drops
+                dropped += [(line, constraint) for constraint in sorted(drops - adds)]
+    problems += [
+        (
+            line,
+            f"{constraint} is dropped and added again in separate commits (atomic = "
+            "False): do both in one ALTER TABLE statement",
+        )
+        for line, constraint in dropped
+        if constraint in added
+    ]
+    return problems
+
+
+def strings(call: ast.Call, key: str) -> list[str]:
+    value = kwarg(call, key)
+    return [str(value.value)] if isinstance(value, ast.Constant) else []
+
+
+def statements(sql: ast.expr | None, texts: dict[str, object]) -> list[str]:
+    """The statements of a RunSQL's argument: a text, a list of them, or the name of
+    a text of the module."""
+    if sql is None:
+        return []
+    parts = [
+        str(node.value) if isinstance(node, ast.Constant) else str(texts[node.id])
+        for node in ast.walk(sql)
+        if isinstance(node, ast.Constant)
+        or (isinstance(node, ast.Name) and node.id in texts)
+    ]
+    return [statement for part in parts for statement in part.split(";")]
+
+
+def contract_problems(tree: ast.AST, source: str) -> tuple[list[Problem], list[str]]:
+    """Operations of a new migration that break the previous release, unmarked."""
+    lines = source.splitlines()
+    state_only = in_state_operations(tree)
     created = {
         str(model.value).lower()
         for node in ast.walk(tree)

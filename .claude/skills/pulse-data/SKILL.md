@@ -22,8 +22,8 @@ python3 .claude/skills/pulse-data/scripts/check-migrations.py --all        # eve
 
 Run from the repository root. Exit 1 on a problem: a model imported instead of `apps.get_model`, a `RunPython` or
 `RunSQL` without a reverse, a concurrent index without `atomic = False` or from `django.contrib.postgres`, a plain
-index on `checks` or `check_hours`, a foreign key from a tenant app to a shared one with its constraint; and,
-except with `--all`, an operation the previous release cannot run on (a drop, a rename, a removed `uq_` constraint,
+index on `checks` or `check_hours`, a constraint dropped and added again in separate commits (`atomic = False`), a
+foreign key from a tenant app to a shared one with its constraint; and, except with `--all`, an operation the previous release cannot run on (a drop, a rename, a removed `uq_` constraint,
 a `NOT NULL` column without `db_default`) without `# contract:` on its line or the line above. It also
 lists what review must judge (stored rows against a new constraint, a refusal without its preflight check). CI runs
 `--all` ("Migration rules (script)"), which prints one line per problem and no reminders. Two migrations released
