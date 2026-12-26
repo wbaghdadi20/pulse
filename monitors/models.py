@@ -735,7 +735,7 @@ class Alert(models.Model):
         CLOSED = "closed"  # its monitor was deleted while it was open
 
     incident = models.ForeignKey(
-        Incident, on_delete=models.CASCADE, related_name="alerts"
+        Incident, on_delete=models.CASCADE, related_name="alerts", db_index=False
     )
     kind = models.CharField(max_length=16, choices=Kind.choices)
     created_at = models.DateTimeField(default=timezone.now)

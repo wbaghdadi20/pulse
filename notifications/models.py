@@ -284,12 +284,15 @@ class Delivery(models.Model):
     # The delivery_id, sent as `webhook-id` on every attempt.
     public_id = models.UUIDField(default=uuid.uuid4, editable=False)
     notification = models.ForeignKey(
-        Notification, on_delete=models.CASCADE, related_name="deliveries"
+        Notification,
+        on_delete=models.CASCADE,
+        related_name="deliveries",
+        db_index=False,
     )
     # Soft deletion keeps the destination's row, and so does the purge while a
     # delivery names it (docs/adr/0059).
     destination = models.ForeignKey(
-        Destination, on_delete=models.PROTECT, related_name="deliveries"
+        Destination, on_delete=models.PROTECT, related_name="deliveries", db_index=False
     )
     ordering_key = models.CharField(max_length=128)
     sequence = models.SmallIntegerField()
@@ -395,7 +398,7 @@ class DeliveryAttempt(models.Model):
     """Inserted when the delivery is claimed, its result written once."""
 
     delivery = models.ForeignKey(
-        Delivery, on_delete=models.CASCADE, related_name="attempt_rows"
+        Delivery, on_delete=models.CASCADE, related_name="attempt_rows", db_index=False
     )
     number = models.SmallIntegerField()
     started_at = models.DateTimeField()

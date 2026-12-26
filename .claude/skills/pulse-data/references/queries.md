@@ -36,7 +36,8 @@ large tables, in every organization's schema. Everything else is small.
    a row stored once and never changed uses `ON CONFLICT ON CONSTRAINT <name> DO NOTHING` (`daily.roll_up_days`).
 7. **Many rows at once**: `core.db.delete_at_once(qs)` (one DELETE, database cascades, no signals), `QuerySet.update`
    with `F`/`Case` (no signals, no `save()`). Never `delete_at_once` on monitors.
-8. **A foreign key already led by a composite index** gets `db_index=False` (`Check.monitor`, `TeamMember.team`).
+8. **A foreign key already led by a composite index** gets `db_index=False` (`Check.monitor`, `TeamMember.team`):
+   `tests/core/test_indexes.py` fails otherwise.
 9. **Lookups by slug or public id** only in `orgs/lookup.py` (`tests/orgs/test_lookup.py` fails on any other).
 
 ## Measuring
