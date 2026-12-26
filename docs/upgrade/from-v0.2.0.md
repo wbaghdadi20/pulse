@@ -122,6 +122,32 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   monitor with `assertions` whose body is longer fails with `assertion_failed` and opens an incident as any
   failure does. One without `assertions` on a page over 1 MiB is judged once its first MiB has come, so one that
   was a `timeout` because the whole page came too late can now pass.
+- **`assertions` take at most 2,048 bytes** ([ADR 0023](../adr/0023-json-assertions.md)), all keys and values together, as
+  the API answers them (compact JSON in UTF-8); v0.2.0 had no limit but 20 keys. Creating a monitor with more, or sending
+  more in a `PATCH`, is now a 400. A monitor stored with more keeps them, is checked as before, and any other field can be
+  changed: shorten them before a script sends them again. On the Pulse host, after the upgrade, this lists the monitors
+  concerned, deleted ones that can still be restored included: the organization, the monitor's id, its bytes and its name,
+  one line each (nothing printed: there are none):
+
+  ```bash
+  deploy/release compose exec -T api python manage.py shell -v 0 <<'EOF'
+  from django.db.models import F, Func, IntegerField
+  from rest_framework.renderers import JSONRenderer
+  from monitors.models import Monitor
+  from orgs.models import Organization
+
+  size = Func(F("assertions"), function="octet_length", template="%(function)s(%(expressions)s::text)", output_field=IntegerField())
+  for organization in Organization.objects.any_state().filter(purged_at=None).order_by("id"):
+      with organization:
+          # An answer writes some characters in twice the bytes Postgres counts.
+          longer = Monitor.all_objects.annotate(size=size).filter(size__gt=1024).order_by("id")
+          for monitor in longer.iterator(chunk_size=1):
+              answered = len(JSONRenderer().render(monitor.assertions))
+              if answered > 2048:
+                  print(organization.slug, monitor.pk, answered, monitor.name)
+
+  EOF
+  ```
 
 ### Deployment
 

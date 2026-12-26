@@ -203,7 +203,7 @@ a writer that skips them can store anything the column's type allows.
 | `monitors.timeout_s` 1 to 30 | `monitors/models.py:86-88` | yes |
 | `monitors.interval_s` at least 10 | `monitors/models.py:89-91` | yes |
 | `monitors.degraded_latency_ms` at most 29,999 | `monitors/models.py:93-97` | yes |
-| `monitors.assertions`' shape | `monitors/serializers.py:311` | no simple form |
+| `monitors.assertions`' shape and size | `monitors/serializers.py:311` | no simple form; monitors stored before the size limit can be over it ([0023](0023-json-assertions.md)) |
 | `monitors.maintenance_until` in the future, and at most `MAX_MAINTENANCE` ahead, when set | `monitors/serializers.py:300` | no: it depends on the time of the write |
 | `checks.error_type` one of the types | `monitors/models.py:220-221` | yes |
 | `alerts.kind` and `alerts.status` one of theirs | `monitors/models.py:355-358` | yes |

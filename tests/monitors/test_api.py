@@ -5,12 +5,14 @@ serializer, service, ORM. Slower than the pure tests, but the only way to test
 what the database enforces (unique names, one open incident).
 """
 
+import json
 from datetime import timedelta
 
 import pytest
 from django.db import IntegrityError
 from django.urls import reverse
 from django.utils import timezone
+from rest_framework.renderers import JSONRenderer
 
 from monitors.models import NEVER_DUE, Alert, Check, CheckHour, Incident, Monitor
 from tests.conftest import MONITOR_PAYLOAD, create_monitor
@@ -73,6 +75,87 @@ def test_malformed_assertions_return_400(api, bad):
     response = api.post(reverse("monitor-list"), payload, format="json")
     assert response.status_code == 400
     assert set(response.json()) == {"assertions"}
+
+
+def assertions_of(size: int, character: str = "a") -> dict[str, str]:
+    """{"k": "aaa…"}, `size` bytes as an answer writes it."""
+    empty = len('{"k":""}')
+    count, left = divmod(size - empty, len(character.encode()))
+    return {"k": character * count + "a" * left}
+
+
+@pytest.mark.parametrize("character", ["a", "é", "\U0001f600"])
+def test_assertions_take_2048_bytes_and_not_one_more(api, monitor, character):
+    path = reverse("monitor-detail", args=[monitor.pk])
+    most = assertions_of(2048, character)
+
+    kept = api.patch(path, {"assertions": most}, format="json")
+    refused = api.patch(path, {"assertions": assertions_of(2049)}, format="json")
+
+    assert kept.status_code == 200 and kept.json()["assertions"] == most
+    text = json.dumps(most, ensure_ascii=False, separators=(",", ":"))
+    assert len(text.encode()) == 2048 and text.encode() in kept.content
+    assert refused.status_code == 400
+    assert refused.json() == {
+        "assertions": ["At most 2,048 bytes as JSON, all keys and values together."]
+    }
+
+
+@pytest.mark.parametrize(
+    ("character", "bytes_answered"), [('"', 2), ("\x01", 6), ("\u2028", 6)]
+)
+def test_an_escaped_character_counts_as_answers_write_it(
+    api, monitor, character, bytes_answered
+):
+    path = reverse("monitor-detail", args=[monitor.pk])
+    room, left = divmod(2048 - len('{"k":""}'), bytes_answered)
+    most = {"k": character * room + "a" * left}
+    more = {"k": character * room + "a" * (left + 1)}
+
+    kept = api.patch(path, {"assertions": most}, format="json")
+    assert kept.status_code == 200 and len(JSONRenderer().render(most)) == 2048
+    assert JSONRenderer().render(most) in kept.content
+    assert api.patch(path, {"assertions": more}, format="json").status_code == 400
+
+
+def test_twenty_assertions_as_long_as_real_ones_fit(api):
+    longest_key = "Redis(db=0, host='shop-redis', port=6379)"
+    value = "f03e522f-1f44-4062-9b55-9587f91c9c41"
+    twenty = {f"{number:02}{longest_key[2:]}": value for number in range(20)}
+    payload = {**MONITOR_PAYLOAD, "assertions": twenty}
+
+    assert api.post(reverse("monitor-list"), payload, format="json").status_code == 201
+
+
+@pytest.mark.parametrize("text", ["\x00", "\ud800"], ids=["NUL", "half a pair"])
+@pytest.mark.parametrize(
+    "of", [lambda t: {t: "OK"}, lambda t: {"k": t}, lambda t: {t: 1}]
+)
+def test_assertions_postgres_cannot_store_return_400(api, text, of):
+    payload = json.dumps({**MONITOR_PAYLOAD, "assertions": of(text)})
+    response = api.post(
+        reverse("monitor-list"), payload, content_type="application/json"
+    )
+    assert response.status_code == 400
+    assert set(response.json()) == {"assertions"}
+
+
+def test_a_refusal_does_not_repeat_a_long_key(api):
+    payload = {**MONITOR_PAYLOAD, "assertions": {"k" * 100_000: 1}}
+    response = api.post(reverse("monitor-list"), payload, format="json")
+    assert response.status_code == 400 and len(response.content) < 300
+
+
+def test_a_monitor_stored_with_longer_assertions_stays_readable_and_editable(api):
+    longer = assertions_of(70_000)
+    path = reverse("monitor-detail", args=[create_monitor(assertions=longer).pk])
+
+    assert api.get(path).json()["assertions"] == longer
+    renamed = api.patch(path, {"name": "renamed"}, format="json")
+    assert renamed.status_code == 200 and renamed.json()["assertions"] == longer
+    sent_again = api.patch(path, {"assertions": longer}, format="json")
+    assert sent_again.status_code == 400
+    assert api.patch(path, {"assertions": None}, format="json").status_code == 200
 
 
 def test_patch_with_invalid_input_returns_400(api, monitor):

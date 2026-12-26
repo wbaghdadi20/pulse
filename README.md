@@ -1514,6 +1514,8 @@ sent without it expects any 2xx: `{"classes": ["2xx"], "codes": []}`.
 - **With `assertions`** the body decides and the status code is ignored, except
   from 600 to 999, always `down`. A body over 1 MiB, decompressed, fails them:
   a check reads no more than its first MiB ([ADR 0010](docs/adr/0010-check-deadline.md)).
+  At most 20 keys, and 2,048 bytes in all as compact JSON
+  ([ADR 0023](docs/adr/0023-json-assertions.md)).
 - **Redirects are not followed**: a check sees the 3xx, so a URL that redirects
   expects `3xx` or its code.
 - **A monitor from before** this was built expects exactly its one code, as a

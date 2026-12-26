@@ -1,6 +1,6 @@
 # 23. A deep health check is judged by the keys asked for, not by its status code
 
-- Status: accepted; amended 2026-12-14 (a body over 1 MiB fails, ADR 0010)
+- Status: accepted; amended 2026-12-14 (a body over 1 MiB fails, ADR 0010) and 2026-12-26 (2,048 bytes in all)
 - Date: 2026-11-09 (D5), recorded 2026-11-15
 
 ## Context
@@ -71,3 +71,37 @@ way: before, `json.loads` raised `RecursionError`, the check raised, and no chec
 was recorded.
 
 When to revisit: as ADR 0010's amendment says.
+
+## Amended 2026-12-26: 2,048 bytes in all
+
+20 keys were the only limit: a key or a value could be as long as the request, 2.5 MB. A monitor's assertions are
+written in every answer that shows it, and before and after in the audit entry of each change, so one member could make
+a list no client reads in time, or fill the audit log with entries of megabytes.
+
+**`assertions` take at most 2,048 bytes**, all keys and values together, counted as the API answers them: compact JSON in
+UTF-8, where a quote takes 2 bytes, and a control character or U+2028 takes 6. A NUL character or half of a surrogate
+pair, which Postgres cannot store, is a 400 too: it was a 500.
+
+2,048 is what 20 real ones need, with some room. The longest key found is 41 characters
+(`Redis(db=0, host='shop-redis', port=6379)`, this ADR's own), the longest value 36, an id in the example of the
+[health check draft](https://datatracker.ietf.org/doc/html/draft-inadarei-api-health-check-06#section-5); the top-level
+strings, all an assertion can compare, in the examples of
+[django-health-check](https://codingjoe.dev/django-health-check/usage/) and
+[Spring Boot](https://docs.spring.io/spring-boot/api/rest/actuator/health.html) are shorter. 20 of both take 1,661 bytes.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **One limit on the whole, in bytes** (chosen) | the size of an answer and of an audit entry follows from it; one long value stays possible | a client counts bytes, not characters |
+| A limit on each key and each value | easy to say in the schema | 20 times the limit, times 4 or 6 bytes a character: to bound the whole as well, each would be too short for real keys |
+| Both | | two rules to explain, and the second adds nothing |
+| A `CHECK` constraint as well | holds for every writer | each claim of a stored monitor that is longer would fail, and it would stop being checked; the serializer is the only writer |
+
+What it bounds: a page of 100 monitors is 1.67 MB at worst (each URL is 2,048 characters, which an answer can write in 6
+bytes each), which the shipped proxy is sized to take whole ([ADR 0053](0053-deployment-artefact.md), "Slow clients").
+Every other text of a request that Pulse stores already had a limit.
+
+**Monitors stored with more** keep them: they are read and checked as before, and any other field can be changed. Only a
+`PATCH` that sends `assertions` again must fit. This narrows the public API, as ADR 0041 allows before 1.0 with a
+marked commit and an upgrade note.
+
+When to revisit: someone needs a value longer than this to tell that a service is healthy, or option 3's nested bodies.

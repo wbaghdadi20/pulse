@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Any, cast
 
@@ -8,6 +9,7 @@ from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 from rest_framework.fields import empty
+from rest_framework.renderers import JSONRenderer
 
 from core import ssrf
 from notifications import log as delivery_log
@@ -107,12 +109,18 @@ class LatestCheckSerializer(serializers.Serializer[dict[str, Any]]):
         )
 
 
+# What no Postgres text can hold: NUL, and half of a surrogate pair.
+UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+MAX_ASSERTIONS = 20
+MAX_ASSERTIONS_BYTES = 2048  # docs/adr/0023-json-assertions.md, amended 2026-12-26
+
+
 @extend_schema_field(
     {
         "type": "object",
         "additionalProperties": {"type": "string"},
         "minProperties": 1,
-        "maxProperties": 20,
+        "maxProperties": MAX_ASSERTIONS,
         "example": {"status": "ok"},
     }
 )
@@ -205,7 +213,8 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         required=False,
         allow_null=True,
         help_text=(
-            "JSON keys and the string each must equal. When set, a check asks for "
+            "JSON keys and the string each must equal: at most 20, and at most "
+            "2,048 bytes in all, as this API writes them. When set, a check asks for "
             "JSON, ignores the status code and passes only if every key has its "
             "value. A body over 1 MiB, decompressed, fails: only its first MiB is "
             "read. null: judge by `expected_status`."
@@ -409,13 +418,24 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             raise serializers.ValidationError(
                 'Must be a non-empty object: {"key": "expected value"}.'
             )
-        if len(value) > 20:
-            raise serializers.ValidationError("At most 20 keys.")
+        if len(value) > MAX_ASSERTIONS:
+            raise serializers.ValidationError(f"At most {MAX_ASSERTIONS} keys.")
+        texts = [*value, *(v for v in value.values() if isinstance(v, str))]
+        if any(UNSTORABLE.search(text) for text in texts):
+            raise serializers.ValidationError(
+                "A key or a value holds a character that cannot be stored."
+            )
         for key, expected in value.items():
             if not isinstance(expected, str):
                 raise serializers.ValidationError(
-                    f'The expected value for "{key}" must be a string.'
+                    f'The expected value for "{key[:100]}" must be a string.'
                 )
+        # As answers write it: they have a limit too (docs/adr/0053, "Slow clients").
+        if len(JSONRenderer().render(value)) > MAX_ASSERTIONS_BYTES:
+            raise serializers.ValidationError(
+                f"At most {MAX_ASSERTIONS_BYTES:,} bytes as JSON, all keys and values "
+                "together."
+            )
         return value
 
 
