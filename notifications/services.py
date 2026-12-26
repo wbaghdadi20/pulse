@@ -46,13 +46,14 @@ from .models import (
     Reason,
     Scope,
 )
-from .strategies import STRATEGIES
+from .strategies import STRATEGIES, Checked
 
 log = logging.getLogger(__name__)
 
 # What an audit entry keeps of a destination: `config` is what may be shown, never
 # the sealed credentials or their key id.
 AUDITED_FIELDS = ("name", "type", "status", "config")
+CHANGED_FIELDS = ("name", "status", "config", "credentials_ciphertext", "key_id")
 
 
 @dataclass(frozen=True)
@@ -132,87 +133,92 @@ def change_destination(
     current = destination_by_id(pk)
     if "type" in data:
         raise TypeCannotChange()
-    strategy = STRATEGIES[current.type]
-    target_changes = {field: data[field] for field in strategy.fields if field in data}
-    checked = None
-    if target_changes:
-        previous = None
-        if strategy.keeps_previous:
-            try:
-                previous = destination_secrets.credentials_of(current)
-            except CannotDecrypt as exc:
-                raise CredentialsUnreadable(pk) from exc
-        checked = strategy.validate(target_changes, previous)
-    switched_on = (
-        data.get("status") == DestinationStatus.ACTIVE
-        and current.status == DestinationStatus.INACTIVE
-    )
-    if target_changes:
+    target = _new_target(current, data)
+    if target is not None:
         policy.require_recent_password(
             Action.MANAGE_DESTINATIONS, Use.CHANGE_TARGET, recent=recent_password
         )
-    if switched_on:
-        policy.require_recent_password(
-            Action.MANAGE_DESTINATIONS, Use.SWITCH_ON, recent=recent_password
-        )
+    _require_to_switch_on(current, data, recent_password)
     with transaction.atomic():
         row = _locked(_alive(), pk)
-        if (
-            data.get("status") == DestinationStatus.ACTIVE
-            and row.status == DestinationStatus.INACTIVE
-        ):
-            policy.require_recent_password(
-                Action.MANAGE_DESTINATIONS, Use.SWITCH_ON, recent=recent_password
-            )
+        _require_to_switch_on(row, data, recent_password)
         before = _audited(row)
-        for field in ("name", "status"):
-            if field in data:
-                setattr(row, field, data[field])
-        resealed = checked is not None and (
-            checked.config != before["config"]
-            or checked.credentials != _opened_or_none(row)
-        )
-        if checked is not None and resealed:
-            row.config = checked.config
-            if checked.credentials is not None:
-                destination_secrets.seal_credentials(row, checked.credentials)
+        retargeted = _apply(row, data, target)
         after = _audited(row)
-        if after == before and not resealed:
+        if after == before and not retargeted:
             return
-        if resealed and not confirm:
+        if retargeted and not confirm:
             _refuse_while_open(row)
         with _name_taken_as_conflict(row.name):
-            row.save(
-                update_fields=[
-                    "name",
-                    "status",
-                    "config",
-                    "credentials_ciphertext",
-                    "key_id",
-                ]
-            )
+            row.save(update_fields=CHANGED_FIELDS)
+        # An email destination has none: its new address is in `config`.
+        if retargeted and row.credentials_ciphertext is not None:
+            after |= {"credentials_changed": True}
         audit.record(
             actor,
             Audited.DESTINATION_UPDATED,
             Target.destination(row),
             before,
-            # An email destination has none: its new address is in `config`.
-            after
-            | (
-                {"credentials_changed": True}
-                if resealed and row.credentials_ciphertext is not None
-                else {}
-            ),
+            after,
         )
-        skipped = []
-        if (before["status"], after["status"]) == (
-            DestinationStatus.ACTIVE,
-            DestinationStatus.INACTIVE,
-        ):
-            skipped = deliveries.skip_pending(
-                row.deliveries.all(), Reason.DESTINATION_INACTIVE
-            )
+        skipped = _skip_if_switched_off(row, before["status"])
         _log_after_commit("destination_updated", row, skipped)
+
+
+def _new_target(current: Destination, data: Mapping[str, Any]) -> Checked | None:
+    """The URL or address in `data`, judged; None when there is none. Before any
+    transaction: judging one is slow, and opens the credentials it partly keeps."""
+    strategy = STRATEGIES[current.type]
+    given = {field: data[field] for field in strategy.fields if field in data}
+    if not given:
+        return None
+    previous = None
+    if strategy.keeps_previous:
+        try:
+            previous = destination_secrets.credentials_of(current)
+        except CannotDecrypt as exc:
+            raise CredentialsUnreadable(current.pk) from exc
+    return strategy.validate(given, previous)
+
+
+def _require_to_switch_on(
+    destination: Destination, data: Mapping[str, Any], recent_password: bool
+) -> None:
+    """Asked before the lock and again on the locked row: it may have been switched
+    off meanwhile."""
+    if (
+        data.get("status") == DestinationStatus.ACTIVE
+        and destination.status == DestinationStatus.INACTIVE
+    ):
+        policy.require_recent_password(
+            Action.MANAGE_DESTINATIONS, Use.SWITCH_ON, recent=recent_password
+        )
+
+
+def _apply(row: Destination, data: Mapping[str, Any], target: Checked | None) -> bool:
+    """The change on the locked row, not saved. Whether its target is a new one: the
+    same URL or address sent again is not, and is not sealed again."""
+    for field in ("name", "status"):
+        if field in data:
+            setattr(row, field, data[field])
+    if target is None or (
+        target.config == STRATEGIES[row.type].shown(row.config)
+        and target.credentials == _opened_or_none(row)
+    ):
+        return False
+    row.config = target.config
+    if target.credentials is not None:
+        destination_secrets.seal_credentials(row, target.credentials)
+    return True
+
+
+def _skip_if_switched_off(row: Destination, status_before: str) -> list[int]:
+    if (status_before, row.status) != (
+        DestinationStatus.ACTIVE,
+        DestinationStatus.INACTIVE,
+    ):
+        return []
+    return deliveries.skip_pending(row.deliveries.all(), Reason.DESTINATION_INACTIVE)
 
 
 def delete_destination(actor: Actor, pk: int, *, confirm: bool = False) -> None:
