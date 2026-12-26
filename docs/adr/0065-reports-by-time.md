@@ -778,9 +778,9 @@ and not after.
   comes from the longest period, `days=90`: a target changes once a day, so an item has 90
   stretches at most, and a page 3,600. The largest page a test builds is 1.72 MB of teams
   and 1.46 MB of monitors; 100 items gave 4.2 MB. The line is 2,000,000 bytes: a proxy can
-  hold such an answer whole, so a client that reads slowly does not keep an API process. The
-  change that has the shipped proxy do so ([ADR 0053](0053-deployment-artefact.md)) draws the
-  same line; until both are merged, the page is only small.
+  hold such an answer whole, as the shipped one does
+  ([ADR 0053](0053-deployment-artefact.md#amended-2026-12-26-slow-clients)), so a client that
+  reads slowly does not keep an API process.
 - **`low_coverage_monitors` names ten**, with their number beside it: twenty would take the
   largest page of teams over that line. All of them are in `reliability/monitors/?team=<id>`.
 - **A mean stays exact.** Each monitor's share is divided to 50 decimals and their sum
@@ -836,8 +836,9 @@ waiting. Two at a time from one key of an organization with 2,000 monitors kept 
 waiting for 1.2 s each time, twenty for 13 s; with 10,000 monitors two were enough for 7 s.
 No limit stopped it: 120 requests a minute for a key are more than two processes can compute.
 
-What must hold: whatever one organization asks, `/health` answers in a second or two; and the
-report of an ordinary organization is not refused because of somebody else's.
+What must hold: whatever one organization asks, `/health` answers in two or three seconds; and
+the report of an ordinary organization, under half a second, is hardly ever refused because of
+somebody else's. A long report has no such promise (_Known limits_).
 
 ### Options
 
@@ -866,12 +867,13 @@ report of an ordinary organization is not refused because of somebody else's.
    No statement is left running.
 
 A place is a lock of the request's database session, given back after an answer, an error, a
-cancelled statement or a client that left, and with the connection when the process is killed.
+cancelled statement or a client that left. When the process is killed, Postgres ends the session
+only once the running statement has ended: up to 20 s later (8.3 s measured, with a limit of 8 s).
 
 | Number | From |
 | --- | --- |
 | 0.5 s | what the lookups have. Organizations of 100 monitors take 0.2 s at most; of 500, only the page of teams is over it |
-| 1 s in 5 s | two processes busy for half a second each; `/health` waits for no more than those. It is six reports of 100 monitors. 5 s is the `Retry-After` |
+| 1 s in 5 s | two processes busy for half a second each. `/health` waits for those and for what is queued before it: 1.3 to 2.35 s at worst, with up to 40 requests at once from one organization. It is six reports of 100 monitors. 5 s is the `Retry-After` |
 | 20 s | twice the longest measured, 9.4 s for 10,000 monitors. With the half second it stays under the 30 s gunicorn gives requests when it stops, and the 60 s after which it kills them |
 
 Longest wait of `/health` in 10 to 12 s of requests without a pause, on the image with two
@@ -887,7 +889,7 @@ processes, and what the others met:
 | 2,000 monitors, during a "check now" that hangs | | | 0.8 s |
 
 An organization of 100 monitors asked for its report all along: every one was answered, in
-1.9 s at worst, 0.1 s with nobody else there.
+1.9 s at worst, 0.1 s with nobody else there. In a later run two of 108 were not (_Known limits_).
 
 ### What a large organization meets
 
@@ -904,18 +906,27 @@ An organization of 100 monitors asked for its report all along: every one was an
 
 ### Known limits
 
-- With two processes there is one place. While a large organization reads its report, everybody
-  else's "check now" is refused, and it can ask again as soon as it is answered. Scheduled
-  checks are not affected.
-- Several large organizations together have a second in five each: `/health` waited 2.5 s with
-  two, and longer with more.
+- **One organization can keep the others' long reports and "check now" refused for as long as it
+  asks.** The place is free only for a moment between two of its reports, and whoever asks most
+  often gets it: with 20 clients of a large one asking again after each refusal, 11 of 11 long
+  reports of another organization and 11 of 11 "check now" were refused in 55 s. More processes
+  do not end it: with three, a report and a "check now" that hangs held both places. Reports under half a
+  second, a past month, one team and scheduled checks go on.
+- An ordinary report is refused now and then beside a large organization's, when the load pushes
+  it over half a second. With 100 monitors beside 2,000: one person got 54 of 54, two at once 106 of 108.
+- Several large organizations together have a second in five each: `/health` waited 2.9 s at worst
+  with two, and 4.1 s with four.
 - With `WEB_CONCURRENCY=1` a long report stops the API until it ends, as a "check now" does.
-- The place is given back before the answer is written: 1.4 MB of JSON, less than a tenth of a second.
+- The place is given back before the answer is written. The shipped proxy takes the answer whole, so
+  a client that does not read it keeps no process: with two of them, each on a page of 1.72 MB,
+  `/health` waited 0.08 s, and 58.8 s when the proxy passed answers on as they were read. An operator's
+  own proxy must take them whole too ([DEPLOY.md](../DEPLOY.md#tls-in-front-of-pulse)).
 
 ### When to revisit
 
 - `long_report_refused` with `place` `process` on most days: other requests are in the way.
-  Raise `WEB_CONCURRENCY`, with 200 MiB of `PULSE_API_MEMORY` for each process.
+  Raise `WEB_CONCURRENCY`, with 200 MiB of `PULSE_API_MEMORY` for each process. If one
+  organization's requests hold every place even so, have it leave its place to the others for a while.
 - The same line with `organization`, or `check_now_refused` during somebody's reports, on most
   days; or 503s "took too long" while the hourly job is up to date: keep the figures of the
   days not stored yet instead of computing them for each request.
