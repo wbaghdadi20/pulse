@@ -19,6 +19,7 @@ from orgs.models import Membership
 from orgs.policy import Actor, SecondFactor
 from teams.models import Team, TeamRole
 from tests.conftest import (
+    another_checked_lately,
     client_for,
     contact_problems,
     create_monitor,
@@ -212,6 +213,7 @@ def test_restored_after_its_raw_checks_went_it_has_their_hourly_sums(
     Monitor.all_objects.filter(pk=monitor.pk).update(
         deleted_at=deleted_at, purge_after=deleted_at + timedelta(days=30)
     )
+    another_checked_lately()
 
     rollup.hourly()
     response = restore(api, monitor)

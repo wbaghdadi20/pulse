@@ -10,13 +10,20 @@ from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
 from django.db import connection
-from django.db.models import Min, QuerySet
+from django.db.models import F, Max, Min, Q, QuerySet
 from django.utils import timezone
 
 from core.db import delete_at_once
 
+from . import timeline
 from .latency import BUCKET_SQL
-from .models import Check, CheckHour, CheckOutcome, Incident
+from .models import (
+    Check,
+    CheckHour,
+    CheckOutcome,
+    Incident,
+    MonitorIntervalPeriod,
+)
 
 HOUR = timedelta(hours=1)
 # A check is dated when its probe starts, and its row is written up to
@@ -35,16 +42,29 @@ LATENCY = Incident.Kind.LATENCY.value
 
 # One statement, so the sums never leave Postgres and are taken from one snapshot.
 # Run again over the same hours it replaces their rows with the same numbers.
-# Every column counts judged checks only, invalid_checks the rest (docs/adr/0057):
-# an hour of invalid checks only gets a row with checks = 0.
+# Every count is of judged checks only, invalid_checks of the rest (docs/adr/0057).
+# The time (timeline.MEASURED) is that of every monitor's checks in these hours and of
+# the newest one before them, whose slot may reach in. An hour of invalid checks only,
+# or one a check of an earlier hour stands for, gets a row with checks = 0.
 ROLL_UP = f"""
-    WITH hour_checks AS MATERIALIZED (
+    WITH picked AS (
+        SELECT id, created_at FROM monitors
+    ),
+    cut AS (
+        SELECT %(start)s::timestamptz AS raw_from,
+               %(start)s::timestamptz
+                   - interval '{int(timeline.LONGEST_SLOT.total_seconds())} seconds'
+                   AS periods_from
+    ),
+    {timeline.ALIVE},
+    {timeline.MEASURED},
+    hour_checks AS MATERIALIZED (
         SELECT monitor_id,
                date_trunc('hour', checked_at, 'UTC') AS hour,
                {BUCKET_SQL} AS bucket,
                outcome, during_maintenance, status_code, error_type
         FROM checks
-        WHERE checked_at >= %s AND checked_at < %s
+        WHERE checked_at >= %(start)s AND checked_at < %(until)s
     ),
     judged AS (
         SELECT * FROM hour_checks WHERE outcome <> '{INVALID}'
@@ -106,7 +126,8 @@ ROLL_UP = f"""
         monitor_id, hour, checks, failures, degraded,
         maintenance_checks, maintenance_failures, maintenance_degraded,
         latency_buckets, passing_latency_buckets, status_counts, error_counts,
-        invalid_checks
+        invalid_checks, judged_ms, down_ms, degraded_ms, maintenance_ms,
+        time_estimated
     )
     SELECT monitor_id, hour,
            coalesce(checks, 0), coalesce(failures, 0), coalesce(degraded, 0),
@@ -116,9 +137,12 @@ ROLL_UP = f"""
            coalesce(passing_latency_buckets, '{{}}'),
            coalesce(status_counts, '{{}}'),
            coalesce(error_counts, '{{}}'),
-           coalesce(invalid_checks, 0)
+           coalesce(invalid_checks, 0),
+           coalesce(judged_ms, 0), coalesce(down_ms, 0), coalesce(degraded_ms, 0),
+           coalesce(maintenance_ms, 0), false
     FROM per_hour
     FULL JOIN per_invalid USING (monitor_id, hour)
+    FULL JOIN measured USING (monitor_id, hour)
     LEFT JOIN per_code USING (monitor_id, hour)
     LEFT JOIN per_cause USING (monitor_id, hour)
     ON CONFLICT (monitor_id, hour) DO UPDATE
@@ -132,7 +156,28 @@ ROLL_UP = f"""
         passing_latency_buckets = EXCLUDED.passing_latency_buckets,
         status_counts = EXCLUDED.status_counts,
         error_counts = EXCLUDED.error_counts,
-        invalid_checks = EXCLUDED.invalid_checks
+        invalid_checks = EXCLUDED.invalid_checks,
+        judged_ms = EXCLUDED.judged_ms,
+        down_ms = EXCLUDED.down_ms,
+        degraded_ms = EXCLUDED.degraded_ms,
+        maintenance_ms = EXCLUDED.maintenance_ms,
+        time_estimated = false
+"""
+
+# The newest hour with fewer checks left than were summed up. Never sum up again from
+# what is left: prune() keeps some checks of an hour (an open incident's, the last day's).
+LAST_PRUNED_HOUR = """
+    SELECT max(check_hours.hour)
+    FROM check_hours
+    LEFT JOIN (
+        SELECT monitor_id, date_trunc('hour', checked_at, 'UTC') AS hour,
+               count(*) AS n
+        FROM checks
+        WHERE checked_at >= %(start)s
+        GROUP BY 1, 2
+    ) AS kept USING (monitor_id, hour)
+    WHERE check_hours.hour >= %(start)s
+      AND check_hours.checks + check_hours.invalid_checks > coalesce(kept.n, 0)
 """
 
 # An open incident ends on its monitor's newest `recovery_passes` checks, however old,
@@ -182,8 +227,36 @@ def newest_hour() -> QuerySet[CheckHour, datetime]:
     return CheckHour.objects.order_by("-hour").values_list("hour", flat=True)[:1]
 
 
+def _first_hour_to_measure() -> datetime | None:
+    """Where the hours v0.2.0 summed up after a rollback begin, as far back as they can
+    still be measured: since the interval history began, and after the last hour with
+    checks deleted. None: there are none."""
+    history_from = MonitorIntervalPeriod.objects.filter(
+        Q(until__isnull=True) | Q(until__gt=F("since"))  # not of one already deleted
+    ).aggregate(since=Min("since"))["since"]
+    if history_from is None:
+        return None
+    start = start_of_hour(history_from)
+    hours = CheckHour.objects.filter(hour__gte=start)
+    if not hours.filter(judged_ms__isnull=True).exists():
+        return None
+    with connection.cursor() as cursor:
+        cursor.execute(LAST_PRUNED_HOUR, {"start": start})
+        ((pruned,),) = cursor.fetchall()
+    if pruned is not None:
+        start = pruned + HOUR
+        hours = hours.filter(hour__gte=start)
+    first = hours.filter(judged_ms__isnull=True).aggregate(hour=Min("hour"))["hour"]
+    if first is None:
+        return None
+    # v0.2.0 wrote no row for an hour without a check: begin after the last hour of ours.
+    ours = hours.filter(hour__lt=first).aggregate(hour=Max("hour"))["hour"]
+    return start if ours is None else ours + HOUR
+
+
 def roll_up(now: datetime | None = None) -> int:
-    """Sum up every finished hour not summed up yet. Returns the rows written."""
+    """Sum up every finished hour not summed up yet, and again those v0.2.0 summed up
+    that can be measured. Returns the rows written."""
     until = start_of_hour((now or timezone.now()) - SETTLE)
     start = rolled_up_until()
     if start is None:
@@ -191,24 +264,28 @@ def roll_up(now: datetime | None = None) -> int:
         if oldest is None:
             return 0
         start = start_of_hour(oldest)
+    elif again := _first_hour_to_measure():
+        start = min(start, again)
     if start >= until:
         return 0
     with connection.cursor() as cursor:
-        cursor.execute(ROLL_UP, [start, until])
+        cursor.execute(ROLL_UP, {"start": start, "until": until})
         return int(cursor.rowcount)
 
 
 def prune(now: datetime | None = None) -> int:
     """Delete the checks kept long enough, never one whose hour is not summed up, nor
-    one an open incident still needs to end."""
+    one that may stand for part of the next hour to sum up, nor one an open incident
+    still needs to end."""
     rolled = rolled_up_until()
     if rolled is None:
         return 0
     kept_from = start_of_hour(
         (now or timezone.now()) - timedelta(days=settings.PULSE_RAW_CHECK_DAYS)
     )
+    needed_from = min(rolled - timeline.LONGEST_SLOT, kept_from)
     with connection.cursor() as cursor:
-        cursor.execute(PRUNE, [settings.PULSE_OK_THRESHOLD, min(rolled, kept_from)])
+        cursor.execute(PRUNE, [settings.PULSE_OK_THRESHOLD, needed_from])
         return int(cursor.rowcount)
 
 

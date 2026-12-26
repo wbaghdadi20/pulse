@@ -315,7 +315,7 @@ def test_summing_an_hour_up_again_replaces_its_invalid_count(monitor):
     CheckHour.objects.update(invalid_checks=7, checks=7)
 
     with connection.cursor() as cursor:
-        cursor.execute(retention.ROLL_UP, [eleven, eleven + HOUR])
+        cursor.execute(retention.ROLL_UP, {"start": eleven, "until": eleven + HOUR})
 
     assert rolled(monitor)[0] | {"latency_buckets": None} == {
         "checks": 1,

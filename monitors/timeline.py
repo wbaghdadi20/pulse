@@ -1,0 +1,205 @@
+"""The time each check stands for (docs/adr/0065, part 2), as CTEs that a statement
+builds on. A check's slot runs from its start until the next check's start, or until
+one interval and one grace later, or until monitoring stops, whichever comes first.
+
+A statement gives `picked` (monitors: id, created_at), `cut` (one row: raw_from, the
+top of the first hour read from raw checks; periods_from, LONGEST_SLOT before it) and
+the parameter `until` (now, or the top of an hour), then uses:
+
+- `alive`: the periods each monitor was monitored in, at which interval, right from
+  periods_from on;
+- `measured`: per monitor and clock hour, the milliseconds of its slots, by what the
+  check found. No row: no check stands for any part of that hour.
+
+Times are cut to the millisecond first, so every sum is exact."""
+
+from datetime import timedelta
+
+from .models import MAX_INTERVAL_S, CheckOutcome
+
+# How late a check can be on a healthy Pulse, the scheduler's tick, and at most half
+# the interval: the first check of a monitor can come this long after its creation.
+MAX_GRACE = timedelta(seconds=10)
+# No check stands for more, so the newest check within it is all that an hour needs
+# from before it.
+LONGEST_SLOT = timedelta(seconds=MAX_INTERVAL_S) + MAX_GRACE
+
+DEGRADED = CheckOutcome.DEGRADED.value
+DOWN = CheckOutcome.DOWN.value
+INVALID = CheckOutcome.INVALID.value
+
+
+def _grace(interval_s: str) -> str:
+    return (
+        f"least(interval '{MAX_GRACE.seconds} seconds',"
+        f" make_interval(secs => {interval_s} / 2.0))"
+    )
+
+
+def milliseconds(interval: str) -> str:
+    return f"(extract(epoch FROM {interval}) * 1000)::bigint"
+
+
+# A monitor's first period starts at its creation: the history began later for the
+# monitors that existed before it. Periods that touch are one run (the interval
+# changed); a gap starts another. A run counts from one grace after its start, since
+# no check can come sooner.
+# Only the periods from the last one begun by periods_from are read: a client can add
+# hundreds of thousands to a monitor (OFFSET 0: by the index, monitor by monitor). That
+# one is taken for the monitor's first, so its start can be too early, always before
+# periods_from.
+ALIVE = f"""
+    earliest AS MATERIALIZED (
+        SELECT picked.id AS monitor_id, picked.created_at, coalesce(
+                   (SELECT max(since) FROM monitor_interval_periods
+                    WHERE monitor_id = picked.id
+                      AND since <= (SELECT periods_from FROM cut)),
+                   (SELECT min(since) FROM monitor_interval_periods
+                    WHERE monitor_id = picked.id)
+               ) AS since
+        FROM picked
+    ),
+    periods AS (
+        SELECT periods.monitor_id, periods.interval_s,
+               date_trunc('milliseconds', CASE
+                   WHEN lag(periods.since) OVER by_since IS NULL
+                   THEN least(periods.since, earliest.created_at)
+                   ELSE periods.since
+               END) AS starts,
+               date_trunc('milliseconds', least(
+                   coalesce(periods.until, 'infinity'), %(until)s::timestamptz
+               )) AS ends,
+               lag(periods.until) OVER by_since IS DISTINCT FROM periods.since
+                   AS opens_a_run
+        FROM earliest
+        CROSS JOIN LATERAL (
+            SELECT * FROM monitor_interval_periods
+            WHERE monitor_id = earliest.monitor_id
+              AND since >= earliest.since
+              AND since < greatest(
+                  %(until)s::timestamptz, earliest.since + interval '1 microsecond'
+              )
+            OFFSET 0
+        ) AS periods
+        WINDOW by_since AS (
+            PARTITION BY periods.monitor_id ORDER BY periods.since, periods.id
+        )
+    ),
+    numbered AS (
+        SELECT *, count(*) FILTER (WHERE opens_a_run) OVER (
+                   PARTITION BY monitor_id ORDER BY starts, ends
+               ) AS run
+        FROM periods
+        WHERE starts < %(until)s::timestamptz
+    ),
+    alive AS (
+        SELECT monitor_id, interval_s, starts, ends, run,
+               row_number() OVER (
+                   PARTITION BY monitor_id ORDER BY starts, ends
+               ) AS nth,
+               min(starts) OVER whole_run AS run_starts,
+               min(starts) OVER whole_run
+                   + first_value({_grace("interval_s")}) OVER (
+                       whole_run ORDER BY starts, ends
+                   ) AS counts_from,
+               max(ends) OVER whole_run AS run_ends
+        FROM numbered
+        WINDOW whole_run AS (PARTITION BY monitor_id, run)
+    )"""
+
+# Each monitor's checks are two ranges of (monitor_id, checked_at): the newest before
+# raw_from, whose slot may reach past it, and all from there on. OFFSET 0 keeps
+# Postgres from pulling the LATERAL up into a scan of the whole table. A check dated
+# outside every period stands for nothing, and still ends the slot before it.
+# in_period counts the periods begun by each check, to join it to the last of them:
+# comparing each check with each period took minutes for a monitor with very many.
+MEASURED = f"""
+    seen AS (
+        SELECT picked.id AS monitor_id, found.*
+        FROM picked
+        CROSS JOIN LATERAL (
+            (SELECT id, checked_at, outcome, during_maintenance
+             FROM checks
+             WHERE monitor_id = picked.id
+               AND checked_at < (SELECT raw_from FROM cut)
+               AND checked_at >= (SELECT periods_from FROM cut)
+             ORDER BY checked_at DESC, id DESC
+             LIMIT 1)
+            UNION ALL
+            (SELECT id, checked_at, outcome, during_maintenance
+             FROM checks
+             WHERE monitor_id = picked.id
+               AND checked_at >= (SELECT raw_from FROM cut)
+               AND checked_at < %(until)s::timestamptz
+             OFFSET 0)
+        ) AS found
+    ),
+    in_order AS (
+        SELECT monitor_id, outcome, during_maintenance,
+               date_trunc('milliseconds', checked_at) AS started,
+               lead(date_trunc('milliseconds', checked_at)) OVER (
+                   PARTITION BY monitor_id ORDER BY checked_at, id
+               ) AS next_started
+        FROM seen
+    ),
+    in_period AS (
+        SELECT monitor_id, started, next_started, outcome, during_maintenance,
+               count(*) FILTER (WHERE outcome IS NULL) OVER (
+                   PARTITION BY monitor_id ORDER BY started, outcome IS NOT NULL
+               ) AS nth
+        FROM (
+            SELECT monitor_id, started, next_started, outcome, during_maintenance
+            FROM in_order
+            UNION ALL
+            SELECT monitor_id, starts, NULL, NULL, NULL FROM alive
+        ) AS checks_and_periods
+    ),
+    check_slots AS (
+        SELECT in_period.monitor_id, in_period.outcome, in_period.during_maintenance,
+               greatest(
+                   in_period.started, alive.counts_from, (SELECT raw_from FROM cut)
+               ) AS starts,
+               least(
+                   in_period.next_started,
+                   in_period.started + make_interval(secs => alive.interval_s)
+                       + {_grace("alive.interval_s")},
+                   alive.run_ends
+               ) AS ends
+        FROM in_period
+        JOIN alive USING (monitor_id, nth)
+        WHERE in_period.outcome IS NOT NULL AND in_period.started < alive.ends
+    ),
+    pieces AS (
+        SELECT check_slots.monitor_id, hours.hour, check_slots.outcome,
+               check_slots.during_maintenance,
+               {
+    milliseconds(
+        "least(check_slots.ends, hours.hour + interval '1 hour')"
+        " - greatest(check_slots.starts, hours.hour)"
+    )
+} AS ms
+        FROM check_slots
+        CROSS JOIN LATERAL generate_series(
+            date_trunc('hour', check_slots.starts, 'UTC'),
+            check_slots.ends,
+            interval '1 hour'
+        ) AS hours (hour)
+        WHERE check_slots.starts < check_slots.ends
+          AND hours.hour < check_slots.ends
+    ),
+    measured AS (
+        SELECT monitor_id, hour,
+               coalesce(sum(ms) FILTER (WHERE during_maintenance), 0)::int
+                   AS maintenance_ms,
+               coalesce(sum(ms) FILTER (
+                   WHERE NOT during_maintenance AND outcome <> '{INVALID}'
+               ), 0)::int AS judged_ms,
+               coalesce(sum(ms) FILTER (
+                   WHERE NOT during_maintenance AND outcome = '{DEGRADED}'
+               ), 0)::int AS degraded_ms,
+               coalesce(sum(ms) FILTER (
+                   WHERE NOT during_maintenance AND outcome = '{DOWN}'
+               ), 0)::int AS down_ms
+        FROM pieces
+        GROUP BY 1, 2
+    )"""

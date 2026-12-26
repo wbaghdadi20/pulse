@@ -16,7 +16,12 @@ from rest_framework.test import APIClient
 
 from monitors import tasks
 from monitors.models import Check, CheckHour, Monitor
-from tests.conftest import client_for, create_monitor, default_owner
+from tests.conftest import (
+    another_checked_lately,
+    client_for,
+    create_monitor,
+    default_owner,
+)
 from tests.monitors.test_daily_figures import alive_from
 
 pytestmark = pytest.mark.django_db
@@ -144,6 +149,7 @@ def test_the_api_gives_one_p95_whether_it_reads_checks_or_hours(in_the_week, bef
         for minutes, outcome, latency_ms in in_the_week + before_it
     ]
     add_checks(monitor, checks)
+    another_checked_lately(now)
     of_the_week = real_p95s(checks[: len(in_the_week)])
     of_the_month = real_p95s(checks)
 

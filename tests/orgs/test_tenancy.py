@@ -33,6 +33,7 @@ from tests.conftest import (
     MONITOR_PAYLOAD,
     Published,
     TenantClient,
+    another_checked_lately,
     client_for,
     create_monitor,
     default_owner,
@@ -520,10 +521,13 @@ def test_a_deleted_organizations_raw_checks_wait_for_its_restore(acme, settings)
         assert (Check.objects.count(), CheckHour.objects.count()) == (1, 0)
 
     mark_restored(acme)
+    with acme:
+        another_checked_lately()
     tasks.roll_up_checks()
 
     with acme:
-        assert (Check.objects.count(), CheckHour.objects.count()) == (0, 1)
+        assert not Check.objects.filter(checked_at=long_ago).exists()
+        assert (Check.objects.count(), CheckHour.objects.count()) == (1, 2)
 
 
 @pytest.mark.starts_in_public

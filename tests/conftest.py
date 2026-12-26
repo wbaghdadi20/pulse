@@ -58,7 +58,7 @@ from apikeys.models import ApiKey
 from core import encryption, ssrf, throttling
 from core.ratelimit import fixed_window
 from monitors import clients, progress
-from monitors.models import Monitor
+from monitors.models import Check, Monitor
 from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
 from notifications.secrets import seal_credentials
@@ -585,6 +585,19 @@ def create_monitor(
     if values.get("is_public"):
         values.setdefault("public_since", PUBLIC_SINCE)
     return Monitor.objects.create(contact=contact, **values)
+
+
+def another_checked_lately(now: datetime | None = None) -> Check:
+    """Another monitor's check in the newest hour that is over, as on a Pulse that
+    runs: the roll-up's end is then current, and only checks past their keep go."""
+    moment = (now or timezone.now()) - timedelta(minutes=5)
+    return Check.objects.create(
+        monitor=create_monitor(None, name="checked lately"),
+        checked_at=moment.replace(minute=30) - timedelta(hours=1),
+        outcome="up",
+        status_code=200,
+        latency_ms=100,
+    )
 
 
 def create_team(
