@@ -1,9 +1,10 @@
 from datetime import datetime
 from typing import Any, cast
 
-from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
+
+from core.serializers import AwareDateTimeField
 
 from . import log, ping
 from .models import (
@@ -285,22 +286,6 @@ class OpenIncidentsSerializer(serializers.Serializer[Any]):
 # --- the delivery log (docs/adr/0063) --------------------------------------------------
 
 KIND = r"^[a-z][a-z0-9_.]{0,63}$"
-NOT_A_TIME = "A time as 2026-12-14T10:00:00Z, with its offset."
-
-
-class AwareDateTimeField(serializers.DateTimeField):
-    """A time with its offset: without one, whose clock it is would be a guess."""
-
-    default_error_messages = {"invalid": NOT_A_TIME}
-
-    def to_internal_value(self, value: Any) -> datetime:
-        try:
-            parsed = parse_datetime(value) if isinstance(value, str) else None
-        except ValueError:  # well formed, but no such day or hour
-            parsed = None
-        if parsed is None or parsed.tzinfo is None:
-            self.fail("invalid")
-        return parsed
 
 
 class DeliveryFilterSerializer(serializers.Serializer[Any]):

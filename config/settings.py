@@ -302,6 +302,10 @@ SPECTACULAR_SETTINGS = {
             "description": "What was sent to each destination, each attempt, and what "
             "was not sent.",
         },
+        {
+            "name": "audit log",
+            "description": "Who changed what in an organization, and when.",
+        },
         {"name": "status", "description": "The public status API."},
         {"name": "health", "description": "Whether Pulse itself is up."},
     ],
