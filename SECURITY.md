@@ -1747,7 +1747,9 @@ stolen storage key read nothing.
   the container are never read and an unknown name is refused. An SSH key
   or a Google key is written to a file only while restic runs, mode 0600, outside
   the `backups` volume. SFTP refuses a server whose host key is not the one given
-  (`StrictHostKeyChecking=yes`): no trust on first use.
+  (`StrictHostKeyChecking=yes`): no trust on first use. ssh's errors go to a file in
+  the same private folder, removed with the keys; its last line is shown, redacted
+  as below.
 - **What is shown.** Every reason logged, printed, written to `/backups/.offsite`
   or refused passes through one function that removes the password, every
   credential whose restic name says key, secret, token, password or SAS, and the

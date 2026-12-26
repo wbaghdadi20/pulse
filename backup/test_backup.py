@@ -2791,8 +2791,8 @@ def test_the_storages_own_variables_reach_restic_under_restics_names(
     )
     assert offsite is not None
 
-    with offsite.prepared(directory) as (env, options):
-        assert options == []
+    with offsite.prepared(directory) as (env, options, ssh_errors):
+        assert (options, ssh_errors) == ([], None)
         assert {k: v for k, v in env.items() if k.startswith(("AWS_", "B2_"))} == {
             "AWS_ACCESS_KEY_ID": "id",
             "AWS_SECRET_ACCESS_KEY": "secret",
@@ -2815,7 +2815,7 @@ def test_ssh_and_google_keys_are_files_only_while_restic_runs(directory):
     )
     assert offsite is not None
 
-    with offsite.prepared(directory) as (env, options):
+    with offsite.prepared(directory) as (env, options, ssh_errors):
         (option,) = options[1::2]
         assert options[0] == "--option"
         assert option.startswith("sftp.args=")
@@ -2823,6 +2823,14 @@ def test_ssh_and_google_keys_are_files_only_while_restic_runs(directory):
         key = Path(words[words.index("-i") + 1])
         known = Path(words[words.index("-o") + 1].removeprefix("UserKnownHostsFile="))
         assert {"StrictHostKeyChecking=yes", "BatchMode=yes"} <= set(words)
+        assert (
+            ssh_errors
+            == Path(words[words.index("-E") + 1])
+            == key.parent / "ssh-errors"
+        )
+        assert key.parent.stat().st_mode & 0o777 == 0o700
+        with offsite.prepared(directory) as (_, _, of_another_call):
+            assert ssh_errors != of_another_call
         credentials = Path(env["GOOGLE_APPLICATION_CREDENTIALS"])
         for file, content in [
             (key, "-----BEGIN KEY-----\nbody\n"),
@@ -2838,33 +2846,65 @@ def test_ssh_and_google_keys_are_files_only_while_restic_runs(directory):
     assert not credentials.exists()
 
 
-def passing_on(line: str, folder: Path) -> Callable[..., Any]:
-    """run_restic, with an ssh that ends only once restic has passed on `line` of its
-    errors: restic may exit first and lose it, most often on a busy machine."""
-    said = folder / "restic-stderr"
-    ssh = folder / "bin" / "ssh"
-    ssh.parent.mkdir()
-    ssh.write_text(
-        f"""#!/bin/sh
-{shutil.which("ssh")} "$@"
-code=$?
-for _ in $(seq 300); do
-  grep -qF '{line}' '{said}' && break
-  sleep 0.1
+SSH_FAILS = """#!/bin/sh
+for word in $2; do
+  case "$before" in *-E) errors=$word ;; esac
+  before=$word
 done
-exit $code
+echo "$errors" > '{seen}'
+{writes}
+echo 'subprocess ssh: a line of ssh, passed on' >&2
+echo 'Fatal: unable to start the sftp session: unexpected EOF' >&2
+exit 1
 """
+
+
+@pytest.mark.parametrize(
+    ("writes", "reason"),
+    [
+        (
+            "echo 'Host key verification failed.' >> $errors",
+            "Host key verification failed.",
+        ),
+        ("yes noise | head -n 1000000 > $errors; echo 'the end' >> $errors", "the end"),
+        ('echo "no entry for $RESTIC_PASSWORD" >> $errors', "no entry for ***"),
+        ("printf '\\377\\n' >> $errors", "\ufffd"),
+        (": > $errors", "a line of ssh, passed on"),
+        (":", "a line of ssh, passed on"),
+    ],
+    ids=["refused", "much", "a-secret", "not-text", "nothing", "no-file"],
+)
+def test_a_refused_copy_says_why_in_sshs_own_words(
+    directory, tmp_path, monkeypatch, capsys, writes, reason
+):
+    """restic may exit before it has passed on ssh's last lines: they are read from
+    the file ssh writes, which is gone after the call."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    seen = tmp_path / "seen"
+    failing = bin_dir / "restic"
+    failing.write_text(SSH_FAILS.format(seen=seen, writes=writes))
+    failing.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    offsite = backup.Offsite(
+        repository="sftp://pulse@storage.example/copies",
+        password="the-repository-password",
+        ssh_key="a key",
+        ssh_known_hosts="storage.example ssh-ed25519 AAAA",
     )
-    ssh.chmod(0o755)
+    fake_dump(directory, DAY)
 
-    def run(args: list[str], **kwargs: Any) -> Any:
-        kwargs["env"]["PATH"] = f"{ssh.parent}:{kwargs['env']['PATH']}"
-        with said.open("w") as stderr:
-            result = backup.run_restic(args, **kwargs | {"stderr": stderr})
-        result.stderr = said.read_text()
-        return result
+    assert not backup.offsite_sync(directory, offsite)
 
-    return run
+    said = f"unable to start the sftp session: unexpected EOF ({reason})"
+    assert offsite_record(directory)["reason"] == said
+    assert f"offsite copy failed: {said}" in [
+        line["message"] for line in logged(capsys)
+    ]
+    errors = Path(seen.read_text().strip())
+    assert errors.name == "ssh-errors"
+    assert not errors.parent.exists()
 
 
 def test_an_ssh_server_whose_host_key_is_not_the_known_one_is_refused(
@@ -2881,14 +2921,11 @@ def test_an_ssh_server_whose_host_key_is_not_the_known_one_is_refused(
     stranger = replace(sftp_repository, ssh_known_hosts=" ".join([host, *other]))
     fake_dump(directory, DAY)
 
-    refusal = "Host key verification failed."
-    run = passing_on(refusal, tmp_path)
-
-    assert not backup.offsite_sync(directory, stranger, run=run)
+    assert not backup.offsite_sync(directory, stranger)
 
     record = offsite_record(directory)
     assert record["failing_since"] is not None
-    assert record["reason"].endswith(f"({refusal})")
+    assert record["reason"].endswith("(Host key verification failed.)")
     assert record["last_good"] is None
     assert backup.offsite_sync(directory, sftp_repository)
 

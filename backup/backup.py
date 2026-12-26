@@ -657,6 +657,8 @@ TRUE_WORDS = ("true", "1", "yes", "on")
 FALSE_WORDS = ("false", "0", "no", "off", "")
 USERINFO = re.compile(r"(?<=://)[^/\s]*@")
 SSH_SAID = "subprocess ssh: "
+# Of ssh's errors, enough for its last line; a refused host key makes about 1 KB.
+SSH_ERRORS_READ = 4096
 
 
 class OffsiteFailed(Refused):
@@ -800,10 +802,13 @@ class Offsite:
         )
 
     @contextmanager
-    def prepared(self, directory: Path) -> Iterator[tuple[dict[str, str], list[str]]]:
+    def prepared(
+        self, directory: Path
+    ) -> Iterator[tuple[dict[str, str], list[str], Path | None]]:
         """restic's whole environment and options: these values, never restic's
-        own variables from the container's. Keys that ssh and Google's client
-        read from files are written for this call only, outside the volume."""
+        own variables from the container's; and the file of ssh's errors, with
+        sftp:. Keys that ssh and Google's client read from files, and that file,
+        are there for this call only, outside the volume."""
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": os.environ.get("HOME", "/var/lib/postgresql"),
@@ -827,7 +832,7 @@ class Offsite:
                 "known_hosts": one_per_line(self.ssh_known_hosts),
             }
         if not files:
-            yield env, []
+            yield env, [], None
             return
         with tempfile.TemporaryDirectory(prefix="restic-") as folder:
             written = {name: Path(folder) / name for name in files}
@@ -843,8 +848,11 @@ class Offsite:
                 if name in written
             }
             options = []
+            ssh_errors = None
             if self.ssh_key:
+                ssh_errors = Path(folder) / "ssh-errors"
                 ssh = [
+                    f"-E {ssh_errors}",
                     f"-i {written['key']}",
                     f"-o UserKnownHostsFile={written['known_hosts']}",
                     "-o StrictHostKeyChecking=yes",
@@ -852,10 +860,10 @@ class Offsite:
                     "-o IdentitiesOnly=yes",
                 ]
                 options = ["--option", f"sftp.args={' '.join(ssh)}"]
-            yield env, options
+            yield env, options, ssh_errors
 
     def environment(self, directory: Path) -> dict[str, str]:
-        with self.prepared(directory) as (env, _):
+        with self.prepared(directory) as (env, _, _):
             return env
 
     def redact(self, text: str) -> str:
@@ -894,7 +902,7 @@ def restic(
 ) -> str:
     """One restic call; its output, or OffsiteFailed with a redacted reason."""
     try:
-        with offsite.prepared(directory) as (env, options):
+        with offsite.prepared(directory) as (env, options, ssh_errors):
             result = run(
                 ["restic", *options, *args],
                 env=env,
@@ -904,29 +912,43 @@ def restic(
                 errors="replace",
                 timeout=timeout,
             )
+            ssh_said = end_of(ssh_errors) if result.returncode != 0 else ""
     except subprocess.TimeoutExpired as exc:
         raise OffsiteFailed(f"timed out after {exc.timeout} s") from None
     except OSError as exc:
         raise OffsiteFailed(offsite.redact(str(exc))) from None
     if result.returncode != 0:
-        said = RESTIC_EXITS.get(result.returncode) or restic_reason(result.stderr)
+        said = RESTIC_EXITS.get(result.returncode) or restic_reason(
+            result.stderr, ssh_said
+        )
         raise OffsiteFailed(
             offsite.redact(said or f"restic exited {result.returncode}")
         )
     return result.stdout or ""
 
 
-def restic_reason(stderr: str | None) -> str:
+def end_of(ssh_errors: Path | None) -> str:
+    if ssh_errors is None or not ssh_errors.exists():
+        return ""
+    with ssh_errors.open("rb") as file:
+        file.seek(max(0, ssh_errors.stat().st_size - SSH_ERRORS_READ))
+        return file.read(SSH_ERRORS_READ).decode(errors="replace")
+
+
+def restic_reason(stderr: str | None, ssh_said: str = "") -> str:
     """restic's own reason, its last line, after its retries and advice; with
-    sftp:, ssh's last word, which restic's leaves out."""
+    sftp:, ssh's last word, from its own file: restic may exit before it has passed
+    on ssh's lines. What ssh writes past that file, restic's lines still give."""
     lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
     fatal = [
         re.sub(r"^(Fatal: )+", "", line) for line in lines if line.startswith("Fatal:")
     ]
     said = (fatal or lines or [""])[-1]
-    ssh = [line for line in lines if line.startswith(SSH_SAID)]
-    if ssh and ssh[-1] != said:
-        said = f"{said} ({ssh[-1].removeprefix(SSH_SAID)})"
+    ssh = [line.strip() for line in ssh_said.splitlines() if line.strip()] or [
+        line.removeprefix(SSH_SAID) for line in lines if line.startswith(SSH_SAID)
+    ]
+    if ssh and ssh[-1] != said.removeprefix(SSH_SAID):
+        said = f"{said} ({ssh[-1]})"
     return said[:500]
 
 
