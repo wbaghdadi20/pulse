@@ -207,6 +207,12 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   managed Postgres, set the parameters yourself
   ([OPERATIONS.md → Postgres's own log](../OPERATIONS.md#postgress-own-log)).
 - **No planned stop**: every migration since v0.2.0 works with v0.2.0 running, which CI's `compat` job proves.
+- **Set `PULSE_LOW_COVERAGE_PERCENT` before the upgrade** if 90 is not what you want, and do not change it until the
+  past days are stored: 31 a run, so up to 13 hourly runs for 400 days. Each run uses the value it finds, and a stored
+  day keeps it for good ([ADR 0065](../adr/0065-reports-by-time.md), part 4). All are stored once the worker's
+  hourly `rolled up` line says `0 monitor days`, with no `roll_up_checks skipped` line in the same run:
+  `docker compose logs worker | grep -E "rolled up|roll_up_checks skipped"` shows both
+  ([OPERATIONS.md → Data retention](../OPERATIONS.md#data-retention)).
 - **The first three hourly runs after the upgrade take longer**, about 5 s more each for an organization of 500
   monitors: they store the time v0.2.0's hourly sums stand for ([ADR 0065](../adr/0065-reports-by-time.md)). Until
   then each read estimates it itself, the same way, so no figure changes when they run; the status page takes about

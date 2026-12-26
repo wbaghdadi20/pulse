@@ -1801,8 +1801,9 @@ What the figures mean:
 - **Time nobody observed is never up.** `coverage_percent` is the share of the
   time monitored outside maintenance that a result stands for, and
   `unobserved_minutes` the rest. `low_coverage` is true below
-  `PULSE_LOW_COVERAGE_PERCENT` (90), or with no time to observe, and `notes` names
-  each such monitor and team.
+  `coverage_required_percent`, or with no time to observe, and `notes` names each such
+  monitor and team. What is required is `PULSE_LOW_COVERAGE_PERCENT` (90) as each day
+  was stored with it, so changing the setting changes no past period.
 - **Hours summed up before Pulse recorded time are estimated** from their counts of
   checks; `notes` then says up to which day.
 - **Each monitor over its own lifetime**: from its creation, to its deletion if it

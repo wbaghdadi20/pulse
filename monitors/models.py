@@ -407,7 +407,8 @@ class CheckDay(models.Model):
 
     The counts are those of CheckHour. The times are uptime.Time's, in milliseconds,
     with the checks due: a stored day depends on nothing read later. `time_estimated`:
-    some of its hours have an estimated time (CheckHour)."""
+    some of its hours have an estimated time (CheckHour). `coverage_line`: the percent
+    of its eligible time PULSE_LOW_COVERAGE_PERCENT required when it was stored."""
 
     # No foreign keys: the purge (docs/adr/0048) keeps a monitor's days, and a
     # deleted team's history still counts in the organization's figures.
@@ -429,6 +430,7 @@ class CheckDay(models.Model):
     down_ms = models.IntegerField()
     checks_due = models.IntegerField()
     time_estimated = models.BooleanField(default=False, db_default=False)
+    coverage_line = models.PositiveSmallIntegerField(default=90, db_default=90)
     latency_buckets = models.JSONField(default=dict, db_default={})
     passing_latency_buckets = models.JSONField(default=dict, db_default={})
     status_counts = models.JSONField(default=dict, db_default={})
@@ -454,6 +456,10 @@ class CheckDay(models.Model):
                     eligible_ms__lte=DAY_MS - F("maintenance_ms"),
                 ),
                 name="ck_check_day_time",
+            ),
+            models.CheckConstraint(
+                condition=Q(coverage_line__gte=50, coverage_line__lte=100),
+                name="ck_check_day_coverage_line",
             ),
         ]
         indexes = [

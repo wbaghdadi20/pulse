@@ -161,6 +161,7 @@ def row(monitor: Monitor, **expected: Any) -> dict[str, Any]:
         "down_ms": 0,
         "checks_due": 1440,
         "time_estimated": False,
+        "coverage_line": 90,
         "latency_buckets": {},
         "passing_latency_buckets": {},
         "status_counts": {},

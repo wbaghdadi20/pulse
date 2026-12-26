@@ -16,7 +16,8 @@ from typing import Any, Literal
 
 from django.conf import settings
 from django.db import connection
-from django.db.models import Max, Q, Sum
+from django.db.models import BigIntegerField, F, Max, Q, Sum
+from django.db.models.functions import Cast
 
 from core.errors import InvalidInputError
 from teams.models import Team
@@ -55,13 +56,15 @@ NOTES = [
     "Time during maintenance is left out of availability; its share is given beside it.",
     "Time no check stands for is unobserved: never up, never down. Coverage is the "
     "share of eligible time that was observed.",
+    "The coverage required of a period is the mean of its days' own, each weighing its "
+    "eligible time. A day keeps the setting it was stored with, soon after it ended.",
     "Incident time is in monitor-seconds: two monitors down for an hour make two "
     "hours.",
     "A monitor's past stays with the team it was in then: time and checks by the hour, "
     "incidents by the moment they opened.",
     "Days and months are UTC.",
-    "A target is met when availability is at or above it; below the coverage line, "
-    "or with no observed time, there is no verdict.",
+    "A target is met when availability is at or above it; below the coverage "
+    "required, or with no observed time, there is no verdict.",
     "Targets are the ones set now: changing one changes the verdict of past periods.",
     "A monitor's budget minutes are the down share of its observed minutes, not "
     "incident time; a team's budget is a share of its mean availability.",
@@ -153,6 +156,8 @@ class Figures:
     time: uptime.Time = uptime.NO_TIME
     # The newest day with some time estimated.
     estimated_on: date | None = None
+    # Each day's coverage line, a percent, times its eligible time (docs/adr/0065).
+    required: int = 0
     checks: int = 0
     failures: int = 0
     maintenance_checks: int = 0
@@ -163,6 +168,7 @@ class Figures:
 
     def add(self, other: Figures) -> None:
         self.time += other.time
+        self.required += other.required
         self.estimated_on = max(
             filter(None, (self.estimated_on, other.estimated_on)), default=None
         )
@@ -257,6 +263,7 @@ def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figur
         .annotate(
             **{f"sum_{name}": Sum(name) for name in [*COUNTS, *uptime.TIME_FIELDS]},
             estimated_on=Max("day", filter=Q(time_estimated=True)),
+            required=Sum(Cast("eligible_ms", BigIntegerField()) * F("coverage_line")),
         )
         .order_by()
     )
@@ -265,6 +272,7 @@ def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figur
         found[(row["monitor_id"], row["team_id"])] = Figures(
             time=uptime.Time(**{n: row[f"sum_{n}"] for n in uptime.TIME_FIELDS}),
             estimated_on=row["estimated_on"],
+            required=row["required"],
             **{name: row[f"sum_{name}"] for name in COUNTS},
         )
     inner, params = (
@@ -291,6 +299,7 @@ def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figur
                     Figures(
                         time=day.time,
                         estimated_on=day.day if day.time_estimated else None,
+                        required=day.coverage_line * day.eligible_ms,
                         **{name: getattr(day, name) for name in COUNTS},
                         latency_buckets=Counter(
                             {int(k): v for k, v in day.latency_buckets.items()}
@@ -422,8 +431,16 @@ def _mean(values: list[Fraction]) -> Fraction | None:
     return sum(values, Fraction(0)) / len(values) if values else None
 
 
-def _low(coverage: Fraction | None) -> bool:
-    return coverage is None or coverage * 100 < settings.PULSE_LOW_COVERAGE_PERCENT
+def _coverage(time: uptime.Time, required: int) -> dict[str, Any]:
+    """Judged by the exact figures, never by the two percents shown."""
+    eligible = time.eligible_ms
+    return {
+        "coverage_percent": percent(time.coverage),
+        "coverage_required_percent": percent(Fraction(required, eligible * 100))
+        if eligible
+        else None,
+        "low_coverage": not eligible or time.judged_ms * 100 < required,
+    }
 
 
 def _seconds(span: timedelta) -> int:
@@ -506,8 +523,7 @@ def _aggregate(
         },
         "slow_percent": percent(_mean(slow)),
         "maintenance_percent": percent(time.maintenance),
-        "coverage_percent": percent(time.coverage),
-        "low_coverage": _low(time.coverage),
+        **_coverage(time, sum(each.required for each in group.members.values())),
         "incidents": incident_figures(group.incidents, period),
     }
     return shown, availability
@@ -541,7 +557,7 @@ def _monitor(
 ) -> dict[str, Any]:
     buckets = figures.latency_buckets
     time = figures.time
-    low = _low(time.coverage)
+    coverage = _coverage(time, figures.required)
     return {
         "id": pk,
         "name": about["name"] if about else None,
@@ -554,8 +570,7 @@ def _monitor(
         "invalid_checks": figures.invalid_checks,
         "slow_percent": percent(time.slow),
         "maintenance_percent": percent(time.maintenance),
-        "coverage_percent": percent(time.coverage),
-        "low_coverage": low,
+        **coverage,
         "observed_minutes": uptime.minutes_down_to(time.judged_ms),
         "down_minutes": uptime.minutes_up_to(time.down_ms),
         "unobserved_minutes": uptime.minutes_up_to(time.unobserved_ms),
@@ -573,7 +588,9 @@ def _monitor(
         ],
         "incidents": incident_figures(incidents, period),
         "target": targets.judge_monitor(
-            time, about["availability_target"] if about else None, low
+            time,
+            about["availability_target"] if about else None,
+            coverage["low_coverage"],
         ),
     }
 
@@ -591,22 +608,19 @@ def _low_coverage_notes(
     teams: list[dict[str, Any]],
     monitors: list[dict[str, Any]],
 ) -> list[str]:
-    below = f"coverage is below {settings.PULSE_LOW_COVERAGE_PERCENT}%"
-    notes = []
-    if organization["low_coverage"]:
-        notes.append(f"The organization: {below}, or it had no time to observe.")
-    notes += [
-        f"Team {team['name'] or team['id']}: {below}, or it had no time to observe."
-        for team in teams
-        if team["low_coverage"]
+    named = [
+        ("The organization", organization),
+        *((f"Team {team['name'] or team['id']}", team) for team in teams),
+        *((f"Monitor {each['name'] or each['id']}", each) for each in monitors),
     ]
-    notes += [
-        f"Monitor {monitor['name'] or monitor['id']}: {below}, or it had no time "
-        "to observe."
-        for monitor in monitors
-        if monitor["low_coverage"]
+    return [
+        f"{who}: it had no time to observe."
+        if figures["coverage_required_percent"] is None
+        else f"{who}: coverage is below the {figures['coverage_required_percent']:g}% "
+        "required for this period."
+        for who, figures in named
+        if figures["low_coverage"]
     ]
-    return notes
 
 
 def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:

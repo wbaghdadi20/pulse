@@ -120,7 +120,8 @@ judged checks, and a team's as the mean of its monitors' ratios. The ticket asks
 for each team and monitor with a target, whether it was met, missed, or there is
 not enough data, and how much of the error budget was used, with "21.6 of 43.2
 minutes" as its example. Nothing is met below the coverage line
-(`PULSE_LOW_COVERAGE_PERCENT`, ADR 0055).
+(`PULSE_LOW_COVERAGE_PERCENT`, ADR 0055; since 2026-12-26 the one each day was stored
+with, ADR 0065, part 4).
 
 ### Options
 

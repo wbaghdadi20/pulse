@@ -1263,6 +1263,7 @@ ERP_FIGURES = {
     "slow_percent": 0.35,
     "maintenance_percent": 0.13,
     "coverage_percent": 99.86,
+    "coverage_required_percent": 90.0,
     "low_coverage": False,
     "incidents": {"availability": ONE_OUTAGE, "latency": NO_INCIDENTS},
 }
@@ -1282,7 +1283,7 @@ reliability_report = extend_schema(
         "says each rule in a sentence, and names each low coverage.\n\n"
         "A team or a monitor with an availability target has `target`: whether it "
         "was met, and how much of its error budget, the share of observed time the "
-        "target allows down, was used. No verdict below the coverage line or with "
+        "target allows down, was used. No verdict below the coverage required or with "
         "no observed time (`reason`: `insufficient_coverage`). The target set now "
         "judges every period. A monitor is judged by its own target only, never its "
         "team's. Information, not a contractual SLA."
@@ -1386,6 +1387,7 @@ reliability_report = extend_schema(
                         "slow_percent": 0.71,
                         "maintenance_percent": 0.27,
                         "coverage_percent": 100.0,
+                        "coverage_required_percent": 90.0,
                         "low_coverage": False,
                         "observed_minutes": 43080.0,
                         "down_minutes": 1200.0,
@@ -1426,6 +1428,7 @@ reliability_report = extend_schema(
                         "slow_percent": 0.0,
                         "maintenance_percent": 0.0,
                         "coverage_percent": 99.72,
+                        "coverage_required_percent": 90.0,
                         "low_coverage": False,
                         "observed_minutes": 43080.16,
                         "down_minutes": 0.0,

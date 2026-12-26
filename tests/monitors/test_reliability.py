@@ -257,6 +257,7 @@ def test_each_monitor_over_its_whole_period(november):
             "slow_percent": 2.17,  # 120 of 5,520
             "maintenance_percent": 0.0,
             "coverage_percent": 100.0,
+            "coverage_required_percent": 90.0,
             "low_coverage": False,
             "observed_minutes": 2880.0,
             "down_minutes": 120.0,
@@ -301,6 +302,7 @@ def test_each_monitor_over_its_whole_period(november):
             "slow_percent": 0.0,
             "maintenance_percent": 4.16,  # 1 of 24 hours
             "coverage_percent": 86.95,  # 20 of 23
+            "coverage_required_percent": 90.0,
             "low_coverage": True,
             "observed_minutes": 1200.0,
             "down_minutes": 0.0,
@@ -332,6 +334,7 @@ def test_each_monitor_over_its_whole_period(november):
             "slow_percent": None,
             "maintenance_percent": 100.0,
             "coverage_percent": None,
+            "coverage_required_percent": None,
             "low_coverage": True,
             "observed_minutes": 0.0,
             "down_minutes": 0.0,
@@ -357,6 +360,7 @@ def test_each_monitor_over_its_whole_period(november):
             "slow_percent": 0.0,
             "maintenance_percent": 0.0,
             "coverage_percent": 100.0,
+            "coverage_required_percent": 90.0,
             "low_coverage": False,
             "observed_minutes": 2880.0,
             "down_minutes": 60.0,
@@ -397,6 +401,7 @@ def test_each_monitor_over_its_whole_period(november):
             "slow_percent": 0.0,
             "maintenance_percent": 0.0,
             "coverage_percent": 100.0,
+            "coverage_required_percent": 90.0,
             "low_coverage": False,
             "observed_minutes": 2040.0,
             "down_minutes": 120.0,
@@ -450,6 +455,7 @@ def test_each_team_from_its_monitors_time_in_it(november):
             "slow_percent": 0.72,  # (120/5,520 + 0 + 0) / 3
             "maintenance_percent": 0.9,  # 1 of 110 monitor-hours
             "coverage_percent": 97.24,  # 106 of 109
+            "coverage_required_percent": 90.0,
             "low_coverage": False,
             "incidents": {
                 "availability": kind(
@@ -486,6 +492,7 @@ def test_each_team_from_its_monitors_time_in_it(november):
             "slow_percent": 0.0,
             "maintenance_percent": 0.0,
             "coverage_percent": 100.0,
+            "coverage_required_percent": 90.0,
             "low_coverage": False,
             "incidents": {
                 "availability": kind(
@@ -530,6 +537,7 @@ def test_the_organization_as_the_mean_of_its_monitors(november):
         "slow_percent": 0.54,  # (120/5,520) / 4
         "maintenance_percent": 14.04,  # 25 of 178 monitor-hours
         "coverage_percent": 98.03,  # 150 of 153
+        "coverage_required_percent": 90.0,
         "low_coverage": False,
         "incidents": {
             "availability": kind(
@@ -558,8 +566,8 @@ def test_the_notes_state_the_rules_then_each_low_coverage(november):
 
     assert notes[: len(NOTES)] == NOTES
     assert notes[len(NOTES) :] == [
-        "Monitor erp-batch: coverage is below 90%, or it had no time to observe.",
-        "Monitor intranet: coverage is below 90%, or it had no time to observe.",
+        "Monitor erp-batch: coverage is below the 90% required for this period.",
+        "Monitor intranet: it had no time to observe.",
         "1 of the monitors were in no team for some or all of the period: they "
         "count in the organization's figures only.",
     ]
@@ -803,14 +811,11 @@ def test_coverage_below_the_setting_flags_the_monitor_its_team_and_the_organizat
     assert answer["monitors"][0]["low_coverage"] is True
     assert answer["teams"][0]["low_coverage"] is True
     assert answer["organization"]["low_coverage"] is True
-    assert (
-        "Team ERP: coverage is below 90%, or it had no time to observe."
-        in answer["notes"]
-    )
-    assert (
-        "Monitor erp-api: coverage is below 90%, or it had no "
-        "time to observe." in answer["notes"]
-    )
+    for who in ("The organization", "Team ERP", "Monitor erp-api"):
+        assert (
+            f"{who}: coverage is below the 90% required for this period."
+            in answer["notes"]
+        )
 
 
 def test_an_incident_still_open_counts_to_now():
@@ -835,6 +840,7 @@ def test_an_organization_without_monitors_answers_nulls_and_zeros():
         "slow_percent": None,
         "maintenance_percent": None,
         "coverage_percent": None,
+        "coverage_required_percent": None,
         "low_coverage": True,
         "incidents": {"availability": NONE, "latency": NONE},
     }
