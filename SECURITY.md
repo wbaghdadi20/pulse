@@ -1460,6 +1460,20 @@ session, then looks for each secret and its sha256 in every row of both tables.
 Entries are in the organization's schema and nowhere else
 (`tests/audit/test_isolation.py`).
 
+Who reads them ([ADR 0044](docs/adr/0044-audit-log.md), amended 2026-12-26;
+`tests/audit/test_reading.py`): `GET /t/<slug>/audit/` shows the owner and admins every
+entry, once their session has proven its second factor, and a member the entries they
+made. A filter only narrows that: a member who asks about someone else gets an empty
+page, the same as for an email nobody has. No API key reads any, as entries hold emails.
+Someone outside the organization gets the 404 of an unknown slug.
+
+Who changes them: nobody, through Pulse. Triggers refuse every change of a row of
+`audit_events`, `account_events` and `operator_events`, and every deletion but in a
+transaction that says it is the retention's (`pulse.audit_retention`); the retention and
+the undo of one organization's restore are the two that do
+(`tests/audit/test_protection.py`). A script or a query typed by mistake is refused.
+Whoever holds the database owner's password is not stopped (_What is still open_).
+
 ### In the logs and in CI
 
 The logs are JSON on stdout and are read by whoever operates Pulse, so they must
@@ -1483,6 +1497,15 @@ query string sent to the API appear in no line, and
 through a login, a refresh and a reuse. A line written for an organization
 names it by its public id and its slug, as in its URLs, never by a member's email,
 its integer id or its schema name.
+
+One kind of line does hold emails, on purpose: `audit_event`, the copy of each audit
+entry, with the email of who acted and of the person the change is about, since a copy
+that cannot say who is no copy. Of what changed it shows numbers, times, ids and words
+from a fixed list; any other text (a name, an address, a URL, a cause) only by its
+field's name, in `changes_withheld` (`audit/log_copy.py`, `tests/audit/test_log_copy.py`;
+`tests/audit/test_no_secrets.py` looks for every secret in these lines too). So wherever
+the logs are kept holds those emails for as long as it keeps them, whatever
+`PULSE_AUDIT_RETENTION_DAYS` says.
 
 Postgres has a log of its own. By default it keeps the whole statement of every
 refused write, with its values, and the row: a signup with a taken email left the
@@ -1877,8 +1900,8 @@ A restore must not hand an organization's data or access to someone else
 
 | Limit | Effect |
 | ----- | ------ |
-| A purged destination's address or shown URL stays in the audit log, and its name in the delivery log | the purge removes the sealed credentials and the configuration from its row and its deliveries' error text and shown targets, but its `destination.*` audit entries keep `config` (an email address; a webhook's or Slack's origin, team and channel ids) until audit retention, and the row keeps its display name while a delivery names it; none is a credential (tickets 60, 61; ADR 0059) |
-| A purged monitor's name and URL origin stay in the audit log | the purge removes the monitor's rows and keeps ids, times and counts only, but `monitor.created` and `monitor.updated` keep its name, its URL's origin and its assertions, and a hand-opened incident's entry its cause, until audit retention (ticket 60; ADR 0059) |
+| A purged destination's address or shown URL stays in the audit log, and its name in the delivery log | the purge removes the sealed credentials and the configuration from its row and its deliveries' error text and shown targets, but its `destination.*` audit entries keep `config` (an email address; a webhook's or Slack's origin, team and channel ids) until they pass `PULSE_AUDIT_RETENTION_DAYS` (400 days), and the row keeps its display name while a delivery names it; none is a credential (ADR 0059) |
+| A purged monitor's name and URL origin stay in the audit log | the purge removes the monitor's rows and keeps ids, times and counts only, but `monitor.created` and `monitor.updated` keep its name, its URL's origin and its assertions, and a hand-opened incident's entry its cause, until they pass `PULSE_AUDIT_RETENTION_DAYS` (400 days; ADR 0059) |
 | A purged monitor's delivery history is kept, stripped | its notifications, deliveries and attempts stay until delivery retention (ticket 61, not built: until then without limit) or their organization's deletion, with ids, codes, counts and times; the payload (name, cause, who deleted it), the last error (a relay's reply can hold an address) and each attempt's error and shown target are cleared, and the database refuses content on a stripped notification and a reason that is not a code. Stripped is not anonymous: the ids and times can be joined to other records. A destination's display name stays while deliveries reference it (ADR 0059, "Delivery history after a purge") |
 | A worker can send once after its last check | right before a request the worker checks its lease, the notification and the destination; one that pauses between that check and the request can still send a delivery whose monitor was purged or whose destination was deleted meanwhile. No transaction is held across a network call (ADRs 0054, 0059) |
 | A release tag on a commit outside `main` is refused only by the tagged commit's own workflow | GitHub runs a tag's `release.yml` from the tagged commit, so `version`'s check catches a mistaken tag on a commit that carries it, not a tag on an older commit without it, a branch that removes it, or a commit merged and later reverted. What holds is the release procedure and GitHub's rulesets: only an admin can create a `v*` tag, so only an admin can start a release, and nobody can move or delete one. But once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it. An admin can still edit or delete a ruleset ([ADR 0053](docs/adr/0053-deployment-artefact.md), D2) |
@@ -1896,7 +1919,7 @@ A restore must not hand an organization's data or access to someone else
 | Someone holding a password can spend its account's wrong-code count | ten wrong codes an hour through `/reauth` keep the account's owner from proving a factor for the rest of the hour, and they can do it again each hour (ADR 0056, D5) |
 | Wrong codes are counted in a fixed hour | up to twice the count, 20 by default, across an hour's edge |
 | Any valid token can read its owner's activity | someone holding a stolen session, refreshed or not, sees the addresses the owner logged in from until that session ends |
-| Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause on a known email, up to 10 a minute (14,400 a day), and `reauth_failed`, up to 10 a minute per session a thief holds, pile up in the owner's activity until the daily deletion takes them at 90 days |
+| Account events are kept 400 days, and anyone can add some | `login_failed`, which anyone can cause on a known email, up to 10 a minute (14,400 a day), and `reauth_failed`, up to 10 a minute per session a thief holds, pile up in the owner's activity until the daily deletion takes them at 400 days (`PULSE_AUDIT_RETENTION_DAYS`) |
 | An event's `request_id` is the client's if it sent one | it helps find the request in the logs; it proves nothing about who sent it |
 | A wrong password on an existing account takes a little longer | the `login_failed` insert, about 2 ms next to argon2 (measured: 43.8 against 41.6 ms); `/signup`'s 409 already tells who has an account |
 | A session's label is what its client sent | the User-Agent is the client's word, so a thief can name a session after the owner's own device; a session's `created_at` and `last_used_at` are Pulse's |
@@ -1917,7 +1940,7 @@ A restore must not hand an organization's data or access to someone else
 | A stolen owner's token can delete the organization | within 5 minutes of the owner's password and second factor, the token counts as both: `DELETE /t/<slug>/` answers 202, and every member loses access. Nothing is erased until `purge_after` (`PULSE_GRACE_DAYS`), and the owner restores it with their own login; the audit entry and the operator event name the account ([ADR 0061](docs/adr/0061-deleted-organizations.md)) |
 | Only the owner restores a deleted organization | an owner who can no longer log in (a lost mailbox, gone from the client) leaves it unrestorable, and nobody else can, the operator included; whether the operator should is an open product question ([ADR 0061](docs/adr/0061-deleted-organizations.md), Part 3) |
 | Deleting an organization is not erasing it until its purge | everything in its schema stays in the database until `purge_after` (30 days after the deletion by default, `PULSE_GRACE_DAYS`), and in backups until they expire after the purge (`PULSE_BACKUP_KEEP_DAYS`, the off-site retention); its slug stays taken through the hold after the purge (`PULSE_SLUG_REUSE_DAYS`), so sign-up's 409 tells that it existed; after the release, addresses built on the slug show its next holder. An operator's hold (`make hold-slug`) keeps a slug for ever, and `make slug-holds` lists it with its organization's public id: the operator log and that list say the name once existed, and `organization.purged` keeps the slug in the operator log after its release (ADR 0059, Parts 3 and 4) |
-| Deleting a monitor is not erasing it at once | its URL, checks and incidents stay in the schema until the purge after `purge_after` (30 days after the deletion by default; later while the purge waits for its daily figures or a delivery in flight), and in backups until they are removed; its audit entries keep its name, its URL's origin and its assertions until audit retention (ticket 60; ADR 0059). Until `purge_after`, `GET /monitors/deleted/` returns its URL to every member and every key that may read monitors. A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
+| Deleting a monitor is not erasing it at once | its URL, checks and incidents stay in the schema until the purge after `purge_after` (30 days after the deletion by default; later while the purge waits for its daily figures or a delivery in flight), and in backups until they are removed; its audit entries keep its name, its URL's origin and its assertions until they are 400 days old (`PULSE_AUDIT_RETENTION_DAYS`; ADR 0059). Until `purge_after`, `GET /monitors/deleted/` returns its URL to every member and every key that may read monitors. A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
 | Under the previous release, a deleted public monitor is on the status page | during a roll or after a rollback: that release does not know `deleted_at`, so it lists the monitor as live, on the status page too. It never claims it, but a member can still check it now, open an incident by hand or change its interval, which checks it again. Such an incident opens and its `opened` alert goes out; this release never evaluates a deleted monitor, so once it runs again that incident stays open with no closing alert (ADR 0048) |
 | A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |
 | A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: every member of the organization. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
@@ -1934,8 +1957,8 @@ A restore must not hand an organization's data or access to someone else
 | Nothing outside Pulse watches it | a complete outage (host, network, Postgres, hosting account) silences every alert, and a stopped `scheduler`, `worker` or `deliveries` shows only to whoever polls `/ready/pipeline`, which nobody does yet. Choosing an outside monitor is acksession's decision (the owner's of 2026-12-10); until then this is an accepted risk (README, _What Pulse can and cannot detect about itself_) |
 | One person with 3 organizations can fail `delivering` | its webhook rule takes 3 organizations for 3 actors: with `PULSE_SIGNUP=open`, or a customer holding 3 organizations, webhooks to a closed port in each fail it on an installation where no webhook was sent in 15 minutes. Signup is closed by default; revisit when it is opened ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md), Known limits) |
 | One organization can starve others' checks while `/ready/pipeline` stays `ok` | a member's monitors, as many as they like, at 10 s intervals against targets that answer slowly, can fill every worker process up to a check's 75 s time limit; other organizations' checks then wait or expire unrun, and their monitors turn `unknown`. `checking` sees the checks end, so it stays `ok`: the status pages show it, the signal does not. No limit on monitors per organization exists yet ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md), _When to revisit_) |
-| Audit entries and operator events can be changed or deleted by anyone with database access, and are kept without end | the log is as trustworthy as the database's access; emails and the origins of monitor URLs in it stay until the organization is deleted (operator events: for good). An append-only trigger and retention are ticket 60's ([ADR 0044](docs/adr/0044-audit-log.md)) |
-| Nobody reads audit entries through the API | an operator reads them with SQL (`make psql`) and operator events with `make operator-log`, until ticket 60 serves them with their visibility rules |
+| Whoever holds the database owner's password can still change audit entries, account events and operator events | the triggers stop mistakes and the application's own statements, not someone who drops a trigger or sets `pulse.audit_retention`: Pulse's processes log in as the owner. The `audit_event` lines, shipped to a store they cannot reach, are the copy to compare with; a role that may only insert is the next step ([ADR 0044](docs/adr/0044-audit-log.md), _Protection_) |
+| Audit entries, account events and operator events keep emails and login addresses for 400 days | that is what they are for; `PULSE_AUDIT_RETENTION_DAYS` sets it, from 90 days. A deleted organization's entries go with its schema, at its purge |
 | A whole-database restore rewinds the operator log to the dump | the events written after the dump are lost with the database; `restore-tenant` and its undo write their own event ([ADR 0029](docs/adr/0029-backups.md), amended 2026-12-10) |
 | Changes made with SQL or outside the services write no audit entry | a change made in the database shell, or the people and team `seed_demo` writes directly, leave no trace in the log ([ADR 0044](docs/adr/0044-audit-log.md), _When to revisit_) |
 | A caller chooses its own request id | two requests can share one, and a caller can make its lines, and its audit entries, look like part of another request's. Only ids of 1 to 64 characters from `[A-Za-z0-9._-]` are accepted |

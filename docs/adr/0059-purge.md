@@ -276,8 +276,9 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
 
 - Audit entries (`monitor.created`, `monitor.updated`) keep a purged monitor's
   name, URL origin ([ADR 0044](0044-audit-log.md), amended 2026-12-25)
-  and assertions, and a hand-opened incident's cause, until audit
-  retention (ticket 60); the operator log keeps slugs and names.
+  and assertions, and a hand-opened incident's cause, until they
+  are 400 days old ([ADR 0044](0044-audit-log.md), amended 2026-12-26), as the operator
+  log keeps slugs and names.
 - Purged rows stay in the dumps until `PULSE_BACKUP_KEEP_DAYS` and the off-site
   retention remove them; restoring a dump taken before a purge brings them back
   as deleted, and the next run removes them again.
@@ -294,15 +295,16 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
 - What a destination's purge removes is its row's secret and configuration, and
   its deliveries' text. Its audit entries (`destination.created`, `updated`,
   `deleted`, `restored`) keep its configuration (an email address; a webhook's or
-  Slack's shown origin, team and channel ids) until audit
-  retention (ticket 60). The same choice as for monitors (option (a): the audit
+  Slack's shown origin, team and channel ids) until they
+  are 400 days old (ADR 0044). The same choice as for monitors (option (a): the audit
   log left alone, the limit stated); none of these is a credential.
 
 ### When to revisit
 
 - A run takes over 10 minutes for one organization: batches, or a lock timeout.
-- Audit retention (ticket 60) is built: revisit whether a purge also removes the
-  monitor's and the destination's entries (asked of the owner).
+- Audit retention was built (2026-12-26, ADR 0044): entries are append-only and end
+  after 400 days, so a purge still leaves the monitor's and the destination's alone.
+  Revisit when someone must have a name or an address erased sooner than that.
 - More than a few restores asked for after `purge_after` in a quarter: a longer
   grace period, or a way back.
 - Ticket 49 (routes) or 37 (secret rotation) is built: its rule or columns join
@@ -624,7 +626,7 @@ What is recorded of an organization's purge:
 - A released slug's addresses (`/t/<slug>/...`, a widget, a bookmark) show its next
   holder: the hold exists so that they stop being followed first.
 - The operator log keeps the slug of a purged organization, also after its
-  release, until audit retention (ticket 60).
+  release, for 400 days (`PULSE_AUDIT_RETENTION_DAYS`).
 - Purged data stays in dumps until they expire (`PULSE_BACKUP_KEEP_DAYS` and the
   off-site retention).
 - No lock timeout or batch: a large schema is dropped in one transaction, holding

@@ -190,7 +190,7 @@ runs from.
 Where each record lives: the proof's row in `recovery_proofs` keeps `issued_by`
 (your `OPERATOR`), `ran_by` and `created_at`, until 30 days after its 15 minutes
 run out, used, ended or not (_Data retention_); the person's activity keeps `recovery_issued` and
-`recovery_login` for 90 days; the operator log keeps `recovery.issued` and, when
+`recovery_login`, as the operator log keeps `recovery.issued` and, when
 one was ended, `recovery.ended`, with your `OPERATOR` and `ran_by` (_What is
 recorded_); the api log has `recovery proof used`. The line
 `recovery proof issued` is printed in your terminal only: a command run with
@@ -230,7 +230,7 @@ Pulse runs from.
    (`POST /password-reset`).
 
 Where each record lives: the operator log keeps `mfa.reset` with your `OPERATOR`
-and login; the person's activity keeps `mfa_reset_by_operator` for 90 days
+and login; the person's activity keeps `mfa_reset_by_operator`; both for 400 days
 (_Data retention_). No record holds the factor's secret or a recovery code.
 
 ## Sending mail
@@ -410,29 +410,26 @@ it (10 at most by default) are kept, however old. They go at the first run after
 ends. Options, measurements and what it
 costs: [ADR 0024](adr/0024-check-retention.md).
 
-### Ended sessions, old account events and recovery proofs
+### Ended sessions and recovery proofs
 
 A session that was logged out, ended or expired is kept for 30 days, then deleted
-with its refresh tokens. An account event is kept for 90 days. A recovery proof is
+with its refresh tokens. A recovery proof is
 kept until 30 days after its 15 minutes run out, whether it was used, ended early
-or not. Beat queues the three jobs every day, at 03:00 UTC
-(`accounts.tasks.delete_ended_sessions`), 03:05 UTC
-(`accounts.tasks.delete_old_account_events`) and 03:10 UTC
+or not. Beat queues the two jobs every day, at 03:00 UTC
+(`accounts.tasks.delete_ended_sessions`) and 03:10 UTC
 (`accounts.tasks.delete_old_recovery_proofs`), and a worker runs them, in
 `public`. Their one line per run each, in the worker's log:
 
 ```bash
-docker compose logs worker | grep -E "ended sessions|account events|recovery proofs"
+docker compose logs worker | grep -E "ended sessions|recovery proofs"
 ```
 
-They print lines such as `deleted 3 ended sessions`, `deleted 120 account
-events` and `deleted 1 recovery proofs`. To run one now, `celery call` puts one message on the queue, as for the
+They print lines such as `deleted 3 ended sessions` and `deleted 1 recovery proofs`. To run one now, `celery call` puts one message on the queue, as for the
 roll-up (_Data retention_): from any of `{api|worker|beat}` (type one of them),
 and the worker runs it, in `public`, within a second.
 
 ```bash
 docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_ended_sessions
-docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_old_account_events
 docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delete_old_recovery_proofs
 ```
 
@@ -490,8 +487,8 @@ The end of the grace period is not a date by which everything is erased:
   `PULSE_PURGE_ENABLED=false` removes nothing.
 - **What stays in the database after it**: a monitor's name, URL origin and assertions,
   and a destination's name and configuration (an email destination's address), in the
-  organization's audit entries, until audit retention is built or the organization is
-  purged; a destination's name on its row while a delivery names it; and the figures
+  organization's audit entries, until those are 400 days old
+  (`PULSE_AUDIT_RETENTION_DAYS`) or the organization is purged; a destination's name on its row while a delivery names it; and the figures
   and stripped delivery history that _The purge_ lists. A purged organization leaves its
   ids, dates and slug, and its entries in the operator log.
 - **Dumps on the host** hold what was purged until the last dump made before the
@@ -521,7 +518,8 @@ kept until the deliveries' retention, which is not built yet, or until their
 organization goes.
 
 Its name, URL, assertions, contact and incident causes are not kept in Pulse's
-tables; the audit log still has them until audit retention (ticket 60). What it
+tables; the audit log still has them until its entries pass
+`PULSE_AUDIT_RETENTION_DAYS`. What it
 keeps and why: [ADR 0059](adr/0059-purge.md).
 
 A deleted organization past its `purge_after` goes first: its schema is dropped
@@ -623,10 +621,32 @@ the invitee's email, until its organization is purged. Who invited whom is in th
 audit log (_What is recorded_); deleting old invites is later
 ([ADR 0040](adr/0040-invites-without-email.md), _When to revisit_).
 
-### Audit entries and operator events
+### Audit entries, account events and operator events
 
-Neither is deleted yet: an organization's audit entries stay until its schema is
-deleted, and operator events stay for good (_What is recorded_).
+Kept for `PULSE_AUDIT_RETENTION_DAYS`, 400 days unless `.env` says otherwise
+([CONFIGURATION.md](CONFIGURATION.md)): each organization's audit entries, and in
+`public` the events of every account (`GET /me/activity`) and of the operator log. An
+organization's entries also go with its schema, at its purge. Beat queues the job every
+day at 03:05 UTC (`core.tasks.apply_retention`); a worker runs it, in each organization,
+then in `public`, 1,000 rows a transaction. Its one line per run, in the worker's log:
+
+```bash
+docker compose logs worker | grep "retention deleted"
+```
+
+It prints lines such as `retention deleted 210 audit_events, 120 account_events, 0
+operator_events`. An organization that fails does not stop the others: its error is
+logged and the task fails at the end, naming it. To run it now, from any of
+`{api|worker|beat}` (type one of them), and the worker runs it within a second:
+
+```bash
+docker compose exec {api|worker|beat} celery -A config call core.tasks.apply_retention
+```
+
+**No undo but a backup.** Run twice, the second deletes nothing. Before shortening the
+period, keep what must be kept longer: the owner reads it with `GET /t/<slug>/audit/`,
+you with SQL (_What is recorded_). The database refuses any other deletion and every
+change of these rows, typed by hand too: `audit_events is append-only: UPDATE refused`.
 
 ### Outgoing mail records
 
@@ -683,7 +703,9 @@ the time on the database's clock. Logins, sessions and other account events are 
 `GET /me/activity`, not here. Passwords, tokens, keys and recovery proofs are never
 recorded ([SECURITY.md](../SECURITY.md), _In the audit log_).
 
-Nothing reads entries through the API yet: an operator reads them with SQL, in the
+An organization's owner and admins read them all with `GET /t/<slug>/audit/`, a member
+those they made ([README, _The audit log_](../README.md#the-audit-log)). An operator, who
+is in no organization, reads them with SQL, in the
 organization's schema (its name is `org_` and the organization's id):
 
 ```bash
@@ -720,9 +742,16 @@ login) and the login that ran it. `make operator-log` prints them; on a fresh
 2026-12-11T02:46:10.754485+00:00  sessions.ended  -  actor=Ops Carol ran_by=carol  request=  {"sessions_ended":0}
 ```
 
-Known limits: anyone with database access can change or delete entries and
-operator events, and they are kept without end (an append-only trigger and
-retention come with reading them over the API); a request id may be chosen by the
+Each entry is also one line in the log of the process that made the change, `audit_event`,
+with the entry's fields, for a copy kept outside the database. Text someone typed is
+named in `changes_withheld`, not shown. Every line of the api's log so far:
+
+```bash
+docker compose logs --no-log-prefix api | jq -R -c 'fromjson? | select(.message == "audit_event") | {at, organization, actor_email, action, target_id, changes, changes_withheld}'
+```
+
+Known limits: whoever holds the database owner's password can drop the triggers that keep
+entries and operator events as they are; a request id may be chosen by the
 caller, so grouping by it is a hint; a whole-database restore rewinds the operator
 log to the dump; changes made with SQL or outside the services write no entry
 (`make seed` writes its people and team directly; its monitors are recorded). [ARCHITECTURE.md](../ARCHITECTURE.md), _Known limits_, lists them all.
