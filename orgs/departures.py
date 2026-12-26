@@ -13,7 +13,6 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from accounts.errors import ReauthRequired
 from accounts.models import User
 from audit import recording as audit
 from audit.actions import Action as Audited
@@ -30,7 +29,7 @@ from .errors import (
     RemoveOneself,
 )
 from .models import DeleteReason, Invite, Membership, Organization
-from .policy import Action, Actor, SecondFactor
+from .policy import Action, Actor, SecondFactor, Use
 from .tenancy import in_public, in_schema
 
 
@@ -48,14 +47,13 @@ def remove_member(
             raise MemberNotFound(pk)
         if target.pk == fresh.pk:
             raise RemoveOneself
-        policy.require(
-            actor,
+        removal = (
             Action.REMOVE_ADMIN
             if target.role == Membership.Role.ADMIN
-            else Action.REMOVE_MEMBER,
+            else Action.REMOVE_MEMBER
         )
-        if not recent_password:
-            raise ReauthRequired
+        policy.require(actor, removal)
+        policy.require_recent_password(removal, Use.DELETE, recent=recent_password)
         if target.role == Membership.Role.OWNER:
             raise OwnerMustTransfer
         end = _end(org, target, actor, Audited.MEMBER_REMOVED, fresh.user_id)
@@ -75,8 +73,9 @@ def leave(caller: Membership, *, recent_password: bool, factor: SecondFactor) ->
         if fresh.role == Membership.Role.OWNER:
             if members.members_of(org).exclude(pk=fresh.pk).exists():
                 raise OwnerMustTransfer
-            if not recent_password:
-                raise ReauthRequired
+            policy.require_recent_password(
+                Action.DELETE_ORGANIZATION, Use.DELETE, recent=recent_password
+            )
             services.delete_organization(
                 fresh, factor=factor, reason=DeleteReason.LAST_MEMBER_LEFT
             )

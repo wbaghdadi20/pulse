@@ -17,9 +17,9 @@ if TYPE_CHECKING:
 class RecentPassword(BasePermission):
     """Every sensitive action: 403 reauth_required without a recent password, 403
     key_not_allowed for an API key, which has none. Without a token it refuses like
-    IsAuthenticated, a 401, wherever it is listed. A need
-    known only after a lookup calls services.require_recent_password in the
-    service."""
+    IsAuthenticated, a 401, wherever it is listed. Which
+    organization actions are sensitive: orgs.policy.RECENT_PASSWORD, which a service
+    asks itself when the need is known only after a lookup."""
 
     def has_permission(self, request: Request, view: APIView) -> bool:
         if not (request.user and request.user.is_authenticated):
