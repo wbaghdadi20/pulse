@@ -393,7 +393,7 @@ def test_the_uptime_endpoint_takes_the_same_queries_whatever_the_hours_checked(
     )
 
     # SET search_path, the caller, the monitor, how far the roll-up got, the
-    # checks, the time
+    # checks, whether an hour waits for its estimate, the time
     with django_assert_num_queries(7):
         response = api.get(f"/monitors/{monitor.pk}/uptime/?days=30")
 
