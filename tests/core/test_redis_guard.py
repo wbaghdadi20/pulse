@@ -260,7 +260,7 @@ def test_the_apis_processes_bound_their_publishes_and_a_workers_do_not(monkeypat
     from config.celery import app
 
     bounded: list[PulseApp] = []
-    monkeypatch.setattr(PulseApp, "bound_publishing", bounded.append)
+    monkeypatch.setattr(PulseApp, "bound_publishing", lambda self: bounded.append(self))
     monkeypatch.setattr(django.core.wsgi, "get_wsgi_application", lambda: None)
     monkeypatch.setattr(startup, "check_settings_at_start", lambda: None)
     monkeypatch.setattr(startup, "check_database_at_start", lambda: None)
