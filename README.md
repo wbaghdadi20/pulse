@@ -2044,7 +2044,8 @@ daily figures, [docs/OPERATIONS.md, _Data retention_](docs/OPERATIONS.md#data-re
 by a trigger on `monitors` whenever a monitor is created or its team changes,
 whoever writes it, [ADR 0055](docs/adr/0055-reliability-reporting.md)),
 `monitor_interval_periods` (when each monitor was monitored, and at which interval,
-written the same way, [ADR 0065](docs/adr/0065-reports-by-time.md)),
+written the same way, [ADR 0065](docs/adr/0065-reports-by-time.md)), `folded_hours`
+(one row for all the changes of a monitor's interval inside one past hour),
 `monitor_target_versions` and `team_target_versions` (from which UTC day each
 availability target applies, written with every change of one),
 `purged_monitors` and `incident_summaries` (what the purge keeps of a monitor and

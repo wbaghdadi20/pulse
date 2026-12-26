@@ -84,6 +84,15 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   follows the rule the 30- and 90-day ones already did. No field changes and nothing is to be done, but the
   figure can move at the upgrade with no change in the service: 19 checks of 100 ms and one timeout of 30 s gave
   1,595 and give 100; checks of 100, 200 and 300 ms gave 290 and give 300.
+- **Uptime counts time, not checks** ([ADR 0065](../adr/0065-reports-by-time.md)). Each check now stands for the time
+  until the next one, at most its interval and 10 s, so changing `interval_s` no longer re-weights the past: two hours
+  down at one check a minute, then checks every 10 s for the rest of the month, gave 99.94% and give 99.72%.
+  `uptime_percent`, `maintenance_percent`, the breakdown's `slow_percent` and the public page can move at the upgrade
+  with no change in the service. Nothing is to be done.
+  - A window starts at the top of its first hour, the 7-day one too, so it can hold up to an hour more than before.
+  - `slow_percent` leaves maintenance out.
+  - Hours summed up by v0.2.0 kept no times. Each is shared out by its checks (6 of 60 down is 6 minutes), so checks
+    lost in them do not show. The report names the day they end.
 - **Faults that come and go open incidents, and end later** ([ADR 0004](../adr/0004-incident-detection.md), amended
   2026-12-25). An incident now also opens when 9 of a monitor's last 30 checks failed, or were slow; v0.2.0 needed
   `PULSE_FAIL_THRESHOLD` in a row.

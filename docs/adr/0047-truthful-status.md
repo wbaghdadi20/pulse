@@ -113,6 +113,12 @@ people may want to change ships as a documented setting. The owner's plan of
 
 ### Coverage: which hours count as observed
 
+> Replaced on 2026-12-26 by [ADR 0065](0065-reports-by-time.md), part 2: each check
+> stands for the time until the next one, stored per hour, so coverage is a share of
+> time and `unobserved_minutes` replaces `hours_without_checks` (no release had it).
+> The options, decisions and limits about coverage in this ADR are history. The
+> freshness rule stays, for `unknown` and `stale` only.
+
 Uptime counts the checks that exist, so 4 good hours and 20 silent ones read 100%.
 The ticket adds coverage beside it, "an hour with a check" over the hours that
 count. Intervals go up to a day: an hour without a check is the normal case for a

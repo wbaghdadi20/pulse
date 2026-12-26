@@ -126,6 +126,10 @@ minutes" as its example. Nothing is met below the coverage line
 
 #### What the budget measures
 
+> Since 2026-12-26 the ratio is one of time ([ADR 0065](0065-reports-by-time.md),
+> part 2), so a monitor's minutes are measured: down and observed minutes are sums of
+> what its checks stand for, and unobserved ones the rest of its monitored time.
+
 - (a) Every figure comes from the check ratio the report already shows. The
   allowed share is (100 − T)/100; `used` = (1 − ratio)/allowed; met is
   ratio ≥ T/100, so exactly at the target is met. A monitor's minutes are that
@@ -217,8 +221,8 @@ SLA. Every existing field and its rounding is unchanged.
 - A monitor alive for part of the period is judged on that part, and its budget
   minutes are proportionally fewer (ADR 0055 measures each monitor over its own
   lifetime).
-- Budget minutes come from the check ratio and the hours with a recent result,
-  at hour resolution: they are an estimate of time, not a measurement of it.
+- Budget minutes are as fine as the checks: an outage between two of them is not
+  seen, and one failed check a day stands for a day.
 - A team's budget has no minutes.
 
 ### When to revisit
