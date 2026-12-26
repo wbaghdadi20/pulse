@@ -21,7 +21,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 
-from core import mail, outbound, ssrf
+from core import lookups, mail, outbound, ssrf
 from core.errors import InvalidInputError
 from core.models import MailKind
 from core.shown_urls import shown_url
@@ -444,15 +444,18 @@ def _judged(url: str) -> None:
     if parsed.scheme not in ("http", "https") or not parsed.host or parsed.userinfo:
         raise InvalidInputError(INVALID_URL, "url")
     try:
-        ssrf.safe_address(
+        lookups.judge(
             url,
             allowed_private_hosts=frozenset(
                 settings.PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS
             ),
+            caller="owners-and-admins",
         )
     except ssrf.BlockedAddress:
         raise InvalidInputError("This address cannot receive alerts.", "url") from None
     except httpx.InvalidURL:
         raise InvalidInputError(INVALID_URL, "url") from None
+    except TimeoutError:
+        raise InvalidInputError(lookups.NO_ANSWER, "url") from None
     except OSError:
         raise InvalidInputError("This host does not resolve.", "url") from None

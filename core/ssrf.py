@@ -8,7 +8,7 @@ Why, and what is left open: docs/adr/0015-ssrf-guard.md
 
 import ipaddress
 import socket
-from collections.abc import Set
+from collections.abc import Callable, Set
 
 import httpx
 
@@ -50,7 +50,12 @@ def host_of(target: httpx.URL) -> str:
     return target.raw_host.decode("ascii")
 
 
-def safe_address(url: str, *, allowed_private_hosts: Set[str]) -> str:
+def safe_address(
+    url: str,
+    *,
+    allowed_private_hosts: Set[str],
+    look_up: Callable[[str, int], list[str]] | None = None,
+) -> str:
     """The one address a request to this URL may connect to.
 
     Raises BlockedAddress if any address the host resolves to is forbidden, unless
@@ -58,11 +63,12 @@ def safe_address(url: str, *, allowed_private_hosts: Set[str]) -> str:
     does not resolve, and httpx.InvalidURL if the URL cannot be parsed.
 
     The caller connects to the returned address instead of the name: a second
-    lookup could get a different answer than the one judged here.
+    lookup could get a different answer than the one judged here. `look_up` stands
+    for `resolve` during a request (core/lookups.py).
     """
     target = parsed(url)
     host = host_of(target)
-    addresses = resolve(host, target.port or DEFAULT_PORTS[target.scheme])
+    addresses = (look_up or resolve)(host, target.port or DEFAULT_PORTS[target.scheme])
     if not is_allowed_private_host(host, allowed_private_hosts) and any(
         is_forbidden(ipaddress.ip_address(address)) for address in addresses
     ):

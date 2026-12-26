@@ -515,6 +515,7 @@ flowchart TB
         services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor (the scheduled check),<br/>check_monitor_now (a diagnostic, not recorded),<br/>open_incident_by_hand, uptime, the breakdown"]
         incidentrules["<b>monitors/incident_rules.py</b><br/>The incident rules' I/O: the window and the<br/>open incidents read again, the latest checks,<br/>decide once per kind (around maintenance<br/>windows too), then open or resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; teams_of a person;<br/>create_team, change_team; under the<br/>organization's lock, then the team's row:<br/>delete_team, add_team_member,<br/>change_team_member, remove_team_member"]
+        lookups["<b>core/lookups.py, core/places.py</b><br/>a URL's host judged during a request:<br/>a deadline, a place past half a second,<br/>an organization's time each minute"]
         ssrf["<b>core/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address against the caller's<br/>allow list, return the one to call"]
         outbound["<b>core/outbound.py</b><br/>[httpx]<br/>client: no keep-alive, redirects, proxies<br/>or cookies; judged_request: judge, then<br/>connect to that address (Host, SNI);<br/>read_within: the body under a deadline,<br/>up to 1 MiB decompressed"]
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most eight<br/>queries from public monitors, each up,<br/>degraded, maintenance, down or unknown,<br/>with its coverage; cache it,<br/>invalidate it"]
@@ -631,7 +632,7 @@ flowchart TB
     deliverylog --> destmodels
     destservices -- "require(actor, MANAGE_DESTINATIONS)" --> policy
     destservices --> strategies
-    strategies -- "safe_address(destination allow list)" --> ssrf
+    strategies -- "judge(destination allow list)" --> lookups
     destservices --> destmodels
     tasks -- "send_delivery" --> delivering
     tasks -- "ping_destination" --> pinging
@@ -661,7 +662,9 @@ flowchart TB
     accservices -. "raises EmailTaken,<br/>InvalidCredentials, InvalidRefreshToken,<br/>NoSuchSession" .-> handler
     http --> views
     views --> serializers
-    serializers --> ssrf
+    serializers --> lookups
+    lookups --> ssrf
+    lookups --> ratelimit
     views --> services
     views --> statuspage
     services -- "alerts_of: a monitor's alerts<br/>and their deliveries" --> destmodels
@@ -2785,7 +2788,7 @@ table after them lists every record.
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor |
 | [0013](docs/adr/0013-authentication.md) | Email accounts, a signed token per request, and no Django admin; amended: the token names a session |
 | [0014](docs/adr/0014-ownership.md) | A monitor is looked up together with its owner; amended: with the caller's membership, inside its organization; amended: the assignee renamed `contact`, and a monitor in at most one team; amended: every member reads every monitor, and the check moves into each write service (ADR 0036) |
-| [0015](docs/adr/0015-ssrf-guard.md) | Checks resolve the host themselves and connect only to an address they judged |
+| [0015](docs/adr/0015-ssrf-guard.md) | Checks resolve the host themselves and connect only to an address they judged; amended: a request waits 2 seconds at most for a name |
 | [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles; amended: wrong passwords counted per email at `/login` and per session at `/reauth`; amended: a counter expiring mid-count, and why a flood on an email still keeps its owner out; amended: an operator-issued recovery proof lets one login skip the per-email count; built 2026-12-10: API keys counted per key and per organization, failed keys per address with `peek` (ADR 0039) |
 | [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker; amended: lines name their organization by public id and slug; the database's log and httpcore's hold no values |
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them |

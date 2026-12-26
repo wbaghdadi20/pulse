@@ -76,6 +76,11 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   ([ADR 0010](../adr/0010-check-deadline.md)): with no place free, `POST …/check/` answers 429 with `Retry-After: 5` and
   `limit` `checks_now_at_once`. Before, two on slow targets stopped the API. A script that checks several monitors calls
   them one after another. `WEB_CONCURRENCY` must now be from 1 to 50 (`pulse.E046`).
+- **Slow DNS no longer holds the API** ([ADR 0015](../adr/0015-ssrf-guard.md)). The host of a new or changed monitor or
+  destination is looked up for 2 seconds at most. After that the monitor is saved, as one whose host does not resolve; the
+  destination answers 400. Both can answer 429 with `Retry-After`: `slow_lookups_at_once` while Pulse is busy with slow
+  ones, `lookup_seconds_per_minute` past 10 seconds of lookups a minute for one person or key, or 15 for
+  their organization. Both answer 503 while Redis is down. A script that creates many honours `Retry-After`.
 - **New values in answers.** A client that rejects values it does not know must accept: `invalid` in a check's
   `outcome` and `tls` in its `error_type` (monitor answers and `POST …/check/`), `unknown` in a monitor's
   `state` on `GET /t/<slug>/status`, and `password_reset` and the `mfa_*` actions in `GET /me/activity`.

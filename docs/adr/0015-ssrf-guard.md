@@ -1,6 +1,6 @@
 # 15. Checks resolve the host themselves and connect only to an address they judged
 
-- Status: accepted, amended 2026-12-14, 2026-12-25 and 2026-12-26 (below)
+- Status: accepted, amended 2026-12-14, 2026-12-25 and 2026-12-26 (twice, below)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -174,3 +174,76 @@ lists are encoded the same way, so either spelling works in the environment.
 
 A name that does not decode is still refused as an unreadable URL, though nothing needs it decoded any more. That
 includes emoji domains, which IDNA 2008 does not allow. When to revisit: a customer asks to monitor one.
+
+## Amended 2026-12-26: how long a request waits for a name
+
+Making or changing a monitor or a destination looks its host up in the API, to refuse an internal one at once.
+`getaddrinfo` has no limit of its own. For a name whose servers never answer it took 7.8 s (one resolver; glibc allows
+5 s a try, two tries, for each resolver), and the process answered nobody else meanwhile. Ten at once kept `/health`
+waiting for 39.7 s.
+
+**Every place where a request waits for someone else's server:**
+
+| Request | Waits for | Bound |
+| --- | --- | --- |
+| `POST /monitors/`, `PATCH` with `url` | the lookup | this amendment (`core/lookups.py`) |
+| `POST /destinations/`, `PATCH` with `url` (webhook, Slack) | the lookup | this amendment |
+| `POST /monitors/<id>/check/` | the lookup, then the target | a place for its whole length (ADR 0010, amended the same day). Its lookup has no deadline of its own: the place is what protects the others |
+| Destination tests, manual retries, alerts, every mail | nothing: queued | sent by the workers |
+
+**The rule for a lookup during a request.** The judging does not change, nor does what connects: each check and each
+delivery looks the name up again and connects to the address it judged.
+
+1. For 0.5 s it may wait in any process.
+2. Longer, it needs one of the `WEB_CONCURRENCY` - 1 places "check now" uses (`core/places.py`). With none free: 429,
+   `slow_lookups_at_once`, `Retry-After: 5`, a log line `slow_lookup_refused`, and the organization's next
+   lookups get the same answer for those 5 s.
+3. It ends at 2 s, whatever the resolver, its retries and the address families do. A monitor is then saved, as one whose
+   host does not resolve always was; a destination is refused with 400, as before, with words that say why.
+4. Lookups take 10 s of the API a minute for one person or key, and 15 s for their organization. Then 429,
+   `lookup_seconds_per_minute`, before any lookup. For destinations, which only owners and admins may change, they are
+   one caller together.
+
+| Number | From |
+| --- | --- |
+| 2 s in all | 97 well-known sites on five continents, not cached by the machine that asked: median 24 ms, 95% in 288 ms, the slowest 508 ms (measured twice, 2026-12-26, one network). [RFC 8767](https://www.rfc-editor.org/rfc/rfc8767#section-5) has resolvers answer in 1.8 s, "just under a common timeout value of 2 seconds". A name that needs glibc's second try, after 5 s, is given up |
+| 0.5 s in any process | what lets ordinary creations made together all pass: 96 of 97 answers measured were faster |
+| 5 s of pause, for the organization | the `Retry-After` the client was given. Without it, 40 at once during a "check now" kept `/health` waiting for 16.2 s. A pause for each person or key let 40 keys do the same: 15.8 s |
+| 10 s a minute for a person or key | the slowest import measured, 101 real names, took 9.7 s. One that needs more waits for the next minute |
+| 15 s for an organization | an eighth of the 120 s two processes have. One caller, whose last lookup can pass theirs by 2 s, leaves the others about 25 creations at 97 ms, the slowest average of the three imports |
+
+Measured on the image, two processes, worst wait of `/health`:
+
+| | before | after |
+| --- | --- | --- |
+| 2 people at once, no answer from DNS | 7.8 s | 0.5 s |
+| 10 | 39.7 s | |
+| 40 | | 0.9 s |
+| 80 | | 1.4 s |
+| 80, during a "check now" that hangs | | 1.5 s |
+| 80 of two organizations, the same | | 1.9 s |
+| 58, slow but answered | 12.9 s | 7.9 s |
+| 80 of two organizations, slow but answered | | 18.2 s |
+| 101 real names, one, two and four at a time | | none refused |
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **A thread for the lookup, the request waiting up to the deadline** (chosen) | one total limit over everything `getaddrinfo` does, `/etc/hosts` included | the thread lives until the resolver gives up; a process answers one request at a time: with a resolver tried for 10 s, about 20 at most (21 measured) |
+| `RES_OPTIONS=timeout:1 attempts:1` | one line of configuration | a limit per try and resolver, not in all; it changes the workers' lookups if set there, and drops the retry |
+| A DNS library with a total limit | no thread | a dependency, and a second resolver that can disagree with the one that connects |
+| Not looking up at creation | nothing to wait for | an internal address is no longer refused when it is typed; a destination that cannot work is found by its first alert |
+| Waiting for a place before the lookup | one lookup at a time | the wait itself holds a process: with two, the last one |
+
+Known limits:
+
+- Slow names can still slow the API for some seconds a minute, more with several organizations or with
+  `WEB_CONCURRENCY=1`, which leaves no process free.
+- The time is spent before the role is known, as the body is judged first ([ADR 0036](0036-visibility-inside-an-organization.md)):
+  two people or keys together can use up their organization's minute, and its owners then wait for the next one.
+- The places are the installation's: while another organization's "check now" hangs, a name that takes over 0.5 s cannot
+  be saved, and the organization that tried waits 5 s before its next one, whatever its name.
+- A fixed window lets twice the 15 s through around the turn of a minute, as every limit of ADR 0016.
+- With Redis down the time cannot be counted, and the request is refused with 503, as for destination tests.
+
+When to revisit: `lookup_timed_out` in the logs for names people do use, or a customer's import that meets
+`lookup_seconds_per_minute`; the API on threads or an asynchronous server, where a waiting request costs little.

@@ -70,7 +70,9 @@ class LimitThrottledSerializer(serializers.Serializer[Any]):
         "together; `invite_resends_per_hour`: the resends of one invite; "
         "`destination_pings_per_minute`, `destination_pings_per_hour`: the tests "
         "of one destination; `manual_retries_per_hour`: the deliveries sent again "
-        "by hand; `checks_now_at_once`: another check now is still running."
+        "by hand; `checks_now_at_once`: another check now is still running; "
+        "`slow_lookups_at_once`: a host that answers slowly, while Pulse is busy; "
+        "`lookup_seconds_per_minute`: the time spent looking up hosts."
     )
 
 
@@ -291,6 +293,28 @@ def tenant_throttled(more: str = "", **more_examples: Any) -> OpenApiResponse:
 
 
 TENANT_THROTTLED = tenant_throttled()
+# The answers of a route that looks up a URL's host (core/lookups.py).
+LOOKUP_ERRORS = {
+    429: tenant_throttled(
+        "Or looking up the host of `url` had to stop: Pulse is busy with slow ones "
+        "(`slow_lookups_at_once`), or your lookups, or your organization's together, "
+        "took all their time this minute (`lookup_seconds_per_minute`). Nothing is "
+        "saved.",
+        slow_lookup_while_busy={
+            "detail": "Request was throttled. Expected available in 5 seconds.",
+            "limit": "slow_lookups_at_once",
+        },
+        lookups_out_of_time={
+            "detail": THROTTLED_TEXT,
+            "limit": "lookup_seconds_per_minute",
+        },
+    ),
+    503: error(
+        "The time of lookups cannot be counted right now. Nothing is saved: try again "
+        "after `Retry-After` seconds.",
+        unavailable="Rate limits cannot be counted right now; try again shortly.",
+    ),
+}
 TENANT_UNAUTHORIZED = error(
     "No token, an invalid or expired one, or one whose session has ended; or an API "
     "key that is unknown here, revoked, expired or mistyped: each answers the same.",

@@ -79,7 +79,7 @@ class RecordingCache:
     def add(self, key: str, value: int, timeout: int) -> None:
         self.created[key] = timeout
 
-    def incr(self, key: str) -> int:
+    def incr(self, key: str, amount: int) -> int:
         return 1
 
     def touch(self, key: str, timeout: int) -> None:
@@ -143,15 +143,16 @@ def test_a_counter_that_expires_before_it_is_counted_counts_from_one(
     assert count == b"1" and 0 < left <= 60
 
 
+@pytest.mark.parametrize("amount", [1, 3])
 def test_a_counter_that_expires_while_it_is_counted_still_expires(
-    counters_in_redis, monkeypatch
+    counters_in_redis, monkeypatch, amount
 ):
     fixed_window("alice", 3, now=MINUTE)
     counters_expire_right_after(monkeypatch, counters_in_redis, redis.Redis, "exists")
 
-    assert fixed_window("alice", 3, now=MINUTE + 59).allowed
+    assert fixed_window("alice", 3, now=MINUTE + 59, amount=amount).allowed
     count, left = the_counter(counters_in_redis)
-    assert count == b"1" and 0 < left <= 60
+    assert int(count) == amount and 0 < left <= 60
 
 
 def test_giving_back_to_a_counter_that_expires_meanwhile_leaves_no_key(

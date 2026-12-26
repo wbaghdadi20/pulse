@@ -199,6 +199,7 @@ destinations_create = extend_schema(
         403: ROLE_KEY_OR_REAUTH,
         409: NAME_TAKEN,
         **TENANT_ERRORS,
+        **openapi.LOOKUP_ERRORS,
     },
     examples=[
         OpenApiExample(
@@ -343,6 +344,7 @@ destinations_update = extend_schema(
             ),
         ),
         **openapi.TENANT_TOKEN_ERRORS,
+        **openapi.LOOKUP_ERRORS,
         404: NOT_FOUND,
     },
     examples=[

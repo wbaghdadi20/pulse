@@ -46,6 +46,8 @@ markers = [
 filterwarnings = [
     # STATIC_ROOT, /static, is filled by collectstatic in the image only.
     "ignore:No directory at. /static/:UserWarning",
+    # A key with a space, say: plain text among the JSON log lines.
+    "error::django.core.cache.CacheKeyWarning",
 ]
 
 [tool.coverage.run]
