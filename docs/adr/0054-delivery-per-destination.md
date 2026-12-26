@@ -899,3 +899,30 @@ there, and only there, the catcher also takes a body-only signature
   routes and the fallback are built: each reads this machine as it is.
 - An organization's `alert_not_routed` lines go on although `warnings` says it: tell
   its owner by mail.
+
+## Amended 2026-12-26: no index twice
+
+Django gives each foreign key an index of its own. Four of them repeated the start of
+another: `deliveries.destination_id` and `deliveries.notification_id`,
+`delivery_attempts.delivery_id` and `alerts.incident_id`. They are gone
+(`db_index=False`), and `tests/core/test_indexes.py` fails on the next one.
+
+Every index is written when a delivery is made, claimed and ended, because each step
+changes an indexed column. Measured on 2026-12-26 at 361286e5, with and without the
+four, on Postgres 16 with 160,590 deliveries, three rounds in turn of 60 deliveries
+made, claimed and sent by the application's own code: the writes to `deliveries` and
+`delivery_attempts` touch 79 pages a delivery instead of 90, 12% fewer.
+
+The three on deliveries and attempts were 9.8 MB, about 64 bytes for each delivery
+kept. Purging a monitor with 9,000 deliveries touches 511,000 pages instead of 583,000,
+in about the same time. The delivery log, the claim, the sweep and the purge read by
+the other indexes: no plan got slower.
+
+Again on 2026-12-27 at c842aed7, with 280,446 deliveries: purging a destination with
+93,482 of them touches 3,978,000 pages instead of 4,827,000, and a monitor with 1,500
+incidents 546,000 instead of 633,000. The dearest price found is a page of alerts of a
+monitor with few of them: 365 pages instead of 341, in the same 0.4 ms, because the
+unique indexes are wider.
+
+When to revisit: the test fails on an index that is wanted all the same, such as a
+narrow one a hot query reads much faster than the wide one.
