@@ -1053,7 +1053,7 @@ are unqualified (the connection's schema). The daily figures (`monitors/daily.py
 `DAILY`, and the roll-up's `INSERT ... SELECT` of it) are built the same way: the
 ORM's monitors query inlined with its own parameters, the days and times as `%s`
 parameters, the outcomes and the bucket formula module constants, no value from a
-request.
+request. `FIRST_ALIVE` beside it is a constant with one `%s` time.
 The time each check stands for (`monitors/timeline.py`, in the roll-up's statement and
 in these reads), `monitors/estimates.py` and `monitors/folding.py` (ADR 0065) are fixed
 text: module constants, unqualified tables, and the hours or ids they run over as
