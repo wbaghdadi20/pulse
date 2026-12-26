@@ -114,7 +114,7 @@ the api and the worker order on one clock; ties break on `id`.
   itself has no target id: its integer id is never shown ([ADR 0033](0033-organization-identity-and-slug-lifecycle.md)).
 - **Fields** are recorded by their model names, the ones the services change:
   monitors' fifteen editable fields, never `created_at`, `last_checked_at` or
-  `next_check_at`; teams' name and latency threshold; keys' name, prefix, team,
+  `next_check_at`, the URL as its origin (amended 2026-12-25); teams' name and latency threshold; keys' name, prefix, team,
   role, expiry and revocation, never the hash; invites' email, role, expiry and
   revocation, never the token's hash. Where the API's answers name a field
   otherwise, or do not show it:
@@ -129,7 +129,8 @@ the api and the worker order on one clock; ties break on `id`.
   Teams' fields, a member's `role` and the organization's `name` and `slug` are
   the API's names. Some keys of `changes` name the change rather than a field:
   `invites_revoked`, `invite_id`, `incident_id` (with the incident's `kind` and
-  `cause`), and `owner` (the owner's email before and after a transfer). API
+  `cause`), `url_changed` and `credentials_changed` (amended 2026-12-25), and
+  `owner` (the owner's email before and after a transfer). API
   names were set aside: they belong to a version of the API and may be deprecated
   and renamed (ADR 0041), while an entry is kept for as long as the organization;
   a reader (ticket 60) maps these names when it shows them.
@@ -188,7 +189,8 @@ and a person's own account (logins, sessions: `account_events`) are not audited.
   team-role read and, for team changes, the new row lock).
 - An organization whose schema lacks `audit_events` answers 500 to every change
   until `make migrate` completes; reads keep working (DEBUGGING.md).
-- Entries hold monitor URLs as written, invitee emails and the actor's email:
+- Entries hold the origin of monitor URLs (amended 2026-12-18), invitee emails and
+  the actor's email:
   readers of the log (ticket 60) see them, and an API key reads none of the emails
   ([ADR 0039](0039-limits-as-data-and-api-keys.md): a key never reads people's
   emails). Credentials in URLs are already refused.
@@ -270,3 +272,86 @@ memberships, invites}, actor `purge`, in the transaction that drops the schema:
 the organization's own audit log goes with it, and this is what stays of when and
 how its data went. The slug's release later writes no event, only an INFO line
 with the public id: a released slug is kept nowhere it was not already.
+
+## Amended 2026-12-25: a URL as its origin, and whether it changed
+
+Credentials and secrets must not enter audit records, whatever field holds them (the
+owner's rule, 2026-12-18). Pulse refuses a user name or password in a monitor's URL
+([ADR 0036](0036-visibility-inside-an-organization.md)) but accepts a token in its
+query string or path, which it cannot tell from an ordinary parameter.
+`monitor.created`, `.updated` and `.deleted` copied the URL as typed, so such a token
+entered the log, and stayed in an update's `before` after the URL was changed to
+remove it. `destination.*` entries held the shown URL and a fingerprint, the first 8
+hex characters of the URL's SHA-256. Two URLs can share one, and then a changed
+webhook wrote no entry at all.
+
+Options for what an entry keeps of a URL:
+
+| Option | Gives | Costs |
+|---|---|---|
+| (a) The URL as typed | the full history | a token enters the log and outlives its removal from the URL |
+| (b) Origin and path, query values masked | the path and the parameter names | a token in the path (`/status/<key>`) still enters |
+| (c) Origin and a fingerprint | shows that a URL went back to an earlier value | a short token can be guessed from it offline, for as long as the entry lives; two URLs can share one |
+| (d) Origin and a keyed fingerprint (HMAC) | as (c), not guessable without the key | a key and its versions to keep; every value changes with the key |
+| **(e) Origin, and whether the URL changed (chosen)** | nothing to guess, no key; the host, the part that matters when a monitor was pointed elsewhere, is kept; every change is recorded | the log does not say which path a monitor checked, nor that a URL went back to an earlier value |
+| (f) Nothing of the URL | simplest | loses who pointed a monitor at which host |
+
+Decision: (e).
+
+- `core.shown_urls.shown_url` gives `<scheme>://<host>[:<port>]/…`, for monitors'
+  entries, webhook destinations and the alert email's `URL:` line. Slack keeps its own
+  shown form (ADR 0046). A URL whose host httpx cannot read is `…`.
+- Whether a value changed is decided on the full values, under the row's lock, never on
+  what is shown. A changed monitor URL adds `url_changed`, and changed sealed
+  credentials of a destination add `credentials_changed`, both as `{"after": true}`.
+  `url` or `config` is there too when its shown form changed. The same value sent again
+  writes nothing. An email destination has no credentials: its new address is in
+  `config`.
+
+Data migration `audit.0002` rewrites the entries written before, in every organization,
+to what the code records now: a monitor's `url` becomes its origin, a destination's
+`config` loses its `url_fingerprint`, and an update of either gets its marker. It works
+in batches of 1,000, each its own transaction. An entry already in the new form comes
+out the same and is not written, so a rerun carries on after a failure. No other key,
+column, id or time changes. It prints counts per schema, never a value. Its reverse
+changes nothing: the full URLs are gone. Measured on a
+busy development laptop (Postgres on tmpfs, inside a test transaction): 50,000 entries
+in 17 s, about six minutes per million.
+
+v0.2.0 has no audit table, so no release running beside the migration writes the old
+form. An installation built from untagged `main` since 2026-12-10 is the exception: its
+previous build keeps writing the old form until the roll ends, and the migration,
+already recorded, does not run again. Its operator runs this read-only query in each
+organization's schema once the roll has ended (`make psql`, then
+`SET search_path TO org_<id>;`):
+
+```sql
+SELECT id, action, at FROM audit_events
+WHERE (action IN ('monitor.created', 'monitor.updated', 'monitor.deleted')
+       AND jsonb_path_exists(changes, '$.url.* ? (!(@ like_regex "^([a-z]+://[^/?#@]+/)?…$"))'))
+   OR (action LIKE 'destination.%' AND jsonb_path_exists(changes, '$.config.*.url_fingerprint'));
+```
+
+If it lists rows, apply the migration again in that schema, from the directory of the
+installation's compose files: `docker compose exec api python manage.py migrate_schemas
+audit 0001_initial --schema=org_<id>` (the reverse changes nothing), then
+`make migrate`. Rotate the token their URLs held (below). This must happen before the
+log becomes append-only (ticket 60), whose trigger would refuse the `UPDATE`.
+
+Kept, as they are useful evidence and not credentials:
+
+- **Assertions** (`{key: expected value}`): Pulse sends no credentials with a check,
+  so an expected value is what the URL answers to any request that has the URL.
+- **Names, an incident's `cause`, an operator's slug-hold `reason`**: labels every
+  member reads (a public monitor's cause is on its status page). Pulse cannot tell a
+  secret from a label, and masking them would remove the accountability the log is
+  for.
+
+A token that was in a monitor URL was readable by every member and is in every dump
+taken since; the migration does not reach dumps. It is rotated at the service it
+opens (SECURITY.md, _In a monitor's URL_).
+
+When to revisit: authenticated checks add credential fields (headers, passwords):
+they stay out of `AUDITED_FIELDS` and are recorded, if at all, as changed; or a
+reader of the log needs the path a monitor checked: record the path with its query
+dropped, accepting option (b)'s cost for path tokens.

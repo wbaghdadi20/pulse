@@ -273,7 +273,8 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
 ### Known limits
 
 - Audit entries (`monitor.created`, `monitor.updated`) keep a purged monitor's
-  name, URL and assertions, and a hand-opened incident's cause, until audit
+  name, URL origin ([ADR 0044](0044-audit-log.md), amended 2026-12-25)
+  and assertions, and a hand-opened incident's cause, until audit
   retention (ticket 60); the operator log keeps slugs and names.
 - Purged rows stay in the dumps until `PULSE_BACKUP_KEEP_DAYS` and the off-site
   retention remove them; restoring a dump taken before a purge brings them back
@@ -291,7 +292,7 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
 - What a destination's purge removes is its row's secret and configuration, and
   its deliveries' text. Its audit entries (`destination.created`, `updated`,
   `deleted`, `restored`) keep its configuration (an email address; a webhook's or
-  Slack's shown origin, team and channel ids, and URL fingerprint) until audit
+  Slack's shown origin, team and channel ids) until audit
   retention (ticket 60). The same choice as for monitors (option (a): the audit
   log left alone, the limit stated); none of these is a credential.
 
