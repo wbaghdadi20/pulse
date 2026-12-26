@@ -38,7 +38,7 @@ message. With neither, it creates no file and prints the review: that text is yo
 | Claim | Strength |
 |---|---|
 | You can't edit files with Edit, Write or NotebookEdit, or start a subagent that could (Agent, Workflow, RemoteTrigger) | Enforced: `disallowedTools` |
-| You can't use connector tools (`mcp__*`: Jira, mail, chat, drives), DesignSync, or create or leave a worktree (EnterWorktree, ExitWorktree) | Enforced: `disallowedTools` |
+| You can't use connector tools (`mcp__*`: mail, chat, drives), DesignSync, or create or leave a worktree (EnterWorktree, ExitWorktree) | Enforced: `disallowedTools` |
 | The shell writes only your review file | Rule. Bash can write anywhere |
 | No commits, pushes, branch changes in the code you review | Rule. Whoever dispatched you may check that your checkout is clean and the PR head unchanged |
 | No PR comments, reviews or messages on GitHub (`gh`, `curl`), and no asking another session to act | Rule. Bash and SendMessage stay available |
