@@ -155,7 +155,11 @@ DATABASES = {
         "PASSWORD": env_str("POSTGRES_PASSWORD"),
         "HOST": env_str("POSTGRES_HOST"),
         "PORT": env_str("POSTGRES_PORT", default="5432"),
-        "OPTIONS": {"connect_timeout": PULSE_DEPENDENCY_TIMEOUT_S},
+        "OPTIONS": {
+            "connect_timeout": PULSE_DEPENDENCY_TIMEOUT_S,
+            # Compiling the report's statement took 3.5 s, running it 0.3 s.
+            "options": "-c jit=off",
+        },
     }
 }
 # Migrations of shared apps run in public only, of tenant apps in tenant schemas only.
