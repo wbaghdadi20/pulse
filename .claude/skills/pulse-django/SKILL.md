@@ -57,7 +57,8 @@ purpose.
      `READER_MAY_NOT_READ` if a member may not read it (people, keys, destinations);
    - a route behind `RecentPassword`: its route, method and actions in the dict of
    `test_every_route_that_asks_for_a_recent_password_checks_an_action_no_key_does` (`tests/orgs/test_policy.py`), each in
-     `KEY_NEVER`;
+     `KEY_NEVER`; a route that changes something under an action of `RECENT_PASSWORD` without asking, in
+     `NOT_ASKED_BY_THE_ROUTE` there, with its reason;
    - a `Use` in `tests/orgs/test_route_actions.py` if it changes something, and its audit entry in `tests/audit/`
      (one entry with the right actor, roles and changes; none when refused or when nothing changes); a new audit
      action is also done once in `tests/audit/test_no_secrets.py`, and its service listed in `test_guard.py`;

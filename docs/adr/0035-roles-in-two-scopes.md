@@ -10,7 +10,8 @@
   checked in its service (below); then the routes that manage a team's people
   (below). 2026-12-10: the key constructor and `KEY_RULES`, as planned (in
   the Decision). 2026-12-15: an owner or admin acts only from a session that
-  proved their second factor (below, and [ADR 0056](0056-mfa.md)). The shape, two
+  proved their second factor (below, and [ADR 0056](0056-mfa.md)). 2026-12-26:
+  which actions need a recent password, stated in the policy (below). The shape, two
   scopes (option A below), was decided by the project owner on 2026-12-01
   (question Q1 of the design); what a member in no team, a team member and a
   lead may do on 2026-12-02 (question Q6). A review of the open choices the
@@ -714,3 +715,35 @@ services that take the caller's membership take the session's factor with it
 (`factor=`), from `orgs.permissions.current_factor`, and keep it when they read the
 caller again under a lock. The owner's decision, 2026-12-15, is ADR 0056's Q2;
 `MFA_ACTIONS`, the actions no team role holds, decide which roles keep a factor.
+
+## Amended 2026-12-26: which actions need a recent password
+
+Who may act is unchanged, and so is every answer. Which organization actions need
+a password typed in the last 5 minutes ([ADR 0030](0030-sessions.md)) was written in
+three ways: permission lists in views, comparisons in services, and part of the
+API keys' list. It is now `RECENT_PASSWORD` in `orgs/policy.py`:
+
+| Action | Uses that need it | Uses that need none |
+| --- | --- | --- |
+| `INVITE_ADMIN` | make, resend | revoke |
+| `SET_ADMIN` | promote, demote | |
+| `TRANSFER_OWNERSHIP` | transfer | |
+| `DELETE_ORGANIZATION` | delete, restore | |
+| `MANAGE_DESTINATIONS` | create, change the target, switch on, delete, restore | read, rename, switch off, ping, retry a delivery |
+
+A view names its use of the action (`ActionsByMethod.uses`); a service that learns it
+from the body or a lookup calls `policy.require_recent_password`. An API key never
+does an action of this list, since it has no password.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Each action with the uses that need it** (chosen) | the conditions are in the policy too; the role table does not change | a second name, `Use`, that call sites pass |
+| A set of actions | the shortest | the conditions on invites and destinations stay at the call sites |
+| Finer actions (`CHANGE_DESTINATION_TARGET`, and so on) | one name per check | the role table, the keys' list and the second factor's list grow by rows that always hold the same roles |
+
+`tests/orgs/test_policy.py` fails for an action that is neither listed nor marked as
+needing none, and for a route that changes something under a listed action without
+asking. A service that forgets to ask is found by its own tests and by review only.
+
+When to revisit: a use needs the password for one role and not for another, or an
+installation asks for a different list.
