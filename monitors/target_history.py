@@ -2,6 +2,8 @@
 (docs/adr/0065). A day belongs to the version with the newest `effective_from` on or
 before it; nothing runs at midnight."""
 
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -15,6 +17,17 @@ from teams.models import Team, TeamTargetVersion
 from .models import Monitor, MonitorTargetVersion, MonitorTeamPeriod, PurgedMonitor
 
 type Versions = type[MonitorTargetVersion] | type[TeamTargetVersion]
+
+
+@dataclass(frozen=True)
+class Stretch:
+    """The days of a period, both ends included, one version's target applies to.
+    `since`: that version's first day, in the period or before it."""
+
+    first: date
+    last: date
+    since: date
+    target: Decimal
 
 
 def start(monitor: Monitor) -> None:
@@ -57,6 +70,42 @@ def dates(versions: QuerySet[Any]) -> dict[str, Subquery]:
             in_force.values("availability_target")[:1]
         ),
     }
+
+
+def stretches(
+    versions: Versions, owner: str, first: date, last: date
+) -> dict[int, list[Stretch]]:
+    """Per monitor or team (`owner`: `monitor_id` or `team_id`), oldest first, those
+    of the days from `first` to `last`; none for days without a target."""
+    of_owner: defaultdict[int, list[tuple[date, Decimal | None]]] = defaultdict(list)
+    for pk, since, target in (
+        versions.objects.filter(effective_from__lte=last)
+        .exclude(_replaced(versions, owner, first))
+        .order_by("effective_from")
+        .values_list(owner, "effective_from", "availability_target")
+    ):
+        of_owner[pk].append((since, target))
+    found = {}
+    for pk, dated in of_owner.items():
+        ends = [since - timedelta(days=1) for since, _ in dated[1:]] + [last]
+        found[pk] = [
+            Stretch(max(since, first), end, since, target)
+            for (since, target), end in zip(dated, ends, strict=True)
+            if target is not None
+        ]
+    return found
+
+
+def version_of_day(versions: Versions, owner: str) -> Subquery:
+    """What a query of check_days annotates each day with: the first day of the version
+    in force on it."""
+    return Subquery(
+        versions.objects.filter(
+            **{owner: OuterRef(owner)}, effective_from__lte=OuterRef("day")
+        )
+        .order_by("-effective_from")
+        .values("effective_from")[:1]
+    )
 
 
 def forget(oldest_kept: date) -> None:

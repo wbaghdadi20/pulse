@@ -10,7 +10,6 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Literal
 
@@ -20,17 +19,19 @@ from django.db.models import BigIntegerField, F, Max, Q, Sum
 from django.db.models.functions import Cast
 
 from core.errors import InvalidInputError
-from teams.models import Team
+from teams.models import Team, TeamTargetVersion
 
-from . import daily, latency, targets, uptime
+from . import daily, latency, target_history, targets, uptime
 from .errors import DaysNotStoredYet
 from .models import (
     CheckDay,
     IncidentClosedReason,
     IncidentKind,
     Monitor,
+    MonitorTargetVersion,
     PurgedMonitor,
 )
+from .target_history import Stretch
 from .uptime import percent
 
 WINDOWS_DAYS = [7, 30, 90]
@@ -65,7 +66,9 @@ NOTES = [
     "Days and months are UTC.",
     "A target is met when availability is at or above it; below the coverage "
     "required, or with no observed time, there is no verdict.",
-    "Targets are the ones set now: changing one changes the verdict of past periods.",
+    "A target applies from the UTC day after it was set; each stretch of days with one "
+    "target has its own verdict.",
+    "A team has no verdict while one of its monitors was observed too little.",
     "A monitor's budget minutes are the down share of its observed minutes, not "
     "incident time; a team's budget is a share of its mean availability.",
     "A missed target is information, not a contractual SLA.",
@@ -233,6 +236,37 @@ WHERE i.opened_at < %s AND (i.resolved_at IS NULL OR i.resolved_at > %s)
 type Key = tuple[int, int | None]
 
 
+class ByTarget:
+    """The figures of each stretch of days with one target (docs/adr/0065, part 3),
+    of the monitors or of the teams, by the monitors in it."""
+
+    def __init__(self, stretches: dict[int, list[Stretch]]) -> None:
+        self._stretches = stretches
+        self._figures: dict[tuple[int, date], dict[int, Figures]] = {
+            (owner, each.since): defaultdict(Figures)
+            for owner, of_owner in stretches.items()
+            for each in of_owner
+        }
+
+    def add(self, owner: int, since: date | None, monitor: int, part: Figures) -> None:
+        """`since`: the first day of the version in force, one with a target or not."""
+        if since and (members := self._figures.get((owner, since))) is not None:
+            members[monitor].add(part)
+
+    def add_day(self, owner: int, day: date, monitor: int, part: Figures) -> None:
+        for stretch in self._stretches.get(owner, ()):
+            if stretch.first <= day <= stretch.last:
+                self.add(owner, stretch.since, monitor, part)
+
+    def of(self, owner: int) -> list[tuple[Stretch, dict[int, Figures]]]:
+        """Those with a day of a monitor in them, oldest first."""
+        return [
+            (stretch, members)
+            for stretch in self._stretches.get(owner, ())
+            if (members := self._figures[owner, stretch.since])
+        ]
+
+
 def _in(team: TeamFilter) -> Callable[[int | None], bool]:
     if team is None:
         return lambda _: True
@@ -249,17 +283,32 @@ def _rolled_filter(team: TeamFilter) -> Q:
     return Q(team_id=team)
 
 
-def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figures]:
+def _figures(
+    period: Period, team: TeamFilter, now: datetime
+) -> tuple[dict[Key, Figures], ByTarget, ByTarget]:
     """Per monitor and team, the period's days summed: those rolled up from
-    check_days, the others computed."""
+    check_days, the others computed. Then the same days by each monitor's own target,
+    and by each team's."""
     found: dict[Key, Figures] = defaultdict(Figures)
+    days = period.first, period.last
+    of_monitor = ByTarget(
+        target_history.stretches(MonitorTargetVersion, "monitor_id", *days)
+    )
+    of_team = ByTarget(target_history.stretches(TeamTargetVersion, "team_id", *days))
+
     newest = daily.rolled_until()
     last_rolled = min(period.last, newest) if newest else period.first - daily.DAY
     rolled = CheckDay.objects.filter(
         _rolled_filter(team), day__gte=period.first, day__lte=last_rolled
     )
     summed = (
-        rolled.values("monitor_id", "team_id")
+        rolled.annotate(
+            monitor_version=target_history.version_of_day(
+                MonitorTargetVersion, "monitor_id"
+            ),
+            team_version=target_history.version_of_day(TeamTargetVersion, "team_id"),
+        )
+        .values("monitor_id", "team_id", "monitor_version", "team_version")
         .annotate(
             **{f"sum_{name}": Sum(name) for name in [*COUNTS, *uptime.TIME_FIELDS]},
             estimated_on=Max("day", filter=Q(time_estimated=True)),
@@ -269,12 +318,17 @@ def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figur
     )
     for summed_up in summed:
         row: dict[str, Any] = dict(summed_up)
-        found[(row["monitor_id"], row["team_id"])] = Figures(
+        part = Figures(
             time=uptime.Time(**{n: row[f"sum_{n}"] for n in uptime.TIME_FIELDS}),
             estimated_on=row["estimated_on"],
             required=row["required"],
             **{name: row[f"sum_{name}"] for name in COUNTS},
         )
+        monitor_id, team_id = row["monitor_id"], row["team_id"]
+        found[(monitor_id, team_id)].add(part)
+        of_monitor.add(monitor_id, row["monitor_version"], monitor_id, part)
+        if team_id is not None:
+            of_team.add(team_id, row["team_version"], monitor_id, part)
     inner, params = (
         rolled.values("monitor_id", "team_id", "latency_buckets", "error_counts")
         .order_by()
@@ -295,19 +349,21 @@ def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figur
         wanted = _in(team)
         for day in daily.figures(first_live, period.last, now):
             if wanted(day.team_id):
-                found[(day.monitor_id, day.team_id)].add(
-                    Figures(
-                        time=day.time,
-                        estimated_on=day.day if day.time_estimated else None,
-                        required=day.coverage_line * day.eligible_ms,
-                        **{name: getattr(day, name) for name in COUNTS},
-                        latency_buckets=Counter(
-                            {int(k): v for k, v in day.latency_buckets.items()}
-                        ),
-                        error_counts=Counter(day.error_counts),
-                    )
+                part = Figures(
+                    time=day.time,
+                    estimated_on=day.day if day.time_estimated else None,
+                    required=day.coverage_line * day.eligible_ms,
+                    **{name: getattr(day, name) for name in COUNTS},
+                    latency_buckets=Counter(
+                        {int(k): v for k, v in day.latency_buckets.items()}
+                    ),
+                    error_counts=Counter(day.error_counts),
                 )
-    return found
+                found[(day.monitor_id, day.team_id)].add(part)
+                of_monitor.add_day(day.monitor_id, day.day, day.monitor_id, part)
+                if day.team_id is not None:
+                    of_team.add_day(day.team_id, day.day, day.monitor_id, part)
+    return found, of_monitor, of_team
 
 
 @dataclass(frozen=True)
@@ -343,20 +399,20 @@ def _incidents(period: Period, team: TeamFilter) -> list[IncidentSpan]:
 
 
 def _monitors(ids: Iterable[int]) -> dict[int, dict[str, Any]]:
-    """Name, deletion and target of each monitor, deleted or purged or neither. A
-    purged monitor has no name and no target."""
+    """Name and deletion of each monitor, deleted or purged or neither. A purged
+    monitor has no name."""
     wanted = list(ids)
     found: dict[int, dict[str, Any]] = {
-        pk: {"name": None, "deleted_at": deleted_at, "availability_target": None}
+        pk: {"name": None, "deleted_at": deleted_at}
         for pk, deleted_at in PurgedMonitor.objects.filter(pk__in=wanted).values_list(
             "id", "deleted_at"
         )
     }
     found |= {
-        pk: {"name": name, "deleted_at": deleted_at, "availability_target": target}
-        for pk, name, deleted_at, target in Monitor.all_objects.filter(
+        pk: {"name": name, "deleted_at": deleted_at}
+        for pk, name, deleted_at in Monitor.all_objects.filter(
             pk__in=wanted
-        ).values_list("id", "name", "deleted_at", "availability_target")
+        ).values_list("id", "name", "deleted_at")
     }
     return found
 
@@ -487,6 +543,18 @@ def incident_figures(incidents: list[IncidentSpan], period: Period) -> dict[str,
     return shown
 
 
+def _coverage_of_all(members: dict[int, Figures]) -> dict[str, Any]:
+    everyone = members.values()
+    time = sum((each.time for each in everyone), uptime.NO_TIME)
+    return _coverage(time, sum(each.required for each in everyone))
+
+
+def _availability(members: dict[int, Figures]) -> Fraction | None:
+    """The mean of its monitors', those with observed time: what a target judges."""
+    ratios = (each.time.availability for each in members.values())
+    return _mean([ratio for ratio in ratios if ratio is not None])
+
+
 @dataclass
 class Group:
     """The monitors of an aggregate, each with its figures in it."""
@@ -497,19 +565,18 @@ class Group:
 
 def _aggregate(
     group: Group, names: dict[int, str | None], period: Period
-) -> tuple[dict[str, Any], Fraction | None]:
-    """Its figures, and its exact availability: the mean a team's target judges."""
+) -> dict[str, Any]:
     ratios = {
         pk: ratio
         for pk, figures in group.members.items()
         if (ratio := figures.time.availability) is not None
     }
     worst = min(ratios, key=lambda pk: (ratios[pk], pk), default=None)
-    availability = _mean(list(ratios.values()))
+    availability = _availability(group.members)
     times = [each.time for each in group.members.values()]
     time = sum(times, uptime.NO_TIME)
     slow = [each.slow for each in times if each.slow is not None]
-    shown = {
+    return {
         "monitors": len(group.members),
         "availability_ratio": _ratio(availability),
         "availability_percent": percent_text(availability),
@@ -523,27 +590,71 @@ def _aggregate(
         },
         "slow_percent": percent(_mean(slow)),
         "maintenance_percent": percent(time.maintenance),
-        **_coverage(time, sum(each.required for each in group.members.values())),
+        **_coverage_of_all(group.members),
         "incidents": incident_figures(group.incidents, period),
     }
-    return shown, availability
 
 
 def _team(
     pk: int,
     group: Group,
-    row: tuple[str, Decimal | None] | None,
+    name: str | None,
     names: dict[int, str | None],
+    by_target: ByTarget,
     period: Period,
 ) -> dict[str, Any]:
-    """A team deleted since has no row: no name, no target."""
-    name, target = row or (None, None)
-    figures, availability = _aggregate(group, names, period)
+    """A team deleted since has no name."""
     return {
         "id": pk,
         "name": name,
-        **figures,
-        "target": targets.judge_team(availability, target, figures["low_coverage"]),
+        **_aggregate(group, names, period),
+        "targets": [_team_target(*each) for each in by_target.of(pk)],
+    }
+
+
+def _team_target(stretch: Stretch, members: dict[int, Figures]) -> dict[str, Any]:
+    """Each member with time to observe must have been observed enough, one with no
+    result at all included: missing data is never success. The team's own coverage
+    would let nine well observed monitors hide a tenth."""
+    low = sorted(
+        pk
+        for pk, each in members.items()
+        if each.time.eligible_ms and _coverage(each.time, each.required)["low_coverage"]
+    )
+    availability = _availability(members)
+    verdict = targets.judge_team(
+        availability,
+        stretch.target,
+        low=bool(low),
+        estimated=any(each.estimated_on for each in members.values()),
+    )
+    return {
+        "from": stretch.first,
+        "to": stretch.last,
+        **verdict,
+        "availability_ratio": _ratio(availability),
+        "availability_percent": percent_text(availability),
+        **_coverage_of_all(members),
+        "low_coverage_monitors": low,
+    }
+
+
+def _monitor_target(stretch: Stretch, figures: Figures) -> dict[str, Any]:
+    time = figures.time
+    coverage = _coverage(time, figures.required)
+    verdict = targets.judge_monitor(
+        time,
+        stretch.target,
+        low=coverage["low_coverage"],
+        estimated=figures.estimated_on is not None,
+    )
+    return {
+        "from": stretch.first,
+        "to": stretch.last,
+        **verdict,
+        "availability_ratio": _ratio(time.availability),
+        "availability_percent": percent_text(time.availability),
+        **coverage,
     }
 
 
@@ -553,11 +664,11 @@ def _monitor(
     about: dict[str, Any] | None,
     team: int | None,
     incidents: list[IncidentSpan],
+    by_target: ByTarget,
     period: Period,
 ) -> dict[str, Any]:
     buckets = figures.latency_buckets
     time = figures.time
-    coverage = _coverage(time, figures.required)
     return {
         "id": pk,
         "name": about["name"] if about else None,
@@ -570,7 +681,7 @@ def _monitor(
         "invalid_checks": figures.invalid_checks,
         "slow_percent": percent(time.slow),
         "maintenance_percent": percent(time.maintenance),
-        **coverage,
+        **_coverage(time, figures.required),
         "observed_minutes": uptime.minutes_down_to(time.judged_ms),
         "down_minutes": uptime.minutes_up_to(time.down_ms),
         "unobserved_minutes": uptime.minutes_up_to(time.unobserved_ms),
@@ -587,11 +698,9 @@ def _monitor(
             )[:TOP_ERRORS]
         ],
         "incidents": incident_figures(incidents, period),
-        "target": targets.judge_monitor(
-            time,
-            about["availability_target"] if about else None,
-            coverage["low_coverage"],
-        ),
+        "targets": [
+            _monitor_target(stretch, own[pk]) for stretch, own in by_target.of(pk)
+        ],
     }
 
 
@@ -626,7 +735,7 @@ def _low_coverage_notes(
 def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
     """The answer of GET /reliability/: `team` an id checked already, "none" for
     organization level, None for all."""
-    found = _figures(period, team, now)
+    found, of_monitor_target, of_team_target = _figures(period, team, now)
     incidents = _incidents(period, team)
     about = _monitors(pk for pk, _ in found)
     names = {pk: each["name"] for pk, each in about.items()}
@@ -648,15 +757,19 @@ def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
         if incident.team_id is not None:
             by_team[incident.team_id].incidents.append(incident)
 
-    team_rows = {
-        pk: (name, target)
-        for pk, name, target in Team.objects.filter(pk__in=list(by_team)).values_list(
-            "id", "name", "availability_target"
-        )
-    }
+    team_names = dict(
+        Team.objects.filter(pk__in=list(by_team)).values_list("id", "name")
+    )
     teams = _ordered(
         (
-            _team(team_id, group, team_rows.get(team_id), names, period)
+            _team(
+                team_id,
+                group,
+                team_names.get(team_id),
+                names,
+                of_team_target,
+                period,
+            )
             for team_id, group in by_team.items()
         ),
         name=lambda each: each["name"],
@@ -671,6 +784,7 @@ def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
                 about.get(pk),
                 last_team[pk],
                 of_monitor[pk],
+                of_monitor_target,
                 period,
             )
             for pk, figures in whole.items()
@@ -678,7 +792,7 @@ def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
         name=lambda each: each["name"],
         pk=lambda each: each["id"],
     )
-    organization, _ = _aggregate(Group(dict(whole), incidents), names, period)
+    organization = _aggregate(Group(dict(whole), incidents), names, period)
     notes = [*NOTES, *_low_coverage_notes(organization, teams, monitors)]
     if without_team:
         notes.append(

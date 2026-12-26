@@ -19,6 +19,7 @@ from tests.monitors.test_reliability import (
     OCTOBER,
     all_rolled_until,
     day_row,
+    monitor_target,
     november_report,
 )
 from tests.monitors.test_timeline import every
@@ -31,8 +32,8 @@ MINUTES_A_DAY = 1247.9  # 86.66% observed: 37,437 of November's 43,200
 
 @pytest.fixture
 def monitor() -> Monitor:
-    monitor = create_monitor(name="shop", availability_target=99)
-    alive_from(monitor, OCTOBER)
+    monitor = alive_from(create_monitor(name="shop"), OCTOBER)
+    monitor_target(monitor, OCTOBER.date(), "99")
     all_rolled_until(date(2026, 12, 9))
     return monitor
 
@@ -68,7 +69,7 @@ def test_a_month_requires_what_each_of_its_days_was_stored_with(
     (shown,) = answer["monitors"]
     assert shown["coverage_percent"] == 86.65
     assert required(shown) == required(answer["organization"]) == (85.0, False)
-    assert shown["target"]["met"] is True
+    assert shown["targets"][0]["met"] is True
     assert not any("coverage is below" in note for note in answer["notes"])
 
 
@@ -81,10 +82,8 @@ def test_a_month_observed_less_than_its_days_required_has_no_verdict(monitor, se
 
     (shown,) = answer["monitors"]
     assert required(shown) == (85.0, True)
-    assert (shown["target"]["met"], shown["target"]["reason"]) == (
-        None,
-        "insufficient_coverage",
-    )
+    (target,) = shown["targets"]
+    assert (target["met"], target["reason"]) == (None, "insufficient_coverage")
     assert (
         "Monitor shop: coverage is below the 85% required for this period."
         in answer["notes"]

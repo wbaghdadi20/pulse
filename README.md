@@ -1717,7 +1717,7 @@ Its last entry, today's so far:
 
 ### Availability targets
 
-A monitor or a team may have an availability target: the share of checks that
+A monitor or a team may have an availability target: the share of time that
 should be up, in percent. The reliability report (below) then says whether it was
 met ([ADR 0060](docs/adr/0060-availability-targets-and-error-budgets.md)). It is
 information for the organization, not a contractual SLA.
@@ -1749,7 +1749,7 @@ Each answers the monitor or the team, with `"availability_target": "99.900"`.
   `availability_target_in_force` the one that applies today. A target given when a
   monitor is created applies from that day. The last change of a day replaces the
   others, and sending the target in force again cancels a pending one. The report
-  does not use these days yet: it judges every period by the target last set
+  judges each day by the target in force on it, so a change moves no past verdict
   ([ADR 0065](docs/adr/0065-reports-by-time.md), part 3).
 - **Audited**: the change is in `monitor.updated` or `team.updated`, before and
   after, as `"99.900"`.
@@ -1808,9 +1808,9 @@ What the figures mean:
   checks; `notes` then says up to which day.
 - **Each monitor over its own lifetime**: from its creation, to its deletion if it
   was deleted (with `deleted_at`). A deleted monitor still counts for the time it
-  existed, after its purge too: its figures and incidents stay, its name and its
-  target do not (`name` and `target` null; a note says a monitor without a name
-  was purged; [ADR 0059](docs/adr/0059-purge.md)).
+  existed, after its purge too: its figures, incidents and verdicts stay, its name does
+  not (`name` null; a note says a monitor without a name was purged;
+  [ADR 0059](docs/adr/0059-purge.md)).
 - **The past stays with the team of the time.** A monitor moved from ERP to Web
   on 14 November counts in ERP until then and in Web after, checks by the hour and
   incidents by the moment they opened; in the organization it counts once. `team`
@@ -1823,12 +1823,19 @@ What the figures mean:
   for an hour make two hours). `recovered` and `closed_by_deletion` ended in the
   period, and `mean_seconds_to_resolve` is the mean whole length of the
   recovered ones.
-- **Targets** (_Availability targets_): a team or a monitor with one has
-  `target`, else `null`. `met` is true when the exact availability ratio is at or
-  above the target, so exactly at it is met, and false below. Below the coverage
-  line, or with no time observed, there is no verdict: `met` is `null` and
-  `reason` is `"insufficient_coverage"`; a missed target there is no verdict
-  either. The organization has no target.
+- **Targets** (_Availability targets_): `targets` of a team or a monitor has one item
+  for each stretch of days with one target, oldest first, `from` and `to` its first and
+  last day. A target changed in the middle of a month gives two items, never an
+  average; days without a target are in none. Each item has its own availability and
+  coverage, those of its days. `met` is true when the exact availability ratio is at or
+  above the target, so exactly at it is met, and false below. The organization has no
+  target.
+- **No verdict without evidence**: `met` is `null`, a miss included, and `reason` says
+  why. `insufficient_coverage`: a monitor was observed less than its days required, or
+  not at all; a team has no verdict while that is so of any of its monitors, one
+  without a single result included, and `low_coverage_monitors` names them. A monitor in
+  maintenance the whole time does not stop its team's. `estimated_time`: some of the
+  time was summed up by v0.2.0, which did not record it.
 - **The error budget** is the share of the observed time the target allows down,
   100 − target: 0.1% for 99.9. `budget_used_percent` is the share down as a
   percent of it, above 100 when overspent, and `budget_percent_left` is
@@ -1841,9 +1848,9 @@ What the figures mean:
   incident time, which runs from an incident's opening to its end. A team's
   budget is in percent only: its availability is the mean of its monitors', so it
   has no minutes that agree with its verdict; each monitor shows its own.
-- **The target set now judges every period**: targets have no history, so
-  changing one changes the verdict of past months (the figures stay). The audit
-  log keeps each change. A missed target is information, not a contractual SLA.
+- **No later change moves a verdict on stored days**: not a new target, interval or
+  coverage setting, a move, a deletion or a purge. A missed target is information, not a
+  contractual SLA.
 - `notes` says these rules in sentences, then each low coverage, then how many
   monitors were in no team for part of the period.
 

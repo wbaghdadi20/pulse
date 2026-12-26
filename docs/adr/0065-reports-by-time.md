@@ -1,9 +1,8 @@
 # 65. Reports by time
 
 - Status: accepted. Part 1, the interval history, built 2026-12-25; part 2, the time
-  each check stands for, stored per hour, and part 3, dated targets, its recording,
-  built 2026-12-26. Every figure reads the time since the same day; no verdict reads
-  the dated targets yet. Part 4, the coverage each day requires, built 2026-12-26.
+  each check stands for, stored per hour, part 3, dated targets and the verdicts by
+  them, and part 4, the coverage each day requires, built 2026-12-26.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database
   holds), [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then
   contract), [ADR 0048](0048-soft-deleted-monitors.md) (soft deletion),
@@ -585,10 +584,65 @@ before it.** Nothing runs at midnight.
   has neither a row nor a day kept. The one in force on the oldest day stays,
   whatever its age.
 
+### The verdicts
+
+The report (ADR 0060, part 2) gave one verdict for a period, by the target of now, and
+a team's stood on its pooled coverage: nine monitors fully observed hid a tenth that
+Pulse saw 10% of the time, or never.
+
+#### A period with two targets
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **A verdict for each stretch of days with one target** | each day is judged by its own target; nothing is averaged | `target` becomes a list |
+| One verdict, by the mean target | one line | 15 days at 99.9 and 15 at 99.5 have no common promise: a miss in one is hidden by the other |
+| The period's last target | one line | a target lowered on the 30th judges the 1st |
+
+#### When a team has no verdict
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **While any monitor with time to observe was observed less than its days required** | missing data is never success; the rule of a single monitor | one badly observed monitor in fifty takes the team's verdict; the report names it |
+| By the pooled coverage | a verdict more often | the fault above |
+| By the monitors in the mean only | as the first, nearly | one Pulse never saw is not in the mean, so it does not count |
+| Leave such monitors out and judge the rest | a verdict more often | can turn a miss into "met" |
+
+A certain miss has no verdict either, as for a monitor; its budget still shows it.
+
+#### Decision
+
+- `targets` replaces `target` in each team and monitor of the report: an item for each
+  version with a day of figures in the period, `from` and `to` its first and last day in
+  it. Days without a target are not listed. Each item has the availability, coverage and
+  budget of its own days. The report and its `target` were in no release, so nothing is
+  deprecated (ADR 0041).
+- A team's item counts each monitor for its days in that team, and names in
+  `low_coverage_monitors` those that stop its verdict. One in maintenance all the time
+  has no time to observe and stops nothing. The mean, and every other figure, is as
+  before.
+- **No verdict rests on estimated time** (part 2): with a day marked `time_estimated`,
+  `met` is null and `reason` is `estimated_time`. The first target of an installation
+  applies after its upgrade, so this happens only after a rollback to v0.2.0 and a
+  second upgrade. `insufficient_coverage` is said first when both hold.
+- A verdict on stored days reads those days and the versions, nothing else: a later
+  change of target, interval or setting, a move, a deletion or a purge does not move it.
+- `check_days` is summed by monitor, team and the two versions in force on each day, in
+  one statement; two more read the versions. The number of queries is fixed.
+
+500 monitors in 20 teams, 90 stored days, best of three on a shared development machine:
+
+| | Time | Answer |
+| --- | --- | --- |
+| No target | 0.27 s | 0.5 MB |
+| One target each | 0.32 s | 0.7 MB |
+| A new target every day, for each monitor and team | 2.5 s | 19 MB |
+
+The last is the most the daily rule allows; the process grew by 185 MB for it.
+
 ### Known limits
 
-- Until the report reads the versions, the target last set judges every period
-  (ADR 0060, part 2).
+- A monitor without a first result yet counts as not observed from 10 s after its
+  creation: until then its team's verdict for the running stretch can be null.
 - A target changed in SQL, not through Pulse, changes the column and not the
   history. The next change through Pulse is recorded as usual.
 - A change that reads the clock just before midnight and commits just after it
@@ -601,9 +655,13 @@ before it.** Nothing runs at midnight.
   - Approving a change of target: an organization that must control who loosens one.
     The audit log says who did.
   - The history in the API: someone needs to see a target's past outside the report.
+  - One verdict over several stretches, and minutes for a team's budget (ADR 0060).
 
 ### When to revisit
 
+- Teams have no verdict most months because of one monitor: the rule, or that monitor's
+  coverage, needs a look.
+- A report over 5 MB is seen: `targets` then needs a page or a query of its own.
 - A release writes a target without this code, or targets are changed in SQL as a
   routine: a trigger becomes the writer, as in part 1.
 - `uq_monitor_target_version` or `uq_team_target_version` ever refuses a change: a

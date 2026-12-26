@@ -1281,12 +1281,14 @@ reliability_report = extend_schema(
         "Unobserved time is never counted as up, maintenance is left out and "
         "shown, and a monitor's past stays with the team it was in then. `notes` "
         "says each rule in a sentence, and names each low coverage.\n\n"
-        "A team or a monitor with an availability target has `target`: whether it "
-        "was met, and how much of its error budget, the share of observed time the "
-        "target allows down, was used. No verdict below the coverage required or with "
-        "no observed time (`reason`: `insufficient_coverage`). The target set now "
-        "judges every period. A monitor is judged by its own target only, never its "
-        "team's. Information, not a contractual SLA."
+        "`targets` of a team or a monitor has an item for each stretch of days with "
+        "one availability target: whether it was met on those days, and how much of "
+        "its error budget, the share of observed time the target allows down, was "
+        "used. A target applies from the UTC day after it was set, so changing one "
+        "changes no past verdict. No verdict when too little was observed, of a "
+        "team's any monitor, or when some of the time is estimated (`reason`). A "
+        "monitor is judged by its own target only, never its team's. Information, "
+        "not a contractual SLA."
     ),
     tags=["monitors"],
     parameters=[
@@ -1363,13 +1365,23 @@ reliability_report = extend_schema(
                         "id": 3,
                         "name": "ERP",
                         **ERP_FIGURES,
-                        "target": {
-                            "availability_target": "98.500",
-                            "met": True,
-                            "reason": None,
-                            "budget_used_percent": 92.86,
-                            "budget_percent_left": 7.14,
-                        },
+                        "targets": [
+                            {
+                                "from": "2026-11-01",
+                                "to": "2026-11-30",
+                                "availability_target": "98.500",
+                                "met": True,
+                                "reason": None,
+                                "budget_used_percent": 92.86,
+                                "budget_percent_left": 7.14,
+                                "availability_ratio": 0.9860724233983287,
+                                "availability_percent": "98.60",
+                                "coverage_percent": 99.86,
+                                "coverage_required_percent": 90.0,
+                                "low_coverage": False,
+                                "low_coverage_monitors": [],
+                            }
+                        ],
                     }
                 ],
                 "monitors_without_team": 0,
@@ -1404,16 +1416,25 @@ reliability_report = extend_schema(
                             "availability": ONE_OUTAGE,
                             "latency": NO_INCIDENTS,
                         },
-                        "target": {
-                            "availability_target": "99.500",
-                            "met": False,
-                            "reason": None,
-                            "budget_used_percent": 557.11,
-                            "budget_percent_left": -457.11,
-                            "budget_minutes": 215.4,
-                            "down_minutes": 1200.0,
-                            "unobserved_minutes": 0.0,
-                        },
+                        "targets": [
+                            {
+                                "from": "2026-11-01",
+                                "to": "2026-11-30",
+                                "availability_target": "99.500",
+                                "met": False,
+                                "reason": None,
+                                "budget_used_percent": 557.11,
+                                "budget_percent_left": -457.11,
+                                "budget_minutes": 215.4,
+                                "down_minutes": 1200.0,
+                                "unobserved_minutes": 0.0,
+                                "availability_ratio": 0.9721448467966574,
+                                "availability_percent": "97.21",
+                                "coverage_percent": 100.0,
+                                "coverage_required_percent": 90.0,
+                                "low_coverage": False,
+                            }
+                        ],
                     },
                     {
                         "id": 6,
@@ -1442,7 +1463,7 @@ reliability_report = extend_schema(
                             "availability": NO_INCIDENTS,
                             "latency": NO_INCIDENTS,
                         },
-                        "target": None,
+                        "targets": [],
                     },
                 ],
             },

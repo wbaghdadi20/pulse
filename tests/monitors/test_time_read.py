@@ -156,7 +156,7 @@ def test_any_history_reads_the_same_from_checks_hours_and_days(seed, kept_days):
         assert in_team[(stored.day, stored.team_id or 0)] == Time(
             **{name: getattr(stored, name) for name in uptime.TIME_FIELDS}
         )
-    figures = reliability._figures(reliability.period(7, None, at), None, at)
+    figures, _, _ = reliability._figures(reliability.period(7, None, at), None, at)
     assert sum(
         (each.time for (pk, _), each in figures.items() if pk == monitor.pk), NO_TIME
     ) == sum(hours.values(), NO_TIME)

@@ -76,8 +76,7 @@ AVAILABILITY_TARGET_FROM_HELP = (
     "day the monitor was created with it. Until then another change replaces "
     "it, and the target in force sent again cancels it. When `availability_target` is "
     "null, the first day without one; null when there never was one. The reliability "
-    "report does not use these days yet: it judges every period by "
-    "`availability_target`."
+    "report judges each day by the target in force on it."
 )
 AVAILABILITY_TARGET_IN_FORCE_HELP = (
     "The target that applies today (UTC), in percent: `availability_target` once its "
@@ -836,10 +835,12 @@ class WorstMonitorSerializer(serializers.Serializer[Any]):
     availability_percent = serializers.CharField(help_text=AVAILABILITY_TEXT_HELP)
 
 
-class ReliabilityTeamTargetSerializer(serializers.Serializer[Any]):
-    """Its availability target judged over the period, with the target set now
-    (docs/adr/0060). Information, not a contractual SLA."""
+class ReliabilityTargetSerializer(serializers.Serializer[Any]):
+    """A stretch of the period's days with one availability target, judged on those
+    days alone (docs/adr/0065). Information, not a contractual SLA."""
 
+    from_ = serializers.DateField(help_text="Its first UTC day in the period.")
+    to = serializers.DateField(help_text="Its last UTC day in the period, included.")
     availability_target = serializers.DecimalField(
         max_digits=6, decimal_places=3, help_text="The target, in percent."
     )
@@ -849,10 +850,12 @@ class ReliabilityTeamTargetSerializer(serializers.Serializer[Any]):
         "null: no verdict, see `reason`.",
     )
     reason = serializers.ChoiceField(
-        choices=[targets.INSUFFICIENT_COVERAGE],
+        choices=[targets.INSUFFICIENT_COVERAGE, targets.ESTIMATED_TIME],
         allow_null=True,
-        help_text="Why there is no verdict: `low_coverage` is true, or there was no "
-        "observed time. null when `met` is given.",
+        help_text="Why there is no verdict. `insufficient_coverage`: too little was "
+        "observed (for a team: of one of its monitors, `low_coverage_monitors`), or "
+        "nothing. `estimated_time`: some of the time was summed up by a release that "
+        "did not record it, and is estimated. null when `met` is given.",
     )
     budget_used_percent = serializers.FloatField(
         allow_null=True,
@@ -865,10 +868,39 @@ class ReliabilityTeamTargetSerializer(serializers.Serializer[Any]):
         help_text="100 − `budget_used_percent`: negative when overspent. null with "
         "no observed time.",
     )
+    availability_ratio = serializers.FloatField(
+        allow_null=True, help_text="The exact ratio `met` judges."
+    )
+    availability_percent = serializers.CharField(
+        allow_null=True, help_text=AVAILABILITY_TEXT_HELP
+    )
+    coverage_percent = serializers.FloatField(
+        allow_null=True, help_text=SHARE_COVERED_HELP
+    )
+    coverage_required_percent = serializers.FloatField(
+        allow_null=True, help_text=COVERAGE_REQUIRED_HELP
+    )
+    low_coverage = serializers.BooleanField(help_text=LOW_COVERAGE_HELP)
+
+    def get_fields(self) -> Fields:
+        fields = super().get_fields()
+        return {"from": fields.pop("from_"), **fields}
 
 
-class ReliabilityMonitorTargetSerializer(ReliabilityTeamTargetSerializer):
-    """As a team's, with the budget in minutes of the time it was observed."""
+class ReliabilityTeamTargetSerializer(ReliabilityTargetSerializer):
+    """As a stretch, judged on the mean of its monitors' availability in it."""
+
+    low_coverage_monitors = serializers.ListField(
+        child=serializers.IntegerField(),
+        help_text="Ids of the monitors observed less than their days required, one "
+        "with no result at all included. The team has no verdict while there is one, "
+        "whatever its own `low_coverage`. A monitor in maintenance all the time is "
+        "not one.",
+    )
+
+
+class ReliabilityMonitorTargetSerializer(ReliabilityTargetSerializer):
+    """As a stretch, with the budget in minutes of the time it was observed."""
 
     budget_minutes = serializers.FloatField(
         allow_null=True,
@@ -923,10 +955,10 @@ class ReliabilityTeamSerializer(ReliabilityAggregateSerializer):
     name = serializers.CharField(
         allow_null=True, help_text="null for a team deleted since."
     )
-    target = ReliabilityTeamTargetSerializer(
-        allow_null=True,
-        help_text="Its target judged on its mean availability, percents only. "
-        "null: the team has no target, or was deleted since.",
+    targets = ReliabilityTeamTargetSerializer(
+        many=True,
+        help_text="One for each stretch of days with one target, oldest first, those "
+        "of a team deleted since included. Days without a target are not listed.",
     )
 
 
@@ -993,10 +1025,11 @@ class ReliabilityMonitorSerializer(serializers.Serializer[Any]):
         many=True, help_text="Its three most frequent causes, most first."
     )
     incidents = IncidentFiguresSerializer()
-    target = ReliabilityMonitorTargetSerializer(
-        allow_null=True,
-        help_text="Its own target judged on its figures here; never its team's. "
-        "null: it has none.",
+    targets = ReliabilityMonitorTargetSerializer(
+        many=True,
+        help_text="One for each stretch of days with one target of its own, never its "
+        "team's, oldest first, those of a purged monitor included. Days without a "
+        "target are not listed.",
     )
 
 
