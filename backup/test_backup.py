@@ -926,6 +926,22 @@ def test_without_confirm_the_undo_and_the_drop_only_say_what_they_would_do(
     assert backup.exists(f"{db}_before_restore")
 
 
+def test_an_email_cannot_hide_or_forge_a_line_of_what_a_restore_prints(db, directory):
+    """A quoted local part may hold a terminal's escapes and a form feed, which
+    Python's splitlines breaks at."""
+    sql("UPDATE users SET email = E'\"\\x1b[8m\\x0cx\"@both.test' WHERE id = 3;")
+    name = made(directory)
+    sql(deleted_whole())
+
+    _, plan = restore_acme(directory, name, confirm=False)
+    sql("DELETE FROM memberships WHERE id = 3;")
+    report = backup.restore(directory, name)
+
+    assert r'membership 3, owner: "\x1b[8m\x0cx"@both.test, whose account 3' in plan
+    assert r'"\x1b[8m\x0cx"@both.test, owner in acme' in report
+    assert (plan + report).replace("\n", "").isprintable()
+
+
 def test_a_full_restore_names_the_access_the_dump_gives_back(db, directory):
     """Carol was removed from Acme after the dump: the restore lets her back in, and
     says so."""
